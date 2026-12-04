@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6567 rows)
+**`fauna.*`** (6380 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2301,6 +2301,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.littershredder.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.littershredder.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.littershredder.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.littershredder.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.littershredder.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.littershredder.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -2465,6 +2466,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.littershredder.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.littershredder.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.littershredder.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.littershredder.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.littershredder.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.littershredder.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -2506,7 +2508,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.littershredder.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.littershredder.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.littershredder.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.littershredder.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.littershredder.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -2514,48 +2516,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.littershredder.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.littershredder.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.littershredder.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.littershredder.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.littershredder.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.littershredder.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.littershredder.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.littershredder.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.littershredder.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.littershredder.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.littershredder.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.littershredder.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.littershredder.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.littershredder.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.littershredder.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.littershredder.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.littershredder.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.littershredder.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.littershredder.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.littershredder.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.littershredder.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.littershredder.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.littershredder.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.littershredder.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.littershredder.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.littershredder.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.littershredder.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.littershredder.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.littershredder.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.littershredder.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.littershredder.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.littershredder.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.littershredder.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.littershredder.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.littershredder.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.littershredder.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.littershredder.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.littershredder.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.littershredder.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.littershredder.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.littershredder.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.littershredder.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.littershredder.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.littershredder.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.littershredder.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -2638,6 +2620,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.littershredder.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.littershredder.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.littershredder.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.littershredder.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.littershredder.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.littershredder.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -2861,6 +2844,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.frondgrazer.senses.feeding_sight_fraction` | 0.25 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.frondgrazer.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.frondgrazer.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.frondgrazer.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.frondgrazer.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.frondgrazer.vigilance.flee_start_m` | 4.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -3025,6 +3009,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.frondgrazer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.frondgrazer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.frondgrazer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.frondgrazer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.frondgrazer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.frondgrazer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3066,7 +3051,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.frondgrazer.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.frondgrazer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.frondgrazer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.frondgrazer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.frondgrazer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -3074,48 +3059,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.frondgrazer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.frondgrazer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.frondgrazer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.frondgrazer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.frondgrazer.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.frondgrazer.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.frondgrazer.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.frondgrazer.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.frondgrazer.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.frondgrazer.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.frondgrazer.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.frondgrazer.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.frondgrazer.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.frondgrazer.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.frondgrazer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.frondgrazer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.frondgrazer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.frondgrazer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.frondgrazer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.frondgrazer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.frondgrazer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.frondgrazer.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.frondgrazer.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.frondgrazer.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.frondgrazer.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.frondgrazer.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.frondgrazer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.frondgrazer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.frondgrazer.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.frondgrazer.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.frondgrazer.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.frondgrazer.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.frondgrazer.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.frondgrazer.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.frondgrazer.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.frondgrazer.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.frondgrazer.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.frondgrazer.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.frondgrazer.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.frondgrazer.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.frondgrazer.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.frondgrazer.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.frondgrazer.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.frondgrazer.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.frondgrazer.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -3198,6 +3163,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.frondgrazer.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.frondgrazer.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.frondgrazer.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.frondgrazer.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.frondgrazer.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.frondgrazer.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -3421,6 +3387,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.lanternjaw.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.lanternjaw.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.lanternjaw.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.lanternjaw.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.lanternjaw.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.lanternjaw.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -3585,6 +3552,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.lanternjaw.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.lanternjaw.hunter.lure_power` | 1.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.lanternjaw.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.lanternjaw.hunter.prey_weight.*` | 0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.lanternjaw.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.lanternjaw.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3626,7 +3594,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.lanternjaw.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.lanternjaw.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.lanternjaw.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.lanternjaw.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.lanternjaw.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -3634,48 +3602,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.lanternjaw.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.lanternjaw.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.lanternjaw.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.lanternjaw.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.lanternjaw.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.lanternjaw.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.lanternjaw.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.lanternjaw.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.lanternjaw.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.lanternjaw.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.lanternjaw.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.lanternjaw.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.lanternjaw.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.lanternjaw.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.lanternjaw.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.lanternjaw.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.lanternjaw.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.lanternjaw.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.lanternjaw.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.lanternjaw.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.lanternjaw.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.lanternjaw.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.lanternjaw.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.lanternjaw.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.lanternjaw.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.lanternjaw.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.lanternjaw.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.lanternjaw.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.lanternjaw.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.lanternjaw.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.lanternjaw.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.lanternjaw.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.lanternjaw.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.lanternjaw.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.lanternjaw.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.lanternjaw.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.lanternjaw.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.lanternjaw.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.lanternjaw.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.lanternjaw.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.lanternjaw.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.lanternjaw.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.lanternjaw.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.lanternjaw.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.lanternjaw.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -3758,6 +3706,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.lanternjaw.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.lanternjaw.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.lanternjaw.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.lanternjaw.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.lanternjaw.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.lanternjaw.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -3981,6 +3930,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.capgnawer.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.capgnawer.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.capgnawer.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.capgnawer.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.capgnawer.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.capgnawer.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -4145,6 +4095,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.capgnawer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.capgnawer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.capgnawer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.capgnawer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.capgnawer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.capgnawer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4186,7 +4137,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.capgnawer.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.capgnawer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.capgnawer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.capgnawer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.capgnawer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -4194,48 +4145,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.capgnawer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.capgnawer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.capgnawer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.capgnawer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.capgnawer.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.capgnawer.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.capgnawer.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.capgnawer.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.capgnawer.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.capgnawer.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.capgnawer.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.capgnawer.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.capgnawer.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.capgnawer.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.capgnawer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.capgnawer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.capgnawer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.capgnawer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.capgnawer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.capgnawer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.capgnawer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.capgnawer.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.capgnawer.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.capgnawer.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.capgnawer.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.capgnawer.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.capgnawer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.capgnawer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.capgnawer.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.capgnawer.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.capgnawer.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.capgnawer.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.capgnawer.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.capgnawer.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.capgnawer.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.capgnawer.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.capgnawer.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.capgnawer.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.capgnawer.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.capgnawer.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.capgnawer.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.capgnawer.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.capgnawer.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.capgnawer.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.capgnawer.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -4318,6 +4249,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.capgnawer.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.capgnawer.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.capgnawer.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.capgnawer.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.capgnawer.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.capgnawer.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -4541,6 +4473,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.loftstrider.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.loftstrider.senses.kin_tracks` | 4 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.loftstrider.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.loftstrider.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.loftstrider.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.loftstrider.vigilance.flee_start_m` | 6.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -4705,6 +4638,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.loftstrider.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.loftstrider.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.loftstrider.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.loftstrider.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.loftstrider.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.loftstrider.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4746,7 +4680,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.loftstrider.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.loftstrider.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.loftstrider.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.loftstrider.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.loftstrider.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -4754,48 +4688,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.loftstrider.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.loftstrider.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.loftstrider.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.loftstrider.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.loftstrider.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.loftstrider.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.loftstrider.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.loftstrider.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.loftstrider.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.loftstrider.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.loftstrider.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.loftstrider.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.loftstrider.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.loftstrider.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.loftstrider.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.loftstrider.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.loftstrider.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.loftstrider.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.loftstrider.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.loftstrider.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.loftstrider.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.loftstrider.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.loftstrider.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.loftstrider.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.loftstrider.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.loftstrider.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.loftstrider.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.loftstrider.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.loftstrider.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.loftstrider.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.loftstrider.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.loftstrider.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.loftstrider.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.loftstrider.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.loftstrider.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.loftstrider.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.loftstrider.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.loftstrider.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.loftstrider.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.loftstrider.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.loftstrider.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.loftstrider.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.loftstrider.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.loftstrider.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.loftstrider.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -4878,6 +4792,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.loftstrider.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.loftstrider.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.loftstrider.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.loftstrider.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.loftstrider.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.loftstrider.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -5101,6 +5016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.ripple-snail.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.ripple-snail.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.ripple-snail.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.ripple-snail.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.ripple-snail.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.ripple-snail.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -5265,6 +5181,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.ripple-snail.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.ripple-snail.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.ripple-snail.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.ripple-snail.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.ripple-snail.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.ripple-snail.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5306,7 +5223,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.ripple-snail.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.ripple-snail.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.ripple-snail.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.ripple-snail.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.ripple-snail.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -5314,48 +5231,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.ripple-snail.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.ripple-snail.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.ripple-snail.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.ripple-snail.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.ripple-snail.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.ripple-snail.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.ripple-snail.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.ripple-snail.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.ripple-snail.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.ripple-snail.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.ripple-snail.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.ripple-snail.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.ripple-snail.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.ripple-snail.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.ripple-snail.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.ripple-snail.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.ripple-snail.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.ripple-snail.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.ripple-snail.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.ripple-snail.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.ripple-snail.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.ripple-snail.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.ripple-snail.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.ripple-snail.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.ripple-snail.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.ripple-snail.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.ripple-snail.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.ripple-snail.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.ripple-snail.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.ripple-snail.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.ripple-snail.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.ripple-snail.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.ripple-snail.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.ripple-snail.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.ripple-snail.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.ripple-snail.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.ripple-snail.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.ripple-snail.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.ripple-snail.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.ripple-snail.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.ripple-snail.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.ripple-snail.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.ripple-snail.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.ripple-snail.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.ripple-snail.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -5438,6 +5335,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.ripple-snail.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.ripple-snail.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.ripple-snail.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.ripple-snail.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.ripple-snail.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.ripple-snail.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -5661,6 +5559,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.senses.loom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.bellwing.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.bellwing.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.bellwing.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.bellwing.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.bellwing.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.bellwing.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -5825,6 +5724,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.bellwing.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.bellwing.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.bellwing.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.bellwing.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.bellwing.flight.span_m` | 0.375 | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.bellwing.flight.band_max_m` | 2.5 | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5866,7 +5766,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.bellwing.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.bellwing.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.bellwing.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.bellwing.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.bellwing.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -5874,48 +5774,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.bellwing.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.bellwing.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.bellwing.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.bellwing.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.bellwing.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.bellwing.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.bellwing.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.bellwing.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.bellwing.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.bellwing.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.bellwing.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.bellwing.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.bellwing.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.bellwing.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.bellwing.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.bellwing.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.bellwing.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.bellwing.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.bellwing.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.bellwing.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.bellwing.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.bellwing.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.bellwing.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.bellwing.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.bellwing.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.bellwing.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.bellwing.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.bellwing.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.bellwing.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.bellwing.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.bellwing.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.bellwing.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.bellwing.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.bellwing.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.bellwing.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.bellwing.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.bellwing.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.bellwing.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.bellwing.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.bellwing.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.bellwing.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.bellwing.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.bellwing.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.bellwing.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.bellwing.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -5998,6 +5878,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.bellwing.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.bellwing.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.bellwing.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.bellwing.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.bellwing.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.bellwing.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -6221,6 +6102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.seedporter.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.seedporter.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.seedporter.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.seedporter.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.seedporter.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.seedporter.vigilance.flee_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -6385,6 +6267,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.hunter.recovery_s` | 1.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.seedporter.hunter.strike_cost_s` | 2.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.seedporter.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.seedporter.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.seedporter.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.seedporter.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.seedporter.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6426,7 +6309,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.gut_seeds.seeds_per_fruit_organic` | 0.1 | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.seedporter.gut_seeds.gut_transit_s` | 900.0 | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.seedporter.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.seedporter.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.seedporter.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.seedporter.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -6434,48 +6317,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.seedporter.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.seedporter.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.seedporter.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.seedporter.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.seedporter.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.seedporter.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.seedporter.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.seedporter.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.seedporter.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.seedporter.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.seedporter.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.seedporter.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.seedporter.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.seedporter.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.seedporter.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.seedporter.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.seedporter.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.seedporter.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.seedporter.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.seedporter.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.seedporter.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.seedporter.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.seedporter.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.seedporter.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.seedporter.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.seedporter.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.seedporter.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.seedporter.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.seedporter.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.seedporter.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.seedporter.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.seedporter.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.seedporter.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.seedporter.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.seedporter.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.seedporter.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.seedporter.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.seedporter.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.seedporter.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.seedporter.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.seedporter.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.seedporter.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.seedporter.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.seedporter.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.seedporter.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -6558,6 +6421,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.seedporter.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.seedporter.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.seedporter.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.seedporter.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.seedporter.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.seedporter.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -6780,7 +6644,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.senses.cyan_m` | 0.0 | m | [0, inf) |  | - | placeholder | FLOWER-FRUIT: a still cyan light (a glowcap) draws only within this (3D); 0: light_m alone |
 | `fauna.founders.chorister.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.chorister.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
-| `fauna.founders.chorister.senses.kin_tracks` | 4 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.chorister.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.chorister.senses.kin_bonded_share` | 0.5 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.chorister.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.chorister.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.chorister.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -6945,6 +6810,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.chorister.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.chorister.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.chorister.hunter.leaves_own_dead` | true | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.chorister.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.chorister.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.chorister.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6986,7 +6852,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.chorister.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.chorister.pack.pack_radius_m` | 6.0 | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.chorister.pack.pack_size` | 4 | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.chorister.pack.pack_size` | 4 | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.chorister.pack.den_cover_m` | 3.0 | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -6994,48 +6860,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.drag_max_body_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.chorister.pack.drag_speed_fraction` | 0.3 | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.chorister.pack.provision_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.chorister.pack.provision_rate_per_s` | 0.00010016025641025642 | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.chorister.pack.provision_efficiency` | 0.7 | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.chorister.pack.territory_radius_m` | 10.0 | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.chorister.pack.flank_offset_m` | 1.5 | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.chorister.pack.chase_give_up_s` | 20.0 | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.chorister.pack.chase_progress_m` | 0.5 | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.chorister.pack.switch_margin` | 1.5 | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.chorister.pack.switch_stall_s` | 10.0 | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.chorister.pack.close_in_m` | 2.5 | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.chorister.pack.stand_off_reach_fraction` | 0.0 | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.chorister.pack.pit_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.chorister.pack.route_swing_voxels` | 0.25 | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.chorister.pack.herd_shun_m` | 3.0 | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.chorister.pack.route_reach_fraction` | 0.8 | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.chorister.pack.den_flood_wade_fraction` | 0.1 | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.chorister.pack.route_refresh_s` | 60.0 | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.chorister.pack.chase_reserve_floor` | 0.3 | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.chorister.pack.call_s` | 1.0 | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.chorister.pack.den_search_m` | 8.0 | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.chorister.pack.den_reach_share` | 1.0 | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.chorister.pack.follow_radius_m` | 3.0 | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.chorister.pack.rest_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.chorister.pack.home_reserve_share` | 0.5 | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.chorister.pack.stalk_margin` | 0.7 | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.chorister.pack.breed_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.chorister.pack.breed_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.chorister.pack.regurgitate_reserve_fraction` | 0.5 | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.chorister.pack.commit_m` | 2.5 | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.chorister.pack.select_kin_m` | 3.0 | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.chorister.pack.select_kin_factor` | 0.8 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.chorister.pack.select_kin_max` | 4 | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.chorister.pack.select_aware_factor` | 0.5 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.chorister.pack.select_wound_gain` | 2.0 | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.chorister.pack.select_airborne_factor` | 0.25 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.chorister.pack.select_body_exp` | 0.5 | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.chorister.pack.select_judge_m` | 6.0 | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.chorister.pack.select_straggler_m` | 6.0 | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.chorister.pack.select_straggler_gain` | 1.0 | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.chorister.pack.select_min_prospect` | 0.1 | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.chorister.pack.break_off_below` | 0.05 | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.chorister.pack.shun_s` | 120.0 | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.chorister.pack.tactics.meat_exp` | 3.0 | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.chorister.pack.tactics.meat_by_mass` | true | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -7118,6 +6964,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.w_harry` | 2.5 | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.chorister.pack.tactics.role_damp` | 1.0 | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.chorister.pack.tactics.cue_caller_m` | 2.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.chorister.pack.tactics.foreign_ground_risk` | 0.5 | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.chorister.pack.tactics.cue_heading_deg` | 30.0 | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.chorister.pack.tactics.howl_keep_s` | 120.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.chorister.pack.tactics.follow_m` | 3.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -7341,6 +7188,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.colony.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.colony.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.colony.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.colony.senses.still_gain` | 1.0 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.colony.senses.still_settle_s` | 0.0 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.colony.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -7505,6 +7353,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colony.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colony.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.colony.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colony.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colony.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colony.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -7546,7 +7395,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.colony.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.colony.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.colony.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.colony.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.colony.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -7554,48 +7403,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.colony.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colony.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colony.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colony.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.colony.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.colony.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.colony.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.colony.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.colony.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.colony.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.colony.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.colony.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.colony.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.colony.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.colony.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.colony.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.colony.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.colony.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.colony.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.colony.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.colony.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.colony.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.colony.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.colony.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.colony.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.colony.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.colony.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.colony.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.colony.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.colony.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.colony.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.colony.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.colony.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.colony.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.colony.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.colony.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.colony.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.colony.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.colony.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.colony.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.colony.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.colony.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.colony.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.colony.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.colony.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -7678,6 +7507,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.colony.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.colony.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.colony.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.colony.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.colony.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.colony.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -7901,6 +7731,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.colonist.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.colonist.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.colonist.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.colonist.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.colonist.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.colonist.vigilance.flee_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -8065,6 +7896,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colonist.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colonist.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.colonist.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colonist.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colonist.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colonist.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -8106,7 +7938,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.colonist.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.colonist.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
@@ -8114,48 +7946,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
 | `fauna.founders.colonist.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.colonist.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.colonist.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.colonist.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.colonist.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.colonist.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.colonist.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.colonist.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.colonist.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.colonist.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.colonist.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.colonist.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.colonist.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.colonist.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.colonist.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.colonist.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.colonist.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.colonist.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.colonist.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.colonist.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.colonist.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.colonist.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.colonist.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.colonist.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.colonist.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.colonist.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.colonist.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.colonist.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.colonist.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.colonist.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.colonist.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.colonist.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.colonist.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.colonist.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.colonist.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.colonist.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.colonist.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.colonist.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.colonist.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.colonist.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.colonist.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.colonist.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -8238,6 +8050,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.colonist.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.colonist.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.colonist.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.colonist.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.colonist.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.colonist.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
