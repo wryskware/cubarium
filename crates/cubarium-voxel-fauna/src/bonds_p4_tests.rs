@@ -328,3 +328,58 @@ fn hounds_with_no_stake_never_fight_even_when_neither_yields() {
     assert_eq!((f.ledger.meeting_fights, f.ledger.meeting_chases, strikes(&f)), (0, 0, 0), "no fight, chase or strike");
     assert_eq!((wound(&f, a), wound(&f, b)), (0.0, 0.0), "nobody wounded");
 }
+
+// ------------------------------------------------------------------ the dead are not met
+
+/// **A packmate that has died is never met as a stranger** (BONDS-SPLIT; the stage check of
+/// 2026-12-04: in both one-group wide worlds the ledger counted exactly one meeting, and a
+/// founder held the grown young that had died of age beside it as "a rival it beat"). A
+/// founded pair, awake at their den 1 m apart, each sensing the other. One dies of age, and
+/// its slot is forgotten at the death (decision 3), so through the survivor's own slots its
+/// id now reads as a stranger's. The survivor's record still holds its last track of the dead
+/// one, as a deep sleeper's does (it does not sense until it wakes). The tactic, sampled with
+/// that record, starts no meeting: the dead are no one to contest. Its live mate's track in
+/// the same record would be a packmate's and start none either, so the case asks only about
+/// the dead.
+#[test]
+fn a_dead_packmate_is_never_met_as_a_stranger() {
+    let w = clock_off(87);
+    let flora = Flora::new(FloraConfig::default());
+    let mut f = fauna();
+    let den = Site { x: 8, y: SURFACE_Y, z: 6 };
+    let pair = f.found_group(&w, den, VH, FULL, EAST, 2);
+    let (live, dies) = (pair[0], pair[1]);
+    for &id in &pair {
+        own_heuristic(&mut f, id);
+    }
+    place(&mut f, live, 2.125, 1.625, EAST);
+    place(&mut f, dies, 3.125, 1.625, WEST);
+    let mut fl = Flora::new(FloraConfig::default());
+    for _ in 0..40 {
+        f.step_with(&w, &mut fl, 1);
+    }
+    let last = *f.percept(live).expect("the survivor senses");
+    assert!(last.tracks().iter().any(|t| t.id == dies), "fixture: the survivor senses its mate before the death");
+    {
+        let mut a = animal_mut(&mut f, dies);
+        a.lifespan_ticks = a.age_ticks + 1;
+    }
+    f.step_with(&w, &mut fl, 1);
+    assert!(f.view().animal(dies).is_none(), "fixture: the mate died of age");
+    assert!(f.bonds_of(live).iter().all(|b| b.peer != dies), "fixture: the dead mate's slot is forgotten");
+    // Its record as it stood before the death, read now (a sleeper's last sensing).
+    let now = f.tick();
+    let mut p = last;
+    p.tick = now;
+    for t in p.tracks.iter_mut() {
+        t.tick = now;
+    }
+    f.side_mut(|s| {
+        s.percepts.insert(live, p);
+    });
+    let meetings = f.ledger.meetings;
+    let i = f.animals().iter().position(|a| a.id == live).expect("the survivor");
+    f.lane(|cx| crate::pack::tactics::tactic(cx, i, &w.view(), &flora.view(), false, 1.0, crate::controller::Actions::REST, None));
+    assert_ne!(meet(&f, live).rival, Some(dies), "the survivor holds a meeting with its dead mate");
+    assert_eq!(f.ledger.meetings, meetings, "no meeting begun");
+}

@@ -2712,6 +2712,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                 if looks_young(&fauna.config, tac, t) {
                     continue;
                 }
+                // The dead are no one to contest: a record can still hold the last track of a
+                // body that has since died (a deep sleeper's does), and with the dead one's slot
+                // forgotten at the death its id would read as a stranger's.
+                if fauna.animals.index_of(t.id).is_none() {
+                    continue;
+                }
                 match crate::marks::class_of(&r, now, id, bonds, t.id) {
                     crate::marks::MarkClass::Packmate => allies += 1,
                     crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t)),
