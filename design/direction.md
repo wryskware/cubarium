@@ -583,6 +583,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   new bird and the bellwing call, and both carry the individual that made them, recognised only by animals that
   hold a bond to that individual (packmate, known neighbour or stranger). No guessing "ours" by distance from
   home.
+  - Decision 2, young that leave (same review): "loners stay. i mean they should be able to form their own pack if
+    theres a bunch of them and enough space, no?" Grown young that leave stay in the world as loners and can form
+    a new pack where there is room; none is removed from the world.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
