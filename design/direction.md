@@ -1197,6 +1197,8 @@ ambient piece stays a mode.
   uniform, and sheen folows from how much displacement is made, then it falls out naturally."
   On the AG-11 films (drifting gust layers; each blade lightens by how far it bends, in its own colour;
   wind strength 0.4 / 1 / 2 for calm / breezy / lively, sheen gain 0.65): "looks really good."
+  On the sheen gain (0.5, 0.65, 0.8 shown at breezy): "in mid weather id opt for the highest gain
+  probably".
 - **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
   keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
   changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
