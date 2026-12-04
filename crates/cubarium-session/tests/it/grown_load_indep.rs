@@ -166,6 +166,21 @@ fn animals_at(session: &Session, tick: u64) -> Vec<Value> {
 /// stand for stand — not a world with the same counts.
 #[test]
 fn a_grown_cache_loads_the_quicks_world_ids_and_places_not_just_counts() {
+    // Plumbing (BONDS-P4): this frame founds, saves and loads worlds on libtest's 2 MiB test
+    // thread, holding configs and load results by value. BONDS-P4's larger tactic table and
+    // hound memory tipped it over: it passes on 4 MiB, and it overflowed the same with the
+    // meeting's call switched off, with the new ledger counters taken out, and with the
+    // meeting not saved (the sizes, not the ladder's work). Run on 8 MiB; the checks are
+    // unchanged.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(grown_cache_loads_the_quicks_world)
+        .expect("a test thread")
+        .join()
+        .expect("the checks pass");
+}
+
+fn grown_cache_loads_the_quicks_world() {
     let scratch = Scratch::new("same");
     let (_slot, cache, founded_tick) = grown_cache(&scratch.0, 5);
     let quick = saved::load(&cache, &[]).expect("the quicks read the cache");

@@ -2662,6 +2662,8 @@ pub(crate) fn tactic(
 /// A hunt in hand on its own ground is not broken: the meeting waits for it to end. Any other
 /// step it takes drops the hunt ([`crate::ChaseEnd::Trespass`]). `None`: no meeting, or one it
 /// carries on through; the tactic goes on.
+// Out of line: the tactic's own frame does not take the meeting's locals.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, lost_s: f64) -> Option<Actions> {
     let a = fauna.animals[i];
