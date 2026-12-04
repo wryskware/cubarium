@@ -3029,6 +3029,9 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
         return 0;
     }
     let phys = *fauna.config().founder(founder);
+    // `ledger.births` is the id allocator (every body created takes it as its id, then it
+    // rises; ids are never reused and a load refuses a save that breaks this), so the bodies
+    // this call placed are exactly the lineage's living ids at or above its value now.
     let births_before = fauna.view().ledger.births;
     let placed = match phys.founding {
         Founding::Pack => {
