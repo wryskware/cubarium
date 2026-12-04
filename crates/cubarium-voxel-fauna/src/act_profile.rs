@@ -21,7 +21,9 @@
 //! ACT-TAILS: `eat_plan` and `sip_plan` are the feeding tails' searches made in the motion
 //! pass; `tail_planned` is a planned withdrawal taken in the serial lane, `tail_stale` a plan
 //! the serial lane found stale (its body then searches again, serially, under `eat` or `sip`).
-//! So `eat` and `sip` count the searches still made in the serial lane. Inside a bite's take,
+//! So `eat` and `sip` count the searches still made in the serial lane. ACT-LANE: `prey_scan`
+//! is every capsule scan for a prey (a hunter's feed tail, a glider's catch), `prey_plan` those
+//! made in the motion pass, and `prey_stale` a planned scan the lane could not use. Inside a bite's take,
 //! `litter_fragment` is a littershredder's fragmenting of the litter in reach and `ingest` the
 //! swallow (with a sloppy feeder's spill to the litter). Scope calls include early returns; they are not successes.
 //! Roster lanes count actual act participants, averaged over every tick in a window:
@@ -57,6 +59,9 @@ stages! {
     DriveHeuristic => "drive_heuristic", DriveBrain => "drive_brain",
     EatPlan => "eat_plan", SipPlan => "sip_plan", Planned => "tail_planned", Stale => "tail_stale",
     Fragment => "litter_fragment", Ingest => "ingest",
+    // ACT-LANE: every capsule scan for a prey (`prey_in_capsule`), wherever it runs, and the
+    // scans made as plans in the motion pass (`prey_plan`); the lane's own are the difference.
+    PreyScan => "prey_scan", PreyPlan => "prey_plan", PreyStale => "prey_stale",
     // PROFILE-3X: a due body's observation and its write side, per lineage.
     ObserveBody => "observe_body", DecideBody => "decide_body",
 }
