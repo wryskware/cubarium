@@ -24,7 +24,7 @@ pub struct MeadowLook {
 }
 
 impl MeadowLook {
-    pub const DEFAULT: Self = Self { strength: [0.4, 1.0, 2.0], sheen: 0.5, sheen_lift: 0.6, sheen_desaturate: 0.3, sheen_width: 0.6 };
+    pub const DEFAULT: Self = Self { strength: [0.4, 1.0, 2.0], sheen: 0.5, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_width: 0.6 };
 
     /// Strength at a weather position (0 calm, 1 lake, 2 lively; `WeatherWater::position`),
     /// linear between anchors, so an eased, continuous position never pops.

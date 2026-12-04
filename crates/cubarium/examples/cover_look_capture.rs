@@ -107,6 +107,9 @@ struct Args {
     /// are 0, 0.5 and 1 by default), eased as in the app; without it, the save's own weather.
     #[arg(long)]
     weather_wind: Option<f32>,
+    /// GRASS-5: in a film, the weather's wind changes to this halfway through (eased).
+    #[arg(long)]
+    weather_wind_to: Option<f32>,
     /// GRASS-5: `[render.meadow]` sheen knobs for this run (sheen 0 is off).
     #[arg(long)]
     sheen: Option<f32>,
@@ -1151,10 +1154,16 @@ fn main() -> Result<()> {
                     if i == 30 {
                         eprintln!("cover_look_capture: {} 30 frames in {:.1} s", arm.name, tw.elapsed().as_secs_f64());
                     }
+                    if i == frames / 2 && args.weather_wind_to.is_some() {
+                        core.set_water_weather_wind(args.weather_wind_to);
+                    }
                     core.set_presentation_seconds(Some(f64::from(t)));
                     core.set_fine_clock(f64::from(t));
                     out.push(&core.render(gpu, r, &view, look, fsize)?.0)?;
                     if i == 0 { log_film_sampling(core, look, fsize)?; }
+                    if args.weather_wind_to.is_some() {
+                        eprintln!("cover_look_capture: frame {i} meadow strength {:.5}", core.meadow_strength());
+                    }
                     dropped = dropped.max(core.fine_stats().map_or(0, |s| s.dropped));
                 }
                 out.finish()?;

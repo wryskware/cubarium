@@ -147,7 +147,7 @@ pub struct MeadowWindConfig {
 impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
-            sheen: 0.5, sheen_lift: 0.6, sheen_desaturate: 0.3, sheen_width: 0.6 }
+            sheen: 0.5, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_width: 0.6 }
     }
 }
 
