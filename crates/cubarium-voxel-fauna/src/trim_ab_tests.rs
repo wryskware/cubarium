@@ -115,6 +115,10 @@ fn run_for(threads: usize, ticks: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, 
         a.eating = true;
         a.still_ticks = 0;
     }
+    // The first grazer taken off before the run: its entity's removal moves the last entity
+    // into its place in the component table, so the table's order is no longer id order and
+    // a lane's bodies need putting in id order (FAUNA-TRIM 3's case).
+    assert!(fauna.apply(&world, Command::Remove { x: 1, z: 2 }), "fixture: the first grazer taken off");
     for _ in 0..ticks {
         arm(&mut fauna);
         flora.step(&mut world);
@@ -178,4 +182,14 @@ fn map_refresh_trims_step_the_same_world() {
         assert_same(threads, &|_| old(crate::Trim::Maps, true), &|_| old(crate::Trim::Maps, false), "map refresh");
     }
     old(crate::Trim::Maps, false);
+}
+
+/// FAUNA-TRIM 3: the serial lanes' bodies walked in the id index's order, against collected in
+/// table order and sorted by id.
+#[test]
+fn lanes_in_index_order_step_the_same_world() {
+    for threads in [1, 4] {
+        assert_same(threads, &|_| old(crate::Trim::Order, true), &|_| old(crate::Trim::Order, false), "lane order");
+    }
+    old(crate::Trim::Order, false);
 }

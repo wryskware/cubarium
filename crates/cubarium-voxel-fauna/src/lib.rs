@@ -168,10 +168,13 @@ pub use nest_index::profile as nest_profile;
 pub(crate) enum Trim {
     /// The water and forage maps' refresh (`maps`, the roost ledges' warm).
     Maps,
+    /// The serial lanes' body order (`ecs`'s lanes walk the id index).
+    Order,
 }
 
 #[cfg(test)]
-pub(crate) static OLD_PATHS: [std::sync::atomic::AtomicBool; 1] = [std::sync::atomic::AtomicBool::new(false)];
+pub(crate) static OLD_PATHS: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
 
 /// Whether `trim`'s replaced path runs ([`OLD_PATHS`]; `false` outside tests).
 #[inline]
