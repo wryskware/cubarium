@@ -1827,7 +1827,8 @@ fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &Vox
         }
         let geometry = see.config.founder(b.founder?).body_at(b.body);
         let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
-        crate::body::mouth_remains(&see.remains, view, &cols, b.site.y).map(|(c, _)| c)
+        let f = b.founder?;
+        crate::body::mouth_remains(&see.remains, view, &cols, b.site.y, see.config.founder(f).dead_left(f)).map(|(c, _)| c)
     }).collect())
 }
 
@@ -2438,7 +2439,8 @@ pub(crate) fn tactic(
             };
             if let Some(go) = step {
                 // The carcass it fed at becomes one it knows.
-                let fed_at = crate::body::mouth_remains(&fauna.remains, view, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y).map(|(c, _)| c);
+                let left = fauna.config.founder(founder).dead_left(founder);
+                let fed_at = crate::body::mouth_remains(&fauna.remains, view, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y, left).map(|(c, _)| c);
                 if let Some(c) = fed_at {
                     fauna.side.hounds.entry(id).or_default().carcass = Some(c);
                 }
@@ -3241,7 +3243,7 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
     // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
     let starving = a.emergency;
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry) {
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }

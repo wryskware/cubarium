@@ -67,25 +67,27 @@ impl Relation {
 pub struct KinRecord {
     pub id: u64,
     pub mother: Option<u64>,
-    /// Its father (KIN-RAMP). **The sim records none** (conception is the mother's alone:
-    /// [`cubarium_voxel_fauna::Animal`] carries only `mother`), so [`KinRecord::of`] leaves
-    /// it `None`; the relatedness reads a recorded father where a fixture or a later record
-    /// gives one ([`super::relatedness`]). Only the relatedness reads it, never the roster's
-    /// relations.
+    /// Its father (KIN-RAMP): for a body with a pedigree (BONDS stage 1, the Veilhound's
+    /// [`cubarium_voxel_fauna::Fauna::kin_of`]) its second parent, the carrier's mate; `None`
+    /// for a lineage whose sim records only the mother. Only the relatedness reads it
+    /// ([`super::relatedness`]), never the roster's relations.
     #[serde(default)]
     pub father: Option<u64>,
     pub pack: Option<u64>,
 }
 
 impl KinRecord {
-    /// A living animal's record, as it stands now.
-    pub fn of(a: &cubarium_voxel_fauna::Animal, groups: &cubarium_voxel_fauna::social::ReadOut) -> KinRecord {
-        KinRecord {
-            id: a.id,
-            mother: a.mother,
-            father: None,
-            pack: groups.group_of(a.id),
-        }
+    /// A living animal's record, as it stands now. A body with a pedigree (BONDS stage 1,
+    /// [`cubarium_voxel_fauna::Fauna::kin_of`]: a lineage with a social table) is recorded by
+    /// its pedigree's two parents, carrier first, and nothing else: a founder's are synthetic
+    /// ancestors no body stands for, so two founders are related only through the ids they
+    /// share. Any other body by its recorded mother alone (its sim records no father).
+    pub fn of(fauna: &cubarium_voxel_fauna::Fauna, a: &cubarium_voxel_fauna::Animal, groups: &cubarium_voxel_fauna::social::ReadOut) -> KinRecord {
+        let (mother, father) = match fauna.kin_of(a.id) {
+            Some(k) => (Some(k.parents[0]), Some(k.parents[1])),
+            None => (a.mother, None),
+        };
+        KinRecord { id: a.id, mother, father, pack: groups.group_of(a.id) }
     }
 }
 
@@ -124,7 +126,7 @@ impl Roster {
     pub fn records(fauna: &cubarium_voxel_fauna::Fauna) -> Vec<KinRecord> {
         let groups = cubarium_voxel_fauna::social::groups(fauna);
         fauna.animals().iter().filter(|a| a.founder.is_some())
-            .map(|a| KinRecord::of(a, &groups)).collect()
+            .map(|a| KinRecord::of(fauna, a, &groups)).collect()
     }
 
     /// The roster fixed from `records`, the bodies standing at the start.

@@ -6,9 +6,14 @@
 //! - [`cubarium_voxel_fauna::Animal::mother`]: the live-bearer it was born from, set at a
 //!   gestation's birth and at a pack litter's (the breeder); `None` for a body introduced or
 //!   hatched from a clutch (a [`cubarium_voxel_fauna::Clutch`] records no layer);
-//! - founders placed together as one family, and one pack's founders, share a **founding
-//!   mother id** ([`cubarium_voxel_fauna::founding_mother`]), naming no body;
-//! - The roster uses `unknown_father` where it has only the mother's identity.
+//! - founders placed together as one family share a **founding mother id**
+//!   ([`cubarium_voxel_fauna::founding_mother`]), naming no body;
+//! - a lineage with a pedigree (BONDS stage 1, the Veilhound:
+//!   [`cubarium_voxel_fauna::Fauna::kin_of`]) records both parents, carrier and mate, so its
+//!   records carry a father ([`super::KinRecord::of`]); a founder's parents are synthetic
+//!   ancestors (founding-mother ids no other body shares), so a founding pair is unrelated
+//!   and its helpers are the pair's young;
+//! - other lineages record only the mother, and `unknown_father` stands in for the father.
 //!
 //! **The relatedness** is twice the kinship coefficient `φ` (the chance that a gene drawn
 //! from each body is identical by descent), computed by the standard recursion on the later

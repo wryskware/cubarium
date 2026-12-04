@@ -57,6 +57,7 @@ fn config() -> FaunaConfig {
         prey_juveniles_only: [false; Founder::COUNT],
         prey_ashore_only: [false; Founder::COUNT],
         lunge_blocks: false,
+        leaves_own_dead: false,
     });
     sp.catch_bellwings = true;
     sp.catch_ceiling_m = 0.5;

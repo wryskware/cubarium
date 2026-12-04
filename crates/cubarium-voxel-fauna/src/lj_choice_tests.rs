@@ -405,7 +405,7 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
             let g = f.config().founder(LJ).body_at(a.body);
             let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &g)[0];
             carrion(&mut f, Site { x: x as u32, z, ..EGG }, w.config().voxel_m);
-            assert!(crate::hunt::mouth_on_carcass(&f.view().remains, &w.view(), &a, &g));
+            assert!(crate::hunt::mouth_on_carcass(&f.view().remains, &w.view(), &a, &g, None));
         }
         f.set_controller(id, crate::controller::heuristic(LJ, f.config().teachers));
         // 0.020 / (0.105 * 0.07) = 2.721 awake days. At 16 ticks/day, the

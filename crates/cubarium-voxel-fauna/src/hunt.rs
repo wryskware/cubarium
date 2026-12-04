@@ -791,9 +791,10 @@ fn waypoint<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, graph: &Arc<
 }
 
 /// Whether a mouth of `a` (standing as it is) reaches a **usable carcass**: a dead body of
-/// `remains` holding organic matter ([`crate::body::mouth_remains`], REMAINS).
-pub(crate) fn mouth_on_carcass(remains: &[crate::Remains], view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body) -> bool {
-    !remains.is_empty() && crate::body::mouth_remains(remains, view, &crate::body::mouth_columns(view, &a.pose, geometry), a.site.y).is_some()
+/// `remains` holding organic matter ([`crate::body::mouth_remains`], REMAINS), not of lineage
+/// `left` (its own dead it leaves, [`crate::FounderPhysiology::dead_left`]).
+pub(crate) fn mouth_on_carcass(remains: &[crate::Remains], view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body, left: Option<crate::Founder>) -> bool {
+    !remains.is_empty() && crate::body::mouth_remains(remains, view, &crate::body::mouth_columns(view, &a.pose, geometry), a.site.y, left).is_some()
 }
 
 /// **The meal step** (HUNTER-MEAL, [`HuntConfig::meal_first`]) for the hungry hunter at `i`
@@ -829,7 +830,7 @@ pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i:
     let v = view.config.voxel_m;
     let geometry = phys.body_at(a.body);
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m;
-    !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry)
+    !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry, phys.dead_left(founder))
 }
 
 pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
@@ -863,6 +864,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let geometry = phys.body_at(a.body);
+    let left = phys.dead_left(founder);
     let mut m = a.hunt;
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched
         && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m;
@@ -881,9 +883,9 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         let list = &fauna.layer().core().remains;
         match only {
             Some(id) => crate::remains::find(list, id).is_some_and(|r| {
-                r.edible() && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
+                r.edible() && !r.left_by(left) && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
             }),
-            None => mouth_on_carcass(list, view, &a, &geometry),
+            None => mouth_on_carcass(list, view, &a, &geometry, left),
         }
     };
     if at_mouth {
@@ -911,7 +913,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     let sites: Vec<Site> = {
         let layer = fauna.layer();
         let list = &layer.core().remains;
-        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible()).map(|r| r.site)).collect()
+        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible() && !r.left_by(left)).map(|r| r.site)).collect()
     };
     let near: Vec<(Site, f64)> = sites
         .iter()

@@ -177,6 +177,8 @@ func _fill_stats(body) -> void:
 			values["Group"] = "#%s" % body["pack"]
 		if body.get("mate") != null:
 			values["Mate"] = "#%s" % body["mate"]
+			if body.get("mate_relatedness") != null:
+				values["Mate"] += " (r %.3f)" % body["mate_relatedness"]
 		var den = body.get("den")
 		if den is Array and den.size() == 3:
 			values["Den"] = "%d, %d, %d" % den

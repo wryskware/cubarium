@@ -76,6 +76,7 @@ impl ColonistStrike {
             prey_juveniles_only: [false; crate::Founder::COUNT],
             prey_ashore_only: [false; crate::Founder::COUNT],
             lunge_blocks: false,
+            leaves_own_dead: false,
         }
     }
 }

@@ -121,7 +121,7 @@ fn main() -> Result<(), String> {
             let Some(f) = a.founder else { continue };
             let steer = fauna.steer_of(a.id);
             let freezes = fauna.config().founder(f).vigilance.mode == VigilMode::Freeze;
-            let reason = still_reason_of(a, steer, freezes, fauna.lying_up(a.id));
+            let reason = still_reason_of(fauna.config(), a, steer, freezes, fauna.lying_up(a.id));
             let sampled = steer.is_some() || reason.is_some();
             let is_held = reason.is_none() && a.state != State::Cropping && a.still_ticks >= hz;
             if sampled && n <= check * per_min {

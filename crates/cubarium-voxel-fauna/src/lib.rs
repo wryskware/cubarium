@@ -8639,6 +8639,31 @@ impl Fauna {
         self.side().place_memory.get(&id).and_then(|m| m.den)
     }
 
+    /// **Body `id`'s pedigree** (BONDS stage 1, [`kin::Kin`]): its two parents and four
+    /// grandparents by id, written at its birth or founding and never changed. `None` for a
+    /// body of a lineage with no social table, or no such body. A read for the inspector and
+    /// the search crate's kinship; no rule reads it through here.
+    pub fn kin_of(&self, id: u64) -> Option<kin::Kin> {
+        self.side().kin.get(&id).copied()
+    }
+
+    /// **The relatedness of bodies `a` and `b`** from their pedigrees ([`kin::relatedness`]):
+    /// 0.5 parent and young or full siblings, down to 0 for no shared ancestor. `None` when
+    /// either has no pedigree ([`Fauna::kin_of`]).
+    pub fn relatedness(&self, a: u64, b: u64) -> Option<f64> {
+        Some(kin::relatedness(a, &self.kin_of(a)?, b, &self.kin_of(b)?))
+    }
+
+    /// **The bodies whose fresh marks lie on face `s`** now (BONDS stage 1, [`marks`]): the
+    /// markers of the marks in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
+    /// at its `mark_cell_m` and `mark_half_life_days`. Empty for a lineage with no social
+    /// table. Founding and arrival read it to place a new den off freshly marked ground; a
+    /// newly founded group knows no one, so every fresh mark is a stranger's to it.
+    pub fn fresh_markers_at(&self, founder: Founder, s: Site, view: &VoxelView<'_>) -> Vec<u64> {
+        let Some(r) = bonds::Rules::of(self.config(), founder) else { return Vec::new() };
+        pack::fresh_markers(&self.core().marks, &r, self.tick, s, view).collect()
+    }
+
     /// **A bonded group founded at `den`** (BONDS stage 1, the bond plan §2 "Founding"):
     /// `size` grown adults of `founder` introduced on the den's face as
     /// [`Command::IntroduceFounderOnFace`] introduces them (booked as every introduced adult

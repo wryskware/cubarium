@@ -669,7 +669,7 @@ impl Window {
                     .observe(id, &self.geometry[fi], x.rem_euclid(self.ring_m), a.pose.z);
                 // A newborn joins its mother's roster at birth (§11.7).
                 let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
-                self.roster.join(crate::es::voxel::kin::KinRecord::of(a, &groups));
+                self.roster.join(crate::es::voxel::kin::KinRecord::of(sim.fauna(), a, &groups));
             }
             self.index.insert(id, self.tracked.len());
             self.tracked.push(Tracked {

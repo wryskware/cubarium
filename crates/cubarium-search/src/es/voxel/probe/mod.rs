@@ -557,7 +557,7 @@ pub fn run_branch(
         for a in sim.fauna().view().animals.iter().filter(|a| a.founder.is_some()) {
             if !roster.contains(a.id) {
                 let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
-                roster.join(KinRecord::of(a, &groups));
+                roster.join(KinRecord::of(sim.fauna(), a, &groups));
             }
         }
         if (t + 1) % per_s == 0 {

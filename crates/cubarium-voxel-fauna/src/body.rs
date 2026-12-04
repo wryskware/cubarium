@@ -1964,6 +1964,12 @@ pub struct Hunter {
     /// knob).
     #[serde(default)]
     pub lunge_blocks: bool,
+    /// **It leaves its own lineage's dead** (BONDS stage 1, Wrysk 2026-12-04: "hounds dont eat
+    /// hounds"; a switch): a dead body of its own lineage is no meal, no carcass it knows, no
+    /// kill it drags and nothing it caches ([`FounderPhysiology::dead_left`]). The body stays
+    /// ordinary remains for every other eater. On for the Veilhound; off for the rest.
+    #[serde(default)]
+    pub leaves_own_dead: bool,
 }
 
 fn ones_by_founder() -> [f64; Founder::COUNT] {
@@ -2069,6 +2075,7 @@ impl Hunter {
         prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false, false],
         prey_ashore_only: [false, false, false, false, false, true, false, false, false, false, false],
         lunge_blocks: false,
+        leaves_own_dead: false,
     };
 
     /// Whether `prey`'s lineage is on its list.
@@ -2244,6 +2251,15 @@ impl FounderPhysiology {
             half[f.index()] = self.bite_half_stock_for(f);
         }
         Weigh::Bite { worth: self.food_worth(), half }
+    }
+
+    /// **The lineage whose dead it leaves** (BONDS stage 1, [`Hunter::leaves_own_dead`]):
+    /// `own` (this table's lineage) when its hunter table leaves its own dead, else `None`.
+    /// Every rule that chooses a dead body for a mouth of this lineage (the mouth's meal, the
+    /// carcasses it knows, and through those a kill it judges, drags or remembers) skips
+    /// remains of that lineage ([`crate::Remains::left_by`]).
+    pub fn dead_left(&self, own: Founder) -> Option<Founder> {
+        self.hunter.filter(|h| h.leaves_own_dead).map(|_| own)
     }
 
     /// **The diet at its mouth**: [`FounderPhysiology::diet`], less carrion when
@@ -3116,6 +3132,7 @@ impl FounderPhysiology {
                         prey_juveniles_only: [false; Founder::COUNT],
                         prey_ashore_only: [false; Founder::COUNT],
                         lunge_blocks: false,
+                        leaves_own_dead: false,
                     }),
                     founding: Founding::Bodies,
                     founding_site: FoundingSite::AtFood,
@@ -3208,6 +3225,8 @@ impl FounderPhysiology {
                         // VH-TACTICS: an adult between a hound and a calf takes or blocks
                         // its lunge.
                         lunge_blocks: true,
+                        // BONDS stage 1: hounds don't eat hounds.
+                        leaves_own_dead: true,
                         // ARRIVAL-2: nothing under 0.05 of its adult size: no bellwing;
                         // seedporters and lanternjaws stay prey.
                         prey_min_body_ratio: 0.05,
@@ -4767,12 +4786,13 @@ pub(crate) fn mouth_pool_site(
 /// **REMAINS: the richest dead body a mouth reaches** ([`crate::Remains`]): one whose
 /// footprint has a face at the standing face's height on a mouth column (where a mouth takes
 /// a pool), holding organic matter. Its id and the organic matter it holds, the most first,
-/// ties to the smaller id; `None` when the mouth reaches none.
-pub(crate) fn mouth_remains(remains: &[crate::Remains], view: &VoxelView<'_>, cols: &[(i64, u32)], standing_y: u32) -> Option<(u64, f64)> {
+/// ties to the smaller id; `None` when the mouth reaches none. A body of lineage `left` (the
+/// eater's own dead it leaves, [`FounderPhysiology::dead_left`]) is no meal for it.
+pub(crate) fn mouth_remains(remains: &[crate::Remains], view: &VoxelView<'_>, cols: &[(i64, u32)], standing_y: u32, left: Option<Founder>) -> Option<(u64, f64)> {
     let width = i64::from(view.config.width);
     let mut best: Option<(u64, f64)> = None;
     for r in remains {
-        if !r.edible() || best.is_some_and(|(_, b)| r.held.organic <= b) {
+        if !r.edible() || r.left_by(left) || best.is_some_and(|(_, b)| r.held.organic <= b) {
             continue;
         }
         if mouth_reaches(r, width, cols, standing_y) {
@@ -4851,7 +4871,7 @@ pub(crate) fn mouth_meal(
     body: &Body,
     diet: crate::Diet,
 ) -> Option<(Meal, f64, f64)> {
-    mouth_meal_worth(fv, &[], view, cols, standing_y, body, diet, &Weigh::Stock)
+    mouth_meal_worth(fv, &[], view, cols, standing_y, body, diet, &Weigh::Stock, None)
 }
 
 /// **How a mouth weighs the foods it holds** ([`FounderPhysiology::mouth_weigh`]).
@@ -4885,7 +4905,8 @@ impl Weigh {
 /// comparison and the reported offer are the weighed ones; the stock a bite diminishes on
 /// is unweighed. [`Weigh::Stock`] is `mouth_meal`, the richest-stock rule. Carrion is the
 /// ground's pool and the dead bodies of `remains` the mouth reaches ([`mouth_remains`]): the
-/// richer of the two, the pool on a tie.
+/// richer of the two, the pool on a tie. A dead body of lineage `left` is no meal
+/// ([`mouth_remains`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mouth_meal_worth(
     fv: &FloraView<'_>,
@@ -4896,6 +4917,7 @@ pub(crate) fn mouth_meal_worth(
     body: &Body,
     diet: crate::Diet,
     weigh: &Weigh,
+    left: Option<Founder>,
 ) -> Option<(Meal, f64, f64)> {
     let mut best: Option<(Meal, f64, f64)> = None;
     for food in diet.foods() {
@@ -4943,7 +4965,7 @@ pub(crate) fn mouth_meal_worth(
                 .map(|(cell, species, stock, offer)| (Meal::Field { cell, species }, stock, offer))
         };
         let body_meal = if food == crate::Food::Carrion {
-            mouth_remains(remains, view, cols, standing_y).map(|(id, stock)| (Meal::Remains { id }, stock, stock))
+            mouth_remains(remains, view, cols, standing_y, left).map(|(id, stock)| (Meal::Remains { id }, stock, stock))
         } else {
             None
         };
@@ -5673,7 +5695,9 @@ pub(crate) fn taste_reading_at(
     // the blind layout reads every food as its one soft class `litter`, and bare ground
     // as a valid zero; the lanternjaw's reads `carrion`, ground likewise; the browser's
     // reads `foliage`, and a mouth in air is no contact and no taste.
-    let offer = mouth_meal_worth(fv, remains, view, &cols, standing_y, body, diet, weigh).map(|(_, _, offer)| offer);
+    // The taste is the brains' sense (parked): it reads every dead body as before (no lineage
+    // left), so a brain's observation is unchanged by BONDS stage 1.
+    let offer = mouth_meal_worth(fv, remains, view, &cols, standing_y, body, diet, weigh, None).map(|(_, _, offer)| offer);
     // The class is the manifest's taste cue; a mouth on bare ground is a valid zero for
     // every layout but the foliage-tasting ones (the browser's and the loftstrider's).
     // The capgnawer keeps the blind layout's `litter` class: its caps and litter are both

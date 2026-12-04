@@ -197,10 +197,15 @@ pub(crate) fn move_entry(
         (Some(RuntimeId::Animal(id)), Entry::Animal(a)) => {
             sim.edit(|edit| edit.move_animal(id, at(a.at)))?
         }
-        (Some(RuntimeId::Pack(_)), Entry::Den(d)) => {
+        (Some(RuntimeId::Pack(anchor)), Entry::Den(d)) => {
+            // BONDS stage 1: a den is each body's memory, so the den memory of every animal
+            // holding the old face (the anchor's den while it lives, else the entry's face)
+            // moves with it; bodies and bonds are kept.
             let founder = intent::lineage(&d.lineage).ok_or("unknown lineage")?;
             den_fit(sim, founder, d.face)?;
-            return Err("moving an occupied den needs a den memory edit".into());
+            let Entry::Den(old) = before else { return Err("entry identity changed".into()) };
+            let from = sim.fauna().den_of(anchor).unwrap_or(site(old.face));
+            sim.fauna_mut().move_den(from, site(d.face));
         }
         (None, _) => {
             let old_refused = e.life.refused.clone();

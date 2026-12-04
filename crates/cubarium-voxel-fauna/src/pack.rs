@@ -792,10 +792,18 @@ pub(crate) fn foreign_to(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal,
 /// **Whether face `s` is unmarked to the pair `a`, `b`** (BONDS stage 1, a pair settling): no
 /// fresh mark there of a body other than the two.
 fn unmarked_to_pair(fauna: &crate::live::See<'_>, r: &crate::bonds::Rules, (a, b): (u64, u64), s: Site, view: &VoxelView<'_>) -> bool {
+    fresh_markers(&fauna.marks, r, fauna.tick, s, view).all(|m| m == a || m == b)
+}
+
+/// **The markers of the fresh marks on face `s`'s cell** at tick `now` (BONDS stage 1): marks
+/// whose fade is above `mark_fresh`, in the cell's order. Shared by a pair settling and by
+/// founding ([`crate::Fauna::fresh_markers_at`]).
+pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::bonds::Rules, now: u64, s: Site, view: &VoxelView<'_>) -> impl Iterator<Item = u64> + 'm {
     let v = view.config.voxel_m;
     let (x, z) = centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
-    fauna.marks.read(r, cell, fauna.tick).all(|(m, fade)| fade <= r.social.mark_fresh || m.marker == a || m.marker == b)
+    let fresh = r.social.mark_fresh;
+    marks.read(r, cell, now).filter(move |&(_, fade)| fade > fresh).map(|(m, _)| m.marker)
 }
 
 /// **The dens kept usable** (BONDS stage 1, the bond plan §2 "Home and den"; per body, not per

@@ -512,7 +512,7 @@ fn ground_tick(
         && super::glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], &phys).is_none()
         && phys.active_hunter().is_some_and(|h| {
             super::prey_in_capsule(fauna, i, view, &geometry, &h).is_some()
-                || crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry)
+                || crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry, phys.dead_left(founder))
         });
     fauna.animals[i].founder_state.held.feed = if catch { held.feed } else { 0.0};
     founder_act(fauna, i, view, flora, seed, tick, hits);

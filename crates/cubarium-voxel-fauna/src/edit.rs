@@ -940,6 +940,30 @@ impl crate::Fauna {
         self.lane(|cx| cx.remove_body(id))
     }
 
+    /// **Den `from` moved to face `to`** (BONDS stage 1, the map editor moving an occupied den):
+    /// every living body whose den is `from` remembers `to` instead, as slept at now so it is
+    /// not forgotten at once. Nothing else changes: the bodies stay where they stand and keep
+    /// their bonds and pedigrees. Returns the bodies whose den moved, in id order (empty when
+    /// no body holds `from`). The caller checks that `to` is a usable den.
+    pub fn move_den(&mut self, from: Site, to: Site) -> Vec<u64> {
+        self.lane(|cx| {
+            let now = cx.tick;
+            let mut held: Vec<u64> = cx
+                .animals
+                .iter()
+                .map(|a| a.id)
+                .filter(|id| cx.side.place_memory.get(id).and_then(|m| m.den) == Some(from))
+                .collect();
+            held.sort_unstable();
+            if from != to {
+                for &id in &held {
+                    cx.side.place_memory.entry(id).or_default().set_den(Some(to), now);
+                }
+            }
+            held
+        })
+    }
+
     /// Every clutch of eggs on `site` out of the world, booked `removed_*_out`: the eggs taken.
     pub fn remove_clutches(&mut self, site: Site) -> u32 {
         self.lane(|cx| cx.remove_clutches(site))

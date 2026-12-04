@@ -74,6 +74,7 @@ fn config() -> FaunaConfig {
         prey_juveniles_only: [false; Founder::COUNT],
         prey_ashore_only: [false; Founder::COUNT],
         lunge_blocks: false,
+        leaves_own_dead: false,
     });
     c.founders[SP.index()].catch_bellwings = true;
     c.founders[SP.index()].catch_ceiling_m = 0.3;
@@ -793,7 +794,7 @@ fn a_seedporter_above_ground_carrion_requests_descent_instead_of_feeding_through
         fauna.lay_remains(site, BW, 0.1, EAST, world.config().voxel_m);
     }
     assert!(
-        crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g),
+        crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g, None),
         "fixture: old horizontal check would report a meal at the mouth"
     );
     let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();

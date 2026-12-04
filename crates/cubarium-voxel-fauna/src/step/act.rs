@@ -493,7 +493,7 @@ impl Region {
     /// A bite's: the mouth's columns ([`bite_search`] reads the ground and the fungi on them,
     /// and the stands and field cells whose discs reach them), and the field when a cover
     /// the diet eats could be there.
-    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet, remains: &[crate::Remains], site_y: u32) -> Region {
+    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet, remains: &[crate::Remains], site_y: u32, left: Option<crate::Founder>) -> Region {
         let mut r = Region::none();
         let width = i64::from(view.config.width);
         for &(x, z) in cols {
@@ -503,7 +503,7 @@ impl Region {
             && cubarium_voxel_flora::Species::ALL
                 .iter()
                 .any(|&sp| fv.config.species(sp).ground_cover && diet.accepts(fv.config.species(sp).trophic));
-        r.remains = diet.eats(Food::Carrion) && body::mouth_remains(remains, view, cols, site_y).is_some();
+        r.remains = diet.eats(Food::Carrion) && body::mouth_remains(remains, view, cols, site_y, left).is_some();
         r.sorted()
     }
 
@@ -562,7 +562,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
                 Some(s) => Found::Bite(s),
                 None => Found::Nothing,
             };
-            let region = Region::mouth(&fv, view, &cols, phys.eating_diet(), &o.see().remains, site_y);
+            let region = Region::mouth(&fv, view, &cols, phys.eating_diet(), &o.see().remains, site_y, me.founder.and_then(|f| phys.dead_left(f)));
             // The meal's fragmenting is the costliest part of a shredder's take: its faces are
             // found here too, and marked at the take while the ground keeps its entries.
             let fragment = match &found {
@@ -816,7 +816,7 @@ pub(super) fn founder_tail(
             let target = match target {
                 Some(_)
                     if fauna.config.hunt.meal_first
-                        && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry) =>
+                        && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry, fauna.animals[i].founder.and_then(|f| phys.dead_left(f))) =>
                 {
                     fauna.ledger_mut().hunt_strikes_withheld += 1;
                     None
@@ -2801,7 +2801,7 @@ pub(super) fn bite_search(
     // ([`body::mouth_meal_worth`]). Its class is the source's own: a pool names it, and a
     // stand's is its species' income rule.
     let diet = phys.eating_diet();
-    let (meal, stock, _) = body::mouth_meal_worth(fv, &fauna.see().remains, view, cols, site_y, geometry, diet, &phys.mouth_weigh())?;
+    let (meal, stock, _) = body::mouth_meal_worth(fv, &fauna.see().remains, view, cols, site_y, geometry, diet, &phys.mouth_weigh(), phys.dead_left(founder))?;
     let food = meal.food();
     // LS-BROWSE: how far the stand's reachable foliage is stripped from its own full, and how
     // slowly this mouth picks leaves (both 1 for a lineage without the knobs).

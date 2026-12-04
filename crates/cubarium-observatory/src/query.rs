@@ -743,6 +743,10 @@ pub struct AnimalDetail {
     pub pup: bool,
     #[serde(default)]
     pub mate: Option<u64>,
+    /// Relatedness to the mate from the two pedigrees ([`Fauna::relatedness`]): 0.5 for
+    /// parent and young or full siblings, 0 for no shared ancestor.
+    #[serde(default)]
+    pub mate_relatedness: Option<f64>,
     #[serde(default)]
     pub bonds: Vec<AnimalBond>,
 }
@@ -797,6 +801,7 @@ fn detail_with_row(fauna: &Fauna, a: &Animal, row: AnimalRow) -> AnimalDetail {
         den,
         pup: cubarium_voxel_fauna::social::dependent(fauna.config(), a),
         mate,
+        mate_relatedness: mate.and_then(|m| fauna.relatedness(id, m)),
         bonds: bonds.into_iter().map(|b| AnimalBond { peer: b.peer, kind: b.kind, strength: b.strength }).collect(),
     }
 }

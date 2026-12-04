@@ -961,12 +961,14 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
         let config = &fauna.layer().core().config;
         let scan = config.hunt.carcass_scan_m.max(0.0)
             * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
+        // BONDS stage 1: its own lineage's dead, where it leaves them, are no carcass it knows.
+        let left = config.founder(founder).dead_left(founder);
         let mut near: Vec<(f64, u64)> = fauna
             .layer()
             .core()
             .remains
             .iter()
-            .filter(|r| r.edible())
+            .filter(|r| r.edible() && !r.left_by(left))
             .filter_map(|r| {
                 let s = r.site;
                 let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);

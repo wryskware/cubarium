@@ -109,6 +109,13 @@ impl Remains {
     pub fn edible(&self) -> bool {
         self.held.organic > 0.0
     }
+
+    /// Whether an eater that leaves the dead of lineage `left`
+    /// ([`crate::FounderPhysiology::dead_left`]; `None`: it leaves none) leaves this body: it
+    /// is of that lineage (BONDS stage 1, hounds don't eat hounds).
+    pub fn left_by(&self, left: Option<Founder>) -> bool {
+        left.is_some() && self.lineage == left
+    }
 }
 
 /// `whole` in `n` even shares, the last being `whole` less the sum of the others as they add

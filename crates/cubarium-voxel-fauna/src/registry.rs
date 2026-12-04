@@ -572,6 +572,7 @@ fn founder_rows() -> Vec<Row> {
         r("hunter.recovery_s", "s", nonneg, "the recovery, at half speed and unable to strike").optional(),
         r("hunter.strike_cost_s", "s of awake upkeep", nonneg, "a strike's cost, hit or miss").optional(),
         r("hunter.lure_power", "x awake upkeep", nonneg, "a lit lure's cost").optional(),
+        r("hunter.leaves_own_dead", "switch", fraction, "BONDS stage 1 (Wrysk 2026-12-04, \"hounds dont eat hounds\"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound)").optional().prov("decision"),
         r("hunter.prey_weight.*", "fraction", fraction, "LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image)").optional(),
         // The flyer's table (`Flight`, F1): the bellwing's only, optional on the others.
         r("flight.span_m", "m", Range::positive(), "wingspan: the collision sphere's diameter").optional().prov("decision"),

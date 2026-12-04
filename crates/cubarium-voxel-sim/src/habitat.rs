@@ -3085,7 +3085,8 @@ pub fn introduce_packs_sized(
 /// spread over the dry standable faces of the lineage's **prey components** (as the
 /// lanternjaw's introduction places adults); for each pack the breeder takes the first
 /// point (in that spread, from the pack's own offset) whose search finds a covered den and
-/// whose den clears the spacing from each remembered den. With no covered den anywhere,
+/// whose den clears the spacing from each remembered den and lies off freshly marked ground
+/// ([`cubarium_voxel_fauna::Fauna::fresh_markers_at`]). With no covered den anywhere,
 /// the first spaced point's fallback (Fable): the face within `den_search_m` with the most
 /// solid over it, else the founding point.
 ///
@@ -3190,7 +3191,11 @@ fn found_packs(
     let points = strided(&faces, (16 * n).min(faces.len()));
     let mut ids = Vec::new();
     for k in 0..n {
-        let spaced = |s: Site| dens.iter().all(|&d| d != s && dist(d, s) >= spacing);
+        // Spaced from every remembered den, and off freshly marked ground (BONDS stage 1, the
+        // bond plan §2 "Founding": a new group knows no one, so any fresh mark is a stranger's).
+        let spaced = |s: Site| {
+            dens.iter().all(|&d| d != s && dist(d, s) >= spacing) && fauna.fresh_markers_at(founder, s, &view).is_empty()
+        };
         let offset = (k * points.len()) / n;
         let mut chosen: Option<Site> = None;
         for j in 0..points.len() {
@@ -3215,7 +3220,7 @@ fn found_packs(
     }
     if ids.is_empty() {
         return Err(format!(
-            "no den for a {} pack: no dry face of a prey component {} m from every standing den",
+            "no den for a {} pack: no dry face of a prey component {} m from every standing den and off fresh marks",
             founder.name(),
             spacing
         ));
