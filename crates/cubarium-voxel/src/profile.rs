@@ -635,9 +635,74 @@ impl Timer {
 
 impl Drop for Timer {
     fn drop(&mut self) {
-        let ns = self.at.elapsed().as_nanos() as u64;
+        let now = Instant::now();
+        let ns = now.duration_since(self.at).as_nanos() as u64;
         NANOS[self.phase.index()].fetch_add(ns, Ordering::Relaxed);
         CALLS[self.phase.index()].fetch_add(1, Ordering::Relaxed);
+        timeline::mark(timeline::Mark::Phase(self.phase), self.at, now);
+    }
+}
+
+/// PROFILE-1204: **the timeline**, off unless a measuring tool turns it on: every phase's and
+/// named spot's start and end, with the thread it ran on, so a tool can line them up with a
+/// sampling profiler's samples (`perf record -k mono`: `Instant` is `CLOCK_MONOTONIC` on
+/// Linux) and see what ran on one thread while the pool idled. Phases book here only when
+/// they end (a [`Timer::next`] part is not marked); spots only with the fine clocks on.
+/// Measurement only, like the rest: no rule reads it.
+pub mod timeline {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::Instant;
+
+    /// What a mark is of.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Mark {
+        Phase(super::Phase),
+        Spot(&'static str),
+    }
+
+    /// One mark: what, on which thread (numbered as each first marks), start and end.
+    pub type Entry = (Mark, u32, Instant, Instant);
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static MARKS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    thread_local! {
+        static THREAD: u32 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The thread that turned the timeline on: the only one it marks (the tick's own thread;
+    /// the pool's per-body clocks stay off it, so it adds no lock between workers).
+    static OWNER: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    /// Turn the timeline on (for the calling thread's marks only) or off; turning it on
+    /// forgets what it held.
+    pub fn set(on: bool) {
+        if on {
+            MARKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            OWNER.store(thread(), Ordering::Relaxed);
+        }
+        ON.store(on, Ordering::Relaxed);
+    }
+
+    /// This thread's number on the timeline.
+    pub fn thread() -> u32 {
+        THREAD.with(|t| *t)
+    }
+
+    #[inline]
+    pub(super) fn mark(what: Mark, at: Instant, end: Instant) {
+        if ON.load(Ordering::Relaxed) {
+            let t = thread();
+            if t == OWNER.load(Ordering::Relaxed) {
+                MARKS.lock().unwrap_or_else(|e| e.into_inner()).push((what, t, at, end));
+            }
+        }
+    }
+
+    /// Everything marked since [`set`]`(true)`, emptied.
+    pub fn take() -> Vec<Entry> {
+        std::mem::take(&mut *MARKS.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -735,7 +800,9 @@ pub mod spot {
     impl Drop for SpotTimer {
         fn drop(&mut self) {
             if let Some(at) = self.at {
-                book(self.name, at.elapsed().as_nanos() as u64);
+                let now = Instant::now();
+                book(self.name, now.duration_since(at).as_nanos() as u64);
+                super::timeline::mark(super::timeline::Mark::Spot(self.name), at, now);
             }
         }
     }
@@ -781,6 +848,7 @@ pub mod spot {
             if let Some(at) = self.at {
                 let now = Instant::now();
                 book(self.name, now.duration_since(at).as_nanos() as u64);
+                super::timeline::mark(super::timeline::Mark::Spot(self.name), at, now);
                 self.at = Some(now);
             }
             self.name = name;
@@ -790,7 +858,9 @@ pub mod spot {
     impl Drop for Seq {
         fn drop(&mut self) {
             if let Some(at) = self.at {
-                book(self.name, at.elapsed().as_nanos() as u64);
+                let now = Instant::now();
+                book(self.name, now.duration_since(at).as_nanos() as u64);
+                super::timeline::mark(super::timeline::Mark::Spot(self.name), at, now);
             }
         }
     }

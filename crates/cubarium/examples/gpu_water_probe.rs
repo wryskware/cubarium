@@ -8,8 +8,14 @@
 //! ```text
 //! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
-//!     [save_out=DIR] [per_tick=0|1] [fine=0|1] [set=KNOB=VALUE ...]
+//!     [save_out=DIR] [per_tick=0|1] [fine=0|1] [timeline=FILE] [set=KNOB=VALUE ...]
 //! ```
+//!
+//! PROFILE-1204: `timeline=FILE` writes the measured ticks' timeline to FILE as JSONL
+//! (`profile::timeline`): a `base` record (the clock's zero as `CLOCK_MONOTONIC` seconds, the
+//! clock `perf record -k mono` stamps samples with), one `tick` record per measured tick and
+//! one `mark` per phase and (with `fine=1`) named spot the tick's own thread ran, in ns from
+//! the base. Lined up with `perf` samples it shows what ran on one thread while the pool idled.
 //!
 //! FAUNA-TRIM: `fine=1` turns on the fine clocks (`profile::set_fine`: the named spots, the
 //! write-side rules, the animal act's stages and the per-body phases), off by default as in
@@ -213,6 +219,27 @@ impl Gpu {
     }
 }
 
+/// PROFILE-1204: the measured ticks' timeline as JSONL (`timeline=FILE`, see the module doc).
+/// `Instant`'s `Debug` on Linux is its `CLOCK_MONOTONIC` time (`tv_sec`, `tv_nsec`): the base.
+fn write_timeline(path: &std::path::Path, base: Instant, ticks: &[(u64, Instant, Instant)],
+    marks: Vec<profile::timeline::Entry>) -> Result<()> {
+    use std::io::Write;
+    let ns = |t: Instant| t.saturating_duration_since(base).as_nanos() as u64;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    writeln!(out, "{}", json!({"kind": "base", "instant": format!("{base:?}"), "thread": profile::timeline::thread()}))?;
+    for &(tick, a, b) in ticks {
+        writeln!(out, "{}", json!({"kind": "tick", "tick": tick, "start": ns(a), "end": ns(b)}))?;
+    }
+    for (what, thread, a, b) in marks {
+        let name = match what {
+            profile::timeline::Mark::Phase(p) => format!("{p:?}"),
+            profile::timeline::Mark::Spot(s) => s.to_string(),
+        };
+        writeln!(out, "{}", json!({"kind": "mark", "name": name, "thread": thread, "start": ns(a), "end": ns(b)}))?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let save = PathBuf::from(arg(&args, "save").expect("save=DIR"));
@@ -322,6 +349,12 @@ fn main() -> Result<()> {
     // SPEED-45: with `fine=1`, the animal act's stages over the measured ticks, on stderr as
     // `fauna-act:` lines (ms and calls per tick), as `sim_scope_counts` prints them.
     let mut act = fine.then(cubarium_voxel_fauna::act_profile::Window::default);
+    let timeline = arg(&args, "timeline").map(PathBuf::from);
+    let base = Instant::now();
+    let mut tick_spans: Vec<(u64, Instant, Instant)> = Vec::new();
+    if timeline.is_some() {
+        profile::timeline::set(true);
+    }
     while measured < ticks {
         let n = window.min(ticks - measured);
         profile::reset();
@@ -333,8 +366,12 @@ fn main() -> Result<()> {
             let at = sim.world().tick();
             let t_tick = Instant::now();
             step(&mut sim);
-            let ms = t_tick.elapsed().as_secs_f64() * 1e3;
+            let t_end = Instant::now();
+            let ms = t_end.duration_since(t_tick).as_secs_f64() * 1e3;
             tick_ms.push(ms);
+            if timeline.is_some() {
+                tick_spans.push((at, t_tick, t_end));
+            }
             if let Some(before) = &before {
                 println!("{}", tick_record(&arm, at, ms, before));
             }
@@ -362,6 +399,10 @@ fn main() -> Result<()> {
     }
     if let Some(act) = &mut act {
         act.report(0, measured.max(1));
+    }
+    if let Some(path) = &timeline {
+        profile::timeline::set(false);
+        write_timeline(path, base, &tick_spans, profile::timeline::take())?;
     }
     let per: BTreeMap<String, f64> = total_ns.iter().map(|(k, v)| (k.clone(), v / measured as f64)).collect();
     let p = |k: &str| per.get(k).copied().unwrap_or(0.0);
