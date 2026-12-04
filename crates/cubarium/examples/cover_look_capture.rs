@@ -410,6 +410,18 @@ fn srgb_hex(c: [f32; 3]) -> u32 {
 /// colour of that crown (`colours::cured`). Not `stand.rs`'s `TURF_*` constants: the model
 /// path does not paint with them.
 fn colours(config: &FloraConfig, species: Species) -> Colours {
+    // LOOK-MOSS: the mosses' accepted looks (AM-4, SC-4) were drawn with the stand's own
+    // moss colours; the grass with the app's model colours below.
+    if matches!(species, Species::Velvetpad | Species::Stonecushion) {
+        use cubarium::voxel::stand as st;
+        let (wood, crown, heart) = if species == Species::Velvetpad {
+            (st::PAD_WOOD_SRGB, st::PAD_CROWN_SRGB, st::PAD_HEART_SRGB)
+        } else {
+            (st::CUSHION_WOOD_SRGB, st::CUSHION_CROWN_SRGB, st::CUSHION_HEART_SRGB)
+        };
+        let straw = config.species(species).cured_srgb;
+        return Colours { wood, crown, heart, straw: if straw != 0 { straw } else { crown } };
+    }
     use cubarium::voxel::colours::{BANDS, cured, plant};
     use cubarium::voxel::model::{Tag, named_index};
     let leaf = |material: u8, band: u8| plant(species, Tag::Foliage(0), material, band, false);
@@ -901,7 +913,13 @@ fn groups(faces: &Faces, views: &[CoreView], fov: f32, height: u32, fine_target_
                 for &lz in zl {
                     let centre = [x as f32 + 4.0 + lx * w, y, z as f32 + 4.0 + lz * d];
                     let (px, inside) = project(v, fov, height, centre, 0.25);
-                    if inside {
+                    // LOOK-MOSS: at a close camera a brick's middle may be out of the picture
+                    // while its columns are in it.
+                    let low = list.iter().map(|f| f.site.y).min().unwrap_or(0) as f32;
+                    let high = list.iter().map(|f| f.site.y).max().unwrap_or(0) as f32 + 2.0;
+                    let seen = inside || px > 0.0 && cubarium_gpu::wgpu_backend::mesh_core::in_view(&v.view_proj,
+                        [centre[0] - 4.0, low, centre[2] - 4.0], [centre[0] + 4.0, high, centre[2] + 4.0]);
+                    if seen {
                         any = true;
                         near |= fine_target_px.is_some_and(|target| ordinary && ideal_level(px, 0.125, target) < 2.75
                             || legacy_paint && meadow::relief(px) > 0.0);
