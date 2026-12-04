@@ -72,7 +72,6 @@ fn scene(n: usize, drag_home_m: f64, ratio: f64, speed: f64) -> Scene {
     phys.cadence.cycle_s = 0.0;
     let pk = phys.pack.as_mut().unwrap();
     pk.pack_size = n;
-    pk.tactics.enabled = true;
     pk.provision_rate_per_s = 0.0;
     pk.drag_home_m = drag_home_m;
     pk.drag_max_body_ratio = ratio;
@@ -80,9 +79,9 @@ fn scene(n: usize, drag_home_m: f64, ratio: f64, speed: f64) -> Scene {
     let mut fauna = Fauna::new(cfg);
     fauna.set_births_enabled(false);
     let den = at(DEN_X);
-    let pack = fauna.found_pack_sized(&world, den, C, StartingStores::FULL, FRAC_PI_2, n).expect("a pack");
+    let pack = fauna.found_group(&world, den, C, StartingStores::FULL, FRAC_PI_2, n).first().copied().expect("a pack");
     let teachers = fauna.config.teachers;
-    let mut hounds: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let mut hounds: Vec<u64> = fauna.animals().iter().filter(|a| crate::test_social::hound(a)).map(|a| a.id).collect();
     hounds.sort_unstable();
     for &id in &hounds {
         fauna.controllers.set(id, crate::controller::heuristic(C, teachers));

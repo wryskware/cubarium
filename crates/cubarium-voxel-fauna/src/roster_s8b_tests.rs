@@ -14,8 +14,7 @@
 //! - `body_mut` writes back on drop and panics on a missing id; `try_body_mut` is `None`;
 //!   `insert_body` with an id below the newest keeps it;
 //! - lift then set-down / restore / restore_copy keep the id (below the newest), give the body an
-//!   entity with its percept and place memory, and run the pack's succession after the bodies
-//!   are back;
+//!   entity with its percept, place memory and bonds (BONDS stage 1: no pack succession);
 //! - side entries for an id with no entity survive an edit and only the barrier prunes them;
 //! - a sync point that would despawn a body still set aside panics in a debug build;
 //! - no tick-stage ordering change: 1 and 4 threads are equal, and save → load → step equals
@@ -225,15 +224,10 @@ fn pack_scene() -> (World, Fauna, u64, u64, u64, u64) {
     }
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
-    let p = f.found_pack_sized(&w, Site { x: 10, y: SURFACE_Y, z: 6 }, VH, HUNTING, 0.0, 2).expect("a pack");
-    let x = f.pack(p).and_then(|r| r.breeder).expect("a breeder");
+    let p = f.found_group(&w, Site { x: 10, y: SURFACE_Y, z: 6 }, VH, HUNTING, 0.0, 2).first().copied().expect("a pack");
+    let x = p;
     let pup = f.animals().iter().find(|a| a.founder == Some(VH) && a.id != x).expect("a second member").id;
-    {
-        let mut b = f.body_mut(pup);
-        let mut m = b.pack.expect("a member");
-        m.pup = true;
-        b.pack = Some(m);
-    }
+    crate::test_social::make_dependent(&mut f, pup, x);
     let newest = introduce(&mut f, &w, Founder::Browser, StartingStores::FULL);
     place(&mut f, newest, 9.0, LANE_Z, EAST);
     f.settle();
@@ -255,9 +249,9 @@ fn pack_scene() -> (World, Fauna, u64, u64, u64, u64) {
 
 /// What a re-entered body must hold: its id in the roster (in id order), an entity, the
 /// components the roster, its percept and place memory as they were lifted (in the projection
-/// and, as the components equal it, its `Sides`), and the pack's breeder again (the succession
-/// ran after it was back: with only a pup left the lift left the pack without a breeder).
-fn assert_back(f: &mut Fauna, x: u64, p: u64, percept: &str, memory: &str, what: &str) {
+/// and, as the components equal it, its `Sides`), and its bonds as they were lifted (BONDS
+/// stage 1: there is no pack record or succession; the bonds are the body's own side rows).
+fn assert_back(f: &mut Fauna, x: u64, bonds: &str, percept: &str, memory: &str, what: &str) {
     let ids = ids_of(f);
     assert!(ids.contains(&x), "{what}: the body is back");
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "{what}: the roster in id order: {ids:?}");
@@ -265,41 +259,38 @@ fn assert_back(f: &mut Fauna, x: u64, p: u64, percept: &str, memory: &str, what:
     assert!(f.bodies_agree() && f.sides_agree(), "{what}: the components are the roster and its side state");
     assert_eq!(format!("{:?}", f.side().percepts.get(&x)), percept, "{what}: its percept");
     assert_eq!(format!("{:?}", f.side().place_memory.get(&x)), memory, "{what}: its place memory");
-    assert_eq!(f.pack(p).and_then(|r| r.breeder), Some(x), "{what}: the succession ran with the body back");
+    assert_eq!(format!("{:?}", f.bonds_of(x)), bonds, "{what}: its bonds");
 }
 
 /// **Lift then set down, restore, or restore a copy into a clone: the body keeps its id (below
-/// the newest), gets an entity with its percept and place memory, and the pack's succession runs
-/// after it is back.** Hand-worked: a pack of a breeder and a pup; lifting the breeder leaves
-/// only the pup, which cannot breed, so the pack has no breeder (and keeps its record, as a
-/// member is left); with the breeder back the oldest adult is the breeder again. A succession
-/// run before the bodies re-enter (or not at all) leaves it without one; a re-entry by a lane
-/// would refuse an id below the newest or give a new one.
+/// the newest), gets an entity with its percept, place memory and bonds as they were lifted**
+/// (BONDS stage 1 rewrite: the pack's succession is gone; what must come back is the body's own
+/// social state). A re-entry by a lane would refuse an id below the newest or give a new one.
 #[test]
-fn lift_then_set_down_restore_or_restore_copy_keeps_the_id_records_and_runs_succession() {
+fn lift_then_set_down_restore_or_restore_copy_keeps_the_id_and_records() {
     for how in ["set down", "restore", "restore copy"] {
         let (w, mut f, p, x, _pup, newest) = pack_scene();
         let (percept, memory) = (format!("{:?}", f.side().percepts.get(&x)), format!("{:?}", f.side().place_memory.get(&x)));
+        let bonds = format!("{:?}", f.bonds_of(x));
+        let _ = p;
         let lifted = f.lift_body(x).expect("lifted");
         assert!(f.view().animal(x).is_none() && !has_entity(&f, x), "{how}: the lifted body is out");
         assert!(f.side().percepts.get(&x).is_none(), "{how}: its percept went with it");
-        assert_eq!(f.pack(p).map(|r| r.breeder), Some(None), "{how}: with only a pup left the pack has no breeder");
         match how {
             "set down" => {
                 let spot = Spot::Face(Site { x: 20, y: SURFACE_Y, z: 6 });
                 assert_eq!(f.set_down_body(&w, lifted, spot).expect("set down"), x, "set down: its id");
-                assert_back(&mut f, x, p, &percept, &memory, how);
+                assert_back(&mut f, x, &bonds, &percept, &memory, how);
             }
             "restore" => {
                 assert_eq!(f.restore(lifted), x, "restore: its id");
-                assert_back(&mut f, x, p, &percept, &memory, how);
+                assert_back(&mut f, x, &bonds, &percept, &memory, how);
             }
             _ => {
                 let mut copy = f.clone();
                 copy.restore_copy(&lifted);
-                assert_back(&mut copy, x, p, &percept, &memory, how);
+                assert_back(&mut copy, x, &bonds, &percept, &memory, how);
                 assert!(f.view().animal(x).is_none(), "restore copy: the original still holds it off the world");
-                assert_eq!(f.pack(p).map(|r| r.breeder), Some(None), "restore copy: the original's pack is as it was");
             }
         }
         assert!(ids_of(&f).contains(&newest), "{how}: the newest body stays");
@@ -400,7 +391,7 @@ fn busy_scene() -> (World, Flora, Fauna, Vec<u64>) {
     let mut f = Fauna::new(c);
     let teachers = f.config.teachers;
     f.world_geometry = Some((48.0 * VOXEL_M, VOXEL_M));
-    f.found_pack_sized(&w, Site { x: 4, y: SURFACE_Y, z: 6 }, VH, HUNTING, 0.0, 2).expect("a pack");
+    f.found_group(&w, Site { x: 4, y: SURFACE_Y, z: 6 }, VH, HUNTING, 0.0, 2).first().copied().expect("a pack");
     let hounds: Vec<u64> = ids_of(&f);
     for (k, &id) in hounds.iter().enumerate() {
         assert!(f.set_controller(id, crate::heuristic(VH, teachers)));

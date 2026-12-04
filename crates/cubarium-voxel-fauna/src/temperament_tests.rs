@@ -91,7 +91,7 @@ fn pack_world() -> (cubarium_voxel::World, Fauna, u64) {
     let mut fauna = Fauna::new(config);
     fauna.set_births_enabled(false);
     let den = Site { x: 20, y: 2, z: 8 };
-    let pack = fauna.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, FRAC_PI_2, 1).expect("one adult");
+    let pack = fauna.found_group(&w, den, Founder::Chorister, StartingStores::FULL, FRAC_PI_2, 1).first().copied().expect("one adult");
     (w, fauna, pack)
 }
 

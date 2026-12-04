@@ -494,8 +494,6 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
         });
     }
     fauna.last_rain_tick = Some(321);
-    let pack_id = fauna.packs()[0].id;
-    fauna.pack_mut(pack_id).unwrap().shunned = [(g, 2000), (snail, 1500), (0, 0), (0, 0)];
     fauna.ledger_mut().vigil.opens[0] = 3;
     fauna.ledger_mut().vigil.glances[0] = 4;
     fauna.ledger_mut().pack_break_offs = 5;
@@ -507,7 +505,6 @@ fn every_new_state_field_round_trips_through_the_snapshot() {
     assert_eq!(back.config, fauna.config, "the config's new knobs");
     assert_eq!(back.animals(), fauna.animals(), "every body, its stamina, clock, retraction and hunker flag");
     assert_eq!(back.side().percepts, fauna.side().percepts, "every record: vigil, light, marks, visit, expectations");
-    assert_eq!(back.packs(), fauna.packs(), "the shun list");
     assert_eq!(back.last_rain_tick, Some(321));
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");
 }

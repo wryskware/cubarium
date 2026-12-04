@@ -775,12 +775,12 @@ fn scheduled_scent_emission_moves_with_the_body_between_ground_scans() {
 fn pack_member(fauna: &mut Fauna, world: &World) -> (u64, u64) {
     let den = Site { x: 3, ..CENTRE };
     let pack = fauna
-        .found_pack_sized(world, den, Founder::Chorister, ADULT, 0.0, 1)
+        .found_group(world, den, Founder::Chorister, ADULT, 0.0, 1).first().copied()
         .unwrap();
     let hound = fauna
         .animals()
         .iter()
-        .find(|a| a.pack.is_some_and(|m| m.pack == pack))
+        .find(|a| crate::test_social::hound(a))
         .unwrap()
         .id;
     (pack, hound)
@@ -798,7 +798,7 @@ fn a_checkpoint_between_drag_decisions_preserves_the_next_carry() {
         .unwrap();
     pk.drag_home_m = 0.25;
     pk.drag_max_body_ratio = 10.0;
-    let (pack, hound) = pack_member(&mut fauna, &world);
+    let (_pack, hound) = pack_member(&mut fauna, &world);
     let id = fauna
         .lay_remains(CENTRE, Founder::Browser, 0.5, 0.25, VOXEL_M)
         .unwrap();
@@ -809,7 +809,7 @@ fn a_checkpoint_between_drag_decisions_preserves_the_next_carry() {
         a.pose = pose;
         a.site = CENTRE;
     }
-    fauna.pack_mut(pack).unwrap().feast = Some(id);
+    fauna.side_mut(|s| { s.hounds.entry(hound).or_default().feast = Some(id); });
     fauna.side_mut(|s| {
         s.hounds.insert(
             hound,
@@ -858,7 +858,7 @@ fn a_veilhound_recognizes_its_prey_by_id_when_two_bodies_overlap() {
         .unwrap();
     pk.drag_home_m = 0.25;
     pk.drag_max_body_ratio = 1000.0;
-    let (pack, hound) = pack_member(&mut fauna, &world);
+    let (_pack, hound) = pack_member(&mut fauna, &world);
     let bystander = fauna
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.25, VOXEL_M)
         .unwrap();
@@ -926,7 +926,7 @@ fn a_veilhound_recognizes_its_prey_by_id_when_two_bodies_overlap() {
     });
     assert_ne!(bystander, victim);
     assert_eq!(
-        fauna.pack(pack).unwrap().feast,
+        fauna.side().hounds.get(&hound).and_then(|h| h.feast),
         Some(victim),
         "the bystander cannot count as the chased prey"
     );
@@ -939,11 +939,11 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
     use crate::{Actions, Hound};
 
     let (world, mut flora, mut fauna) = plain(0.0, 1.0);
-    let (pack, hound) = pack_member(&mut fauna, &world);
+    let (_pack, hound) = pack_member(&mut fauna, &world);
     let old = fauna
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.25, VOXEL_M)
         .unwrap();
-    fauna.pack_mut(pack).unwrap().feast = Some(old);
+    fauna.side_mut(|s| { s.hounds.entry(hound).or_default().feast = Some(old); });
     let now = fauna.tick();
     // The high bit distinguishes a remains shun from a shun of the animal while alive.
     let carcass_tag = 1_u64 << 63;
@@ -968,7 +968,7 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
         (memo.carcass, memo.drag, memo.shunned[0]),
         (Some(old), Some(old), old_shun)
     );
-    assert_eq!(loaded.pack(pack).unwrap().feast, Some(old));
+    assert_eq!(loaded.side().hounds.get(&hound).and_then(|h| h.feast), Some(old));
     let replacement = loaded
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.75, VOXEL_M)
         .unwrap();
@@ -989,7 +989,7 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
         drag_carcasses(cx, &world.view());
     });
     assert_eq!(loaded.hound(hound).unwrap().drag, None);
-    assert_ne!(loaded.pack(pack).unwrap().feast, Some(replacement));
+    assert_ne!(loaded.side().hounds.get(&hound).and_then(|h| h.feast), Some(replacement));
     assert_ne!(
         loaded.hound(hound).unwrap().shunned[0].0,
         replacement | carcass_tag

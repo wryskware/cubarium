@@ -140,13 +140,12 @@ fn under_way(world: &World, fauna: &Fauna) -> Vec<String> {
     if fauna.animals().iter().any(|a| fauna.scent.read(&view, a).iter().any(|r| r.level > 0.0)) {
         out.push("scent laid".into());
     }
-    for p in fauna.packs() {
-        if p.target.is_some() {
-            out.push("a Veilhound pack chasing".into());
-        }
-        if p.feast.is_some() {
-            out.push("a Veilhound pack at its carcass".into());
-        }
+    // BONDS stage 1: a hound's own target and feast (there is no pack record).
+    if fauna.side().hounds.values().any(|h| h.target.is_some()) {
+        out.push("a Veilhound pack chasing".into());
+    }
+    if fauna.side().hounds.values().any(|h| h.feast.is_some()) {
+        out.push("a Veilhound pack at its carcass".into());
     }
     for a in fauna.animals() {
         let who = match a.founder {
@@ -411,9 +410,9 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
         tick(&mut w, &mut f, &mut a, 1);
     }
     let tac = a.config().founder(Founder::Chorister).pack.expect("the Veilhound has a pack").tactics;
-    assert!(tac.enabled && tac.hunt_again_wound < tac.lie_up_wound, "fixture: the lie-up has two thresholds");
+    assert!(tac.hunt_again_wound < tac.lie_up_wound, "fixture: the lie-up has two thresholds");
     let mid = 0.5 * (tac.hunt_again_wound + tac.lie_up_wound);
-    let hounds: Vec<u64> = a.animals().iter().filter(|x| x.founder == Some(Founder::Chorister) && x.pack.is_some_and(|m| !m.pup)).map(|x| x.id).collect();
+    let hounds: Vec<u64> = a.animals().iter().filter(|x| x.founder == Some(Founder::Chorister) && crate::test_social::founded_hound(x)).map(|x| x.id).collect();
     assert!(hounds.len() >= 2, "fixture: two adult Veilhounds ({})", hounds.len());
     let (up, down) = (hounds[0], hounds[1]);
     for id in [up, down] {
@@ -466,7 +465,7 @@ fn moved_fauna_mass_rescales_the_body_and_keeps_saved_lie_up() {
 fn only_a_missing_lie_up_field_seeds_a_wounded_veilhound() {
     let (_, _, mut fauna) = populated(5, Topology::Ring);
     let tac = fauna.config().founder(Founder::Chorister).pack.unwrap().tactics;
-    let adults: Vec<_> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).take(2).collect();
+    let adults: Vec<_> = fauna.animals().iter().filter(|a| crate::test_social::founded_hound(a)).map(|a| a.id).take(2).collect();
     let [old, up] = adults[..] else { panic!("fixture needs two pack adults") };
     for id in [old, up] {
         assert!(!fauna.lying_up(id));

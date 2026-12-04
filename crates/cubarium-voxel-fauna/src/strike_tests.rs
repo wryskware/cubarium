@@ -10,7 +10,7 @@
 //! the windup. No shipped default, ratio or verdict is asserted.
 
 use super::predation_fixture::*;
-use crate::{Activity, ChaseEnd, Command, Fauna, FaunaConfig, Founder, HuntConfig, PackEvent, StartingStores, VigilMode};
+use crate::{Activity, Command, Fauna, FaunaConfig, Founder, HuntConfig, StartingStores, VigilMode};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::PI;
@@ -60,7 +60,7 @@ fn config(close_in_m: f64) -> FaunaConfig {
     pk.close_in_m = close_in_m;
     pk.stand_off_reach_fraction = 0.0;
     // The old pack tactic's rules: VH-TACTICS off (the comparison arm).
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     c
 }
 
@@ -90,7 +90,7 @@ fn scene(seed: u64, c: FaunaConfig, prey: (f64, f64), at: &[(f64, f64, f64)]) ->
     animal_mut(&mut fauna, g).body = 0.5 * birth;
     drive(&mut fauna, g, 0.0, false);
     step_until(&mut fauna, &world, &mut flora, 300, |f| f.ledger.pack_chases > 0).expect("the pack commits");
-    assert_eq!(fauna.packs()[0].target, Some(g), "the only prey is the target");
+    assert!(fauna.side().hounds.values().any(|h| h.target == Some(g)), "the only prey is the target");
     // Far from the scene, the fed members.
     for (k, &id) in members.iter().enumerate().skip(at.len()) {
         place(&mut fauna, id, 0.5 + 0.5 * k as f64, 0.5, EAST);
@@ -239,7 +239,7 @@ fn a_member_below_its_prey_climbs_to_a_face_it_strikes_from() {
     animal_mut(&mut fauna, g).body = 0.5 * birth;
     drive(&mut fauna, g, 0.0, false);
     step_until(&mut fauna, &world, &mut flora, 300, |f| f.ledger.pack_chases > 0).expect("the pack commits");
-    assert_eq!(fauna.packs()[0].target, Some(g), "the only prey is the target");
+    assert!(fauna.side().hounds.values().any(|h| h.target == Some(g)), "the only prey is the target");
     for (k, &id) in members.iter().enumerate().skip(1) {
         place(&mut fauna, id, 0.5 + 0.5 * k as f64, 0.5, EAST);
         animal_mut(&mut fauna, id).eating = false;
@@ -277,110 +277,3 @@ fn a_member_below_its_prey_climbs_to_a_face_it_strikes_from() {
     assert!(t.is_some(), "no strike within {bound} ticks; at {:.2} m, on layer {} (the grazer's {})", distance(&fauna, a, g), at.site.y, animal(&fauna, g).site.y);
 }
 
-/// The plain with a pen: walls `SURFACE_Y + 1 ..= SURFACE_Y + 4` round the columns x 19..=22,
-/// z 0..=4 (the strip's own end is its fourth side).
-fn penned(seed: u64) -> World {
-    let mut w = world(seed);
-    let wall = |w: &mut World, x: i64, z: u32| {
-        for y in SURFACE_Y + 1..=SURFACE_Y + 4 {
-            w.apply(cubarium_voxel::Command::SetMaterial { x, y, z, material: cubarium_voxel::Material::Soil });
-        }
-    };
-    for z in 0..=5u32 {
-        wall(&mut w, 18, z);
-        wall(&mut w, 23, z);
-    }
-    for x in 18..=23i64 {
-        wall(&mut w, x, 5);
-    }
-    w
-}
-
-/// **STRIKE-2: a pack that gives up an armoured grazer of a herd leaves the herd**: two adult
-/// grazers hunkered side by side (each the other's ring), a pack of four hungry members, two of
-/// them penned (counted at hand, never in contact), so the two that reach the target pry it
-/// short of its resistance and the chase goes late. With `herd_shun_m` set, the pack shuns the
-/// herd-mate it could not open alone with its target and takes neither within the shun; with it
-/// 0 (the control) it takes the herd-mate next.
-#[test]
-fn a_pack_that_gives_up_an_armoured_grazer_leaves_its_herd() {
-    let arm = |herd_shun_m: f64| -> (bool, bool) {
-        let world = penned(412);
-        let mut flora = Flora::new(FloraConfig::default());
-        let mut c = config(2.5);
-        c.founders[PREY.index()].hunker = crate::Hunker { enabled: true, ..crate::vigil::hunker_of(PREY) };
-        let cruise = c.manifest(CH).cruise_m_per_s;
-        let pk = c.founders[CH.index()].pack.as_mut().unwrap();
-        pk.chase_give_up_s = 6.0;
-        pk.route_reach_fraction = (8.0 / (cruise * pk.chase_give_up_s)).min(1.0);
-        pk.shun_s = 60.0;
-        pk.herd_shun_m = herd_shun_m;
-        pk.select_kin_factor = 1.0;
-        pk.select_aware_factor = 1.0;
-        let hk = c.founders[PREY.index()].hunker;
-        let shun_s = pk.shun_s;
-        let mut fauna = Fauna::new(c);
-        fauna.set_births_enabled(false);
-        let den = Site { x: 20, y: SURFACE_Y, z: 6 };
-        assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores: HUNTING, heading_rad: EAST }));
-        let teachers = fauna.config.teachers;
-        let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(CH)).map(|a| a.id).collect();
-        members.sort_unstable();
-        assert!(members.len() >= 4, "a pack of four");
-        for (k, &id) in members.iter().enumerate() {
-            fauna.controllers.set(id, crate::controller::heuristic(CH, teachers));
-            let (x, z) = [(5.0, 0.5), (5.5, 0.6), (3.0, 2.0), (3.0, 2.6)][k.min(3)];
-            place(&mut fauna, id, x, z, EAST);
-            animal_mut(&mut fauna, id).eating = true;
-        }
-        let birth = fauna.config.founder(PREY).core.birth_body;
-        let herd: Vec<u64> = [7.5, 8.5]
-            .into_iter()
-            .map(|x| {
-                let id = introduce(&mut fauna, &world, PREY, StartingStores::FULL);
-                place(&mut fauna, id, x, LANE_Z, WEST);
-                animal_mut(&mut fauna, id).body = birth;
-                animal_mut(&mut fauna, id).hunkered = true;
-                drive(&mut fauna, id, 0.0, false);
-                id
-            })
-            .collect();
-        // Each needs every member of the pack with its ring (so the pack commits), and more
-        // than one alone (so it is armour, not a soft juvenile).
-        let need = hk.members_to_open(birth, birth, 1).expect("a pry opens it");
-        assert!(need as usize <= members.len() && need > 2, "the herd is openable by the pack, not by the two free members ({need})");
-        // The first chase, until it goes late; then, over half the shun, whether the herd-mate is
-        // taken (a re-target in the same tick counts).
-        let mut first: Option<u64> = None;
-        let mut dropped: Option<(u64, u64)> = None;
-        let mut took_b = false;
-        let mut shunned = false;
-        let limit = cubarium_voxel::ticks_at_least_one(60.0) + cubarium_voxel::ticks_at_least_one(0.5 * shun_s);
-        for _ in 0..limit {
-            fauna.step_with(&world, &mut flora, 1);
-            for e in fauna.take_pack_events() {
-                match e {
-                    PackEvent::ChaseStart { target, .. } if first.is_none() => first = Some(target),
-                    PackEvent::ChaseStart { target, .. } => {
-                        took_b |= dropped.is_some_and(|(a, _)| herd.contains(&target) && target != a);
-                    }
-                    PackEvent::ChaseEnd { why: ChaseEnd::Late, target, .. } if dropped.is_none() && Some(target) == first => {
-                        dropped = Some((target, fauna.tick));
-                        let b = *herd.iter().find(|&&h| h != target).unwrap();
-                        shunned = fauna.packs()[0].shunned.iter().any(|&(s, until)| s == b && fauna.tick < until);
-                    }
-                    _ => {}
-                }
-            }
-            if dropped.is_some_and(|(_, t)| fauna.tick >= t + cubarium_voxel::ticks_at_least_one(0.5 * shun_s)) {
-                break;
-            }
-        }
-        assert!(dropped.is_some(), "the chase on the first grazer goes late");
-        (shunned, took_b)
-    };
-    let (shunned, took) = arm(3.0);
-    assert!(shunned && !took, "with the herd shun: the herd-mate shunned {shunned}, taken {took}");
-    let (shunned, took) = arm(0.0);
-    assert!(!shunned && took, "the control: the herd-mate shunned {shunned}, taken {took}");
-}

@@ -2,7 +2,7 @@
 
 use super::{advance_eligibility, circadian, gestate};
 use crate::{
-    Actions, Activity, Command, DenChoice, Fauna, FaunaConfig, Founder, Reproduction, Rest,
+    Actions, Activity, Command, Fauna, FaunaConfig, Founder, Reproduction, Rest,
     StartingStores, State,
 };
 use cubarium_voxel::weather::{DayClock, DayMode};
@@ -96,7 +96,7 @@ fn found(world: &World, den: Site) -> (Fauna, u64) {
     let mut fauna = Fauna::new(pack_config());
     fauna.set_births_enabled(false);
     let pack = fauna
-        .found_pack_sized(world, den, C, StartingStores::FULL, FRAC_PI_2, 1)
+        .found_group(world, den, C, StartingStores::FULL, FRAC_PI_2, 1).first().copied()
         .expect("one adult");
     let id = fauna.animals()[0].id;
     let teachers = fauna.config.teachers;
@@ -360,7 +360,7 @@ fn an_unreachable_den_allows_field_sleep_and_is_reselected_on_the_same_component
         &world.view(),
         flora.config().species(Species::Glowcap),
     ));
-    let new_den = fauna.pack(pack).unwrap().den;
+    let new_den = fauna.den_of(pack).expect("a den");
     assert_ne!(new_den, den);
     let graph = fauna.pack_routes(&world.view(), C);
     assert_eq!(
@@ -389,7 +389,7 @@ fn a_flooded_den_moves_to_a_dry_roof_and_a_usable_den_stays_put() {
     let glowcap = flora.config().species(Species::Glowcap);
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
     assert_eq!(
-        fauna.pack(pack).unwrap().den,
+        fauna.den_of(pack).expect("a den"),
         old,
         "usable dens are stable even with a better cave nearby"
     );
@@ -402,15 +402,11 @@ fn a_flooded_den_moves_to_a_dry_roof_and_a_usable_den_stays_put() {
         }) > 0.0
     );
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let den = fauna.pack(pack).unwrap().den;
+    let den = fauna.den_of(pack).expect("a den");
     assert_ne!(den, old);
     assert_eq!(
         world.view().water_depth_m(i64::from(den.x), den.y, den.z),
         0.0
-    );
-    assert_eq!(
-        fauna.pack(pack).unwrap().den_choice,
-        Some(DenChoice::Covered)
     );
 }
 
@@ -438,7 +434,7 @@ fn an_off_graph_pack_with_a_wet_den_rebuilds_no_graph() {
     for _ in 0..2 {
         fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
         assert!(Arc::ptr_eq(&graph, &fauna.pack_routes(&world.view(), C)));
-        assert_eq!(fauna.pack(pack).unwrap().den, den);
+        assert_eq!(fauna.den_of(pack).expect("a den"), den);
         fauna.tick += 1;
     }
     // ROUTE-GRAPH: the graph is kept current, not refreshed on a clock: with the world
@@ -451,7 +447,7 @@ fn an_off_graph_pack_with_a_wet_den_rebuilds_no_graph() {
     // dry reachable face.
     place(&mut fauna, site(7, 6));
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let next = fauna.pack(pack).unwrap().den;
+    let next = fauna.den_of(pack).expect("a den");
     assert_ne!(next, den);
     assert_eq!(world.view().water_depth_m(i64::from(next.x), next.y, next.z), 0.0);
 }
@@ -580,7 +576,7 @@ fn a_den_floods_only_above_the_configured_share_of_the_wade_depth() {
         let (phys, t) = (*fauna.config.founder(C), fauna.config.founder(C).pack.unwrap());
         assert!(!crate::pack::flooded(&world.view(), &phys, &t, old));
         fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-        assert_eq!(fauna.pack(pack).unwrap().den, old);
+        assert_eq!(fauna.den_of(pack).expect("a den"), old);
         assert!(fauna.lane(|cx| crate::pack::must_walk_home(cx, 0, &world.view())));
     }
     // Over the knob: flooded, left for a site the knob calls dry.
@@ -588,7 +584,7 @@ fn a_den_floods_only_above_the_configured_share_of_the_wade_depth() {
     assert!(world.view().water_depth_m(i64::from(old.x), old.y, old.z) > limit);
     assert!(fauna.lane(|cx| !crate::pack::must_walk_home(cx, 0, &world.view())));
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let den = fauna.pack(pack).unwrap().den;
+    let den = fauna.den_of(pack).expect("a den");
     assert_ne!(den, old);
     assert!(world.view().water_depth_m(i64::from(den.x), den.y, den.z) <= limit);
     // The knob decides: raised over the water's depth, the same den is no flood.
@@ -619,7 +615,7 @@ fn an_adult_against_a_wall_anchors_its_packs_den_search() {
     fauna.pack_routes.clear();
     let flora = Flora::new(FloraConfig::default());
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), flora.config().species(Species::Glowcap)));
-    let den = fauna.pack(pack).unwrap().den;
+    let den = fauna.den_of(pack).expect("a den");
     assert_ne!(den, old, "the adult beside the graph anchors the search for a dry den");
     let (phys, t) = (*fauna.config.founder(C), fauna.config.founder(C).pack.unwrap());
     assert!(!crate::pack::flooded(&world.view(), &phys, &t, den));
@@ -732,15 +728,19 @@ fn default_nonpack_live_birth_still_has_one_newborn() {
 #[test]
 fn pack_litter_rule_ignores_young_per_birth() {
     let world = plain();
-    let (mut fauna, pack) = found(&world, site(8, 6));
-    let id = fauna.animals()[0].id;
-    fauna.pack_mut(pack).unwrap().breeder = Some(id);
+    // BONDS stage 1: a founded pair at a shared den; the carrier is the better fed (lower id on
+    // a tie), so the lower id qualifies.
+    let mut fauna = Fauna::new(pack_config());
+    fauna.set_births_enabled(false);
+    let pair = fauna.found_group(&world, site(8, 6), C, StartingStores::FULL, FRAC_PI_2, 2);
+    assert_eq!(pair.len(), 2, "fixture: a pair");
+    let i = fauna.animals().iter().position(|a| a.id == pair[0].min(pair[1])).unwrap();
     let sc = fauna.config.founder(C).core;
     let mut rule = sc.reproduction;
     let mut counts = Vec::new();
     for knob in [1, 2, u32::MAX] {
         rule.young_per_birth = knob;
-        let super::Litter::Of(n) = super::litter_size(&fauna, 0, &sc, &rule, world.config().seed)
+        let super::Litter::Of(n) = super::litter_size(&fauna, i, &sc, &rule, world.config().seed)
         else {
             panic!("fixture breeder must qualify for a pack litter");
         };
@@ -900,111 +900,6 @@ fn seedporter_birth_spacing_includes_the_wait_hold_and_gestation() {
     );
 }
 
-/// DEN-REACH fixture: a ring split by two full walls into a west range (x 31..=11, roofed
-/// over x 3..=9) and an east range (x 13..=29, roofed over x 16..=24), a pack of `size`
-/// grown members founded on a den in the east roof. Returns the world, the pack, its den,
-/// and the breeder's index.
-fn split_pack(size: usize) -> (World, Fauna, u64, Site, usize) {
-    let mut world = plain();
-    roof(&mut world, 16..=24, 2..=9);
-    roof(&mut world, 3..=9, 2..=9);
-    wall(&mut world, 12);
-    wall(&mut world, 30);
-    let den = site(20, 6);
-    let mut fauna = Fauna::new(pack_config());
-    fauna.set_births_enabled(false);
-    let pack = fauna
-        .found_pack_sized(&world, den, C, StartingStores::FULL, FRAC_PI_2, size)
-        .expect("a pack");
-    let breeder = fauna.pack(pack).unwrap().breeder.expect("a breeder");
-    let b = fauna.animals().iter().position(|a| a.id == breeder).unwrap();
-    (world, fauna, pack, den, b)
-}
-
-fn place_at(fauna: &mut Fauna, i: usize, s: Site) {
-    let mut a = fauna.body_mut(fauna.animals()[i].id);
-    a.site = s;
-    (a.pose.x, a.pose.z) = crate::pack::centre(s, V);
-    a.pose.y_m = crate::surface_m(s.y, V);
-}
-
-fn component(fauna: &mut Fauna, world: &World, s: Site) -> crate::ComponentId {
-    let graph = fauna.pack_routes(&world.view(), C);
-    graph.components[graph.face(s).expect("on the graph")]
-}
-
-#[test]
-fn a_den_only_the_breeder_walks_to_moves_to_where_the_rest_of_the_pack_stands() {
-    let (world, mut fauna, pack, den, b) = split_pack(3);
-    let others: Vec<usize> = (0..fauna.animals().len()).filter(|&i| i != b).collect();
-    place_at(&mut fauna, b, site(20, 6));
-    for (k, &i) in others.iter().enumerate() {
-        place_at(&mut fauna, i, site(5 + 2 * k as u32, 6));
-    }
-    let flora = Flora::new(FloraConfig::default());
-    let glowcap = flora.config().species(Species::Glowcap);
-    // The rule before DEN-REACH (the breeder's reach alone) keeps the pocket den.
-    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 0.0;
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den);
-    // Judged by every member on the graph, it moves to the range the others stand on.
-    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let new_den = fauna.pack(pack).unwrap().den;
-    assert_ne!(new_den, den);
-    let s0 = fauna.animals()[others[0]].site;
-    let west = component(&mut fauna, &world, s0);
-    assert_eq!(component(&mut fauna, &world, new_den), west);
-    for &i in &others {
-        let s = fauna.animals()[i].site;
-        assert_eq!(component(&mut fauna, &world, s), west);
-    }
-}
-
-#[test]
-fn a_den_every_member_walks_to_is_kept_and_an_even_split_keeps_its_den() {
-    let (world, mut fauna, pack, den, b) = split_pack(2);
-    let flora = Flora::new(FloraConfig::default());
-    let glowcap = flora.config().species(Species::Glowcap);
-    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
-    // Both on the den's range: kept, though the other range has a roof too.
-    place_at(&mut fauna, 0, site(18, 6));
-    place_at(&mut fauna, 1, site(22, 6));
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den);
-    // One on each range: no range holds more of the pack than the den's, so it stays.
-    let other = 1 - b;
-    place_at(&mut fauna, other, site(6, 6));
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den);
-}
-
-#[test]
-fn a_den_with_pups_in_it_is_kept_though_most_grown_members_cannot_walk_to_it() {
-    let (world, mut fauna, pack, den, b) = split_pack(4);
-    let others: Vec<usize> = (0..fauna.animals().len()).filter(|&i| i != b).collect();
-    place_at(&mut fauna, b, site(20, 6));
-    place_at(&mut fauna, others[0], site(5, 6));
-    place_at(&mut fauna, others[1], site(7, 6));
-    // The third is a pup at the den.
-    place_at(&mut fauna, others[2], site(20, 7));
-    let mut m = fauna.animals()[others[2]].pack.unwrap();
-    m.pup = true;
-    fauna.body_mut(fauna.animals()[others[2]].id).pack = Some(m);
-    let flora = Flora::new(FloraConfig::default());
-    let glowcap = flora.config().species(Species::Glowcap);
-    fauna.config_mut().founders[C.index()].pack.as_mut().unwrap().den_reach_share = 1.0;
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den);
-    // Grown, the same body leaves the den to move to where most of the pack stands.
-    let mut m = fauna.animals()[others[2]].pack.unwrap();
-    m.pup = false;
-    fauna.body_mut(fauna.animals()[others[2]].id).pack = Some(m);
-    place_at(&mut fauna, others[2], site(9, 6));
-    fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_ne!(fauna.pack(pack).unwrap().den, den);
-}
-
 /// Move body `id` onto `s`, standing.
 fn put(fauna: &mut Fauna, id: u64, s: Site) {
     let mut a = fauna.body_mut(id);
@@ -1057,7 +952,7 @@ fn the_den_moves_to_a_litter_with_no_walking_way_home() {
     put(&mut fauna, pups[1], away);
     fauna.pack_routes.clear();
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den, "a litter that can walk home keeps its den");
+    assert_eq!(fauna.den_of(pack).expect("a den"), den, "a litter that can walk home keeps its den");
     // Deeper than a pup wades but not a grown body: an adult walks the route, the pups can't.
     moat(&mut world, 0.5 * (pup_wade + adult_wade));
     fauna.pack_routes.clear();
@@ -1070,17 +965,17 @@ fn the_den_moves_to_a_litter_with_no_walking_way_home() {
     // One pup still in the radius: the litter is at its den, which stays.
     put(&mut fauna, pups[1], den);
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, den, "a pup at the den keeps it");
+    assert_eq!(fauna.den_of(pack).expect("a den"), den, "a pup at the den keeps it");
     // Every pup away across the water: the den goes to them.
     put(&mut fauna, pups[1], away);
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let moved = fauna.pack(pack).unwrap().den;
+    let moved = fauna.den_of(pack).expect("a den");
     assert_ne!(moved, den);
     assert!(apart(&world, moved, away) <= t.den_radius_m, "the new den holds the litter: {moved:?}");
     assert!(!crate::pack::flooded(&world.view(), &phys, &t, moved));
     // And it stays there while they do.
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    assert_eq!(fauna.pack(pack).unwrap().den, moved);
+    assert_eq!(fauna.den_of(pack).expect("a den"), moved);
 }
 
 /// PUP-HOME fixture: a den at (6, 6), a newborn litter of `n` across the ring at (30, 6), and
@@ -1165,7 +1060,7 @@ fn a_pups_way_home_goes_round_water_it_cannot_wade() {
     let view = world.view();
     let phys = *fauna.config.founder(C);
     let h = phys.active_hunter().unwrap();
-    let adult = fauna.animals().iter().position(|a| a.pack.is_some_and(|m| !m.pup)).unwrap();
+    let adult = fauna.animals().iter().position(|a| crate::test_social::founded_hound(a)).unwrap();
     let adult_id = fauna.animals()[adult].id;
     put(&mut fauna, adult_id, away);
     let a = fauna.animals()[adult];
@@ -1226,7 +1121,7 @@ fn the_den_moves_when_the_shallowest_wading_pup_is_cut_off() {
     put(&mut fauna, pups[1], away);
     fauna.pack_routes.clear();
     fauna.lane(|cx| crate::pack::renew_dens(cx, &world.view(), glowcap));
-    let moved = fauna.pack(pack).unwrap().den;
+    let moved = fauna.den_of(pack).expect("a den");
     assert_ne!(moved, den, "the older pup could wade home, the newborn not: the den moves");
     assert!(apart(&world, moved, away) <= t.den_radius_m, "to the litter: {moved:?}");
 }

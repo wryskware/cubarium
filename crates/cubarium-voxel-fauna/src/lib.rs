@@ -278,6 +278,8 @@ pub mod bonds;
 pub mod kin;
 pub mod marks;
 pub(crate) mod bonded;
+#[cfg(test)]
+pub(crate) mod test_social;
 pub mod social;
 #[cfg(test)]
 mod bonds_core_tests;

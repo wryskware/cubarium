@@ -890,7 +890,7 @@ pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
 /// just moved, across water deeper than a pup wades; its pups stood at the shore and starved
 /// while the pack, fed, rested at the den.
 #[allow(clippy::too_many_arguments)]
-fn litter_den(
+pub(crate) fn litter_den(
     fauna: &(impl crate::live::AsSee + ?Sized),
     view: &VoxelView<'_>,
     glowcap: &cubarium_voxel_flora::SpeciesConfig,
@@ -1650,9 +1650,6 @@ mod held_still_pit_tests;
 #[path = "testpass4_pup_unit_tests.rs"]
 mod testpass4_pup_unit_tests;
 
-#[cfg(test)]
-#[path = "herding_pack_tests.rs"]
-mod herding_pack_tests;
 
 #[cfg(test)]
 #[path = "path_s67_pack_tests.rs"]

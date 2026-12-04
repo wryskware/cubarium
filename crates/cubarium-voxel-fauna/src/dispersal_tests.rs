@@ -274,7 +274,7 @@ fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
     let before: Vec<u64> = f
         .animals()
         .iter()
-        .filter(|a| a.pack.is_some_and(|p| p.pup))
+        .filter(|a| crate::test_social::born_hound(a))
         .map(|a| a.id)
         .collect();
     f.lane(|cx| crate::pack::upkeep(cx, &world.view()));
@@ -283,7 +283,7 @@ fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
         .filter(|&id| {
             f.view()
                 .animal(id)
-                .is_some_and(|a| a.pack.is_some_and(|p| !p.pup))
+                .is_some_and(|a| crate::test_social::founded_hound(a))
         })
         .collect();
     f.lane(|cx| disperse(
@@ -296,7 +296,9 @@ fn independence(f: &mut Fauna, world: &World, plants: &mut Flora) {
 }
 
 #[test]
-fn repeated_veilhound_cohorts_keep_the_breeder_and_limit_independent_members() {
+fn repeated_veilhound_cohorts_all_stay_whatever_the_limit() {
+    // BONDS stage 1 rewrite (owner's decision: no pack-size limit, nothing removes a hound):
+    // every cohort comes of age at the den and stays, the founders too.
     let world = clock_off(507);
     let mut c = configuration(V, 3, DispersalAt::Independent);
     c.founders[V.index()].core.reserve_cap = 100.0;
@@ -317,8 +319,8 @@ fn repeated_veilhound_cohorts_keep_the_breeder_and_limit_independent_members() {
             heading_rad: EAST
         }
     ));
-    let pack = f.packs()[0].id;
-    let breeder = f.pack(pack).unwrap().breeder.unwrap();
+    let pack = crate::test_social::carrier(&f).expect("a carrier");
+    let breeder = pack;
     let established: Vec<u64> = f.animals().iter().map(|a| a.id).collect();
     let mut plants = flora();
     for _ in 0..3 {
@@ -332,24 +334,25 @@ fn repeated_veilhound_cohorts_keep_the_breeder_and_limit_independent_members() {
         let dependent = f
             .animals()
             .iter()
-            .filter(|a| a.pack.is_some_and(|p| p.pup))
+            .filter(|a| crate::test_social::born_hound(a))
             .count();
-        assert!(f.animals().len() <= 3 + dependent);
-        for id in pups {
+        assert!(dependent >= pups.len(), "the litter is dependent");
+        for &id in &pups {
             animal_mut(&mut f, id).age_ticks = 3;
         }
         independence(&mut f, &world, &mut plants);
-        assert!(f.animals().len() <= 3);
+        assert!(pups.iter().all(|&id| alive(&f, id)), "the grown cohort stays");
         assert!(established.iter().all(|&id| alive(&f, id)));
-        assert_eq!(f.pack(pack).unwrap().breeder, Some(breeder));
     }
-    assert!(f.ledger.dispersed_by_founder[V.index()] > 0);
+    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 0, "no hound ever leaves");
     assert_eq!(f.ledger.deaths_accounted(), 0);
 }
 
 #[test]
-fn dependent_pups_do_not_count_and_an_independent_pup_counts_established_plus_itself() {
-    for (maximum, leaves) in [(3u32, false), (2, true)] {
+fn an_independent_pup_stays_at_any_limit() {
+    // BONDS stage 1 rewrite: the limit no longer removes a hound (was: 2 adults plus itself
+    // against the limit).
+    for (maximum, leaves) in [(3u32, false), (2, false)] {
         let world = clock_off(513);
         let mut c = configuration(V, maximum, DispersalAt::Independent);
         c.founders[V.index()].core.reserve_cap = 100.0;
@@ -366,8 +369,8 @@ fn dependent_pups_do_not_count_and_an_independent_pup_counts_established_plus_it
                 heading_rad: EAST
             }
         ));
-        let pack = f.packs()[0].id;
-        let breeder = f.pack(pack).unwrap().breeder.unwrap();
+        let pack = crate::test_social::carrier(&f).expect("a carrier");
+        let breeder = pack;
         let adults: Vec<u64> = f.animals().iter().map(|a| a.id).collect();
         assert_eq!(adults.len(), 2);
         f.set_reserve_fraction(breeder, 1.0);
@@ -380,7 +383,6 @@ fn dependent_pups_do_not_count_and_an_independent_pup_counts_established_plus_it
         assert!(pups[1..].iter().all(|&id| alive(&f, id)), "dependent pups never leave");
         assert_eq!(!alive(&f, pups[0]), leaves, "2 adults plus itself against limit {maximum}");
         assert!(adults.iter().all(|&id| alive(&f, id)));
-        assert_eq!(f.pack(pack).unwrap().breeder, Some(breeder));
     }
 }
 
@@ -505,7 +507,7 @@ fn a_pack_breeder_is_protected_even_if_it_is_a_transition_candidate() {
             heading_rad: EAST,
         }
     ));
-    let breeder = f.packs()[0].breeder.unwrap();
+    let breeder = crate::test_social::carrier(&f).expect("a carrier");
     let mut plants = flora();
     f.lane(|cx| disperse(
         cx,
@@ -610,8 +612,9 @@ fn dispersal_still_happens_with_all_age_herding_on() {
     }
 }
 
-// VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack counts only its
-// grown members, so a grown young stays while a place is free and leaves only into a full pack.
+// VH-STAY (Wrysk 2026-10-26) judged a pack's grown young at `adult` against its places. BONDS
+// stage 1 (owner's decision: no pack-size limit) rewrites these cases: a grown young stays
+// whether or not a place is free.
 
 /// A Veilhound pack of `adults` founded adults judged at `adult` against `maximum`, and a
 /// litter of `pups` made independent and still growing (each below `birth_body`, with no
@@ -631,22 +634,19 @@ fn adult_judged_pack(seed: u64, adults: usize, maximum: u32, pups: u32) -> (Worl
             heading_rad: EAST
         }
     ));
-    let pack = f.packs()[0].id;
+    let pack = crate::test_social::carrier(&f).expect("a carrier");
     assert_eq!(f.animals().len(), adults);
     let birth = f.config.founder(V).core.birth_body;
     assert!(
         f.animals().iter().all(|a| a.body >= birth),
         "founded adults are grown"
     );
-    let breeder = f.pack(pack).unwrap().breeder.unwrap();
-    f.set_reserve_fraction(breeder, 1.0);
+    f.set_reserve_fraction(pack, 1.0);
     let young = f.whelp(&world.view(), pack, pups).unwrap();
     assert_eq!(young.len(), pups as usize);
     for &id in &young {
         let mut a = animal_mut(&mut f, id);
-        if let Some(m) = a.pack.as_mut() {
-            m.pup = false;
-        }
+        a.mother = None; // independent: not a dependent young
         a.body = birth * 0.5;
         a.reserve = 0.0;
     }
@@ -662,28 +662,28 @@ fn ready_to_mature(f: &mut Fauna, id: u64) {
     a.reserve = birth * 100.0;
 }
 
-/// A founded adult other than the breeder dies (its body taken out, the pack's succession run).
+/// A founded adult other than the carrier dies (its body taken out, the survivors' slots for
+/// it cleared).
 fn a_member_dies(f: &mut Fauna, pack: u64, adults: &[u64]) {
-    let breeder = f.pack(pack).unwrap().breeder;
-    let dead = *adults.iter().find(|&&id| Some(id) != breeder).unwrap();
+    let dead = *adults.iter().find(|&&id| id != pack).unwrap();
     f.lane(|cx| {
         cx.animals.retain(|a| a.id != dead);
         cx.controllers.take(dead);
-        crate::pack::succession(cx);
+        crate::bonded::forget_dead(cx, &[dead]);
     });
     assert!(!alive(f, dead));
 }
 
 #[test]
-fn a_young_maturing_into_a_full_pack_leaves() {
+fn a_young_maturing_into_a_full_pack_stays() {
     let (world, mut f, _, young) = adult_judged_pack(601, 3, 3, 2);
     let mut plants = flora();
     ready_to_mature(&mut f, young[0]);
     let crossed = grow_and_disperse(&mut f, &world, &mut plants);
     assert_eq!(crossed, vec![young[0]]);
-    assert!(!alive(&f, young[0]), "3 grown members plus itself exceed 3");
-    assert!(alive(&f, young[1]), "a sibling still growing is not judged");
-    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 1);
+    assert!(alive(&f, young[0]), "3 grown members plus itself over 3: it stays (no size limit)");
+    assert!(alive(&f, young[1]), "a sibling still growing stays");
+    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 0);
 }
 
 #[test]
@@ -705,9 +705,8 @@ fn a_young_maturing_after_a_death_stays() {
 }
 
 #[test]
-fn the_first_young_to_mature_takes_the_single_open_place() {
-    // 2 grown members against 3: one place. Neither independent sibling holds it while
-    // growing; the first to mature takes it and the next, maturing into the full pack, leaves.
+fn both_young_maturing_past_the_single_open_place_stay() {
+    // 2 grown members against 3: one place. BONDS stage 1: both siblings stay as they mature.
     let (world, mut f, _, young) = adult_judged_pack(603, 2, 3, 2);
     let mut plants = flora();
     ready_to_mature(&mut f, young[1]);
@@ -716,17 +715,17 @@ fn the_first_young_to_mature_takes_the_single_open_place() {
     assert!(alive(&f, young[0]));
     ready_to_mature(&mut f, young[0]);
     assert_eq!(grow_and_disperse(&mut f, &world, &mut plants), vec![young[0]]);
-    assert!(!alive(&f, young[0]), "the place is taken: 3 grown plus itself exceed 3");
+    assert!(alive(&f, young[0]), "3 grown plus itself over 3: it stays");
     assert!(alive(&f, young[1]));
+    assert_eq!(f.ledger.dispersed_by_founder[V.index()], 0);
 }
 
 #[test]
 fn the_breeder_never_leaves_when_judged_at_adult() {
     let (world, mut f, pack, _) = adult_judged_pack(604, 3, 1, 1);
-    let breeder = f.pack(pack).unwrap().breeder.unwrap();
+    let breeder = pack;
     let mut plants = flora();
     ready_to_mature(&mut f, breeder);
     assert_eq!(grow_and_disperse(&mut f, &world, &mut plants), vec![breeder]);
-    assert!(alive(&f, breeder), "the breeder is never judged");
-    assert_eq!(f.pack(pack).unwrap().breeder, Some(breeder));
+    assert!(alive(&f, breeder), "a grown hound never leaves");
 }

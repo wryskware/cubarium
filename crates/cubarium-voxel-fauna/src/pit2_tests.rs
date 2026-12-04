@@ -18,7 +18,7 @@
 //! relies on (the margin, the den radius, the clock) and takes its bounds from it; no shipped
 //! default, ratio or verdict is asserted.
 
-use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, PackMember, Pose, StartingStores};
+use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, Pose, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
@@ -192,7 +192,7 @@ fn bound(fauna: &Fauna, metres: f64) -> u32 {
 fn pack(fauna: &mut Fauna, world: &World) -> (Site, u64, u64) {
     let den = Site { x: XC + MID, y: TOP, z: ZB - 2 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
-    let p = fauna.packs()[0].id;
+    let p = crate::test_social::carrier(&fauna).expect("a carrier");
     let adult = fauna.animals().iter().find(|a| a.founder == Some(CH)).expect("founded").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(adult, crate::controller::heuristic(CH, teachers));
@@ -223,7 +223,7 @@ fn a_pup_walking_home_round_a_bend_keeps_to_its_route_graph() {
         }
     ));
     let pup = fauna.animals().last().expect("introduced").id;
-    animal_mut(&mut fauna, pup).pack = Some(PackMember { pack: p, pup: true, calling_ticks: 0 });
+    crate::test_social::make_dependent(&mut fauna, pup, p);
     let teachers = fauna.config.teachers;
     fauna.controllers.set(pup, crate::controller::heuristic(CH, teachers));
     place(&mut fauna, pup, XA + 4, ZA + MID, EAST);
@@ -278,8 +278,8 @@ fn a_breeder_carrying_a_litter_whelps_at_its_den() {
     fauna.set_births_enabled(false);
     assert_lane(&fauna, &world);
     let (den, p, adult) = pack(&mut fauna, &world);
-    assert_eq!(fauna.packs()[0].breeder, Some(adult), "the one adult is the breeder (the premise)");
-    assert_eq!(fauna.packs()[0].id, p);
+    assert_eq!(crate::test_social::carrier(&fauna), Some(adult), "the one adult is the breeder (the premise)");
+    assert_eq!(crate::test_social::carrier(&fauna).expect("a carrier"), p);
     place(&mut fauna, adult, XA + 4, ZA + MID, EAST);
     animal_mut(&mut fauna, adult).reproduction.escrow = Some(crate::Escrow { young: 2, ..crate::Escrow::default() });
     let route = f64::from(XC + MID - (XA + 4)) * V + f64::from(den.z - (ZA + MID)) * V;

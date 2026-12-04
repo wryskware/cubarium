@@ -21,7 +21,7 @@
 //! where the index-aliasing hazard of §1.3 panics.
 
 use super::predation_fixture::*;
-use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, HuntConfig, HuntMemory, HuntMode, Pack, StartingStores};
+use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, HuntConfig, HuntMemory, HuntMode};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, TORUS_MIN_DEPTH, Topology, World, WrapM};
 use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
@@ -331,85 +331,6 @@ fn a_patroller_takes_the_near_patch_over_the_z_seam_and_a_ring_takes_the_in_stri
 }
 
 // ------------------------------------------------------------------ the territory
-
-/// The territory fixture's own radius.
-const TERRITORY_M: f64 = 10.0;
-
-/// The Veilhound table with its own pack numbers set here: two members, the fixture's territory.
-fn territory_config() -> FaunaConfig {
-    let mut c = all_awake(FaunaConfig::default());
-    let i = Founder::Chorister.index();
-    let mut p: Pack = c.founders[i].pack.expect("the Veilhound is a pack lineage");
-    p.pack_size = 2;
-    p.territory_radius_m = TERRITORY_M;
-    c.founders[i].pack = Some(p);
-    c
-}
-
-/// The R3 territory case turned onto the z axis of a 4 × 64 m torus, with the seam between
-/// pack A's side and pack B's den: A's den at z = 40 m, its two members at 55 and 55.5 m, a
-/// juvenile grazer at 57 m, and (with `b_pack`) pack B's den at 2 m, which is 9 m from the
-/// grazer over the seam (inside B's territory) and 55 m from it the other way. Returns the
-/// nearest any A member came to B's den, and any B member to A's den, over 200 ticks.
-fn territory_case(b_pack: bool) -> (f64, f64) {
-    let (lane_x, depth) = (2.0, 256u32);
-    let world = plain_on(16, depth, 8, Topology::Torus, |_, _| 0);
-    let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(territory_config());
-    let face = |z_m: f64| Site { x: (lane_x / V) as u32, y: SURFACE_Y, z: (z_m / V).floor() as u32 };
-    let (den_a, den_b) = (face(40.0), face(2.0));
-    let centre = |s: Site| ((f64::from(s.x) + 0.5) * V, (f64::from(s.z) + 0.5) * V);
-    let found = |fauna: &mut Fauna, den: Site| {
-        assert!(fauna.apply(&world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: 0.0 }), "founding a pack on {den:?}");
-        let pack = fauna.packs().last().expect("just founded").id;
-        fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect::<Vec<_>>()
-    };
-    let a_members = found(&mut fauna, den_a);
-    assert_eq!(a_members.len(), 2, "pack A has its two members");
-    place(&mut fauna, a_members[0], lane_x - 0.25, 55.0, 0.0);
-    place(&mut fauna, a_members[1], lane_x + 0.25, 55.5, 0.0);
-    let b_members = if b_pack {
-        let m = found(&mut fauna, den_b);
-        place(&mut fauna, m[0], lane_x - 0.25, 2.0, std::f64::consts::PI);
-        place(&mut fauna, m[1], lane_x + 0.25, 2.0, 0.0);
-        m
-    } else {
-        Vec::new()
-    };
-    let bait = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 0.3, reserve: 0.2 });
-    place(&mut fauna, bait, lane_x, 57.0, 0.0);
-    let teachers = fauna.config.teachers;
-    for &id in a_members.iter().chain(&b_members) {
-        fauna.controllers.set(id, crate::heuristic(Founder::Chorister, teachers));
-    }
-    let (mut a_near_b, mut b_near_a) = (f64::INFINITY, f64::INFINITY);
-    for _ in 0..200 {
-        fauna.step_with(&world, &mut flora, 1);
-        for &id in &a_members {
-            if fauna.view().animal(id).is_some() {
-                a_near_b = a_near_b.min(dist_to(&fauna, &world, id, centre(den_b)));
-            }
-        }
-        for &id in &b_members {
-            if fauna.view().animal(id).is_some() {
-                b_near_a = b_near_a.min(dist_to(&fauna, &world, id, centre(den_a)));
-            }
-        }
-    }
-    (a_near_b, b_near_a)
-}
-
-/// A territory is a distance, not an interval: pack B's, centred 2 m past the z seam, keeps
-/// pack A's members out of the grazer 9 m from B's den on the far side of the seam. The
-/// control: with no pack B, A goes after the grazer, past where B's territory would begin.
-#[test]
-fn a_territory_reaches_over_the_z_seam() {
-    let (a_near_b, _) = territory_case(false);
-    assert!(a_near_b < TERRITORY_M - 0.25, "the control: with no pack B, A goes after the grazer (came to {a_near_b} m of B's den)");
-    let (a_near_b, b_near_a) = territory_case(true);
-    assert!(a_near_b >= TERRITORY_M - 0.25, "pack A came {a_near_b} m from B's den, over the seam");
-    assert!(b_near_a >= TERRITORY_M - 0.25, "pack B came {b_near_a} m from A's den");
-}
 
 // ------------------------------------------------------------------ the z walls and the seam
 

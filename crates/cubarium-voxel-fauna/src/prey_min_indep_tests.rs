@@ -68,7 +68,7 @@ fn scene(min: f64) -> (Fauna, usize, u64, u64) {
     let mut fauna = Fauna::new(config(min));
     fauna.set_births_enabled(false);
     let den = Site { x: 8, y: SURFACE_Y, z: 6 };
-    fauna.found_pack_sized(&world, den, VH, HUNTING, 0.0, 1).expect("a one-hound pack");
+    fauna.found_group(&world, den, VH, HUNTING, 0.0, 1).first().copied().expect("a one-hound pack");
     let hound = fauna.animals().iter().find(|a| a.founder == Some(VH)).expect("a hound").id;
     let prey = introduce(&mut fauna, &world, PREY, StartingStores::FULL);
     let (vh_max, prey_max) = (fauna.config.founder(VH).core.body_max, fauna.config.founder(PREY).core.body_max);
@@ -154,7 +154,7 @@ fn a_carcass_of_a_lineage_below_the_minimum_is_still_eaten() {
         c.founders[f.index()].active = Activity::Always;
     }
     c.hunt = HuntConfig { patrol: true, patrol_explore: 0.0, meal_first: true, ..HuntConfig::default() };
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     // A full stomach is a handful of bites, from the config's own gut (as the meal fixture).
     let p = c.founders[VH.index()];
     let body = p.core.body_max;

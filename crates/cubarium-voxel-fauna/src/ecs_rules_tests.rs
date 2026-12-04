@@ -171,7 +171,7 @@ fn bailing_scene() -> (World, Flora, Fauna, Vec<(u64, Founder)>) {
         }
     }
     let den = Site { x: 30, y: SURFACE_Y, z: 6 };
-    f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).expect("a Veilhound pair");
+    f.found_group(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).first().copied().expect("a Veilhound pair");
     for a in f.animals().to_vec() {
         if a.founder == Some(Founder::Chorister) {
             assert!(f.set_controller(a.id, crate::heuristic(Founder::Chorister, teachers)));

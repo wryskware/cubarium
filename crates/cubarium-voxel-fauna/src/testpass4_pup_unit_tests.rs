@@ -64,8 +64,8 @@ fn scene(edit: impl FnOnce(&mut Pack), adults: usize, young: u32) -> (World, Fau
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     assert!(f.apply(&w, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let pack = f.packs().last().unwrap().id;
-    let adults: Vec<u64> = f.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let pack = crate::test_social::carrier(&f).expect("a carrier");
+    let adults: Vec<u64> = f.animals().iter().filter(|a| crate::test_social::hound(a)).map(|a| a.id).collect();
     let pups = f.whelp(&w.view(), pack, young).expect("fixture: the breeder pays");
     let (cx, cz) = centre(den(), V);
     for id in adults.iter().chain(pups.iter()) {

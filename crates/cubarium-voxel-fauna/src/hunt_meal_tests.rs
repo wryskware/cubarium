@@ -35,7 +35,7 @@ fn meal_config(hunt: HuntConfig, prey: Founder) -> FaunaConfig {
     c.founders[prey.index()].agility = 0.0;
     c.hunt = hunt;
     // The old pack tactic's rules: VH-TACTICS off (the comparison arm).
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     c
 }
 
@@ -137,7 +137,7 @@ fn quick_meal_config(hunt: HuntConfig, prey: Founder) -> FaunaConfig {
         c.founders[f.index()].gut.bite_per_body_s = 0.25 * p.gut.capacity(body) / per;
     }
     // The old pack tactic's rules: VH-TACTICS off (the comparison arm).
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     c
 }
 
@@ -456,7 +456,7 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
 fn hungry_pack(fauna: &mut Fauna, world: &World, den: Site) -> Vec<u64> {
     assert!(fauna.apply(world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let breeder = fauna.packs()[0].breeder;
+    let breeder = crate::test_social::carrier(&fauna);
     let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
     members.sort_by_key(|&id| Some(id) != breeder);
     for &id in &members {
@@ -534,8 +534,10 @@ fn a_veilhound_pack_is_not_held_by_a_feast_it_cannot_reach() {
     }
     let feast = carcass_at(&mut fauna, 8.0, LANE_Z, top, 5.0);
     let kill = fauna.view().remains.iter().find(|r| r.site == feast).expect("the feast's body").id;
-    let pack = fauna.packs()[0].id;
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
+    // BONDS stage 1: the feast is the hounds' own bookkeeping (it was the pack record's).
+    for &id in &members {
+        fauna.side_mut(|s| { s.hounds.entry(id).or_default().feast = Some(kill); });
+    }
     let (px, pz) = ahead_of(&fauna, members[0], 0.5 * fauna.config.manifest(Founder::Chorister).cone_range_m);
     let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, prey, px, pz, EAST);

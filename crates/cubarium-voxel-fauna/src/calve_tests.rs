@@ -197,8 +197,10 @@ fn a_pack_mothers_calf_joins_her_pack_as_a_pup() {
     };
     assert_eq!(f.config.founder(CH).core.reproduction.mode, BirthMode::Gestation, "the Veilhound bears live young");
     let pup = f.place_calf(&w, &flora, mother, face_at(10.0, MID_Z), 0, None).expect("placed");
-    let p = animal(&f, pup).pack.expect("in a pack");
-    assert_eq!((p.pack, p.pup), (pack, true));
+    // BONDS stage 1: the calf joins her read-out group as her dependent young.
+    assert!(crate::social::dependent(f.config(), &animal(&f, pup)), "a dependent young");
+    assert_eq!(crate::social::group_of(&f, pup), Some(pack), "in her group");
+    assert_eq!(f.den_of(pup), f.den_of(mother), "at her den");
 }
 
 #[test]

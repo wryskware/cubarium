@@ -88,11 +88,11 @@ fn tac(f: &Fauna) -> Tactics {
 /// its heuristic, hungry, placed by the case. Returns the hounds' ids, lowest first.
 fn pack(f: &mut Fauna, w: &World, n: usize) -> Vec<u64> {
     let den = Site { x: 4, y: SURFACE_Y, z: D / 2 };
-    f.found_pack_sized(w, den, CH, fixture::HUNTING, 0.0, n).expect("a Veilhound pack");
+    f.found_group(w, den, CH, fixture::HUNTING, 0.0, n).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).map(|a| a.id).collect();
     ids.sort_unstable();
     for &id in &ids {
         f.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -592,12 +592,13 @@ fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     place(&mut b, near_adult, 20.0, MID_Z - 4.0, EAST);
     place(&mut b, near_calf, 12.5, MID_Z + 1.0, WEST);
     place(&mut b, mate, 11.0, MID_Z - 1.0, EAST);
-    let own = animal(&b, h).pack.unwrap().pack;
-    if let Some(p) = b.pack_mut(own) {
-        p.target = Some(near_calf);
-        // REMAINS: a feast by id, no body lying anywhere (the pack's record of one alone).
-        p.feast = Some(u64::MAX >> 1);
-    }
+    // BONDS stage 1: the hound's own bookkeeping (it was the pack record's).
+    b.side_mut(|s| {
+        let m = s.hounds.entry(h).or_default();
+        m.target = Some(near_calf);
+        // REMAINS: a feast by id, no body lying anywhere (the record of one alone).
+        m.feast = Some(u64::MAX >> 1);
+    });
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
     let mut decided = Vec::new();
     for sample in 0..8 {
@@ -1024,8 +1025,6 @@ fn a_prey_is_seen_running_only_from_the_hounds_track() {
     assert_eq!(seen_running(&f, &a, &t), Some(true), "moving away from the hound");
     t.heading = WEST;
     assert_eq!(seen_running(&f, &a, &t), Some(false), "moving at the hound");
-    old_tactic(&mut f.config_mut());
-    assert_eq!(seen_running(&f, &a, &t), None);
 }
 
 // ------------------------------------------------------------------ VH-FIX: the lone calf is catchable
@@ -1251,9 +1250,7 @@ fn whelping(n: usize, hunger: f64) -> (World, Flora, Fauna, Vec<u64>, (f64, f64)
     let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, n);
-    let own = animal(&f, hs[0]).pack.expect("a pack member").pack;
-    let den = f.pack(own).expect("the pack's record").den;
-    f.pack_mut(own).expect("the pack's record").breeder = Some(hs[0]);
+    let den = f.den_of(hs[0]).expect("a den");
     let (dx, dz) = centre(den, VOXEL_M);
     place(&mut f, hs[0], dx, dz, EAST);
     let a = animal(&f, hs[0]);
@@ -1457,7 +1454,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         assert_eq!(reach(&f, i, &view, &t, fresh), [0.0; 3], "walled {walled}: no route graph built yet, no way known");
 
         f.pack_routes(&view, CH);
-        super::warm_den_paths(&mut f);
+        f.lane(|cx| super::warm_den_paths(cx));
         let a = f.animals()[i];
         let phys = *f.config.founder(CH);
         let (pk, hunter) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
@@ -1479,7 +1476,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         assert_eq!(reach(&f, i, &view, &later, fresh)[2], 0.0, "the shun over");
 
         // The den: on its face, and (walled) from inside the pen.
-        let den = f.pack(animal(&f, h).pack.unwrap().pack).unwrap().den;
+        let den = f.den_of(h).expect("its den");
         let (dx, dz) = crate::pack::centre(den, VOXEL_M);
         place(&mut f, h, dx, dz, EAST);
         assert_eq!(reach(&f, i, &view, &later, fresh)[0], 1.0, "at its den");
@@ -1501,12 +1498,12 @@ fn the_warmed_den_field_is_the_one_the_walk_home_reads() {
     let view = w.view();
     let mut f = Fauna::new(config());
     let h = pack(&mut f, &w, 1)[0];
-    let own = animal(&f, h).pack.unwrap().pack;
-    super::warm_den_paths(&mut f);
+    let own = crate::pack::den_key(f.den_of(h).expect("a den"));
+    f.lane(|cx| super::warm_den_paths(cx));
     assert!(f.pack_routes.is_empty() && f.den_paths.is_empty(), "no graph built, nothing warmed");
     let graph = f.pack_routes(&view, CH);
-    super::warm_den_paths(&mut f);
-    let goal = graph.face(f.pack(own).unwrap().den).expect("the den on the graph");
+    f.lane(|cx| super::warm_den_paths(cx));
+    let goal = graph.face(f.den_of(h).expect("a den")).expect("the den on the graph");
     let warmed = f.den_paths.get(&own).expect("warmed").field.clone();
     let (_, served) = f.den_path(&view, CH, own, goal);
     assert!(std::sync::Arc::ptr_eq(&warmed, &served), "den_path serves the warmed field");
@@ -2651,7 +2648,7 @@ fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
 
 /// The id of hound `h`'s packmate number `k` (in id order, `h` excluded).
 fn index_id(f: &Fauna, h: u64, k: usize) -> u64 {
-    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && a.pack.is_some()).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && crate::test_social::hound(a)).map(|a| a.id).collect();
     ids.sort_unstable();
     ids[k - 1]
 }

@@ -67,7 +67,7 @@ impl Edge {
         let index = fauna
             .animals()
             .iter()
-            .position(|a| a.pack.is_some_and(|p| !p.pup))
+            .position(|a| crate::test_social::founded_hound(a))
             .unwrap();
         let a = fauna.animals()[index];
         let period = fauna.config.manifest(F).cadence_ticks().max(1);

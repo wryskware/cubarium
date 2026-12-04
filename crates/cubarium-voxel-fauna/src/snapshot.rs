@@ -956,7 +956,6 @@ mod tests {
             attached: None,
             last_bloom: None,
             gut_seeds: crate::GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: crate::sleep::Doze::default(),

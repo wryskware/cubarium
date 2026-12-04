@@ -664,7 +664,6 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
     let grazer = body(&mut f, &w, GRAZER, 3.0, LANE_Z, WEST, true);
     hunker(&mut f, grazer);
     let other_prey = body(&mut f, &w, Founder::Loftstrider, 9.0, LANE_Z, WEST, true);
-    let pack_id = 17;
     let mut members = Vec::new();
     for n in 0..enough {
         let theta = n as f64 * std::f64::consts::TAU / enough as f64;
@@ -677,37 +676,13 @@ fn a_hungry_pack_only_pries_the_grazer_it_is_actually_targeting() {
         let mut a = animal_mut(&mut f, id);
         a.eating = true;
         a.emergency = false;
-        a.pack = Some(crate::PackMember {
-            pack: pack_id,
-            pup: false,
-            calling_ticks: 0,
-        });
         members.push(id);
     }
     let den = animal(&f, grazer).site;
-    f.packs.push(crate::PackRecord {
-        id: pack_id,
-        lineage: VH,
-        den,
-        breeder: Some(members[0]),
-        den_choice: None,
-        last_litter_tick: None,
-        target: None,
-        chase_since_tick: 0,
-        chase_progress_tick: 0,
-        chase_best_m: f64::INFINITY,
-        chase_work: 0.0,
-        feast: None,
-        feast_eaten: 0.0,
-        abandoned: None,
-        shunned: [(0, 0); 4],
-        drawn: None,
-        drawn_scent: false,
-        season: Default::default(),
-    });
+    // BONDS stage 1: the hounds are one group at the den, packmates by their bonds.
+    crate::test_social::make_group(&mut f, &members, den, false);
     // VH-TACTICS (§11.6): each hound's own attack state, its tactics memory's target.
     let aim = |f: &mut Fauna, target: Option<u64>| {
-        f.pack_mut(pack_id).unwrap().target = target;
         for &id in &members {
             f.side_mut(|s| { s.hounds.entry(id).or_default().target = target; });
         }
