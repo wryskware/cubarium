@@ -41,6 +41,9 @@ mod sward;
 #[path = "cover_looks_meadow.rs"]
 pub mod meadow;
 
+#[path = "cover_patch_field.rs"]
+pub mod patch_field;
+
 /// Eighths per voxel at [`Level::Near`].
 pub const NEAR: i32 = 8;
 
@@ -151,6 +154,10 @@ pub trait CoverLook: Sync {
     }
     /// A specimen whose coarse level is painted directly on the terrain.
     fn meadow(&self) -> Option<&meadow::Meadow> { None }
+    /// Optional sRGB paint at local x/z on the top face (unit square), with its mix in the high byte.
+    fn ground_colour(&self, _: &FaceIn, _: [f32; 2]) -> Option<u32> {
+        None
+    }
     /// The face's cells at `level`, appended to `out`.
     fn cells(&self, face: &FaceIn, nb: &Neighbours, level: Level, env: &Env<'_>, out: &mut Vec<Cell>);
 }

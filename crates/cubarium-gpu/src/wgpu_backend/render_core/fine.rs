@@ -77,7 +77,9 @@ pub enum FinePlace {
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
     /// A brick of stationary grass roots. The unrigged bone byte is height above the root in that level's cells.
-    Meadow { pos: [f32; 3], layered: bool },
+    /// COVER-MERGE: `still` (moss) takes the layered levels' distance blend but no wind or
+    /// sheen, and is lit by its own faces like any model.
+    Meadow { pos: [f32; 3], layered: bool, still: bool },
     /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
     /// appear time ([`FinePass::set_appear`]) when its key is first seen.
     Building { pos: [f32; 3], heading: f32 },
@@ -1303,7 +1305,8 @@ impl FinePass {
                         let band = if lv.size < 0.25 { 0 } else if lv.size < 0.5 { 1 } else { 2 };
                         stats.per_level[band] += 1;
                         let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
-                        let entry = entry_of(model, level, at, axes, [focal, 0.0, -2.0, 0.0],
+                        let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
+                        let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
                             -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
                         keyed.push(((inst.model, level, false), entry));
                     }

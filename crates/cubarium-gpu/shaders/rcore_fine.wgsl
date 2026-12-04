@@ -264,6 +264,9 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             + fc.ab.x*FV_U[fc.face].y + fc.ab.y*FV_V[fc.face].y;
         let h = y * e.pos.w;
         if (e.sway.z < -1.5) {
+            // COVER-MERGE: a still layered entry (moss, sway.y 1) blends its levels by distance
+            // as the meadow does, but takes no wind and keeps its own faces' light.
+            let still = e.sway.y > 0.5;
             let cell = fc.mid - fc.n*(0.5*e.pos.w);
             let spill = vec2<f32>(vec2u(tag >> 4u, tag >> 5u) & vec2u(1u));
             let source = floor(cell.xz) + spill*select(vec2(-1.0), vec2(1.0), fract(cell.xz) > vec2(0.5));
@@ -286,7 +289,8 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             }
             let xz = mix(foot, footprint, cap);
             // GRASS-6: the lean is a vector; each axis bends as the gust did along x.
-            let wind = rcMeadowWind(foot);
+            var wind = vec2(0.0);
+            if (!still) { wind = rcMeadowWind(foot); }
             let tier = f32(tag & 15u);
             let bend = weight * vec2(fineMeadowBend(tier, h, e.pos.w, wind.x), fineMeadowBend(tier, h, e.pos.w, wind.y));
             q = vec3(xz.x + bend.x, meadowRoot.y + weight*h, xz.y + bend.y);
@@ -310,7 +314,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
     out.vN = fc.n;
-    if (e.sway.z < -0.5) {
+    if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
         // A meadow face is lit as the ground it grows from; x carries its sheen.
         out.vN = vec3(sheen, gain, 0.0);
         out.vInfo.y = select(-1, -2, e.sway.z < -1.5);

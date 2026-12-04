@@ -73,16 +73,25 @@ pub fn visible(cell: f32, min_px: f32, max_px: f32) -> bool {
     else { min_px < BANDS[1] }
 }
 
-/// A prefix table over columns followed by (support height, paint) pairs.
-fn pack(faces: &[GroundPaint], (w, h, d): (u32, u32, u32)) -> Result<Vec<u32>> {
-    let mut sorted: Vec<_> = faces.iter().filter(|f| f.rgba >> 24 != 0).collect();
+/// LOOK-MOSS: sixteen paint samples for one support, x fastest, at quarter-voxel centres
+/// (moss paint; never swayed by the meadow wind).
+#[derive(Clone, Copy)]
+pub struct GroundQuarters { pub site: [u32; 3], pub rgba: [u32; 16] }
+
+/// A prefix table over columns followed by (support height, paint) pairs. A quarter-painted
+/// support sets the height's top bit and its paint word points (from the table's start) at
+/// its sixteen samples, which follow all pairs.
+fn pack(flat: &[GroundPaint], quarters: &[GroundQuarters], (w, h, d): (u32, u32, u32)) -> Result<Vec<u32>> {
+    let mut sorted: Vec<([u32; 3], Result<u32, &[u32; 16]>)> = flat.iter()
+        .filter(|f| f.rgba >> 24 != 0).map(|f| (f.site, Ok(f.rgba)))
+        .chain(quarters.iter().filter(|q| q.rgba.iter().any(|v| v >> 24 != 0)).map(|q| (q.site, Err(&q.rgba))))
+        .collect();
     if sorted.is_empty() { return Ok(Vec::new()); }
-    sorted.sort_unstable_by_key(|f| (f.site[2], f.site[0], f.site[1]));
+    sorted.sort_unstable_by_key(|(s, _)| (s[2], s[0], s[1]));
     let columns = w as usize * d as usize;
     let mut words = vec![0; columns + 1];
-    for f in &sorted {
-        let [x, y, z] = f.site;
-        ensure!(x < w && y < h && z < d, "paint outside terrain");
+    for ([x, y, z], _) in &sorted {
+        ensure!(*x < w && *y < h && *z < d, "paint outside terrain");
         words[(z*w+x) as usize + 1] += 2;
     }
     let mut end = (columns + 1) as u32;
@@ -90,7 +99,17 @@ fn pack(faces: &[GroundPaint], (w, h, d): (u32, u32, u32)) -> Result<Vec<u32>> {
         end += *offset;
         *offset = end;
     }
-    for f in sorted { words.extend([f.site[1], f.rgba]); }
+    let mut tiles = Vec::new();
+    for (site, paint) in &sorted {
+        match paint {
+            Ok(rgba) => words.extend([site[1], *rgba]),
+            Err(q) => {
+                words.extend([site[1] | 0x8000_0000, end + tiles.len() as u32]);
+                tiles.extend_from_slice(*q);
+            }
+        }
+    }
+    words.extend(tiles);
     Ok(words)
 }
 
@@ -98,7 +117,19 @@ impl RenderCore {
     /// Paint the meadow. `wind`: a fixed strength (0 still air), or `None` for the weather's
     /// (GRASS-5: eased with the water's `[water.weather]` and mapped by [`MeadowLook`]).
     pub fn set_meadow(&mut self, gpu: &Gpu, faces: &[GroundPaint], wind: Option<f32>, layered: bool) -> Result<()> {
-        let words = pack(faces, self.world_size)?;
+        self.set_ground(gpu, faces, &[], wind, layered)
+    }
+
+    /// LOOK-MOSS: quarter-painted supports alone, in still air.
+    pub fn set_ground_quarters(&mut self, gpu: &Gpu, faces: &[GroundQuarters]) -> Result<()> {
+        self.set_ground(gpu, &[], faces, Some(0.0), false)
+    }
+
+    /// COVER-MERGE: one ground table for the meadow's flat paint and the mosses' quarter
+    /// paint together (each call replaces the whole table). Only flat paint takes the wind.
+    pub fn set_ground(&mut self, gpu: &Gpu, flat: &[GroundPaint], quarters: &[GroundQuarters],
+                      wind: Option<f32>, layered: bool) -> Result<()> {
+        let words = pack(flat, quarters, self.world_size)?;
         self.meadow_wind = wind;
         if self.fine_sun.set_meadow(gpu, &words, wind.unwrap_or(1.0), layered)? {
             let (cells, generation) = self.sky_cut.cells();
@@ -153,6 +184,26 @@ pub(super) const WORDS_AT: u64 = fine_sun::HEIGHTS_AT + fine_sun::MAP as u64 * f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LOOK-MOSS: flat and quarter paint share a column; each quarter support addresses its
+    /// own sixteen samples after all pairs, and bare paint is left out.
+    #[test]
+    fn two_shelves_share_a_column_and_address_their_own_quarters() {
+        let purple = 0xff7b5cf0;
+        let lilac = 0xffdabbfd;
+        let high = std::array::from_fn::<_, 16, _>(|i| lilac + i as u32);
+        let low = [purple; 16];
+        let q = |site, rgba| GroundQuarters { site, rgba };
+        let words = pack(&[], &[q([1, 7, 0], high), q([0, 2, 0], [0; 16]), q([1, 3, 0], low)], (2, 8, 1)).unwrap();
+        assert_eq!(&words[..7], &[3, 3, 7, 0x80000003, 7, 0x80000007, 23]);
+        assert_eq!(&words[7..23], &low);
+        assert_eq!(&words[23..], &high);
+        let flat = pack(&[GroundPaint { site: [1, 3, 0], rgba: purple }], &[], (2, 8, 1)).unwrap();
+        assert_eq!(flat, [3, 3, 5, 3, purple]);
+        let both = pack(&[GroundPaint { site: [1, 3, 0], rgba: purple }], &[q([1, 7, 0], high)], (2, 8, 1)).unwrap();
+        assert_eq!(&both[..7], &[3, 3, 7, 3, purple, 0x80000007, 7]);
+        assert_eq!(&both[7..], &high);
+    }
 
     /// The shader's gust field (`MEADOW_CLOCK_S` .. `rcMeadowWind`), for compute probes.
     fn field_source() -> &'static str {
@@ -468,8 +519,8 @@ mod tests {
         let at = |x, y, rgba| GroundPaint { site: [x, y, 0], rgba };
         let green = 0xff008040;
         let straw = 0x80705040;
-        let words = pack(&[at(2, 5, straw), at(1, 2, 0), at(2, 3, green)], (3, 6, 1)).unwrap();
+        let words = pack(&[at(2, 5, straw), at(1, 2, 0), at(2, 3, green)], &[], (3, 6, 1)).unwrap();
         assert_eq!(words, [4, 4, 4, 8, 3, green, 5, straw]);
-        assert!(pack(&[at(1, 2, 0)], (3, 6, 1)).unwrap().is_empty());
+        assert!(pack(&[at(1, 2, 0)], &[], (3, 6, 1)).unwrap().is_empty());
     }
 }

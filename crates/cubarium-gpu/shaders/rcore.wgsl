@@ -957,15 +957,28 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32
     let col = u32(wrapZ(c.z)*W + wrapX(c.x));
     let last = base + rcExtra[base + col + 1u];
     var rgba = 0u;
+    var quarters = false;
     for (var i = base + rcExtra[base + col]; i < last; i += 2u) {
-        if (rcExtra[i] == u32(c.y)) { rgba = rcExtra[i+1u]; break; }
+        let y = rcExtra[i];
+        if ((y & 0x7fffffffu) == u32(c.y)) {
+            rgba = rcExtra[i+1u];
+            // LOOK-MOSS: a quarter-painted support points at its sixteen samples.
+            if ((y >> 31u) != 0u) {
+                quarters = true;
+                let at = vec2u(clamp((surface - vec2f(c.xz)) * 4.0, vec2f(0.0), vec2f(3.0)));
+                rgba = rcExtra[base + rgba + at.y * 4u + at.x];
+            }
+            break;
+        }
     }
     var result = body;
     if (rgba != 0u) {
         let rgb = vec3<f32>(vec3(rgba >> 16u, rgba >> 8u, rgba) & vec3u(255u)) / 255.0;
         let layered = rcExtra[31] != 0u;
         let at = select(vec2<f32>(c.xz) + 0.5, surface, layered);
-        let wind = rcMeadowWind(at);
+        // Moss (quarter paint) does not move in the wind: no lean, no sheen.
+        var wind = vec2(0.0);
+        if (!quarters) { wind = rcMeadowWind(at); }
         let paint = rcMeadowSheenColour(rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*length(wind)), rcMeadowSheen(wind));
         result = mix(body, paint, f32(rgba >> 24u)/255.0);
     }

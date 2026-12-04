@@ -1,60 +1,34 @@
 //! Painted springturf. The substrate and the sickles sample one field at the
 //! support face. AG-8 carries that field through two broader clump silhouettes.
 use super::{Cell, CoverLook, Env, FaceIn, Level, Neighbours, blend, face_hash, mix, step, unit};
+use super::patch_field::{Contrast, PatchField};
 use cubarium_voxel_flora::Species;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Meadow {
-    /// Wavelengths in world voxels, and their relative amplitudes. Zero weight omits an octave.
-    pub scales: [f32; 3],
-    pub weights: [f32; 3],
+    /// COVER-MERGE: the shared octave colour sampler with the grass's own wavelengths
+    /// (world voxels), amplitudes (zero omits an octave), wrap and smooth contrast.
+    pub field: PatchField,
     /// AG-8 carries the full crown into two coarser, authored silhouettes.
     pub layered: bool,
-    /// Wrap circumference in each horizontal axis. Zero denotes an open axis.
-    pub periods: [u32; 2],
 }
 
 pub static PAINTED: Meadow = Meadow {
-    scales: [32.0, 9.0, 2.5], weights: [0.52, 0.34, 0.14], periods: [0; 2], layered: false,
+    field: PatchField { scales: [32.0, 9.0, 2.5], weights: [0.52, 0.34, 0.14], periods: [0; 2], contrast: Contrast::Smooth },
+    layered: false,
 };
 
 pub static LAYERED: Meadow = Meadow {
-    layered: true, weights: [0.45, 0.32, 0.23], ..PAINTED
+    layered: true, field: PatchField { weights: [0.45, 0.32, 0.23], ..PAINTED.field }
 };
 
 impl Meadow {
     fn octave(&self, p: [f32; 2], scale: f32, octave: usize) -> f32 {
-        let axis = |k: usize| {
-            let period = self.periods[k] as f32;
-            let count = (period / scale).round().max(1.0);
-            let u = if period > 0.0 { p[k].rem_euclid(period) * count / period } else { p[k] / scale };
-            let u = u + [[0.17, 0.63], [0.52, 0.21], [0.76, 0.38]][octave][k];
-            let n = u.floor() as i32;
-            let key = |i: i32| if period > 0.0 { i.rem_euclid(count as i32) } else { i };
-            let t = u - u.floor();
-            (key(n), key(n + 1), t * t * (3.0 - 2.0 * t))
-        };
-        let (x0, x1, u) = axis(0);
-        let (z0, z1, v) = axis(1);
-        let value = |x: i32, z: i32| unit(mix((((x as u32 as u64) << 32) | z as u32 as u64)
-            ^ [0x37fe, 0x51cd, 0x9d42][octave]));
-        let row = |z| value(x0, z) * (1.0 - u) + value(x1, z) * u;
-        row(z0) * (1.0 - v) + row(z1) * v
+        self.field.octave(p, scale, octave)
     }
 
     pub fn field(&self, x: f32, z: f32) -> f32 {
-        let mut sum = 0.0;
-        let mut weight = 0.0;
-        for (i, (&scale, &amp)) in self.scales.iter().zip(&self.weights).enumerate() {
-            if amp > 0.0 {
-                sum += amp * self.octave([x, z], scale, i);
-                weight += amp;
-            }
-        }
-        if weight == 0.0 { return 0.5; }
-        // A smooth contrast curve retains the finer patches at either end of a broad drift.
-        let t = sum / weight;
-        t * t * (3.0 - 2.0 * t)
+        self.field.field(x, z)
     }
 
     fn paint(&self, f: &FaceIn) -> (f32, u32) {
@@ -66,8 +40,8 @@ impl Meadow {
         };
         let rgb = if self.layered && !f.cured {
             // The fine patches pull toward the species' greener heart or bluer wood.
-            let fine = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], self.scales[2], 2) - 0.5;
-            let amplitude = self.weights[2] / self.weights.iter().sum::<f32>().max(1e-6);
+            let fine = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], self.field.scales[2], 2) - 0.5;
+            let amplitude = self.field.weights[2] / self.field.weights.iter().sum::<f32>().max(1e-6);
             blend(rgb, if fine > 0.0 { f.colours.heart } else { f.colours.wood },
                 (fine.abs() * amplitude * 2.2).min(0.4))
         } else { rgb };
@@ -195,7 +169,7 @@ mod tests {
     fn drifts_join_at_bricks_and_wrapped_world_edges() {
         // Deliberately incommensurate periods, including a world smaller than a broad drift.
         for setting in [PAINTED, LAYERED] {
-            let m = Meadow { periods: [73, 23], ..setting };
+            let m = Meadow { field: PatchField { periods: [73, 23], ..setting.field }, ..setting };
             check_wrapped_field(&m);
         }
     }
@@ -224,7 +198,7 @@ mod tests {
         };
         let mut remaining = positions(PAINTED);
         assert_eq!(remaining, positions(LAYERED));
-        assert_eq!(remaining, positions(Meadow { weights: [0.0; 3], ..PAINTED }));
+        assert_eq!(remaining, positions(Meadow { field: PatchField { weights: [0.0; 3], ..PAINTED.field }, ..PAINTED }));
         let mut todo: Vec<_> = remaining.iter().copied().filter(|p| p[1] == 0).collect();
         assert_eq!(todo.len(), 4);
         while let Some(p) = todo.pop() {
