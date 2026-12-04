@@ -185,6 +185,10 @@ fn a_re_paired_survivor_does_not_breed_again_in_its_year() {
     // BONDS stage 1: one litter per den; the jump moves no body's age, so the litter is
     // brought to its independence here.
     crate::test_social::come_of_age(&mut fauna);
+    // The survivor's den may have followed the orphaned litter while the newcomer slept
+    // elsewhere; the case is the year's count, so the two share the den again here.
+    let home = fauna.den_of(mate);
+    crate::test_social::set_den(&mut fauna, next, home);
     let again = run(&mut fauna, &mut world, &mut flora, 200);
     assert_eq!(again.len(), 1, "the next year's window: {again:?}");
 }
