@@ -1746,7 +1746,7 @@ pub(crate) fn ledges_fresh(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &Flo
         return;
     }
     #[cfg(feature = "profile")]
-    let at = std::time::Instant::now();
+    let at = cubarium_voxel::profile::now();
     let mut faces: Vec<VineFace> = fv.cover.iter().map(|f| f.face).filter(|f| !f.dir.is_underside()).collect();
     faces.sort_unstable_by_key(|f| (f.x, f.z, f.dir, f.y));
     let mut out = Vec::new();

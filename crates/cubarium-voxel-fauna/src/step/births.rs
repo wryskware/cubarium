@@ -106,7 +106,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
         match rule.mode {
             crate::BirthMode::Gestation => {
                 #[cfg(feature = "profile")]
-                let (at, before) = (std::time::Instant::now(), newborns.len());
+                let (at, before) = (cubarium_voxel::profile::now(), newborns.len());
                 gestate(fauna, i, &sc, &rule, (view.config.seed, year), &mut newborns);
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
@@ -127,7 +127,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     });
     timed!(BirthDormant, dormant_eggs(fauna, view, flora, dusk, &mut newborns));
     #[cfg(feature = "profile")]
-    let insert_at = std::time::Instant::now();
+    let insert_at = cubarium_voxel::profile::now();
     let fresh: Vec<(u64, Founder)> = newborns
         .iter()
         .filter_map(|n| n.founder.map(|f| (n.id, f)))
@@ -1421,7 +1421,7 @@ pub(crate) fn nest_target_face_where<L: crate::own::Layer + ?Sized>(
     let c = view.config;
     let (lo, hi) = (a.pose.y_m - flight.band_max_m, a.pose.y_m + flight.band_max_m);
     #[cfg(feature = "profile")]
-    let scan_at = std::time::Instant::now();
+    let scan_at = cubarium_voxel::profile::now();
     // FAUNA-GROW: the nearest few read cell by cell (`crate::near`), as the scan over every
     // x column in reach found them.
     let near = crate::near::nearest_wall_faces(&c, fv, a.pose.x, a.pose.z, lo, hi, reach, NEST_CANDIDATES);

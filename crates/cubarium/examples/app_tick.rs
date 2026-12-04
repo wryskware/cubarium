@@ -403,6 +403,8 @@ fn stats_delta(a: &HostedStats, b: &HostedStats, wall: f64) -> serde_json::Value
 }
 
 fn main() -> Result<()> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
     let rules: Vec<(String, String)> = args

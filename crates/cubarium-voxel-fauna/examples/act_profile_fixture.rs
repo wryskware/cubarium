@@ -8,6 +8,9 @@ use cubarium_voxel_flora::{Flora, FloraConfig};
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
+    // FAUNA-TRIM: the act stages it reports are fine clocks, which are opt-in.
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::set_fine(true);
     let out = PathBuf::from(std::env::args().nth(1).expect("output directory"));
     std::fs::create_dir_all(&out)?;
     let mut world = World::empty(Config {

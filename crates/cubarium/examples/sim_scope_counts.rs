@@ -482,6 +482,8 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
 }
 
 fn main() -> Result<()> {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if arg(&args, "verify_water").as_deref() != Some("1") {
         return run(&args);

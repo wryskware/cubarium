@@ -30,6 +30,8 @@ use cubarium_voxel_sim::{Sim, SimConfig};
 const TICKS_PER_MIN: u64 = 60 * TICK_HZ as u64;
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().cloned().unwrap_or_default();
     let get = |key: &str| -> Option<String> {

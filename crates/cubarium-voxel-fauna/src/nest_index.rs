@@ -231,7 +231,7 @@ pub(crate) fn scan(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, f: Found
 pub(crate) fn count(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, f: Founder, px: f64, pz: f64, r: f64, view: &VoxelView<'_>) -> u64 {
     let fauna = &fauna.see();
     #[cfg(feature = "profile")]
-    let t0 = std::time::Instant::now();
+    let t0 = cubarium_voxel::profile::now();
     let voxel = view.config.voxel_m;
     let ring = f64::from(view.config.width) * voxel;
     let near = |x: f64, z: f64| {
@@ -270,7 +270,9 @@ pub mod profile {
         *ON.get_or_init(|| std::env::var("CUBARIUM_NEST_CHECK").is_ok_and(|v| v == "1"))
     }
 
-    pub(super) fn note(t0: std::time::Instant, indexed: bool, scan: impl FnOnce() -> u64, n: u64) {
+    /// FAUNA-TRIM: `t0` is `None` while the fine clocks are off, and then nothing is noted.
+    pub(super) fn note(t0: Option<std::time::Instant>, indexed: bool, scan: impl FnOnce() -> u64, n: u64) {
+        let Some(t0) = t0 else { return };
         C[0].fetch_add(1, Ordering::Relaxed);
         C[1].fetch_add(u64::from(indexed), Ordering::Relaxed);
         C[2].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);

@@ -57,6 +57,8 @@ fn nanos() -> [u64; Phase::COUNT] {
 }
 
 fn main() {
+    // FAUNA-TRIM: this tool reads the fine clocks (spots, rules, act stages), which are opt-in.
+    cubarium_voxel::profile::set_fine(true);
     let started = Instant::now();
     let config: String = arg("config", "config/desktop/voxel.toml".to_string());
     let seed: u64 = arg("seed", 14400042426867678818);

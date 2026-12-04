@@ -599,6 +599,104 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     replace the stored pack; identified scent marks, boundary meetings, loners and new packs); then the new
     bird's pairs and calls once the bird exists; then loose groups (frondgrazer herds, seedporter tribes,
     loftstriders).
+  - Stage 1 plan question 1, sexes (same review; plan at `/build/scratch/BONDS/plan-stage1.md`): "any two adults
+    is fine btw". Veilhounds have no sexes in stage 1: any two adults may pair, and the better-fed one carries.
+    Sexes stay a separate, later question.
+  - Stage 1 plan question 2, parent and young (same review): parent and its own young never pair. "never is fine
+    as long as arrival by capacity is turned on and also only activates when the current population cant breed.
+    and tbh idk if we even want to turn it on because its like oops you extincted the veilhound, good job.. as
+    part of a regular game scenario." So: a population that cannot breed may die out, and that extinction is a
+    leaning toward being a real outcome of a regular game. If animals ever re-arrive after the first arrival, it
+    is only when the population present cannot breed (re-arrival is off by default today,
+    `fauna.founding.arrival.rearrive`).
+  - Stage 1 plan question 3, widowed breeder (same review): "yes". A Veilhound conceives only with a living mate
+    it has been with recently; a widowed breeder has no new litter until it pairs again, and the litter already
+    born is still raised.
+  - Stage 1 plan question 4, litters and dens (same review): "yes one litter per den". A den holds one litter at
+    a time; a second pair settles its own den on unmarked ground, which is how a new pack forms.
+  - Stage 1 plan question 5, pack size (same review): "yes no limit". No stored maximum for a Veilhound pack;
+    size follows from one litter per den, mate choice and food (this replaces the fixed maximum behind the
+    2026-10-26 "until a place opens").
+  - Stage 1 plan question 6, the dead (same review): "hounds dont eat hounds". A Veilhound's body is remains for
+    every other eater, and Veilhounds leave it, so killing a neighbour never feeds a pack.
+- **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
+  `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
+  so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
+  "yah backpocket is a no. looks like a weird vagina slot." Flag-hands: "flag hands is weird. like its was okay
+  maybe overall but would prefer the accent at the wingtips or something. flag hands dont make biological sense
+  unless its like using them as semaphores.."
+  - Later the same day, on the shortlist sheet `/build/scratch/BIRD/bird-shortlist-2026-12-04.png`: "no medalion
+    tail or pod cloak. peephole could maybe be changed so that it is a flat accented tail pad instead of one with a
+    hole." Out so far: Back-pocket, Folded neck, Medallion-tail, Pod-cloak. Peephole continues as a variant with a
+    solid tail pad that carries the accent.
+  - On the tail-pad variant (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-sheet.png`): "id make the head more bird like
+    but im not opposed to four legs since we have a lot of hexapod animals already". Four legs plus wings is
+    acceptable for the bird; the head should read as a bird's.
+  - On the bird-head rendering (`/build/scratch/BIRD/r3/gpt-r3-tail-pad-birdhead-sheet.png`): "yeah that raelyl did
+    a bad job. it took bird and made the rest of the body more bird and changed the wings. maybe lets just skip to
+    seeing what a voxel model at the highest detail looks like for this one. id also like to see models for the
+    (wingtipped accented) flag-hands, the spoon tips, frill-ray, and slat-throat".
+  - On the five voxel models (`/build/scratch/BIRD/models/bird-models-all-sheet.png`): "all look good except
+    spoontip which is shit and flag hand thing would be fine but i meant remove the "hand" pads altogether."
+    Spoon tips is out. Still in as models: tail-pad, Flag-hands without the paddle arms (accent at the wingtips),
+    Frillray, Slat-throat.
+- **The bellwing is drawn too big; bring it down** (Wrysk, 2026-12-04, seeing today's bellwing model beside the
+  bird candidates at one scale, `/build/scratch/BIRD/models/compare/bird-models-compare.png`): "bring bellwing
+  down. its drawn size would make it extremeley not-dense. which like it is made of mostly membranes, but yeah i
+  dont thin its right at 33cm wide." Also asked for a high-detail bellwing model this pass, "but adjust its size
+  first". The size to draw it at is not yet given a number by Wrysk (my working target for the candidate model:
+  bell about 10 cm, vanes spanning 22 to 25 cm). On the bird: "the tail-pad seems smaller than the others btw? is
+  the 3 voxel wingspang something that is fixed or can we make these guys a little bigger?" (a leaning toward a
+  somewhat bigger bird; the 3 to 5 voxel span was never Wrysk's number).
+- **Bird candidates kept; Slat-throat the favourite, its throat to be reworked in concept art** (Wrysk,
+  2026-12-04, on the four jay-size models): "so i think we should save all of these as other potential bird
+  candidates, maybe recolored or slightly modified. the slat jaw is kindof my favorite though not because its
+  necessarily the best but because its so endearingly derpy. the offset pupils and tongue hanging out are so
+  great. i do think its worth reworking the throat thing though so its not just like a perfect ball thats
+  attached in front. like give it some shape and some texture, maybe ridges? probably better to do in concept
+  art first than on the model". The four are kept in `art/gen/runs/bird-candidates-2026-12-04/` (untracked).
+  A favourite, not a final pick. Keep: the offset pupils and the tongue hanging out.
+  - On the throat (same day, from the word "pleated" in the list of concept variants, before seeing pictures):
+    "pleated made me think of like that dragonscale texture you can make with crochet, or maybe im thinking of
+    dragon eggs. where its that like wedged scales look, although these would be soft more like feathers". An
+    idea to see drawn: overlapping wedge-shaped scales, soft like feathers.
+- **Bellwing model: lighter colours, iridescent wings** (Wrysk, 2026-12-04, on the high-detail bellwing model
+  at the smaller size): "i forgot how dark the original bellwing concept are was. can we lighten the colors on
+  the model? and the wings should read as irridescant". How much lighter is not given; options to be shown.
+  - On the three feather-scale takes (`/build/scratch/BIRD/r4/gpt-r4-slat-throat-scaled-strip.png`): "(1) or
+    (3) for the throats. but ugh we needa keep reminding gpt to not do fucking outter glow. these should be
+    transparent pngs.." Take 1 is the looser, fluffier bib; take 3 the larger flatter scales with pale rims.
+    Concept images: no outer glow, transparent background.
+  - Throat direction chosen (same day, on the clean redraws): "yeah i like mine the best so lets go with that
+    direction. i think keep the pronounced throat bulbous but the floof can go down its chest a bit like a bib."
+    So: the soft feather-scale throat; the throat stays a pronounced bulb; the fluff continues down the chest
+    as a bib.
+- **Bellwing: redo the palette, do not lighten it** (Wrysk, 2026-12-04, on three lightness steps of the same
+  hues): "no all these lightenings of the bellwing are no good. they just look desaturated and greyed out. we
+  need to actually redo the bellwing's palette. also the proboscusy thing was always a bit too pale for me but
+  i couldnt get the right color theory balanced on the older pass." New palettes to be shown as options; the
+  siphon gets a stronger colour the palette is balanced around.
+  - On the four bib concepts (`/build/scratch/BIRD/r4/gpt-r5-slat-throat-bib-sheet.png`): "i dont like how any
+    of the most recent generations make two separate sections- the throat and the bib. i kinda wanted one
+    oblong piece." Wrysk also meant to show a picture of the scale pattern they had in mind; only a screenshot
+    of the model arrived, so the pattern reference is still to come.
+  - Bellwing palettes (`/build/scratch/BIRD/models/bellwing/bellwing-palette-sheet.png`): "vivid plum or
+    cobalt-cyan. we could even have both maybe or a mix? dimorphism? lineages?" Two palettes in play; how both
+    might be used is an open question Wrysk raised, not a decision.
+  - With the pattern reference (crocheted "dragon eggs", raised cupped wedge scales in overlapping rows; kept
+    at `art/gen/runs/bird-candidates-2026-12-04/concept/wrysk-scale-pattern-reference.png`), on the one-piece
+    concepts E to H (`/build/scratch/BIRD/r4/gpt-r6-slat-throat-oblong-sheet.png`): "i guess g is the closest
+    shape because i like the tapered point end going into the body although this particular image it just looks
+    copy-pasted on top.. in any case, we can move forward with the model changes without the art being perfect
+    as long as we have a clear description. maybe one more round."
+  - Bellwing colours (same message): "inherited is fine. i actually like cobalt cyan and cobalt magenta-lip as
+    the two choices, dropping the other contender. and maybe the cyan->magenta depends on something like tis
+    health or how well fed it is, the way flamingos turn pink. like they drink from mostly pink flowers so its
+    plausible the color comes from those." Vivid-plum is out. The two forms are cobalt-cyan and cobalt with a
+    magenta lip. Colour from diet is a "maybe", not decided.
+  - Bellwing colour comes from diet only (Wrysk, 2026-12-04, asked "diet instead of inherited, or both?":
+    "diet only"). One scale from cobalt with a cyan lip (no pigment) to cobalt with a magenta lip (full
+    pigment); no inherited colour lines. How the pigment shows on the body is still to be picked from options.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
@@ -1093,6 +1191,18 @@ ambient piece stays a mode.
 - **Grass wind follows the weather, and wants the light sheen** (2026-12-04, on the AG-9 wind films at
   strengths 1 and 2): "i think wind strength should vary based on weather. the ranges shown seem fine.
   only comment would be that they dont have the lightness sheen that we observed from zelda."
+  On the AG-10 sheen films (subtle, medium, strong; one travelling band): "medium or strong. possible
+  controlled by wind strength. definitely should not be uniformly colored. also the motion being uniform
+  looks weird.. less like wind and more like im on acid getting visuals lol. if the motion is not quite
+  uniform, and sheen folows from how much displacement is made, then it falls out naturally."
+  On the AG-11 films (drifting gust layers; each blade lightens by how far it bends, in its own colour;
+  wind strength 0.4 / 1 / 2 for calm / breezy / lively, sheen gain 0.65): "looks really good."
+  On the sheen gain (0.5, 0.65, 0.8 shown at breezy): "in mid weather id opt for the highest gain
+  probably".
+- **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
+  keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
+  changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
+  experiement we need precise data from."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and

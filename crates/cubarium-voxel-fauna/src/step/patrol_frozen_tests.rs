@@ -313,6 +313,8 @@ fn a_patrolling_world_steps_the_same_at_one_thread_and_at_four() {
 #[test]
 fn a_due_patrolling_lanternjaw_is_not_decided_again_serially() {
     use cubarium_voxel::profile::rules::{Rule, read};
+    // FAUNA-TRIM: the rule counters are fine clocks, off unless turned on.
+    cubarium_voxel::profile::set_fine(true);
     let (world, mut flora, mut fauna, _) = scene(Case::Choosing, true);
     let (patrol, serial) = (read(Rule::Patrol)[1], read(Rule::Serial)[1]);
     for _ in 0..20 {
