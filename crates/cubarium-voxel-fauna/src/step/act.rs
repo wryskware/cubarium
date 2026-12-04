@@ -33,6 +33,9 @@ mod tails_tests;
 #[cfg(test)]
 #[path = "sip_scan_tests.rs"]
 mod sip_scan_tests;
+#[cfg(test)]
+#[path = "act_prey_tests.rs"]
+mod prey_tests;
 
 /// What one body's act leaves for the serial pass, after its parallel motion.
 pub(super) struct Acted {
@@ -128,7 +131,7 @@ pub(super) fn act(
             ap::body(&o.me, &o.config, matches!(tail, Tail::Still));
             #[cfg(feature = "profile")]
             drop(motion);
-            let plan = if planning { plan_tail(&o, view, plants, &tail, sips) } else { None };
+            let plan = plan_tail(&o, view, plants, &tail, planning, sips);
             *a = *o.me;
             out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), flush, before, tail, plan });
         })
@@ -285,10 +288,11 @@ pub(super) fn act_serial(
     match (tail, plan) {
         (Tail::Still, _) => return,
         (Tail::Done, _) => {}
-        (Tail::Glider(g), _) => {
+        (Tail::Glider(g), plan) => {
             // A glider on its feet bites as a walker does, the field's sward too.
             fresh.field_bitten = true;
-            glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i)
+            let prey = planned_prey(fauna, i, plan);
+            glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i, prey)
         }
         (Tail::Sip { manifest, shape, feed, otherwise }, plan) => {
             let founder = fauna.animals[i].founder.expect("a founder body");
@@ -374,11 +378,12 @@ pub(super) fn act_serial(
                 State::Resting
             };
         }
-        (t, _) => {
+        (t, plan) => {
             if matches!(t, Tail::Feed { .. }) {
                 fresh.field_bitten = true;
             }
-            founder_tail(fauna, i, view, flora, seed, tick, hits, t)
+            let prey = planned_prey(fauna, i, plan);
+            founder_tail(fauna, i, view, flora, seed, tick, hits, t, prey)
         }
     }
     #[cfg(feature = "profile")]
@@ -412,6 +417,14 @@ pub(super) fn act_serial(
     }
 }
 
+/// A [`PreyPlan`]'s scan when the lane can use it ([`PreyPlan::fresh`]).
+fn planned_prey(fauna: &crate::live::Cx<'_>, i: usize, plan: Option<Plan>) -> Option<Option<u64>> {
+    match plan {
+        Some(Plan::Prey(p)) => p.fresh(fauna, i),
+        _ => None,
+    }
+}
+
 /// **ACT-TAILS: a feeding tail's search, made in the parallel pass.** A walker's bite and a
 /// flyer's sip read the plants, their own body and (a bite) the colonies, then write. The
 /// reads are the costly part, so the motion pass makes them for every body on the layer as
@@ -423,6 +436,34 @@ pub(super) fn act_serial(
 pub(super) enum Plan {
     Feed(Box<FeedPlan>),
     Sip(Box<SipPlan>),
+    Prey(Box<PreyPlan>),
+}
+
+/// **ACT-LANE: a hunter's capsule scan, made in the parallel pass** ([`prey_in_capsule_as`]):
+/// a walking hunter's feed tail ([`founder_tail`]) and a glider's catch ([`glider::glider_act`])
+/// read every body, the costliest read of the serial lane. The plan scans the others as the
+/// act began (as every walker's motion sees them) from the body as its motion left it. The
+/// lane uses it while the body is unchanged and the prey found is still in the roster (no
+/// strike on a body that is gone), and otherwise scans again at the body's turn. Unlike a
+/// feeding plan it is not the lane's scan: a prey that moved in the lane since is judged where
+/// it stood.
+pub(super) struct PreyPlan {
+    me: Animal,
+    prey: Option<u64>,
+}
+
+impl PreyPlan {
+    /// The planned scan's answer, or `None` when the lane must scan again.
+    fn fresh(&self, fauna: &crate::live::Cx<'_>, i: usize) -> Option<Option<u64>> {
+        let ok = fauna.animals[i] == self.me && self.prey.is_none_or(|p| fauna.animals.binary_search_by_key(&p, |a| a.id).is_ok());
+        #[cfg(feature = "profile")]
+        if !ok {
+            drop(ap::nested(Stage::PreyStale));
+        }
+        #[cfg(test)]
+        prey_tests::count(ok);
+        ok.then_some(self.prey)
+    }
 }
 
 /// A walker's planned bite.
@@ -647,13 +688,25 @@ fn sip_plan(
 /// is no hunter and no hand picker (a hunter's tail reads the other bodies, which the serial
 /// pass moves), and a flyer's sip when `sips` (the blooms are cut, [`act`]). On the body as its
 /// motion left it and the plants as the act began.
-fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sips: bool) -> Option<Plan> {
+fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, planning: bool, sips: bool) -> Option<Plan> {
     let fv = plants.view();
     let me: Animal = *o.me;
     let phys = o.config.founder(me.founder?);
+    // ACT-LANE: a hunter's capsule scan ([`PreyPlan`]), asked under [`founder_tail`]'s gates
+    // (no strike under way, no pup, wanting food), or [`glider::catch_scan`]'s.
+    let prey = |geometry: &crate::Body| {
+        #[cfg(feature = "profile")]
+        let _plan = ap::nested(Stage::PreyPlan);
+        let h = phys.active_hunter().expect("a hunter");
+        Plan::Prey(Box::new(PreyPlan { me, prey: prey_in_capsule_as(o, o.i, &me, view, geometry, &h) }))
+    };
     match tail {
-        Tail::Feed { manifest, geometry, feed, .. } => {
-            if phys.active_hunter().is_some() || glider::hand_picker(phys) {
+        Tail::Feed { geometry, .. } if phys.active_hunter().is_some() => {
+            (me.strike.is_none() && !me.pack.is_some_and(|m| m.pup) && me.eating).then(|| prey(geometry))
+        }
+        Tail::Glider(_) => glider::catch_scan(view, &fv, &me, phys).then(|| prey(&phys.body_at(me.body))),
+        Tail::Feed { manifest, geometry, feed, .. } if planning => {
+            if glider::hand_picker(phys) {
                 return None;
             }
             #[cfg(feature = "profile")]
@@ -900,10 +953,11 @@ pub(super) fn founder_act(
     hits: &mut Vec<Hit>,
 ) {
     let tail = Own::run(fauna, i, |o| founder_motion(o, view));
-    founder_tail(fauna, i, view, flora, seed, tick, hits, tail);
+    founder_tail(fauna, i, view, flora, seed, tick, hits, tail, None);
 }
 
 /// A walker's serial tail, on the live layer: its strike's windup or lunge, or its bite.
+/// `prey`: its capsule scan when the motion pass made it ([`PreyPlan`]); `None` scans here.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn founder_tail(
     fauna: &mut crate::live::Cx<'_>,
@@ -914,6 +968,7 @@ pub(super) fn founder_tail(
     tick: u64,
     hits: &mut Vec<Hit>,
     tail: Tail,
+    prey: Option<Option<u64>>,
 ) {
     match tail {
         Tail::Strike(h) => {
@@ -934,7 +989,7 @@ pub(super) fn founder_tail(
             let wants = fauna.animals[i].eating;
             let target = match phys.active_hunter() {
                 Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
-                    prey_in_capsule(fauna, i, view, &geometry, &h)
+                    prey.unwrap_or_else(|| prey_in_capsule(fauna, i, view, &geometry, &h))
                 }
                 _ => None,
             };
@@ -1823,8 +1878,23 @@ pub(crate) fn prey_in_capsule(
     geometry: &crate::Body,
     h: &crate::Hunter,
 ) -> Option<u64> {
+    let a = fauna.see().animals[i];
+    prey_in_capsule_as(fauna, i, &a, view, geometry, h)
+}
+
+/// [`prey_in_capsule`] for body `i` standing as `a` (ACT-LANE: the motion pass's plan reads
+/// the body as its motion left it, and the others as the act began: [`Plan::Prey`]).
+pub(super) fn prey_in_capsule_as(
+    fauna: &(impl crate::live::AsSee + ?Sized),
+    i: usize,
+    a: &Animal,
+    view: &VoxelView<'_>,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+) -> Option<u64> {
+    #[cfg(feature = "profile")]
+    let _scan = ap::nested(Stage::PreyScan);
     let fauna = &fauna.see();
-    let a = &fauna.animals[i];
     if a.mobility.climb.is_some()
         || (a.founder == Some(crate::Founder::Seedporter) && fauna.night.since_set_h.is_finite()) {
         return None;

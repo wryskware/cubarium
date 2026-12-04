@@ -401,7 +401,28 @@ fn stand_perch(kind: PerchKind, site: Site, layer: &StandLayer) -> Perch {
     }
 }
 
+/// **ACT-LANE: whether [`glider_act`] may scan for a catch** ([`super::prey_in_capsule`]) for
+/// `a` as the act begins: a catching glider awake on its feet, or perched with a due bite it
+/// wants, with no fruit in its mouth's reach. The act's motion pass scans for it then
+/// ([`super::PreyPlan`]); a scan this misses is made in the lane.
+pub(super) fn catch_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, phys: &crate::FounderPhysiology) -> bool {
+    let Some(founder) = a.founder else { return false };
+    phys.catch_bellwings
+        && phys.active_hunter().is_some()
+        && a.state != State::Asleep
+        && match a.mobility.mode {
+            MobilityMode::Ground => true,
+            MobilityMode::Perched => {
+                a.age_ticks % founder.manifest().cadence_ticks() == 0 && a.founder_state.held.feed > 0.0 && a.eating
+            }
+            _ => false,
+        }
+        && glider_fruit_in_reach(view, fv, a, phys).is_none()
+}
+
 /// **One glider's tick** (F3), in place of a walker's act. The module doc has the rules.
+/// `prey`: its catch's capsule scan when the motion pass made it ([`catch_scan`]); `None`
+/// scans here.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn glider_act(
     fauna: &mut crate::live::Cx<'_>,
@@ -413,6 +434,7 @@ pub(super) fn glider_act(
     hits: &mut Vec<Hit>,
     glider: Glider,
     i: usize,
+    prey: Option<Option<u64>>,
 ) {
     let founder = fauna.animals[i].founder.expect("a founder body");
     let asleep = fauna.animals[i].state == State::Asleep;
@@ -423,7 +445,7 @@ pub(super) fn glider_act(
             crate::gait::rest(fauna, i, founder);
             return;
         }
-        ground_tick(fauna, view, flora, seed, tick, glider, i, hits);
+        ground_tick(fauna, view, flora, seed, tick, glider, i, hits, prey);
         // ECO-INT: on its feet at a vine's leafy face it looks at what the vine holds.
         crate::treecheck::note(fauna, i, view, &flora.view());
         return;
@@ -455,7 +477,7 @@ pub(super) fn glider_act(
                 && fauna.animals[i].strike.is_none()
                 && super::glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], &phys).is_none()
             {
-                if let Some(prey) = super::prey_in_capsule(fauna, i, view, &g, &h) {
+                if let Some(prey) = prey.unwrap_or_else(|| super::prey_in_capsule(fauna, i, view, &g, &h)) {
                     super::start_strike(fauna, i, prey);
                     return;
                 }
@@ -496,6 +518,7 @@ fn ground_tick(
     glider: Glider,
     i: usize,
     hits: &mut Vec<Hit>,
+    prey: Option<Option<u64>>,
 ) {
     #[cfg(feature = "profile")]
     let _act_part = crate::act_profile::nested(crate::act_profile::Stage::GliderGround);
@@ -511,7 +534,7 @@ fn ground_tick(
     let catch = phys.catch_bellwings
         && super::glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], &phys).is_none()
         && phys.active_hunter().is_some_and(|h| {
-            super::prey_in_capsule(fauna, i, view, &geometry, &h).is_some()
+            prey.unwrap_or_else(|| super::prey_in_capsule(fauna, i, view, &geometry, &h)).is_some()
                 || crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry)
         });
     fauna.animals[i].founder_state.held.feed = if catch { held.feed } else { 0.0};
