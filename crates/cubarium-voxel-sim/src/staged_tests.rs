@@ -797,6 +797,8 @@ fn a_pack_held_hungry_body_still_counts_in_fed_rest() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
+    // BONDS stage 1: the pack-held body is a Veilhound's (no stored pack to hand another's).
+    a.founder = Some(f);
     let reason = cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, Some(cubarium_voxel_fauna::Steer::Pack), false, false);
     assert_eq!(reason, None, "fixture: a starving pack-held body has no excuse");
     let mut w = Window::open(&sim);
@@ -821,6 +823,9 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
+    // BONDS stage 1: a hound is a grown body of the pack lineage (there is no stored pack to
+    // hand a body of another lineage, as this fixture did), so the read body is a Veilhound's.
+    a.founder = Some(f);
     let stage = StageConfig { frozen_samples_min: 2, ..Default::default() };
 
     let mut w = Window::open(&sim);
