@@ -260,7 +260,7 @@ Qwen-Image 2.1 usage notes (Wrysk, 2026-09-21):
   samplers need fewer. Log steps, sampler and cfg per candidate.
 
 **GPT-image via Codex (agent lane, quality).** No API key: `art/gen/tools/gpt_image.sh`
-runs `codex exec -m gpt-6.2-sol` with its `image_generation` tool. Prose block + card as
+runs `codex exec` on the newest Sol model (resolved from Codex's catalog) with its `image_generation` tool. Prose block + card as
 sentences; grids of poses, transparent backgrounds and reference-image edits all work.
 Wrysk's read: by far the best upstream provider. Adobe Firefly MCP (GPT-image 2.5) is a
 coming second upstream lane, same cards and log.
