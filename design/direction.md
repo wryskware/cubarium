@@ -625,6 +625,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   "yah backpocket is a no. looks like a weird vagina slot." Flag-hands: "flag hands is weird. like its was okay
   maybe overall but would prefer the accent at the wingtips or something. flag hands dont make biological sense
   unless its like using them as semaphores.."
+  - Later the same day, on the shortlist sheet `/build/scratch/BIRD/bird-shortlist-2026-12-04.png`: "no medalion
+    tail or pod cloak. peephole could maybe be changed so that it is a flat accented tail pad instead of one with a
+    hole." Out so far: Back-pocket, Folded neck, Medallion-tail, Pod-cloak. Peephole continues as a variant with a
+    solid tail pad that carries the accent.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
