@@ -7012,6 +7012,8 @@ flora.springturf.wood_max_ceiling	0.0
 flora.springturf.wood_max_per_substrate	0.0
 flora.springturf.wood_rate	0.01
 flora.step_every	40
+flora.step_every_2x	40
+flora.step_every_3x	120
 flora.stonecushion.alive_min	0.01
 flora.stonecushion.alpha	2.0
 flora.stonecushion.assimilation	0.004
@@ -7549,7 +7551,7 @@ light.shadow_ground_mask	20
 light.shadow_growth_steps	4
 light.shadow_hold_tiles	true
 light.shadow_index_pages_per_frame	512
-light.shadow_swap_painted	false
+light.shadow_swap_painted	true
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
 light.sun_shadows	"map"
@@ -7561,7 +7563,7 @@ light.taa_history_filter	1.0
 light.taa_live_frames	4.0
 light.taa_move_frames	8.0
 light.taa_period	8
-light.taa_render_ratio	1.5
+light.taa_render_ratio	1.0
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5
 light.torus_haze_curve	2.0

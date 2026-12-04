@@ -1760,6 +1760,7 @@ pub fn run_voxel(args: &Voxel, stop: &AtomicBool) -> Result<()> {
 
     // The display's water fidelity is its config's (`water_every`, live by default); a
     // coarse one is said, since it changes how fast water spreads on screen.
+    sim.flora_mut().apply_play_speed(speed);
     cubarium_session::create::set_water_every(&mut sim, cfg.sim.water_every);
 
     // The world that was built is the world the config drew, unless a snapshot was

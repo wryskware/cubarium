@@ -4,8 +4,8 @@
 //! that one tick carried every stand's work (0.2–0.3 s on a grown 512² world) and the app
 //! froze on it. Spread, the world's columns are split into [`FloraConfig::plant_slices`]
 //! **slices** and each tick of the clock steps one slice: its stands, ground, the vines rooted
-//! in it (with every face they own, PLANT-SPREAD F) and field cells, with the full step's `dt` (each slice keeps its own count of ticks since it
-//! last stepped, [`Flora::slice_since`]). Every site still steps once per `step_every`
+//! in it (with every face they own, PLANT-SPREAD F) and field cells. Stands and vines
+//! measure their own elapsed time. On a stable schedule each site steps once per `step_every`
 //! ticks; only the tick it steps on moves. Births, deaths and every derived cache follow on
 //! the slice's own tick, so no part of the world waits for a cycle's end.
 //!
@@ -24,6 +24,51 @@ use std::sync::Arc;
 
 use crate::splice::Splices;
 use crate::{FloraConfig, Ground, Site, Stand};
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum PlaySpeed {
+    One,
+    Two,
+    Three,
+}
+
+/// The schedule actually being visited. A live change can request another one
+/// while this one finishes its first traversal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Schedule {
+    pub every: u32,
+    pub slices: u32,
+    pub tile: u32,
+}
+
+impl Schedule {
+    pub(crate) fn of(config: &FloraConfig, speed: PlaySpeed) -> Self {
+        let every = match speed {
+            PlaySpeed::One => config.step_every,
+            PlaySpeed::Two => config.step_every_2x,
+            PlaySpeed::Three => config.step_every_3x,
+        }.max(1);
+        Self { every, slices: slices_at(config.plant_slices, config.step_every, every), tile: config.plant_slice_tile }
+    }
+}
+
+/// **The slices at a speed's period** (CLOCK-3X, 2026-12-03): `plant_slices` is the count at
+/// the 1x period `step_every`, and a speed with period `every` takes that count scaled by
+/// `every / step_every`, rounded to nearest, so each tick carries the same share of the
+/// plants at every speed (40 slices over 40 ticks at 1x, 120 over 120 at 3x: one slice every
+/// tick at both). The 1x count is first held to `1..=step_every`, the result to
+/// `1..=every`. `1` stays the whole step at every speed: it is a mode, not a share.
+/// With equal periods this is the 1x count unchanged.
+fn slices_at(base: u32, base_every: u32, every: u32) -> u32 {
+    let cap = every.min(u16::MAX.into());
+    let base_every = base_every.max(1);
+    let base = base.clamp(1, base_every);
+    if base == 1 {
+        return 1;
+    }
+    let scaled = (u64::from(base) * u64::from(every) + u64::from(base_every) / 2) / u64::from(base_every);
+    (scaled.min(u64::from(u32::MAX)) as u32).clamp(1, cap)
+}
 
 /// The world's columns split into slices ([`SliceMap::slice_of`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -860,11 +905,11 @@ fn partition(n: usize, below: impl Fn(usize) -> bool) -> usize {
     lo
 }
 
-/// The slices a config spreads over: `plant_slices`, at least 1 and at most `step_every`.
+/// The slices a config spreads over at 1x: `plant_slices`, at least 1 and at most `step_every`.
 /// The ground-cover field ([`FloraConfig::groundcover_field`]) is spread with the rest
 /// (GC-SLICE): its cells step with their own column's slice.
 pub(crate) fn slices_of(config: &FloraConfig) -> u32 {
-    config.plant_slices.clamp(1, config.step_every.max(1))
+    Schedule::of(config, PlaySpeed::One).slices
 }
 
 impl FloraConfig {
@@ -874,15 +919,9 @@ impl FloraConfig {
     }
 }
 
-/// **The slice clock across a change of slices** (SAVE-DEFAULTS: a save loading at a new
-/// `plant_slices`, or any live [`crate::Flora::replace_config`] that moves the map): per slice
-/// of `new`, world ticks since its columns last stepped, from `old_since` counted on `old`'s
-/// slices. A new slice whose columns all come from one old slice takes that slice's count,
-/// exactly: so a refinement (20 slices to 40, in bands or in dealt tiles, where each new slice
-/// is half of an old one) gives each stand exactly its elapsed time. A new slice that
-/// gathers columns from several old slices takes the largest of their counts (no stand's time
-/// is skipped; the stands of the fresher slices get that difference again on its first step);
-/// a new slice with no column at all, the stalest count.
+/// On a reslice the ground clock takes the largest elapsed count among its
+/// source columns. The field accounts for fresher columns in `owe_reslice`.
+/// Stands and rooted vines measure elapsed time from their own last visit.
 pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> Vec<u32> {
     let stalest = old_since.iter().copied().max().unwrap_or(0);
     let mut out: Vec<Option<u32>> = vec![None; new.count() as usize];
@@ -894,16 +933,6 @@ pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> 
         }
     }
     out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
-}
-
-/// **[`carry_since`]'s change owed to the field** (GC-SLICE-FIX): a new slice that gathers
-/// columns from old slices of different counts counts from the largest, and each field column
-/// of a fresher one is excused the difference
-/// ([`crate::groundcover::GroundCover::owe_reslice`]), so the field charges every column
-/// exactly its own time. The stands are still charged the largest (one `dt` a step).
-pub(crate) fn owe_carry(field: &mut crate::groundcover::GroundCover, old: &SliceMap, old_since: &[u32], new: &SliceMap) {
-    let since = carry_since(old, old_since, new);
-    field.owe_reslice(old, old_since, 0, |x, z| since[new.slice_of(x, z) as usize]);
 }
 
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with
@@ -935,8 +964,8 @@ impl crate::Flora {
     /// map over `world`, its stands and ground and how many contiguous index runs each is,
     /// and the seconds one pass of finding every slice's stands and ground took.
     pub fn spread_census(&self, world: &cubarium_voxel::World) -> (Vec<SliceCensus>, f64) {
-        let slices = slices_of(&self.config);
-        let map = SliceMap::new(slices, self.config.plant_slice_tile, world.config().wrap());
+        let Schedule { slices, tile, .. } = self.schedule;
+        let map = SliceMap::new(slices, tile, world.config().wrap());
         let t = std::time::Instant::now();
         let mut ground = GroundSlices::default();
         let out = (0..slices)
@@ -1163,5 +1192,47 @@ mod tests {
             assert_eq!(covered, sites.len(), "every site in exactly one slice");
         }
         assert_eq!(Active::all().sorted(5, |i| sites[i]), vec![0, 1, 2, 3, 4]);
+    }
+
+    fn clocks(every: u32, e2: u32, e3: u32, slices: u32) -> [Schedule; 3] {
+        let c = FloraConfig { step_every: every, step_every_2x: e2, step_every_3x: e3, plant_slices: slices, plant_slice_tile: 0, ..FloraConfig::default() };
+        [PlaySpeed::One, PlaySpeed::Two, PlaySpeed::Three].map(|s| Schedule::of(&c, s))
+    }
+
+    /// CLOCK-3X: the slices follow the period, so a tick carries the same share of the
+    /// plants at every speed. Hand-worked: 40 slices over 40 ticks is one slice a tick, so 120
+    /// ticks take 120; 20 over 40 is one every other tick, so 120 take 60.
+    #[test]
+    fn slices_scale_with_the_speeds_period() {
+        let slices = |c: [Schedule; 3]| c.map(|s| (s.every, s.slices));
+        assert_eq!(slices(clocks(40, 40, 120, 40)), [(40, 40), (40, 40), (120, 120)]);
+        assert_eq!(slices(clocks(40, 60, 120, 20)), [(40, 20), (60, 30), (120, 60)]);
+        // Shorter periods scale down: 40 over 40 at a period of 10 is 10.
+        assert_eq!(slices(clocks(40, 10, 20, 40)), [(40, 40), (10, 10), (20, 20)]);
+        // Rounded to nearest: 3 · 6 / 4 = 4.5 -> 5; 3 · 5 / 4 = 3.75 -> 4; 3 · 2 / 4 = 1.5 -> 2.
+        assert_eq!(slices(clocks(4, 6, 5, 3)), [(4, 3), (6, 5), (5, 4)]);
+        assert_eq!(slices(clocks(4, 2, 2, 3)), [(4, 3), (2, 2), (2, 2)]);
+        // A 1x count over its period counts as the period, then scales: one slice a tick.
+        assert_eq!(slices(clocks(4, 8, 12, 50)), [(4, 4), (8, 8), (12, 12)]);
+        // A share that rounds below one slice still steps: at least 1, at most the period.
+        assert_eq!(slices(clocks(100, 1, 3, 2)), [(100, 2), (1, 1), (3, 1)]);
+        // 1 is the whole step at every speed.
+        assert_eq!(slices(clocks(40, 80, 120, 1)), [(40, 1), (80, 1), (120, 1)]);
+        // Equal periods: the 1x count unchanged.
+        for n in [1, 2, 7, 40, 41, 500] {
+            let c = clocks(40, 40, 40, n);
+            assert!(c.iter().all(|s| s.slices == n.clamp(1, 40)), "{n} slices at equal periods: {c:?}");
+        }
+    }
+
+    /// At 3x with period 120 and 40 slices at 1x (period 40), some slice is due on every tick,
+    /// as at 1x: no tick in a run of three periods goes without plant work.
+    #[test]
+    fn at_three_x_some_slice_is_due_on_every_tick() {
+        let [one, _, three] = clocks(40, 40, 120, 40);
+        for s in [one, three] {
+            let idle: Vec<u64> = (0..3 * u64::from(s.every)).filter(|&t| due(t, s.every, s.slices).is_none()).collect();
+            assert!(idle.is_empty(), "{s:?}: no slice due on ticks {idle:?}");
+        }
     }
 }

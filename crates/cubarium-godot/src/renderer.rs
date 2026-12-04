@@ -876,7 +876,7 @@ impl WorldRenderer {
 
     #[func]
     fn render_scale(&self) -> i64 {
-        let ratio = self.hosted.as_ref().map_or(1.5, |h| h.sampling().1);
+        let ratio = self.hosted.as_ref().map_or(1.0, |h| h.sampling().1);
         (100.0 / ratio).round() as i64
     }
 

@@ -12,7 +12,7 @@ func run() -> void:
 	shell.process_mode = Node.PROCESS_MODE_DISABLED
 	shell.settings_path = args[0].path_join("sampling.cfg")
 	shell.saves_root = args[0].path_join("saves")
-	var expected := ["smooth", 67]
+	var expected := ["smooth", 100]
 	var choose_scale := -1
 	var choose_mode := -1
 	match args[1]:
@@ -36,7 +36,7 @@ func run() -> void:
 		"override":
 			expected = ["four_samples", 100]
 		"restored", "picture", "renderer":
-			pass
+			expected = ["smooth", 67]
 		_:
 			quit(1)
 			return

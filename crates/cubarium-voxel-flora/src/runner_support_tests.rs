@@ -43,6 +43,7 @@ fn pair(left_s: f64) -> (Flora, usize, usize) {
     let di = flora.stands.iter().position(|s| s.site == d).unwrap();
     let parent = flora.stands[pi].id;
     flora.stands[di].support = Some(Support { parent, parent_site: p, left_s });
+    flora.tick = cubarium_voxel::ticks_at_least_one(1.0);
     (flora, pi, di)
 }
 

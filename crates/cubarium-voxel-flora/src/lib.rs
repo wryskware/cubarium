@@ -388,6 +388,11 @@ pub struct Site {
 /// One stand: a plant of one species rooted on one support face.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stand {
+    /// Flora tick of birth or the end of the last visit.
+    pub last_step_tick: u64,
+    /// The last tick a package left this donor. A reslice can revisit it in the same clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_send_tick: Option<std::num::NonZeroU64>,
     /// This stand's identity, from [`FloraLedger::births`]: every stand this layer has
     /// ever created has its own, founders included, and it never changes or repeats. A
     /// founder can die and its own species germinate on its site in the same tick, so a
@@ -608,6 +613,10 @@ pub struct Support {
 }
 
 impl Stand {
+    fn sent_since(&self, start_tick: u64) -> bool {
+        self.last_send_tick.is_some_and(|t| t.get() >= start_tick)
+    }
+
     /// **The crop as a renderer reads it** (BLOOMCROWN-FRUIT): its [`CropStage`] and the fruit
     /// hanging and set as shares of `sc.fruit_cap` (`sc` this stand's species' config).
     pub fn crop_look(&self, sc: &SpeciesConfig) -> CropLook {
@@ -3715,11 +3724,19 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
+    /// Plant period from 2x play speed up to 3x. Its slices follow it: `plant_slices` scaled
+    /// by this period over `step_every` (CLOCK-3X).
+    pub step_every_2x: u32,
+    /// Plant period at 3x play speed and above. Its slices follow it as the 2x period's do.
+    pub step_every_3x: u32,
     /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
     /// into this many slices and each tick of the plant clock steps one of them, with the
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
     /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
     /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
+    /// This is the count at 1x: the 2x and 3x periods scale it by their period over
+    /// `step_every`, rounded, so every speed puts the same share of plants on each tick
+    /// (CLOCK-3X, 2026-12-03); `1` is whole at every speed.
     /// **40** (PLANT-EVERY-TICK, 2026-11-30; Wrysk: "half-size plant slices every tick (40
     /// slices per 2 s instead of 20 on alternating ticks, same 2 s period)"): one half-size
     /// slice on every tick of the default clock, so no tick carries the plant work alone
@@ -3971,6 +3988,10 @@ fn default_groundcover_founder_cover() -> f64 {
     1.0
 }
 
+const DEFAULT_STEP_EVERY: u32 = 40;
+/// 3x play speed: 120 ticks (Wrysk, 2026-12-03); 1x and 2x stay at 40.
+const DEFAULT_STEP_EVERY_3X: u32 = 120;
+
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
         FloraConfig {
@@ -4001,9 +4022,9 @@ impl Default for FloraConfig {
             fell_dead_wood_fraction: 0.2,
             spoil_seeds: SpoilSeeds::Ride,
             seed_check_s: 30.0,
-            // Plants live on minute-to-hour clocks: a step every quarter second is
-            // invisible on the display and a fifth of the per-tick cost.
-            step_every: 40,
+            step_every: DEFAULT_STEP_EVERY,
+            step_every_2x: DEFAULT_STEP_EVERY,
+            step_every_3x: DEFAULT_STEP_EVERY_3X,
             plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
@@ -5853,6 +5874,27 @@ impl<'a> FloraView<'a> {
             .map(|i| &self.ground[i])
     }
 
+    /// **Whether living ground cover grows on `site`'s face** (Wrysk 2026-12-02, "No seed
+    /// marks on ground cover"): a [`SpeciesConfig::ground_cover`] stand on the face with
+    /// foliage (a carpet stand, or a tuft the snapshot merged in from the field), or a field
+    /// cell on the face holding a stock with cover and foliage. A cover grazed to bare stems
+    /// or gone counts as bare ground. Two binary searches at most.
+    pub fn ground_covered(&self, site: Site) -> bool {
+        self.stands_on(site)
+            .iter()
+            .any(|s| s.foliage > 0.0 && self.config.species(s.species).ground_cover)
+            || self
+                .field
+                .cell_at(site)
+                .is_some_and(|c| c.stocks.iter().any(|s| s.cover > 0.0 && s.foliage > 0.0))
+    }
+
+    /// The seed mark `g` draws ([`Ground::seed_mark`]), except on a face ground cover holds
+    /// ([`FloraView::ground_covered`]): marks show on bare ground only.
+    pub fn seed_mark_shown(&self, g: &Ground) -> Option<Species> {
+        g.seed_mark(self.tick, self.config).filter(|_| !self.ground_covered(g.site))
+    }
+
     /// The glassfilm stock on `site`, organic matter; 0 where there is none (R2a).
     pub fn film_at(&self, site: Site) -> f64 {
         self.ground_at(site).map_or(0.0, |g| g.film)
@@ -6451,6 +6493,11 @@ pub struct Flora {
     /// the start of every tick, never saved.
     #[serde(skip)]
     pub(crate) death_log: Vec<DeathRecord>,
+    /// Schedule in force and the first flora tick when it may change again.
+    /// After a change, honour one traversal so repeated requests cannot skip a slice forever.
+    schedule: spread::Schedule,
+    play_speed: spread::PlaySpeed,
+    change_allowed_at: u64,
     /// World ticks since the last plant step ([`FloraConfig::step_every`]): the next step
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
@@ -6567,6 +6614,9 @@ impl Flora {
 
     fn unchecked(config: FloraConfig) -> Flora {
         Flora {
+            schedule: spread::Schedule::of(&config, spread::PlaySpeed::One),
+            play_speed: spread::PlaySpeed::One,
+            change_allowed_at: 0,
             config,
             tick: 0,
             stands: Vec::new(),
@@ -6693,8 +6743,7 @@ impl Flora {
 
     pub fn replace_config(&mut self, config: FloraConfig) -> Result<(), String> {
         config.validate()?;
-        let old = std::mem::replace(&mut self.config, config);
-        self.carry_slice_clock(&old);
+        self.config = config;
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
@@ -6710,28 +6759,46 @@ impl Flora {
         self.tick
     }
 
-    /// **The per-slice clock under a new slice map** ([`spread::carry_since`]): when the
-    /// config just replaced (`old`) spread the step over other slices or tiles than the new
-    /// one, each new slice's count of ticks since it last stepped is carried from the old
-    /// slices its columns belonged to. A 20-to-40 load accounts for each elapsed tick once.
-    /// A stand can be visited again later in the clock that contains the load.
-    /// Left to the clock (which reseeds every slice from the stalest) when
-    /// either side steps whole, the layer has not stepped spread since it was made or loaded,
-    /// or the world's size is not known yet (no crowns indexed against a world).
-    fn carry_slice_clock(&mut self, old: &FloraConfig) {
-        let (from, to) = (spread::slices_of(old), spread::slices_of(&self.config));
-        if from <= 1 || to <= 1 || self.slice_since.len() != from as usize {
+    /// Select the plant period for a host speed change. Fractional multipliers
+    /// use the tier below them and speeds outside 1–3x use the nearest endpoint.
+    pub fn apply_play_speed(&mut self, speed: f64) {
+        self.play_speed = if speed >= 3.0 {
+            spread::PlaySpeed::Three
+        } else if speed >= 2.0 {
+            spread::PlaySpeed::Two
+        } else {
+            spread::PlaySpeed::One
+        };
+    }
+
+    /// Install the latest request once the previous change has reached every slice.
+    /// Between changes this only compares the small schedule. Rebuild the old map on
+    /// demand after a load, while its saved counts still refer to that map.
+    fn update_schedule(&mut self, world: &World) {
+        let old = self.schedule;
+        let new = spread::Schedule::of(&self.config, self.play_speed);
+        if old == new || self.tick < self.change_allowed_at {
             return;
         }
-        if from == to && old.plant_slice_tile == self.config.plant_slice_tile {
+        self.schedule = new;
+        self.change_allowed_at = self.tick + u64::from(new.every);
+        if old.slices <= 1 || self.slice_since.len() != old.slices as usize
+            || (old.slices == new.slices && old.tile == new.tile)
+        {
             return;
         }
-        let Some(wrap) = self.crowns.wrap() else { return };
-        let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
-        let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
-        spread::owe_carry(&mut self.field, &before, &self.slice_since, &after);
-        self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
-        self.spread_map = None;
+        let wrap = world.config().wrap();
+        let before = self.spread_map.take().unwrap_or_else(|| spread::SliceMap::new(old.slices, old.tile, wrap));
+        if new.slices == 1 {
+            // advance() settles the field against the old map on entry to a whole step.
+            self.spread_map = Some(before);
+        } else {
+            let after = spread::SliceMap::new(new.slices, new.tile, wrap);
+            let since = spread::carry_since(&before, &self.slice_since, &after);
+            self.field.owe_reslice(&before, &self.slice_since, 0, |x, z| since[after.slice_of(x, z) as usize]);
+            self.slice_since = since;
+            self.spread_map = Some(after);
+        }
     }
 
     /// This tick's delivery receipts: who sent a package, where it landed and how much of
@@ -7058,6 +7125,8 @@ impl Flora {
     fn founder_stand(&self, site: Site, species: Species, wood: f64, place: FaceLayer) -> Stand {
         let sc = self.config.species(species);
         let mut stand = Stand {
+            last_step_tick: self.tick,
+            last_send_tick: None,
             id: self.ledger.births,
             site,
             species,
