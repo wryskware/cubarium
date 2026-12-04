@@ -697,6 +697,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Bellwing colour comes from diet only (Wrysk, 2026-12-04, asked "diet instead of inherited, or both?":
     "diet only"). One scale from cobalt with a cyan lip (no pigment) to cobalt with a magenta lip (full
     pigment); no inherited colour lines. How the pigment shows on the body is still to be picked from options.
+  - Picks (Wrysk, 2026-12-04): throat concept "probably J" (`/build/scratch/BIRD/r4/gpt-r7-slat-throat-crochet-1.png`:
+    pointed shingle-like raised scales, the piece tapering to a sharp point); bellwing pigment shows as
+    "blush lip, the first row" (`/build/scratch/BIRD/models/bellwing/bellwing-blush-sheet.png`: lip, underside,
+    the band above the lip and the vane edges shift cyan to magenta; the bell stays cobalt).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
