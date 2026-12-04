@@ -701,6 +701,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     pointed shingle-like raised scales, the piece tapering to a sharp point); bellwing pigment shows as
     "blush lip, the first row" (`/build/scratch/BIRD/models/bellwing/bellwing-blush-sheet.png`: lip, underside,
     the band above the lip and the vane edges shift cyan to magenta; the bell stays cobalt).
+  - On my remark that the lip-only pigment is subtle from straight above: "i mean we'll litearlly almost never
+    be viewing anything from straight above.." Looks are judged at the game's own camera angle (it opens at a
+    45 degree pitch), not top-down.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
