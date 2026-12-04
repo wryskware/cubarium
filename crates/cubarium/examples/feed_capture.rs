@@ -2,6 +2,10 @@
 //! and the app's CoreLook::four_samples(). No window, surface, or alternate renderer is created.
 //! Build a copy of this example against each comparison revision.
 //!
+//! --film-seconds S steps the sim on from the save and films S seconds of it through one
+//! camera at --fps, as the app draws it, to OUT/<camera>.mp4 (`veilhound_meeting_scene
+//! --save-at-meeting` writes a save and a `meeting` camera for it).
+//!
 //! --texel-diff writes gpu.texels (actual rgba8uint volume readback) and a
 //! diagnostic gpu-vs-cpu.json against the full CPU pack of the same world/tick.
 //! --diff-files A B reports counts and the first --first differences without a GPU.
@@ -64,6 +68,14 @@ struct Args {
     diff_files: Vec<PathBuf>,
     #[arg(long, default_value_t = 20)]
     first: usize,
+    /// A film instead of stills: the sim steps this many seconds of world time on from the
+    /// save (or --tick), each tick staged as the app stages it and the frames between two
+    /// ticks drawn on the pose clock's fraction, as the app draws them, at --fps (a multiple
+    /// of the tick rate), through the one camera selected and its temporal history kept.
+    /// Writes OUT/<camera>.mp4 (x264, yuv444p, crf 12) and a still a second in
+    /// OUT/<camera>/; prints each change of a hound's meeting step.
+    #[arg(long)]
+    film_seconds: Option<f64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -453,6 +465,9 @@ fn main() -> Result<()> {
         )?;
     }
     let size = (args.width, args.height);
+    if let Some(seconds) = args.film_seconds {
+        return film(&args, &mut sim, &mut sink, &mut core, &selected, seconds, out, dims);
+    }
     for (name, camera) in &selected {
         let dir = out.join(name);
         std::fs::create_dir_all(&dir)?;
@@ -483,6 +498,118 @@ fn main() -> Result<()> {
             "tick":tick, "dimensions":dims, "cameras":selected, "frames":args.frames, "fps":args.fps,
             "look":"traced app look", "ray_queries":sink.renderer_parts().0.ray_queries(),
             "staging":"fixed-world capture example; not the hosted asynchronous hand-over",
+        }))?,
+    )?;
+    Ok(())
+}
+
+/// `--film-seconds`: the sim stepped on from the staged tick and drawn at `--fps` through the
+/// one selected camera, as the app draws it: a tick's pack on the tick, the pose clock's
+/// fraction on the frames between (`render_core_life`'s loop), the temporal history kept from
+/// frame to frame. Raw frames go to ffmpeg (x264, yuv444p, crf 12) as `OUT/<camera>.mp4`; a
+/// still a second to `OUT/<camera>/`. Every change of a hound's meeting step is printed with
+/// its film time, and last the steps the film saw (`film steps: ...`).
+#[allow(clippy::too_many_arguments)]
+fn film(
+    args: &Args,
+    sim: &mut Sim,
+    sink: &mut VoxelGpuSink,
+    core: &mut RenderCore,
+    selected: &BTreeMap<String, Camera>,
+    seconds: f64,
+    out: &Path,
+    dims: [u32; 3],
+) -> Result<()> {
+    use cubarium_voxel_fauna::MeetPhase;
+    let hz = cubarium_voxel::TICK_HZ;
+    ensure!(seconds.is_finite() && seconds > 0.0, "--film-seconds must be positive");
+    ensure!(selected.len() == 1, "a film draws through exactly one camera");
+    ensure!(
+        args.fps % hz == 0,
+        "--fps {} is not a multiple of the tick rate {hz}",
+        args.fps
+    );
+    let (name, camera) = selected.iter().next().expect("one camera");
+    let per_tick = args.fps / hz;
+    let ticks = (seconds * f64::from(hz)).round() as u64;
+    let frames = ticks * u64::from(per_tick);
+    let size = (args.width, args.height);
+    let stills = out.join(name);
+    std::fs::create_dir_all(&stills)?;
+    let mp4 = out.join(format!("{name}.mp4"));
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba"])
+        .args(["-s", &format!("{}x{}", size.0, size.1), "-r", &args.fps.to_string(), "-i", "-"])
+        .args(["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv444p", "-crf", "12"])
+        .arg(&mp4)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("starting ffmpeg")?;
+    let mut pipe = ff.stdin.take().context("ffmpeg's stdin")?;
+    let start = sim.world().tick();
+    let mut steps: BTreeMap<u64, (MeetPhase, Option<u64>)> = BTreeMap::new();
+    let mut seen: Vec<MeetPhase> = Vec::new();
+    let mut note = |sim: &Sim, frame: u64| {
+        let fauna = sim.fauna();
+        for a in fauna.view().animals.iter() {
+            let Some(m) = fauna.hound(a.id).map(|h| h.meet) else { continue };
+            let was = steps.get(&a.id).copied().unwrap_or((MeetPhase::None, None));
+            if (m.phase, m.rival) != was {
+                println!(
+                    "film {:6.2} s (tick {}): #{} {:?} -> {:?}{}",
+                    frame as f64 / f64::from(args.fps),
+                    sim.world().tick(),
+                    a.id,
+                    was.0,
+                    m.phase,
+                    m.rival.map_or(String::new(), |r| format!(" (the other #{r})")),
+                );
+                steps.insert(a.id, (m.phase, m.rival));
+                if m.phase != MeetPhase::None && !seen.contains(&m.phase) {
+                    seen.push(m.phase);
+                }
+            }
+        }
+    };
+    note(sim, 0);
+    core.reset_history();
+    for i in 0..frames {
+        let sub = (i % u64::from(per_tick)) as u32;
+        if sub == 0 {
+            if i > 0 {
+                sim.step();
+                stage(sink, sim)?;
+                let (gpu, renderer) = sink.renderer_parts();
+                core.sync_meshes(gpu, renderer, sink.cells())?;
+                note(sim, i);
+            }
+        } else {
+            sink.set_clock(sim.world().tick(), f64::from(sub) / f64::from(per_tick));
+            sink.render()?;
+        }
+        core.set_presentation_seconds(Some(i as f64 / f64::from(args.fps)));
+        let view = camera.view(size, 0.0).view(size);
+        let (gpu, renderer) = sink.renderer_parts();
+        let look = CoreLook { sun: SunPath::HardwarePlantMarch, ..CoreLook::four_samples() };
+        let (rgba, _) = core.render(gpu, renderer, &view, look, size)?;
+        pipe.write_all(&rgba)?;
+        if i % u64::from(args.fps) == 0 {
+            let s = i / u64::from(args.fps);
+            cubarium_gpu::target::write_png(&stills.join(format!("{s:03}s.png")), size.0, size.1, &rgba)?;
+        }
+    }
+    drop(pipe);
+    ensure!(ff.wait()?.success(), "ffmpeg failed");
+    let order = [MeetPhase::Display, MeetPhase::Chase, MeetPhase::Fight, MeetPhase::Yield];
+    let named: Vec<String> = order.iter().filter(|p| seen.contains(p)).map(|p| format!("{p:?}").to_lowercase()).collect();
+    println!("film steps: {}", if named.is_empty() { "none".to_string() } else { named.join(" ") });
+    std::fs::write(
+        out.join("capture.json"),
+        serde_json::to_vec_pretty(&json!({
+            "film_from_tick":start, "film_to_tick":sim.world().tick(), "dimensions":dims,
+            "camera":camera, "fps":args.fps, "frames_per_tick":per_tick, "mp4":mp4,
+            "look":"traced app look", "ray_queries":sink.renderer_parts().0.ray_queries(),
+            "staging":"fixed-world capture example stepping its own sim; not the hosted asynchronous hand-over",
         }))?,
     )?;
     Ok(())

@@ -31,8 +31,10 @@
 //!
 //! **A picture of the meeting**: with `--save-at-meeting DIR` the world is saved to `DIR` at
 //! the first meeting begun after the marking time that reaches a display (a `cubarium_voxel_sim::saved` save) with a
-//! `camera.json` framing the two hounds; `feed_capture --save DIR --camera-file
-//! DIR/camera.json --cameras meeting --gpu-target headless --gpu-capture OUT` renders it.
+//! `camera.json` framing the two hounds at the game's view angle (45 degrees down, 14 m
+//! across); `feed_capture --save DIR --camera-file DIR/camera.json --cameras meeting
+//! --gpu-target headless --gpu-capture OUT` renders it, and with `--film-seconds 40 --fps 60`
+//! films the meeting on from there (`OUT/meeting.mp4`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +51,13 @@ const VH: Founder = Founder::Chorister;
 const GROUND: u32 = 4;
 /// The world's depth (z), metres.
 const DEPTH_M: f64 = 16.0;
+/// The meeting camera: the game's own view, `MAP_YAW` and `MAP_PITCH` in
+/// `game/world/world_view.gd` (45 degrees down, never from straight above), perspective as
+/// the app's free camera, framing this many metres across at the focus (hounds are about
+/// 1 m long; 14 m holds both and the ground on each side).
+const MAP_YAW_DEG: f64 = 45.0;
+const MAP_PITCH_DEG: f64 = 45.0;
+const FILM_ACROSS_M: f64 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Rung {
@@ -163,6 +172,18 @@ fn main() -> Result<()> {
     println!(
         "world {}x{}x{} cells at {v} m; dens {apart:.1} m apart at {:?} and {:?}; groups {:?} and {:?}",
         width, c.height, depth, dens[0], dens[1], founded[0], founded[1]
+    );
+    // Each founder's life left as founded (an introduced adult arrives at a steady
+    // population's age: `draw_lifespan_ticks`), against the lineage's median lifespan.
+    let left: Vec<String> = founded
+        .iter()
+        .flatten()
+        .filter_map(|&id| fauna.view().animal(id).map(|a| format!("#{id} {:.1}", (a.lifespan_ticks - a.age_ticks) as f64 / (60.0 * f64::from(TICK_HZ)))))
+        .collect();
+    println!(
+        "life left at founding, minutes: {} (median lifespan {:.1} min)",
+        left.join(", "),
+        params.fauna.founder(VH).core.lifespan_median_s / 60.0
     );
 
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(args.threads.max(1)));
@@ -298,7 +319,7 @@ fn status(sim: &Sim, founded: &[Vec<u64>; 2], t: u64, hz: u64) {
 }
 
 /// Save the world at a meeting with a camera framing hounds `a` and `b` (`feed_capture`'s
-/// camera file: voxels and degrees).
+/// camera file: voxels and degrees), focused between them.
 fn save_meeting(sim: &Sim, dir: &Path, a: u64, b: u64) -> Result<()> {
     let view = sim.fauna().view();
     let (Some(x), Some(y)) = (view.animal(a), view.animal(b)) else { return Ok(()) };
@@ -308,8 +329,8 @@ fn save_meeting(sim: &Sim, dir: &Path, a: u64, b: u64) -> Result<()> {
     let minute = sim.world().tick() / (60 * u64::from(TICK_HZ));
     cubarium_voxel_sim::saved::save(dir, sim.world(), sim.flora(), sim.fauna(), minute).map_err(anyhow::Error::msg)?;
     let camera = format!(
-        "{{\"meeting\": {{\"focus\": [{:.2}, {:.2}, {:.2}], \"yaw_deg\": 30.0, \"pitch_deg\": 35.0, \"across\": 48.0}}}}\n",
-        focus[0], focus[1], focus[2]
+        "{{\"meeting\": {{\"focus\": [{:.2}, {:.2}, {:.2}], \"yaw_deg\": {MAP_YAW_DEG}, \"pitch_deg\": {MAP_PITCH_DEG}, \"across\": {:.1}, \"perspective\": true}}}}\n",
+        focus[0], focus[1], focus[2], FILM_ACROSS_M / v
     );
     std::fs::write(dir.join("camera.json"), camera)?;
     println!("saved the meeting of #{a} and #{b} at tick {} to {}", sim.world().tick(), dir.display());
