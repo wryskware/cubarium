@@ -602,6 +602,7 @@ impl RenderConfig {
         look.meadow = cubarium_gpu::wgpu_backend::render_core::meadow::MeadowLook {
             strength: [k.strength_calm, k.strength_breezy, k.strength_lively],
             sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate,
+            sheen_ceiling: k.sheen_ceiling,
         };
         Ok(())
     }

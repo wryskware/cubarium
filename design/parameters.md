@@ -8523,7 +8523,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `render.meadow.sheen` | 0.6499999761581421 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
+| `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
+| `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
 | `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |
 | `render.meadow.sheen_lift` | 0.5 | fraction | [0, inf) | the sheen's tone: the grass colour this much lighter |
 | `render.meadow.strength_breezy` | 1.0 | x gust | [0, inf) | grass wind strength at the lake (breezy) weather anchor |

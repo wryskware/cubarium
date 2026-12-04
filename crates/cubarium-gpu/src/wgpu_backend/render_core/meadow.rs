@@ -19,6 +19,8 @@ pub struct MeadowLook {
     pub sheen: f32,
     pub sheen_lift: f32,
     pub sheen_desaturate: f32,
+    /// COVER-MERGE: the most sheen a lean past a unit-strength crest eases toward (0..1).
+    pub sheen_ceiling: f32,
 }
 
 /// The meadow's wind clock wraps every this many seconds; every wave of the gust field makes
@@ -26,7 +28,7 @@ pub struct MeadowLook {
 pub const CLOCK_S: f64 = 4096.0;
 
 impl MeadowLook {
-    pub const DEFAULT: Self = Self { strength: [0.4, 1.0, 2.0], sheen: 0.65, sheen_lift: 0.5, sheen_desaturate: 0.3 };
+    pub const DEFAULT: Self = Self { strength: [0.4, 1.0, 2.0], sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9 };
 
     /// Strength at a weather position (0 calm, 1 lake, 2 lively; `WeatherWater::position`),
     /// linear between anchors, so an eased, continuous position never pops.
@@ -327,6 +329,7 @@ mod tests {
         let mut words = [0u32; 64];
         words[33] = lift.to_bits();
         words[34] = 0.3f32.to_bits();
+        words[35] = 1.0f32.to_bits();
         let got = run_probe(&gpu, source, [frames, cases, points], Some(&words));
         let at = |f: u32, c: u32, p: u32| got[((f * cases + c) * points + p) as usize];
         let green = [0.10f32, 0.62, 0.40];
@@ -376,6 +379,43 @@ mod tests {
         let ramp = run_probe(&gpu, probe, [129, 1, 1], Some(&words));
         assert_eq!(ramp[0][0], 0.0);
         assert!(ramp.windows(2).all(|w| w[1][0] >= w[0][0]) && ramp[64][0] > ramp[32][0]);
+    }
+
+    /// COVER-MERGE: the sheen's soft knee. Up to a unit lean it is exactly gain times lean;
+    /// past it, it rises with no step in value or slope and never passes the ceiling; a
+    /// ceiling below the gain is a plain cap.
+    #[test]
+    fn sheen_is_linear_to_a_unit_lean_then_eases_under_its_ceiling() {
+        let Ok(gpu) = Gpu::open() else { return };
+        let field = include_str!("../../../shaders/rcore.wgsl");
+        let sheen = &field[field.find("fn rcMeadowSheen(").unwrap()..field.find("fn rcMeadowSheenColour(").unwrap()];
+        let probe = format!("{}\n{sheen}", r"
+            @group(0) @binding(0) var<storage, read_write> out: array<vec4f>;
+            @group(0) @binding(1) var<storage, read> head: array<u32, 64>;
+            var<private> rcExtra: array<u32, 64>;
+            fn rxF(i: u32) -> f32 { return bitcast<f32>(rcExtra[i]); }
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3u) {
+                rcExtra = head;
+                let lean = f32(id.x) / 256.0;
+                let w = vec2f(cos(0.3), sin(0.3)) * lean;
+                rcExtra[32] = bitcast<u32>(0.8);
+                rcExtra[35] = bitcast<u32>(0.9);
+                let soft = rcMeadowSheen(w);
+                rcExtra[35] = bitcast<u32>(0.5);
+                out[id.x] = vec4f(lean, soft, rcMeadowSheen(w), 0.0);
+            }");
+        let got = run_probe(&gpu, probe, [769, 1, 1], Some(&[0; 64]));
+        for v in &got {
+            let (lean, soft, capped) = (v[0], v[1], v[2]);
+            if lean <= 1.0 { assert!((soft - 0.8 * lean).abs() < 1e-5, "linear below the knee: {v:?}"); }
+            else { assert!(soft > 0.8 && soft <= 0.9, "between the knee and the ceiling: {v:?}"); }
+            assert!((capped - (0.8 * lean).min(0.5)).abs() < 1e-5, "a ceiling under the gain caps: {v:?}");
+        }
+        let slope = |i: usize| (got[i + 1][1] - got[i][1]) * 256.0;
+        assert!(got.windows(2).all(|w| w[1][1] >= w[0][1]) && got[512][1] > got[300][1], "never falls, still rising past the knee");
+        assert!((slope(255) - slope(256)).abs() < 0.05, "no kink at the knee: {} vs {}", slope(255), slope(256));
+        assert!(got[768][1] > 0.88, "a lean of 3 nears the ceiling: {}", got[768][1]);
     }
 
     #[test]

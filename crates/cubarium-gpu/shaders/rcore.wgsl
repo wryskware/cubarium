@@ -930,10 +930,19 @@ fn rcMeadowWind(p: vec2<f32>) -> vec2<f32> {
 
 // GRASS-6: the sheen falls out of the displacement. A blade's lean (tip travel per unit of
 // height) is MEADOW_TIP_TRAVEL times |wind|, so |wind| measures how far it is bent; the sheen
-// is that times the gain `sheen` (word 32), at most 1: none where the grass stands upright,
-// most where a gust bends it furthest, and more in livelier weather with no other term.
+// is that times the gain `sheen` (word 32): none where the grass stands upright, most where a
+// gust bends it furthest, and more in livelier weather with no other term. COVER-MERGE: up to
+// a unit lean (a breezy gust crest) it is exactly the gain's; beyond, it eases toward the
+// ceiling `sheen_ceiling` (word 35) with a continuous slope, so lively gusts saturate softly
+// instead of clipping to white.
 fn rcMeadowSheen(wind: vec2<f32>) -> f32 {
-    return clamp(rxF(32u) * length(wind), 0.0, 1.0);
+    let gain = rxF(32u);
+    let ceiling = rxF(35u);
+    let x = gain * length(wind);
+    let knee = min(gain, ceiling);
+    let room = max(ceiling - knee, 1e-4);
+    let soft = knee + (ceiling - knee) * (1.0 - exp(-(x - knee) / room));
+    return clamp(select(soft, x, x <= knee), 0.0, 1.0);
 }
 
 // The lean shows the blade's lighter side: its OWN colour lifted (word 33) and paled a little

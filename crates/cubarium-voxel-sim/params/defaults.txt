@@ -7647,7 +7647,8 @@ render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
-render.meadow.sheen	0.6499999761581421
+render.meadow.sheen	0.800000011920929
+render.meadow.sheen_ceiling	0.8999999761581421
 render.meadow.sheen_desaturate	0.30000001192092896
 render.meadow.sheen_lift	0.5
 render.meadow.strength_breezy	1.0

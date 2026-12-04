@@ -262,15 +262,16 @@ impl FineSun {
         Ok(resize)
     }
 
-    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..35).
+    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..36).
     pub(super) fn set_meadow_wind(&mut self, strength: f32, look: &super::meadow::MeadowLook) {
         if self.header[26] == 0 { return; }
-        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0)]
+        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0),
+            look.sheen_ceiling.clamp(0.0, 1.0)]
             .map(f32::to_bits);
         let strength = strength.clamp(0.0, 4.0).to_bits();
-        if self.header[28] != strength || self.header[32..35] != words {
+        if self.header[28] != strength || self.header[32..36] != words {
             self.header[28] = strength;
-            self.header[32..35].copy_from_slice(&words);
+            self.header[32..36].copy_from_slice(&words);
             self.header_written = false;
         }
     }

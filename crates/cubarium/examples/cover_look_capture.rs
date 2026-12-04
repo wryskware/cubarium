@@ -117,6 +117,9 @@ struct Args {
     sheen_lift: Option<f32>,
     #[arg(long)]
     sheen_desaturate: Option<f32>,
+    /// COVER-MERGE: the sheen's soft ceiling past a unit lean.
+    #[arg(long)]
+    sheen_ceiling: Option<f32>,
     /// Painted meadow field wavelengths in world voxels, broad to fine.
     #[arg(long, value_delimiter = ',', num_args = 1..=3)]
     meadow_scales: Vec<f32>,
@@ -868,7 +871,7 @@ struct Arm<'a> {
 fn meadow_look(args: &Args, core: &mut RenderCore, mut look: CoreLook) -> CoreLook {
     let m = &mut look.meadow;
     for (knob, value) in [(&mut m.sheen, args.sheen), (&mut m.sheen_lift, args.sheen_lift),
-        (&mut m.sheen_desaturate, args.sheen_desaturate)] {
+        (&mut m.sheen_desaturate, args.sheen_desaturate), (&mut m.sheen_ceiling, args.sheen_ceiling)] {
         if let Some(v) = value { *knob = v; }
     }
     core.set_water_weather_wind(args.weather_wind);
