@@ -319,6 +319,9 @@ fn main() -> Result<()> {
     let mut all = Gpu::default();
     let mut all_tick_ms: Vec<f64> = Vec::with_capacity(ticks as usize);
     let mut index = 0;
+    // SPEED-45: with `fine=1`, the animal act's stages over the measured ticks, on stderr as
+    // `fauna-act:` lines (ms and calls per tick), as `sim_scope_counts` prints them.
+    let mut act = fine.then(cubarium_voxel_fauna::act_profile::Window::default);
     while measured < ticks {
         let n = window.min(ticks - measured);
         profile::reset();
@@ -356,6 +359,9 @@ fn main() -> Result<()> {
         if wall > max_wall_s {
             break;
         }
+    }
+    if let Some(act) = &mut act {
+        act.report(0, measured.max(1));
     }
     let per: BTreeMap<String, f64> = total_ns.iter().map(|(k, v)| (k.clone(), v / measured as f64)).collect();
     let p = |k: &str| per.get(k).copied().unwrap_or(0.0);
