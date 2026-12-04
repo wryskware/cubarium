@@ -865,33 +865,33 @@ struct Shade {
 // continuous across the world's and the clock's seams and repeats only after 68 minutes.
 const MEADOW_CLOCK_S = 4096.0;
 
-fn rcMeadowHash(i: vec2u, seed: u32) -> f32 {
+// A lattice point's gradient, each component -1..1 from one hash (no trigonometry: the
+// field runs on every meadow vertex).
+fn rcMeadowHash(i: vec2u, seed: u32) -> vec2f {
     var h = i.x*0x8da6b343u ^ i.y*0xd8163841u ^ seed*0xcb1ab31fu;
     h = (h ^ (h >> 15u))*0x2c1b3c6du;
     h = (h ^ (h >> 12u))*0x297a2d39u;
     h = h ^ (h >> 15u);
-    return f32(h & 0xffffu) * (6.2831853/65536.0);
+    return vec2f(vec2u(h & 0xffffu, h >> 16u)) * (2.0/65535.0) - 1.0;
 }
 
-fn rcMeadowGrad(i: vec2f, n: vec2f, f: vec2f, seed: u32) -> f32 {
-    // The lattice wraps in integers, exactly at the world's seams.
-    let m = vec2i(n);
-    let a = rcMeadowHash(vec2u((vec2i(i) % m + m) % m), seed);
-    return dot(vec2(cos(a), sin(a)), f);
-}
-
-// One periodic gradient-noise layer, about -1..1: lattice cells about `cell` world cells
-// (x along the wind, y across), drifting `velocity` cells a second.
+// One periodic gradient-noise layer, about -1..1 (spread 0.29): lattice cells about `cell`
+// world cells (x along the wind, y across), drifting `velocity` cells a second. The lattice
+// wraps in integers, exactly at the world's seams, with one remainder per axis.
 fn rcMeadowNoise(p: vec2f, extent: vec2f, t: f32, cell: vec2f, velocity: vec2f, seed: u32) -> f32 {
     let n = max(vec2(1.0), round(extent/cell));
     let laps = round(velocity*MEADOW_CLOCK_S/extent);
     let q = p*n/extent - n*fract(laps*(t/MEADOW_CLOCK_S));
     let i = floor(q);
     let f = q - i;
+    let m = vec2i(n);
+    let r = vec2i(i) % m;
+    let i0 = vec2u(select(r, r + m, r < vec2(0)));
+    let i1 = select(i0 + 1u, vec2(0u), i0 + 1u >= vec2u(m));
     let u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
-    let a = mix(rcMeadowGrad(i, n, f, seed), rcMeadowGrad(i + vec2(1.0, 0.0), n, f - vec2(1.0, 0.0), seed), u.x);
-    let b = mix(rcMeadowGrad(i + vec2(0.0, 1.0), n, f - vec2(0.0, 1.0), seed), rcMeadowGrad(i + 1.0, n, f - 1.0, seed), u.x);
-    return 1.41*mix(a, b, u.y);
+    let a = mix(dot(rcMeadowHash(i0, seed), f), dot(rcMeadowHash(vec2(i1.x, i0.y), seed), f - vec2(1.0, 0.0)), u.x);
+    let b = mix(dot(rcMeadowHash(vec2(i0.x, i1.y), seed), f - vec2(0.0, 1.0)), dot(rcMeadowHash(i1, seed), f - 1.0), u.x);
+    return 1.63*mix(a, b, u.y);
 }
 
 // The lean at unit strength, a vector in the ground plane (x downwind), 0 (still) to 1. Gust
@@ -906,9 +906,8 @@ fn rcMeadowField(p: vec2f, extent: vec2f, t: f32) -> vec2f {
     let broad = rcMeadowNoise(p, extent, t, vec2(71.0, 97.0), vec2(4.0, 0.5), 3u);
     let idle = rcMeadowNoise(p, extent, t, vec2(6.0, 7.0), vec2(3.0, 0.0), 4u);
     let gust = smoothstep(-0.22, 0.42, 0.65*front + 0.35*quick) * smoothstep(-0.7, 0.3, broad);
-    let s = 0.10*(0.5 + 0.5*idle) + 0.15*smoothstep(-0.6, 0.6, broad) + 0.75*gust;
-    let heading = 0.18*broad - 0.12*quick;
-    return s*vec2(cos(heading), sin(heading));
+    let s = 0.10*clamp(0.5 + 0.5*idle, 0.0, 1.0) + 0.15*smoothstep(-0.6, 0.6, broad) + 0.75*gust;
+    return s*normalize(vec2(1.0, 0.18*broad - 0.12*quick));
 }
 
 // This frame's lean at `p`: the field times the weather's strength (word 28). The painted
