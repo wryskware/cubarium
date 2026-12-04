@@ -571,6 +571,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     crash we had planned before was going to be like that if lanternjaw are hunted for their glow orbs, then
     bellwing population explodes and something bad happens. with this change, lanternjaw are just a another
     generalist predator and idk what real consequence hunting them would have."
+- **The new bird's look, first reactions** (Wrysk, 2026-12-04, on the first concept sheets at
+  `/build/scratch/BIRD/gpt/gpt-bird-sheet.png` (A Forkjaw, B Frillray, C Slat-throat, D Hooktail) and
+  `/build/scratch/BIRD/gemini/gemini-bird-sheet.png`; nothing chosen): "ehh idk how i feel about these concepts. i
+  do think it should be blue and have a warm accent though. the way birds are pretty and decorated. i do think gpt
+  b,c,d are all cute though. gemini a is okay but the others arent so good. have astra and fable do a round of text
+  based description proposals".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
