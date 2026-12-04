@@ -595,6 +595,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     or safe. On pups: "i think even in the wild, some carnivore species will take care of abandoned unrelated
     young, so we can do this as well (which kinda fits with the "open slot" reading anyway)". Pups are not
     attacked; abandoned or orphaned young, related or not, can be taken in and raised.
+  - Decision 4, build order (same review): "build order makes sense, lets start". Stage 1 is Veilhounds (bonds
+    replace the stored pack; identified scent marks, boundary meetings, loners and new packs); then the new
+    bird's pairs and calls once the bird exists; then loose groups (frondgrazer herds, seedporter tribes,
+    loftstriders).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
