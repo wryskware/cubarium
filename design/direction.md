@@ -683,6 +683,17 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Bellwing palettes (`/build/scratch/BIRD/models/bellwing/bellwing-palette-sheet.png`): "vivid plum or
     cobalt-cyan. we could even have both maybe or a mix? dimorphism? lineages?" Two palettes in play; how both
     might be used is an open question Wrysk raised, not a decision.
+  - With the pattern reference (crocheted "dragon eggs", raised cupped wedge scales in overlapping rows; kept
+    at `art/gen/runs/bird-candidates-2026-12-04/concept/wrysk-scale-pattern-reference.png`), on the one-piece
+    concepts E to H (`/build/scratch/BIRD/r4/gpt-r6-slat-throat-oblong-sheet.png`): "i guess g is the closest
+    shape because i like the tapered point end going into the body although this particular image it just looks
+    copy-pasted on top.. in any case, we can move forward with the model changes without the art being perfect
+    as long as we have a clear description. maybe one more round."
+  - Bellwing colours (same message): "inherited is fine. i actually like cobalt cyan and cobalt magenta-lip as
+    the two choices, dropping the other contender. and maybe the cyan->magenta depends on something like tis
+    health or how well fed it is, the way flamingos turn pink. like they drink from mostly pink flowers so its
+    plausible the color comes from those." Vivid-plum is out. The two forms are cobalt-cyan and cobalt with a
+    magenta lip. Colour from diet is a "maybe", not decided.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
