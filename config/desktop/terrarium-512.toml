@@ -247,7 +247,7 @@ core.reproduction.young_per_birth = 2
 dispersal.enabled = true # Wrysk chose B1
 dispersal.at = "adult" # VH-STAY (Wrysk 2026-10-26, "yeah start with A"): a grown young stays while a grown member's place is free, and leaves only if the pack is still full once it is grown
 dispersal.group_max = 4 # a pack of 4 adults plus up to 4 pups at the den
-founding_count = 2 # VH-STAY (Wrysk 2026-10-26): "512 might only want to start with 2 packs. it can grow given B to reach a natural carrying capacity"; dens are founded 2 x territory_radius_m apart
+founding_count = 2 # VH-STAY (Wrysk 2026-10-26): "512 might only want to start with 2 packs. it can grow given B to reach a natural carrying capacity"; dens are founded at least social.found_den_spacing_m apart
 # LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter per pack per 8-h biological
 # year, conceived within 2.0 world days (24 min) after a Core dry season ends (falling back
 # to biological-year phase 0.20..0.35 when dry seasons are off); 1.5x pregnancy upkeep; only

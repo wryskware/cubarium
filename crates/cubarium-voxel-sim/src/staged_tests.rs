@@ -587,7 +587,6 @@ fn a_hungry_still_awake_body_is_held_and_a_fed_or_moving_one_is_not() {
     a.mobility.mode = cubarium_voxel_fauna::MobilityMode::Ground;
     a.eating = true;
     a.emergency = false;
-    a.pack = None;
     a.mobility.retract_ticks = 0;
     a.still_ticks = u64::from(cubarium_voxel_fauna::TICK_HZ);
     let held = |a: &cubarium_voxel_fauna::Animal| {
@@ -709,7 +708,6 @@ fn hungry_rester(fauna: &Fauna, id: u64) -> cubarium_voxel_fauna::Animal {
     a.mobility.retract_ticks = 0;
     a.eating = true;
     a.emergency = false;
-    a.pack = None;
     a.still_ticks = 60 * u64::from(cubarium_voxel_fauna::TICK_HZ);
     a
 }
@@ -799,7 +797,6 @@ fn a_pack_held_hungry_body_still_counts_in_fed_rest() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
-    a.pack = Some(cubarium_voxel_fauna::PackMember { pack: 1, pup: false, calling_ticks: 0 });
     let reason = cubarium_voxel_fauna::still_reason_of(&a, Some(cubarium_voxel_fauna::Steer::Pack), false, false);
     assert_eq!(reason, None, "fixture: a starving pack-held body has no excuse");
     let mut w = Window::open(&sim);
@@ -824,7 +821,6 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
-    a.pack = Some(cubarium_voxel_fauna::PackMember { pack: 1, pup: false, calling_ticks: 0 });
     let stage = StageConfig { frozen_samples_min: 2, ..Default::default() };
 
     let mut w = Window::open(&sim);
@@ -852,7 +848,7 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
 /// the two are hungry and held still at every reading: the lineage is frozen and fails.
 #[test]
 fn a_pack_digesting_at_dusk_is_idle_and_one_held_hungry_is_frozen() {
-    use cubarium_voxel_fauna::{PackMember, State, Steer};
+    use cubarium_voxel_fauna::{State, Steer};
     let (sim, cfg, _) = verdict_fixture("vh-idle", 6);
     let bodies = founder_bodies(sim.fauna());
     let f = bodies[0].1;
@@ -863,7 +859,6 @@ fn a_pack_digesting_at_dusk_is_idle_and_one_held_hungry_is_frozen() {
         for _ in 0..180 {
             for (k, &(id, g)) in bodies.iter().enumerate() {
                 let mut a = hungry_rester(sim.fauna(), id);
-                a.pack = Some(PackMember { pack: 1, pup: false, calling_ticks: 0 });
                 if k < 4 {
                     a.state = State::Asleep;
                 } else {

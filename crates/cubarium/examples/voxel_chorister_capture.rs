@@ -79,14 +79,15 @@ fn main() -> Result<()> {
     for tick in 1..=search_min * 60 * hz {
         sim.step();
         let fauna = sim.fauna();
-        let Some(pack) = fauna.packs().first().copied() else {
+        let groups = cubarium_voxel_fauna::social::groups(fauna);
+        let Some(pack) = groups.groups.first() else {
             continue;
         };
         let members: Vec<Animal> = fauna
             .view()
             .animals
             .iter()
-            .filter(|a| a.founder == Some(Founder::Chorister) && a.pack.is_some_and(|m| m.pack == pack.id))
+            .filter(|a| a.founder == Some(Founder::Chorister) && groups.group_of(a.id) == Some(pack.label))
             .copied()
             .collect();
         if members.is_empty() {
@@ -116,9 +117,10 @@ fn main() -> Result<()> {
         let shot = if !done[0] && settled && apart(cx, cz, 4.0) >= 3 {
             Some((0, "pack", cx, cz))
         } else if !done[1] && settled {
-            pack.target
-                .and_then(|t| fauna.view().animal(t).copied())
-                .filter(|t| apart(t.pose.x, t.pose.z, 4.0) >= 2)
+            pack.grown.iter()
+                .filter_map(|&id| fauna.hound(id).filter(|h| h.committed).and_then(|h| h.target))
+                .filter_map(|id| fauna.view().animal(id).copied())
+                .find(|t| apart(t.pose.x, t.pose.z, 4.0) >= 2)
                 .map(|t| (1, "chase", t.pose.x, t.pose.z))
         } else {
             None
@@ -187,7 +189,7 @@ fn shoot(
     cubarium_gpu::target::write_png(&path, cw * scale, ch * scale, &crop)?;
     let at: Vec<String> = members
         .iter()
-        .map(|a| format!("#{}({:.1},{:.1}{})", a.id, a.pose.x, a.pose.z, if a.pack.is_some_and(|m| m.pup) { " pup" } else { "" }))
+        .map(|a| format!("#{}({:.1},{:.1}{})", a.id, a.pose.x, a.pose.z, if cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) { " pup" } else { "" }))
         .collect();
     println!(
         "{name}: tick {tick} ({:.1} min) at x={x:.2} z={z:.2}, members {} -> {}",

@@ -54,7 +54,7 @@ fn vanish_indep_life_move_while_paused_shows_the_thing_at_its_new_face_at_once_a
 #[test]
 fn vanish_indep_a_den_designated_and_removed_while_paused_shows_and_takes_its_pack_at_once() {
     let s = session();
-    wait(&s, s.install_editor(staged(96, 24, small_territories()))).expect("staged ring installed");
+    wait(&s, s.install_editor(staged(96, 24, close_dens()))).expect("staged ring installed");
     wait(&s, s.map_add_water(&json!({}))).expect("Add water");
     let seen = Arc::new(Mutex::new(Vec::new()));
     s.set_hook(Some(Box::new(Watch(seen.clone()))));

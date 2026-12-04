@@ -24,7 +24,8 @@
 //!   no fewer than the smallest viable group and no more than the founding count scaled by
 //!   land (`fill`; off, exactly the smallest group). After that it
 //!   grows only by breeding: no top-ups. A lineage that is never ready stays pending, and
-//!   the census says so. Re-arrival after dying out is `rearrive`, off by default.
+//!   the census says so. Veilhound extinction is permanent. Other lineages can use
+//!   `rearrive`, off by default.
 //!
 //! **Cost**: one float comparison a tick ([`cubarium_voxel_fauna::arrival::Arrivals::due`]).
 //! Once a world day: the ledger read (a few dozen sums), the prey count (one pass over the
@@ -381,11 +382,11 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         }
     }
     let mut roster = fauna.arrivals().clone();
-    // A lineage that died out goes back on the roster when re-arrival is on.
+    // Veilhounds stay extinct. The existing re-arrival option still applies to other lineages.
     if cfg.rearrive {
         for f in Founder::ALL {
             let r = &mut roster.lineages[f.index()];
-            if r.state == ArrivalState::Arrived && alive[f.index()] == 0 && clutches[f.index()] == 0 {
+            if f != Founder::Chorister && r.state == ArrivalState::Arrived && alive[f.index()] == 0 && clutches[f.index()] == 0 {
                 r.state = ArrivalState::Pending;
                 r.ready_since_s = None;
             }

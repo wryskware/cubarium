@@ -212,7 +212,7 @@ fn main() -> Result<(), String> {
                             b.speed_m_s,
                             off.to_degrees(),
                             b.eating,
-                            b.pack.map_or(-1, |m| m.pack as i64),
+                            cubarium_voxel_fauna::social::group_of(sim.fauna(), b.id).map_or(-1, |id| id as i64),
                             b.rest.is_some(),
                             b.strike.is_some(),
                             b.hunt.mode,

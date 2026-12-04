@@ -1,10 +1,7 @@
 //! **The reward roster** (`design/behaviour-ai-2026-10-11.md` §11.7): who counts as whose
 //! relative over one window or episode.
 //!
-//! - Fixed at the start from true relations: [`cubarium_voxel_fauna::Animal::mother`] for
-//!   mother, calf and sibling, the pack record ([`cubarium_voxel_fauna::PackMember::pack`])
-//!   for packmates. A relation that forms later (a body joining a pack mid-window) is not
-//!   read.
+//! - Fixed at the start from recorded parentage and the derived social groups.
 //! - A newborn joins at birth ([`Roster::join`]): it relates to the members already on the
 //!   roster by the same rule, and they to it.
 //! - One relation per pair, the closest: mother and calf first, then sibling, then
@@ -82,12 +79,12 @@ pub struct KinRecord {
 
 impl KinRecord {
     /// A living animal's record, as it stands now.
-    pub fn of(a: &cubarium_voxel_fauna::Animal) -> KinRecord {
+    pub fn of(a: &cubarium_voxel_fauna::Animal, groups: &cubarium_voxel_fauna::social::ReadOut) -> KinRecord {
         KinRecord {
             id: a.id,
             mother: a.mother,
             father: None,
-            pack: a.pack.map(|p| p.pack),
+            pack: groups.group_of(a.id),
         }
     }
 }
@@ -124,6 +121,12 @@ pub struct Roster {
 }
 
 impl Roster {
+    pub fn records(fauna: &cubarium_voxel_fauna::Fauna) -> Vec<KinRecord> {
+        let groups = cubarium_voxel_fauna::social::groups(fauna);
+        fauna.animals().iter().filter(|a| a.founder.is_some())
+            .map(|a| KinRecord::of(a, &groups)).collect()
+    }
+
     /// The roster fixed from `records`, the bodies standing at the start.
     pub fn fixed(records: &[KinRecord]) -> Roster {
         let mut r = Roster::default();

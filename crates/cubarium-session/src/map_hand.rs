@@ -197,10 +197,10 @@ pub(crate) fn move_entry(
         (Some(RuntimeId::Animal(id)), Entry::Animal(a)) => {
             sim.edit(|edit| edit.move_animal(id, at(a.at)))?
         }
-        (Some(RuntimeId::Pack(id)), Entry::Den(d)) => {
+        (Some(RuntimeId::Pack(_)), Entry::Den(d)) => {
             let founder = intent::lineage(&d.lineage).ok_or("unknown lineage")?;
-            let choice = den_fit(sim, founder, d.face)?;
-            sim.fauna_mut().set_den(id, site(d.face), choice);
+            den_fit(sim, founder, d.face)?;
+            return Err("moving an occupied den needs a den memory edit".into());
         }
         (None, _) => {
             let old_refused = e.life.refused.clone();
@@ -314,7 +314,7 @@ impl Session {
             .unwrap_or_default();
         json!({"lineages":Founder::ALL.iter().map(|&f| {
             let phys = config.founder(f);
-            json!({"code":f.name(),"display":checks::display(f),"stages":["adult","juvenile","egg","rider"],"pack":phys.pack.is_some(),"flyer":phys.flight.is_some() || phys.glider.is_some()})
+            json!({"code":f.name(),"display":checks::display(f),"stages":["adult","juvenile","egg","rider"],"pack":phys.social.is_some(),"flyer":phys.flight.is_some() || phys.glider.is_some()})
         }).collect::<Vec<_>>(),"species":Species::ALL.iter().map(|s| json!({"code":s.name(),"display":s.name(),"stages":["seed","seedling","mature"]})).collect::<Vec<_>>()})
     }
     pub fn map_life_entries(&self, filter: &Value) -> Value {
@@ -658,30 +658,23 @@ impl Loop {
                 let mut added = Vec::new();
                 if let Entry::Animal(a) = &mut entry {
                     if let Some(RuntimeId::Animal(runtime)) = placed.ids.get(&id) {
-                        if let Some(pack) = sim
-                            .fauna()
-                            .view()
-                            .animals
-                            .iter()
-                            .find(|a| a.id == *runtime)
-                            .and_then(|a| a.pack)
-                            .map(|m| m.pack)
-                        {
-                            let den_id = if let Some(id) =
-                                e.life.ids.iter().find_map(|(id, r)| {
-                                    (*r == RuntimeId::Pack(pack)).then_some(*id)
-                                }) {
+                        if let Some(den) = sim.fauna().den_of(*runtime) {
+                            let den_id = if let Some(id) = e.life.ids.iter().find_map(|(id, r)| {
+                                match r {
+                                    RuntimeId::Pack(anchor) if sim.fauna().den_of(*anchor) == Some(den) => Some(*id),
+                                    _ => None,
+                                }
+                            }) {
                                 id
                             } else {
-                                let p = sim.fauna().pack(pack).expect("placed member's pack");
                                 let id = e.life.intent.issue();
                                 let den = Entry::Den(DenEntry {
                                     id,
                                     lineage: a.lineage.clone(),
-                                    face: [p.den.x, p.den.y, p.den.z],
+                                    face: [den.x, den.y, den.z],
                                 });
                                 e.life.intent.put(den.clone());
-                                e.life.ids.insert(id, RuntimeId::Pack(pack));
+                                e.life.ids.insert(id, RuntimeId::Pack(*runtime));
                                 added.push(den);
                                 id
                             };
@@ -763,6 +756,7 @@ fn den(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
         let Entry::Den(d) = &before else {
             return Err("map_life_id: pack must name a den".into());
         };
+        let founder = intent::lineage(&d.lineage);
         let mut after = d.clone();
         after.face = face;
         let after = Entry::Den(after);
@@ -785,10 +779,7 @@ fn den(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
             .filter(|a| a.pack == Some(id))
             .map(|a| a.id)
             .collect();
-        let choice = e.life.ids.get(&id).and_then(|r| match r {
-            RuntimeId::Pack(p) => sim.fauna().pack(*p).map(|p| p.den_choice),
-            _ => None,
-        });
+        let choice = founder.and_then(|f| den_fit(sim, f, face).ok());
         return Ok(
             json!({"ok":true,"den":{"id":id,"face":face,"choice":choice},"members":members,"txn":txn,"rows":rows}),
         );
@@ -807,16 +798,16 @@ fn den(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
         return Err(format!("map_den: {}", checks::row_message(why)));
     }
     let stores = habitat::founder_arrival(&sim.fauna().config().founding);
-    let pack = sim
+    let founded = sim
         .edit(|edit| {
-            habitat::found_pack_at(
+            habitat::found_group_at(
                 edit.world,
-                edit.flora,
                 edit.fauna,
                 founder,
                 site(face),
                 stores,
                 None,
+                0.0,
             )
         })
         .map_err(|why| format!("map_den: {}", checks::row_message(why)))?;
@@ -827,16 +818,12 @@ fn den(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
         face,
     });
     e.life.intent.put(entry.clone());
-    e.life.ids.insert(den_id, RuntimeId::Pack(pack));
+    e.life.ids.insert(den_id, RuntimeId::Pack(founded[0]));
     let mut added = vec![entry.clone()];
     let mut members = Vec::new();
     let view = sim.fauna().view();
     let core = sim.fauna().config().founder(founder).core;
-    for a in view
-        .animals
-        .iter()
-        .filter(|a| a.pack.is_some_and(|m| m.pack == pack))
-    {
+    for a in founded.into_iter().filter_map(|id| view.animal(id)) {
         let id = e.life.intent.issue();
         let entry = Entry::Animal(AnimalEntry {
             id,
@@ -864,7 +851,7 @@ fn den(e: &mut Editor, sim: &mut Sim, cmd: &Value) -> Result<Value, String> {
     );
     commit(e);
     let rows = rows(e, sim, &entry, None);
-    let choice = sim.fauna().pack(pack).map(|p| p.den_choice);
+    let choice = den_fit(sim, founder, face).ok();
     Ok(
         json!({"ok":true,"den":{"id":den_id,"face":face,"choice":choice},"members":members,"txn":txn,"rows":rows,"mode":e.life.intent.mode.name()}),
     )

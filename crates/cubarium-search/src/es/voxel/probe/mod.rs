@@ -540,7 +540,7 @@ pub fn run_branch(
     let log = lineage.put_probe(&mut sim, focal, arm, knobs, perturb_seed).ok_or("the focal body is gone")?;
     let open_s = t0.elapsed().as_secs_f64();
     let records: Vec<KinRecord> =
-        sim.fauna().view().animals.iter().filter(|a| a.founder.is_some()).map(KinRecord::of).collect();
+        Roster::records(sim.fauna());
     let mut roster = Roster::fixed(&records);
     let mut rec = Recorder::observe(&mut sim, lineage.founder, false);
     let per_s = u64::from(cubarium_voxel_fauna::TICK_HZ);
@@ -556,7 +556,8 @@ pub fn run_branch(
         // A newborn joins its mother's roster at birth (the window's rule).
         for a in sim.fauna().view().animals.iter().filter(|a| a.founder.is_some()) {
             if !roster.contains(a.id) {
-                roster.join(KinRecord::of(a));
+                let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
+                roster.join(KinRecord::of(a, &groups));
             }
         }
         if (t + 1) % per_s == 0 {

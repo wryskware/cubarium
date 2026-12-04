@@ -8,11 +8,7 @@
 //!   hatched from a clutch (a [`cubarium_voxel_fauna::Clutch`] records no layer);
 //! - founders placed together as one family, and one pack's founders, share a **founding
 //!   mother id** ([`cubarium_voxel_fauna::founding_mother`]), naming no body;
-//! - [`cubarium_voxel_fauna::PackMember::pack`] and [`cubarium_voxel_fauna::PackRecord::breeder`]
-//!   (the one member that conceives); **no father, mate or sire anywhere**: conception is the
-//!   mother's alone. Telling full from half siblings would need a father id recorded at
-//!   conception (a saved field, so a schema bump); until then the per-lineage
-//!   [`KinTargets::unknown_father`] knob stands in for it.
+//! - The roster uses `unknown_father` where it has only the mother's identity.
 //!
 //! **The relatedness** is twice the kinship coefficient `φ` (the chance that a gene drawn
 //! from each body is identical by descent), computed by the standard recursion on the later
