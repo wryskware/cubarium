@@ -905,7 +905,7 @@ fn rcMeadowField(p: vec2f, extent: vec2f, t: f32) -> vec2f {
     let quick = rcMeadowNoise(p, extent, t, vec2(14.0, 23.0), vec2(9.5, -1.0), 2u);
     let broad = rcMeadowNoise(p, extent, t, vec2(71.0, 97.0), vec2(4.0, 0.5), 3u);
     let idle = rcMeadowNoise(p, extent, t, vec2(6.0, 7.0), vec2(3.0, 0.0), 4u);
-    let gust = smoothstep(-0.12, 0.5, 0.65*front + 0.35*quick) * smoothstep(-0.55, 0.35, broad);
+    let gust = smoothstep(-0.22, 0.42, 0.65*front + 0.35*quick) * smoothstep(-0.7, 0.3, broad);
     let s = 0.10*(0.5 + 0.5*idle) + 0.15*smoothstep(-0.6, 0.6, broad) + 0.75*gust;
     let heading = 0.18*broad - 0.12*quick;
     return s*vec2(cos(heading), sin(heading));
