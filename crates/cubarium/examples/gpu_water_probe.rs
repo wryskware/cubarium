@@ -390,7 +390,8 @@ fn main() -> Result<()> {
             "{}",
             json!({"kind": "window", "arm": arm, "window": index, "tick_end": sim.world().tick(), "ticks": n,
                 "wall_s": w, "ms_per_tick": w * 1e3 / n as f64, "tick_ms": tick_stats(&tick_ms), "rain_mode": format!("{:?}", sim.world().weather().mode()),
-                "phases_ms_per_tick": phases, "gpu": gpu.json(), "wet_cells": sim.world().wet_cells()})
+                "phases_ms_per_tick": phases, "gpu": gpu.json(), "wet_cells": sim.world().wet_cells(),
+                "total_water_m3": sim.world().view().total_water_m3(), "water_residual_m3": sim.world().view().water_residual()})
         );
         index += 1;
         if wall > max_wall_s {
