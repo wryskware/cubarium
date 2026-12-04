@@ -875,30 +875,15 @@ pub struct Pack {
     pub provision_rate_per_s: f64,
     /// The share of a transfer the pup receives; the rest is respired. 0.7.
     pub provision_efficiency: f64,
-    /// A pack's heuristic never paths within this of another pack's den, metres. 10.
-    pub territory_radius_m: f64,
-    /// Flankers go to points this far either side of the pack target, metres. A
-    /// placeholder.
-    pub flank_offset_m: f64,
-    /// A chase is dropped after this long without progress, seconds (CHURN: the pack closed
-    /// on its target by `chase_progress_m`, or worked it — a wound or pry gained). 20.
+    /// A chase is dropped after this long without progress, seconds (CHURN: closing on its
+    /// target, or working it — a wound or pry gained). 20.
     pub chase_give_up_s: f64,
-    /// **CHURN, the progress**: a chase's give-up clock restarts when the pack's nearest
-    /// member has come this much closer to the target than its nearest so far, metres.
-    #[serde(default = "pack_chase_progress_m")]
-    pub chase_progress_m: f64,
-    /// **CHURN, the commitment**: in a stalled chase ([`Pack::switch_stall_s`]), another
+    /// **CHURN, the commitment**: in a stalled chase, another
     /// target takes the hunt only when it is worth at least this many times the current
     /// target (CHURN2: prospect × body, both weighed with the pack's participants and no
     /// awareness; hysteresis: an equal or slightly better prey never steals it).
     #[serde(default = "pack_switch_margin")]
     pub switch_margin: f64,
-    /// **CHURN2, the stall**: a chase is open to a switch only after this long without
-    /// progress (the give-up's progress: closing in, or working the target), seconds; below
-    /// `chase_give_up_s`. A pack closing on or working its target never switches (MacNulty
-    /// et al. 2007: wolves test, then commit and stay on that animal).
-    #[serde(default = "pack_switch_stall_s")]
-    pub switch_stall_s: f64,
     /// **STRIKE, the last metres**: within this of its target (centre to centre), with the
     /// target in its jaw band from where it stands and a straight walk to it, a member leaves
     /// its route and its flank point and steers to its **stand-off**, facing the prey: it turns
@@ -912,14 +897,6 @@ pub struct Pack {
     /// the middle of the strike capsule.
     #[serde(default = "pack_stand_off_reach_fraction")]
     pub stand_off_reach_fraction: f64,
-    /// **STRIKE-2, leaving the herd**: a pack that drops an armoured target alive (hunkered,
-    /// not turned over: given up late, or broken off) also shuns, for `shun_s`, its armoured
-    /// kin within this of it — hunkered, not turned over, and more than one member's work to
-    /// open — the herd that stood against it, nearest first, as many as the record holds
-    /// beside the target; so it leaves the herd rather than cycling through it (musk oxen in
-    /// a ring are left by wolves that cannot break it). Metres; 0 shuns the target alone.
-    #[serde(default = "pack_herd_shun_m")]
-    pub herd_shun_m: f64,
     /// **PIT, the way out**: a member standing off its route graph (no node within its
     /// footprint of where it stands: a stream channel, a slope ledge, a pocket its disc fits
     /// but the graph's margin does not) walks back onto it by the shortest way its own body can
@@ -957,23 +934,9 @@ pub struct Pack {
     /// route distance at most `cruise × chase_give_up_s × route_reach_fraction`. 0.8.
     #[serde(default = "pack_route_reach_fraction")]
     pub route_reach_fraction: f64,
-    /// ...or when a member's reserve falls under this fraction of its reserve cap. A
-    /// placeholder.
-    pub chase_reserve_floor: f64,
-    /// A member's `calling` flag stays set this long after the pack target changes or it
-    /// strikes, seconds. 1.
-    pub call_s: f64,
     /// Search radius around the founding point or current range, metres. Dry, reachable
     /// roofed sites beat open ground; glowcap darkness then sky visibility break ties.
     pub den_search_m: f64,
-    /// **DEN-REACH**: the share of a pack's grown members standing on its route graph that
-    /// must be able to walk to its den on that graph (the den's walking component holds
-    /// them), fraction. A den fewer reach is re-chosen in the component that holds the most
-    /// of them (the breeder's first on a tie), when that component holds more than the
-    /// den's does. 1: every member on the graph. 0: the breeder's reach alone, the rule
-    /// before DEN-REACH.
-    #[serde(default = "pack_den_reach_share")]
-    pub den_reach_share: f64,
     /// An idle adult that is not the breeder walks back to within this of the breeder,
     /// metres: the pack keeps together between hunts. A placeholder.
     pub follow_radius_m: f64,
@@ -1033,47 +996,6 @@ pub struct Pack {
     /// 63,000 s, independence is 21,600 s).
     #[serde(default)]
     pub pup_starves_on_empty: bool,
-    /// **The prey choice** (PACK-TUNE, [`crate::pack::prospect`]): a pack weighs each target
-    /// it could take by its prospect — the chance-like share of a hunt on it that ends in a
-    /// kill, from what it can see — times its meat, over its distance, and commits to the best.
-    /// The prospect: 0 for a hunkering lineage's body the members present cannot open (its
-    /// [`crate::Hunker::members_to_open`] with the kin within its ring), else the share of
-    /// their pry left over its resistance; × `select_kin_factor` per kin of its lineage within
-    /// `select_kin_m` (at most `select_kin_max`); × `select_aware_factor` when it is aware of
-    /// a member; × (1 + `select_wound_gain` × its wound); × `select_airborne_factor` in flight
-    /// (in reach). 1 for an isolated, unaware, unarmoured body on the ground.
-    #[serde(default = "pack_select_kin_m")]
-    pub select_kin_m: f64,
-    #[serde(default = "pack_select_kin_factor")]
-    pub select_kin_factor: f64,
-    #[serde(default = "pack_select_kin_max")]
-    pub select_kin_max: u32,
-    #[serde(default = "pack_select_aware_factor")]
-    pub select_aware_factor: f64,
-    #[serde(default = "pack_select_wound_gain")]
-    pub select_wound_gain: f64,
-    #[serde(default = "pack_select_airborne_factor")]
-    pub select_airborne_factor: f64,
-    /// The score is prospect × body^`select_body_exp` / (1 + distance / `select_judge_m`).
-    #[serde(default = "pack_select_body_exp")]
-    pub select_body_exp: f64,
-    #[serde(default = "pack_select_judge_m")]
-    pub select_judge_m: f64,
-    /// **The straggler** (HERD-PULL, Wrysk 2026-10-09: "Veilhound packs single out the most
-    /// isolated grazer"): the score is also × (1 + `select_straggler_gain` × min(d,
-    /// `select_straggler_m`) / `select_straggler_m`), d the distance from the prey to the
-    /// nearest awake body of its lineage (none: the full gain). A choice among prey, not a
-    /// prospect: it never makes a pack decline a hunt. Metres, factor; either 0 turns it off.
-    #[serde(default = "pack_select_straggler_m")]
-    pub select_straggler_m: f64,
-    #[serde(default = "pack_select_straggler_gain")]
-    pub select_straggler_gain: f64,
-    /// It commits only to a prospect of at least this.
-    #[serde(default = "pack_select_min_prospect")]
-    pub select_min_prospect: f64,
-    /// **The test**: in a chase, a target whose prospect falls under this is broken off.
-    #[serde(default = "pack_break_off_below")]
-    pub break_off_below: f64,
     /// A target dropped alive (broken off, late or lost) is not taken again for this, seconds.
     #[serde(default = "pack_shun_s")]
     pub shun_s: f64,
@@ -1084,62 +1006,17 @@ pub struct Pack {
     pub tactics: crate::Tactics,
 }
 
-fn pack_select_kin_m() -> f64 {
-    Pack::CHORISTER.select_kin_m
-}
-fn pack_select_kin_factor() -> f64 {
-    Pack::CHORISTER.select_kin_factor
-}
-fn pack_select_kin_max() -> u32 {
-    Pack::CHORISTER.select_kin_max
-}
-fn pack_select_aware_factor() -> f64 {
-    Pack::CHORISTER.select_aware_factor
-}
-fn pack_select_wound_gain() -> f64 {
-    Pack::CHORISTER.select_wound_gain
-}
-fn pack_select_airborne_factor() -> f64 {
-    Pack::CHORISTER.select_airborne_factor
-}
-fn pack_select_body_exp() -> f64 {
-    Pack::CHORISTER.select_body_exp
-}
-fn pack_select_judge_m() -> f64 {
-    Pack::CHORISTER.select_judge_m
-}
-fn pack_select_straggler_m() -> f64 {
-    Pack::CHORISTER.select_straggler_m
-}
-fn pack_select_straggler_gain() -> f64 {
-    Pack::CHORISTER.select_straggler_gain
-}
-fn pack_select_min_prospect() -> f64 {
-    Pack::CHORISTER.select_min_prospect
-}
-fn pack_break_off_below() -> f64 {
-    Pack::CHORISTER.break_off_below
-}
 fn pack_shun_s() -> f64 {
     Pack::CHORISTER.shun_s
 }
-fn pack_chase_progress_m() -> f64 {
-    Pack::CHORISTER.chase_progress_m
-}
 fn pack_switch_margin() -> f64 {
     Pack::CHORISTER.switch_margin
-}
-fn pack_switch_stall_s() -> f64 {
-    Pack::CHORISTER.switch_stall_s
 }
 fn pack_close_in_m() -> f64 {
     Pack::CHORISTER.close_in_m
 }
 fn pack_stand_off_reach_fraction() -> f64 {
     Pack::CHORISTER.stand_off_reach_fraction
-}
-fn pack_herd_shun_m() -> f64 {
-    Pack::CHORISTER.herd_shun_m
 }
 fn pack_pit_search_m() -> f64 {
     Pack::CHORISTER.pit_search_m
@@ -1149,10 +1026,6 @@ fn pack_route_swing_voxels() -> f64 {
 }
 fn pack_rest_radius_m() -> f64 {
     Pack::CHORISTER.rest_radius_m
-}
-
-fn pack_den_reach_share() -> f64 {
-    Pack::CHORISTER.den_reach_share
 }
 
 fn pack_home_reserve_share() -> f64 {
@@ -1241,12 +1114,8 @@ impl Pack {
         provision_reserve_fraction: 0.6,
         provision_rate_per_s: 1.5 * DAILY_CHORISTER / DAY_S,
         provision_efficiency: 0.7,
-        territory_radius_m: 10.0,
-        flank_offset_m: 1.5,
         chase_give_up_s: 20.0,
-        chase_progress_m: 0.5,
         switch_margin: 1.5,
-        switch_stall_s: 10.0,
         // STRIKE: the commit distance (`commit_m`, where the rush begins) is where a wolf or a
         // lion leaves its line of approach for the animal itself (MacNulty et al. 2007's
         // attack stage); the stand-off is at the jaw's reach (the probe: from the capsule's
@@ -1256,7 +1125,6 @@ impl Pack {
         stand_off_reach_fraction: 0.0,
         // STRIKE-2: the herd a pack leaves, twice the frondgrazer's ring (`Hunker::ring_m`,
         // the kin beside it that stiffen it): a placeholder.
-        herd_shun_m: 3.0,
         // PIT: the way out of a pit is looked for within about twice the den radius (a
         // placeholder; the probe's pits were a few metres from the graph).
         pit_search_m: 4.0,
@@ -1267,10 +1135,7 @@ impl Pack {
         route_refresh_s: 60.0,
         den_flood_wade_fraction: 0.1,
         route_reach_fraction: 0.8,
-        chase_reserve_floor: 0.3,
-        call_s: 1.0,
         den_search_m: 8.0,
-        den_reach_share: 1.0,
         follow_radius_m: 3.0,
         rest_radius_m: 0.5,
         home_reserve_share: 0.5,
@@ -1293,23 +1158,11 @@ impl Pack {
         // carcass feeds the pack longer, not proportionally better); distance halves the
         // score at 6 m (the pack radius). Committed at 0.1 and broken off under 0.05; a
         // target dropped alive is left for 2 min.
-        select_kin_m: 3.0,
-        select_kin_factor: 0.8,
-        select_kin_max: 4,
-        select_aware_factor: 0.5,
-        select_wound_gain: 2.0,
-        select_airborne_factor: 0.25,
-        select_body_exp: 0.5,
-        select_judge_m: 6.0,
         // HERD-PULL's straggler: wolves and lions pick the animal that lags or stands apart
         // from its group (Mech 1970; FitzGibbon 1990, *Anim. Behav.* 39:1116, cheetahs
         // selecting the isolated and the less vigilant Thomson's gazelle). A prey with no
         // herd-mate within 6 m (twice the grazer's 3 m comfort, the pack radius) scores
         // double one with a herd-mate beside it; untuned.
-        select_straggler_m: 6.0,
-        select_straggler_gain: 1.0,
-        select_min_prospect: 0.1,
-        break_off_below: 0.05,
         shun_s: 120.0,
         tactics: crate::Tactics::VEILHOUND,
     };
@@ -7655,6 +7508,11 @@ pub struct SenseTable {
     /// At most this many of its own lineage are weighed per remote sensing, nearest first
     /// (S2: a herd hears its neighbours bolt). 1.
     pub kin_tracks: u32,
+    /// **Kin kept for its bonds** (BONDS stage 1): of its `kin_tracks`, this share (rounded
+    /// up) goes first to the bodies in range it holds the strongest bonds to, its dependent
+    /// young first, so strangers met do not crowd its packmates out; the rest go nearest
+    /// first. A lineage with no social table weighs them all nearest first. 0.
+    pub kin_bonded_share: f64,
     /// **Still, it senses farther** (RHYTHMS-CADENCE, [`crate::rhythm`]): while the body itself
     /// has been still for `still_settle_s`, its sight and hearing and tremor ranges are this ×
     /// theirs and its hearing and tremor floors this ÷ theirs (saltatory search: a pause to look
@@ -7687,6 +7545,7 @@ impl Default for SenseTable {
             loom_m: 0.0,
             feeding_sight_fraction: 1.0,
             kin_tracks: 1,
+            kin_bonded_share: 0.0,
             still_gain: 1.0,
             still_settle_s: 0.0,
         }
@@ -7894,11 +7753,13 @@ pub fn senses_of(founder: Founder) -> SenseTable {
         // far as a moving one; 9 m at night (Astra's 8–10; it stays a day hunter, D4); hearing
         // 10 m, the territory radius, of a frondgrazer moving at 0.05 m/s (the branch's
         // threshold for its main prey: 0.05 × 0.75 / 10); ~1 m of footfall; smell ~6 m.
-        // CALLS-REST (behaviour-AI §2.1): it weighs four of its pack (kin 1 -> 4), so a pack
-        // member can see its group.
+        // CALLS-REST (behaviour-AI §2.1): it weighs its pack (kin 1 -> 4; BONDS stage 1: 4 -> 6),
+        // so a pack member can see its group.
         Founder::Chorister => SenseTable {
             live: true,
-            kin_tracks: 4,
+            // BONDS stage 1: six kin, half kept for its strongest bonds in range.
+            kin_tracks: 6,
+            kin_bonded_share: 0.5,
             sight_m: 16.0,
             sight_night_m: 9.0,
             sight_still_fraction: 1.0,

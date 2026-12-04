@@ -533,6 +533,9 @@ mod sim_small_indep_tests;
 #[path = "../diet_tests.rs"]
 mod diet_tests;
 #[cfg(test)]
+#[path = "../bonds_p2_tests.rs"]
+mod bonds_p2_tests;
+#[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
 #[cfg(test)]
@@ -586,9 +589,6 @@ mod lj_young_tests;
 #[cfg(test)]
 #[path = "../lj_hunt_tests.rs"]
 mod lj_hunt_tests;
-#[cfg(test)]
-#[path = "../pack_search_tests.rs"]
-mod pack_search_tests;
 #[cfg(test)]
 #[path = "../vh_bold_tests.rs"]
 mod vh_bold_tests;
@@ -679,23 +679,11 @@ mod door_route_tests;
 #[path = "../door_route_indep_tests.rs"]
 mod door_route_indep_tests;
 #[cfg(test)]
-#[path = "../testpass_pack_tests.rs"]
-mod testpass_pack_tests;
-#[cfg(test)]
-#[path = "../churn_tests.rs"]
-mod churn_tests;
-#[cfg(test)]
-#[path = "../strike_tests.rs"]
-mod strike_tests;
-#[cfg(test)]
 #[path = "../testpass_light_tests.rs"]
 mod testpass_light_tests;
 #[cfg(test)]
 #[path = "../testpass_snail_tests.rs"]
 mod testpass_snail_tests;
-#[cfg(test)]
-#[path = "../testpass2_pack_tests.rs"]
-mod testpass2_pack_tests;
 #[cfg(test)]
 #[path = "../testpass2_life_tests.rs"]
 mod testpass2_life_tests;

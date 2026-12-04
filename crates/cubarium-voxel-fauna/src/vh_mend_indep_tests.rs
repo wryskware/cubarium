@@ -147,6 +147,7 @@ fn howl_before_home() {
             crate::calls::Heard {
                 records: vec![crate::calls::CallRecord {
                     kind: REGROUP_HOWL as u8,
+                    relation: crate::calls::PACKMATE,
                     x: cx + 6.0,
                     z: cz,
                     tick,

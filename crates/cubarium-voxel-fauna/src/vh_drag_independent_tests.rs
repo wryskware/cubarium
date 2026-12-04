@@ -57,15 +57,14 @@ fn record(f: &Fauna, c: u64) -> crate::Remains {
 
 fn judge(f: &mut Fauna, w: &World, killer: u64, c: u64) {
     let a = animal(f, killer);
-    let own = a.pack.unwrap().pack;
-    let den = f.pack(own).unwrap().den;
+    let den = f.den_of(a.id).expect("a den");
     let pk = f.config.founder(CH).pack.unwrap();
     let i = index(f, killer);
     let den_m = (
         (f64::from(den.x) + 0.5) * VOXEL_M,
         (f64::from(den.z) + 0.5) * VOXEL_M,
     );
-    f.lane(|cx| judge_kill(cx, i, &w.view(), &pk, own, den_m, c, true));
+    f.lane(|cx| judge_kill(cx, i, &w.view(), &pk, killer, den_m, c, true));
 }
 
 fn holders(f: &Fauna, ids: &[u64]) -> Vec<u64> {
@@ -147,8 +146,8 @@ fn pups_and_unaffiliated_young_cannot_supply_the_fallback_dragger() {
     let at = mouth_site(&f, &w, ids[1]);
     let c = lay(&mut f, at, 12.0, 12.0);
     animal_mut(&mut f, ids[0]).body = 2.0;
-    animal_mut(&mut f, ids[1]).pack.as_mut().unwrap().pup = true;
-    animal_mut(&mut f, ids[2]).pack = None;
+    crate::test_social::make_dependent(&mut f, ids[1], ids[0]);
+    crate::test_social::detach(&mut f, ids[2]);
     animal_mut(&mut f, ids[2]).age_ticks = 1;
     judge(&mut f, &w, ids[0], c);
     assert!(holders(&f, &ids).is_empty());
@@ -260,8 +259,9 @@ fn competing_holders_move_once_in_id_order_and_the_loser_releases() {
         place(&mut f, id, (f64::from(to.x) + 0.5) * VOXEL_M, 8.125, WEST);
         hold(&mut f, id, c, true);
     }
-    let own = animal(&f, ids[0]).pack.unwrap().pack;
-    f.pack_mut(own).unwrap().feast = Some(c);
+    for id in [ids[0], ids[1]] {
+        f.side_mut(|s| { s.hounds.entry(id).or_default().feast = Some(c); });
+    }
     carry(&mut f, &w);
     let moved = record(&f, c);
     assert_eq!(moved.site, site(31), "carried by the lower id");
@@ -270,7 +270,7 @@ fn competing_holders_move_once_in_id_order_and_the_loser_releases() {
     assert_eq!(f.hound(ids[0]).unwrap().drag, Some(c));
     assert_eq!(f.hound(ids[1]).unwrap().drag, None);
     assert!(!f.hound(ids[1]).unwrap().dragging);
-    assert_eq!(f.pack(own).unwrap().feast, Some(c));
+    assert_eq!(f.hound(ids[0]).unwrap().feast, Some(c));
     assert_eq!(f.ledger.hound_drag_m, VOXEL_M);
     assert_eq!(f.ledger.eaten_carrion_by_founder, fauna_eaten);
     assert_eq!(
@@ -306,9 +306,8 @@ fn healthy_dragging_scales_pace_and_defers_food_until_home() {
     assert!(!f.hound(id).unwrap().dragging);
     assert_eq!(f.hound(id).unwrap().drag, Some(c));
     animal_mut(&mut f, id).emergency = false;
-    let own = animal(&f, id).pack.unwrap().pack;
     // Bring the den to the carcass, independently of the hound's own location.
-    f.pack_mut(own).unwrap().den = at;
+    crate::test_social::set_den(&mut f, id, Some(at));
     let home = decide(&mut f, &w, &flora, id);
     assert_eq!(f.hound(id).unwrap().drag, None);
     assert!(home.feed > 0.0, "the delivered meal can now be eaten");

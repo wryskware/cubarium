@@ -547,7 +547,7 @@ fn a_fueled_pup_survives_empty_reserve_and_stomach_while_fuel_pays_upkeep() {
             heading_rad: 0.0,
         }
     ));
-    let pack = fauna.packs()[0].id;
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let pup = fauna
         .whelp(&world.view(), pack, 1)
         .expect("the breeder funds a pup")[0];
@@ -576,7 +576,7 @@ fn a_fueled_pup_survives_empty_reserve_and_stomach_while_fuel_pays_upkeep() {
     let before = fauna.animals()[i];
     assert_eq!(before.reserve, 0.0);
     assert_eq!(before.stomach.organic(), 0.0);
-    assert!(before.pack.is_some_and(|m| m.pup));
+    assert!(crate::test_social::born_hound(&before));
     let upkeep = fauna.ledger.pup_upkeep_organic;
     let mut flora = Flora::new(FloraConfig::default());
 

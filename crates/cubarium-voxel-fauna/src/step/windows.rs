@@ -86,10 +86,11 @@ pub(crate) fn controllers(
         // CONTRACTS: the calls emitted since the last tick, heard by their own range, asleep too.
         cubarium_voxel::voxel_spot!("windows.calls_hear", { crate::calls::hear(fauna, view) });
         cubarium_voxel::voxel_spot!("windows.places_refresh", { crate::places::refresh(fauna, view, &flora.view(), sky) });
+        // VH-TEACH: the den route fields the observations' `Reach.den` reads, current with the
+        // route graphs as last built (no graph is built here). BONDS stage 1: the dens are the
+        // bodies' own, read from their place memory.
+        cubarium_voxel::voxel_spot!("windows.den_paths", { crate::pack::warm_den_paths(fauna) });
     });
-    // VH-TEACH: the den route fields the observations' `Reach.den` reads, current with the
-    // route graphs as last built (no graph is built here).
-    cubarium_voxel::voxel_spot!("windows.den_paths", { crate::pack::warm_den_paths(fauna) });
     cubarium_voxel::voxel_seq!(spots, "windows.due_and_flags");
     let animals: &[Animal] = bodies.roster();
     let due: Vec<usize> = animals

@@ -366,16 +366,18 @@ fn mode(a: &Animal, view: &VoxelView<'_>) -> [f64; 5] {
     ]
 }
 
-/// The Veilhound's pack (`breeder, pup, target ×4, feast ×4`); all zero outside a pack.
+/// The Veilhound's pack (`breeder, pup, target ×4, feast ×4`); all zero for another lineage.
+/// BONDS stage 1: `breeder` reads a body with a living mate, `pup` a dependent young.
 /// VH-TACTICS (§2.1): the target at its last-known point in the body's own record, and a
 /// carcass it knows, never a true pose ([`crate::pack::tactics::social_target`]).
 fn social(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, frame: &Frame, v: f64, range_m: f64) -> [f64; 10] {
     let fauna = &fauna.see();
     let mut out = [0.0; 10];
-    let Some(member) = a.pack else { return out };
-    let Some(pack) = fauna.packs.iter().find(|p| p.id == member.pack) else { return out };
-    out[0] = f64::from(pack.breeder == Some(a.id));
-    out[1] = f64::from(member.pup);
+    if !crate::pack::hound(&fauna.config, a) {
+        return out;
+    }
+    out[0] = f64::from(crate::bonded::living_mate(fauna, a.id).is_some());
+    out[1] = f64::from(crate::social::dependent(&fauna.config, a));
     if let Some((x, z)) = crate::pack::tactics::social_target(fauna, a) {
         let (s, c, d) = frame.toward(x, z);
         out[2..6].copy_from_slice(&[1.0, s, c, proximity(d, range_m)]);

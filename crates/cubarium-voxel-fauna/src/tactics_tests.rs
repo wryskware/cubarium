@@ -88,11 +88,11 @@ fn tac(f: &Fauna) -> Tactics {
 /// its heuristic, hungry, placed by the case. Returns the hounds' ids, lowest first.
 fn pack(f: &mut Fauna, w: &World, n: usize) -> Vec<u64> {
     let den = Site { x: 4, y: SURFACE_Y, z: D / 2 };
-    f.found_pack_sized(w, den, CH, fixture::HUNTING, 0.0, n).expect("a Veilhound pack");
+    f.found_group(w, den, CH, fixture::HUNTING, 0.0, n).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).map(|a| a.id).collect();
     ids.sort_unstable();
     for &id in &ids {
         f.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -515,11 +515,24 @@ fn the_give_up_rule_reads_its_own_wound_stamina_stall_and_value() {
 // ------------------------------------------------------------------ the hunt cue (§2.1, §11.2)
 
 /// A hearer's record of `tracks`, without a body (the cue rules read only the record).
-fn hearer(tracks: &[Track]) -> Fauna {
+fn hearer(tracks: &[Track]) -> (Fauna, u64) {
+    hearer_of(tracks, true)
+}
+
+/// A lone founded hound whose percept holds `tracks`; with `bonded`, the caller (track id 50)
+/// is its packmate by its bonds (BONDS stage 1: only a packmate's cue is followed). Returns
+/// the fauna and the hearer's id.
+fn hearer_of(tracks: &[Track], bonded: bool) -> (Fauna, u64) {
+    let w = arena(7);
     let mut f = Fauna::new(config());
     f.world_geometry = Some((RING, VOXEL_M));
-    set_percept(&mut f, 900, tracks);
-    f
+    pack(&mut f, &w, 1);
+    let me = f.animals().iter().find(|a| a.founder == Some(CH)).expect("the hearer").id;
+    if bonded {
+        crate::test_social::tie(&mut f, me, 50, crate::bonds::BondKind::Companion);
+    }
+    set_percept(&mut f, me, tracks);
+    (f, me)
 }
 
 /// **A hunt cue gives the hearer the caller's bearing only; it adopts the quarry only with
@@ -533,28 +546,32 @@ fn a_hunt_cue_is_adopted_only_with_the_hearers_own_track_and_the_caller_seen_hea
     let calf_len = 0.5 * t.young_length_fraction * base.config.founder(LS).adult_length_m;
     let caller_at = (12.0, 8.0);
     let (q, other) = ((18.0, 8.0), (12.0, 14.0));
-    let cue = crate::calls::CallRecord { kind: HUNT_CUE as u8, x: caller_at.0, z: caller_at.1, tick: 0, ..Default::default() };
+    let cue = crate::calls::CallRecord { kind: HUNT_CUE as u8, relation: crate::calls::PACKMATE, x: caller_at.0, z: caller_at.1, tick: 0, ..Default::default() };
     let caller = |heading: f64, modes: u8| Track { modes, ..tr(50, CH, class::KIN, hl, caller_at, heading) };
     let quarry = tr(60, LS, class::PREY, calf_len, q, 0.0);
     let bystander = tr(61, LS, class::PREY, calf_len, other, 0.0);
     let at_q = bearing(caller_at, q);
     // Its own track on the quarry, the caller seen heading at it: adopted.
-    let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(60));
+    let (f, me) = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
+    assert_eq!(adopt_from_cue(&f, me, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(60));
     // No track of its own on the quarry: nothing (the cue carries no subject; the bystander is
     // not where the caller heads).
-    let f = hearer(&[caller(at_q, SIGHT), bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
+    let (f, me) = hearer(&[caller(at_q, SIGHT), bystander]);
+    assert_eq!(adopt_from_cue(&f, me, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller only heard, not seen: nothing.
-    let f = hearer(&[caller(at_q, crate::perception::HEARING), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
+    let (f, me) = hearer(&[caller(at_q, crate::perception::HEARING), quarry, bystander]);
+    assert_eq!(adopt_from_cue(&f, me, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
     // The caller seen heading elsewhere: the prey it heads at, if the hearer tracks it.
-    let f = hearer(&[caller(bearing(caller_at, other), SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(61));
+    let (f, me) = hearer(&[caller(bearing(caller_at, other), SIGHT), quarry, bystander]);
+    assert_eq!(adopt_from_cue(&f, me, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), Some(61));
     // No packmate in sight where the cue came from: nothing.
     let far = crate::calls::CallRecord { x: caller_at.0 - 3.0 * t.cue_caller_m - 1.0, ..cue };
-    let f = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
-    assert_eq!(adopt_from_cue(&f, 900, &far, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
+    let (f, me) = hearer(&[caller(at_q, SIGHT), quarry, bystander]);
+    assert_eq!(adopt_from_cue(&f, me, &far, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
+    // BONDS stage 1: the caller seen heading at the quarry but not a packmate by the hearer's
+    // bonds: nothing.
+    let (f, me) = hearer_of(&[caller(at_q, SIGHT), quarry, bystander], false);
+    assert_eq!(adopt_from_cue(&f, me, &cue, &t, lost, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), None);
 }
 
 // ------------------------------------------------------------------ scenes: the tactic itself
@@ -581,7 +598,8 @@ fn decision(f: &Fauna, act: Actions, h: u64) -> String {
 /// **Focal invariance** (§11.2, replacing "the pack never targets prey no member senses"):
 /// with the hound's record and call history fixed, moving the bodies it does not sense — a
 /// grown loftstrider and a calf beside it, its packmate — and pointing the pack's record at
-/// one of them changes nothing it decides, sample after sample.
+/// one of them changed nothing it decides, sample after sample (BONDS stage 1: the record is
+/// gone; the bodies alone are moved).
 #[test]
 fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     let (w, flora, mut f, [h, mate], calf) = lone_calf_scene();
@@ -592,12 +610,8 @@ fn moving_bodies_a_hound_does_not_sense_does_not_change_its_decision() {
     place(&mut b, near_adult, 20.0, MID_Z - 4.0, EAST);
     place(&mut b, near_calf, 12.5, MID_Z + 1.0, WEST);
     place(&mut b, mate, 11.0, MID_Z - 1.0, EAST);
-    let own = animal(&b, h).pack.unwrap().pack;
-    if let Some(p) = b.pack_mut(own) {
-        p.target = Some(near_calf);
-        // REMAINS: a feast by id, no body lying anywhere (the pack's record of one alone).
-        p.feast = Some(u64::MAX >> 1);
-    }
+    // BONDS stage 1: there is no pack record to point at a body (its target and feast are the
+    // hound's own state now), so only the bodies move.
     let period = cubarium_voxel::ticks_at_least_one(f.config.manifest(CH).controller_period_s);
     let mut decided = Vec::new();
     for sample in 0..8 {
@@ -1024,8 +1038,6 @@ fn a_prey_is_seen_running_only_from_the_hounds_track() {
     assert_eq!(seen_running(&f, &a, &t), Some(true), "moving away from the hound");
     t.heading = WEST;
     assert_eq!(seen_running(&f, &a, &t), Some(false), "moving at the hound");
-    old_tactic(&mut f.config_mut());
-    assert_eq!(seen_running(&f, &a, &t), None);
 }
 
 // ------------------------------------------------------------------ VH-FIX: the lone calf is catchable
@@ -1251,9 +1263,7 @@ fn whelping(n: usize, hunger: f64) -> (World, Flora, Fauna, Vec<u64>, (f64, f64)
     let flora = Flora::new(FloraConfig::default());
     let mut f = Fauna::new(config());
     let hs = pack(&mut f, &w, n);
-    let own = animal(&f, hs[0]).pack.expect("a pack member").pack;
-    let den = f.pack(own).expect("the pack's record").den;
-    f.pack_mut(own).expect("the pack's record").breeder = Some(hs[0]);
+    let den = f.den_of(hs[0]).expect("a den");
     let (dx, dz) = centre(den, VOXEL_M);
     place(&mut f, hs[0], dx, dz, EAST);
     let a = animal(&f, hs[0]);
@@ -1352,7 +1362,7 @@ fn a_held_breeder_leaves_with_a_hunt_cue_it_hears() {
     assert_eq!((act, label), (Actions::REST, "den"), "held with nothing sensed");
     let now = f.tick + cubarium_voxel::ticks_at_least_one(2.0 * keep);
     f.tick = now;
-    let cue = |tick: u64| crate::calls::CallRecord { kind: HUNT_CUE as u8, x: at.0, z: at.1, tick, ..Default::default() };
+    let cue = |tick: u64| crate::calls::CallRecord { kind: HUNT_CUE as u8, relation: crate::calls::PACKMATE, x: at.0, z: at.1, tick, ..Default::default() };
     f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![cue(now - cubarium_voxel::ticks_at_least_one(2.0 * keep))] }); });
     set_percept(&mut f, b, &[]);
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
@@ -1362,6 +1372,11 @@ fn a_held_breeder_leaves_with_a_hunt_cue_it_hears() {
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
     assert_ne!(label, "den", "released: {act:?}");
     assert!(act.forward > 0.0, "it walks toward the cue: {act:?}");
+    // BONDS stage 1: the same fresh cue from a stranger does not move it.
+    f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![crate::calls::CallRecord { relation: crate::calls::STRANGER, ..cue(now) }] }); });
+    set_percept(&mut f, b, &[]);
+    let (act, label) = decide_walking(&mut f, &w, &flora, b);
+    assert_eq!((act, label), (Actions::REST, "den"), "a stranger's cue does not move it");
 }
 
 /// **A hungry breeder is not held forever** (VH-HOLD): its packmates hunted out of its sight
@@ -1413,7 +1428,7 @@ fn the_den_hold_still_holds_a_sated_breeder() {
     place(&mut f, mate, out, dz, EAST);
     let k = kin_seen(&f, b, mate, true);
     set_percept(&mut f, b, &[k]);
-    let cue = crate::calls::CallRecord { kind: HUNT_CUE as u8, x: out, z: dz, tick: f.tick, ..Default::default() };
+    let cue = crate::calls::CallRecord { kind: HUNT_CUE as u8, relation: crate::calls::PACKMATE, x: out, z: dz, tick: f.tick, ..Default::default() };
     f.side_mut(|s| { s.heard.insert(b, crate::calls::Heard { records: vec![cue] }); });
     let (act, label) = decide_walking(&mut f, &w, &flora, b);
     assert_eq!((act, label), (Actions::REST, "rest"), "a sated breeder rests at its den");
@@ -1457,7 +1472,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         assert_eq!(reach(&f, i, &view, &t, fresh), [0.0; 3], "walled {walled}: no route graph built yet, no way known");
 
         f.pack_routes(&view, CH);
-        super::warm_den_paths(&mut f);
+        f.lane(|cx| super::warm_den_paths(cx));
         let a = f.animals()[i];
         let phys = *f.config.founder(CH);
         let (pk, hunter) = (phys.pack.unwrap(), phys.active_hunter().unwrap());
@@ -1479,7 +1494,7 @@ fn the_reach_block_reads_the_ways_and_the_lost_chase_the_tactic_reads() {
         assert_eq!(reach(&f, i, &view, &later, fresh)[2], 0.0, "the shun over");
 
         // The den: on its face, and (walled) from inside the pen.
-        let den = f.pack(animal(&f, h).pack.unwrap().pack).unwrap().den;
+        let den = f.den_of(h).expect("its den");
         let (dx, dz) = crate::pack::centre(den, VOXEL_M);
         place(&mut f, h, dx, dz, EAST);
         assert_eq!(reach(&f, i, &view, &later, fresh)[0], 1.0, "at its den");
@@ -1501,12 +1516,12 @@ fn the_warmed_den_field_is_the_one_the_walk_home_reads() {
     let view = w.view();
     let mut f = Fauna::new(config());
     let h = pack(&mut f, &w, 1)[0];
-    let own = animal(&f, h).pack.unwrap().pack;
-    super::warm_den_paths(&mut f);
+    let own = crate::pack::den_key(f.den_of(h).expect("a den"));
+    f.lane(|cx| super::warm_den_paths(cx));
     assert!(f.pack_routes.is_empty() && f.den_paths.is_empty(), "no graph built, nothing warmed");
     let graph = f.pack_routes(&view, CH);
-    super::warm_den_paths(&mut f);
-    let goal = graph.face(f.pack(own).unwrap().den).expect("the den on the graph");
+    f.lane(|cx| super::warm_den_paths(cx));
+    let goal = graph.face(f.den_of(h).expect("a den")).expect("the den on the graph");
     let warmed = f.den_paths.get(&own).expect("warmed").field.clone();
     let (_, served) = f.den_path(&view, CH, own, goal);
     assert!(std::sync::Arc::ptr_eq(&warmed, &served), "den_path serves the warmed field");
@@ -2651,7 +2666,7 @@ fn a_carcass_eaten_before_arrival_ends_the_trail_without_a_loop() {
 
 /// The id of hound `h`'s packmate number `k` (in id order, `h` excluded).
 fn index_id(f: &Fauna, h: u64, k: usize) -> u64 {
-    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && a.pack.is_some()).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.id != h && crate::test_social::hound(a)).map(|a| a.id).collect();
     ids.sort_unstable();
     ids[k - 1]
 }

@@ -78,7 +78,7 @@ fn hunt_scene(seed: u64) -> (World, Flora, Fauna, Vec<u64>) {
     let mut f = Fauna::new(awake_config());
     let teachers = f.config.teachers;
     let den = Site { x: 4, y: SURFACE_Y, z: D / 2 };
-    f.found_pack_sized(&w, den, VH, HUNTING, 0.0, 3).expect("a Veilhound pack");
+    f.found_group(&w, den, VH, HUNTING, 0.0, 3).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let mut hounds: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(VH)).map(|a| a.id).collect();

@@ -242,11 +242,7 @@ fn visits(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             {
                 used[1] = Some(Point::water(view, a.site));
             }
-            if let Some(den) = a
-                .pack
-                .and_then(|m| core.packs.iter().find(|p| p.id == m.pack))
-                .map(|p| p.den)
-            {
+            if let Some(den) = side.place_memory.get(&a.id).and_then(|m| m.den) {
                 let p = Point::site(view, den);
                 let ring = view.config.wrap_m();
                 let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.x, p.z));
@@ -426,10 +422,7 @@ pub(crate) fn refresh(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv:
                             .map(|(_, k)| Point::site(view, cands[k].2))
                     })
                 }
-                "den" => a
-                    .pack
-                    .and_then(|m| fauna.packs.iter().find(|p| p.id == m.pack))
-                    .map(|p| Point::site(view, p.den)),
+                "den" => crate::pack::den_of(fauna, a.id).map(|den| Point::site(view, den)),
                 "nest" => phys
                     .flight
                     .and_then(|flight| {
@@ -493,19 +486,16 @@ pub(crate) fn encode(
         },
         |c| c.range_m,
     );
-    // The current pack's den is always known, even before the first remote tick.
+    // Its own den (BONDS stage 1) is always known, even before the first remote tick.
     let den = (kind == "den")
-        .then(|| {
-            a.pack
-                .and_then(|m| fauna.packs.iter().find(|p| p.id == m.pack))
-        })
+        .then(|| crate::pack::den_of(fauna, a.id))
         .flatten()
-        .map(|p| {
-            let (x, z) = crate::pack::centre(p.den, v);
+        .map(|d| {
+            let (x, z) = crate::pack::centre(d, v);
             Point {
                 x,
                 z,
-                y_m: crate::surface_m(p.den.y, v),
+                y_m: crate::surface_m(d.y, v),
             }
         });
     let sensed = if kind == "den" {

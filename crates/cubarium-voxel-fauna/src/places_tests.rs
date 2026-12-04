@@ -580,10 +580,9 @@ fn the_current_den_is_always_known_and_a_used_former_den_fades() {
         y: SURFACE_Y,
         z: 4,
     };
-    f.found_pack_sized(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 1)
+    f.found_group(&w, den, Founder::Chorister, StartingStores::FULL, 0.0, 1).first().copied()
         .expect("a pack at its den");
     let id = f.animals()[0].id;
-    let member = f.animals()[0].pack;
     let flora = Flora::new(FloraConfig::default());
     f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     assert!(
@@ -595,14 +594,14 @@ fn the_current_den_is_always_known_and_a_used_former_den_fades() {
     let b = block(&f, &w, id, "den");
     assert_eq!(b[0], 1.0, "known beyond sight and without a remote cache");
     assert_eq!(b[4], 1.0, "the current home remains known");
-    animal_mut(&mut f, id).pack = None;
+    crate::test_social::set_den(&mut f, id, None);
     let remembered = block(&f, &w, id, "den");
     assert_eq!(remembered[0], 1.0);
     assert!(
         remembered[4] > 0.0 && remembered[4] < 1.0,
         "the former den fades"
     );
-    animal_mut(&mut f, id).pack = member;
+    crate::test_social::set_den(&mut f, id, Some(den));
     place(&mut f, id, 2.125, 1.125, 0.0);
     f.lane(|cx| refresh(cx, &w.view(), &flora.view(), &sky()));
     assert_eq!(
@@ -610,7 +609,7 @@ fn the_current_den_is_always_known_and_a_used_former_den_fades() {
         f.tick,
         "returning refreshes it"
     );
-    animal_mut(&mut f, id).pack = None;
+    crate::test_social::set_den(&mut f, id, None);
     place(&mut f, id, 7.0, 1.125, 0.0);
     f.tick += cubarium_voxel::ticks_at_least_one(f.config.perception.place_memory_fade_s);
     assert_eq!(block(&f, &w, id, "den"), [0.0; 5]);

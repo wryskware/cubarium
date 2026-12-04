@@ -11,7 +11,6 @@ struct Scene {
     world: World,
     flora: Flora,
     fauna: Fauna,
-    pack: u64,
     adult: u64,
     pup: u64,
     den: Site,
@@ -34,12 +33,11 @@ impl Scene {
         pk.den_radius_m = 0.5;
         pk.pup_feast_m = 4.0;
         pk.provision_rate_per_s = 0.0;
-        pk.tactics.enabled = true;
         let mut fauna = Fauna::new(cfg);
         fauna.set_births_enabled(false);
         let (den, kill) = (site(den_x, 6), site(kill_x, 6));
         let pack = found_in(&mut fauna, &world, den);
-        let adult = fauna.packs()[0].breeder.unwrap();
+        let adult = crate::test_social::carrier(&fauna).expect("a carrier");
         let pup = whelp(&mut fauna, &world, pack, 1).unwrap()[0];
         put(&mut fauna, adult, kill);
         put(&mut fauna, pup, den);
@@ -49,14 +47,13 @@ impl Scene {
         fauna.body_mut(adult).stomach = Default::default();
         fauna.body_mut(pup).eating = true;
         // The bookkeeping kill and the adult's private target are deliberately absent.
-        fauna.pack_mut(pack).unwrap().feast = None;
+        fauna.side_mut(|s| { s.hounds.entry(adult).or_default().feast = None; });
         let flora = Flora::new(FloraConfig::default());
         let kill_id = fauna.lay_remains(kill, Founder::Browser, 10.0, 0.0, world.config().voxel_m).expect("a body is laid");
         let mut s = Self {
             world,
             flora,
             fauna,
-            pack,
             adult,
             pup,
             den,
@@ -141,7 +138,8 @@ fn visible_feeding_packmate_reveals_a_kill_beyond_the_pups_scan() {
 fn a_recorded_pack_kill_without_an_escort_does_not_draw_a_pup() {
     let mut s = Scene::new(4, 10);
     s.fauna.config_mut().hunt.carcass_scan_m = 8.0;
-    s.fauna.pack_mut(s.pack).unwrap().feast = Some(s.kill_id);
+    let (adult, kill) = (s.adult, s.kill_id);
+    s.fauna.side_mut(|x| { x.hounds.entry(adult).or_default().feast = Some(kill); });
     s.track(None, 0, false, 0);
     s.stays_at_den("a known carcass and pack feast record cannot replace an escort");
 }
@@ -151,10 +149,15 @@ fn another_packs_adult_and_a_dependent_sibling_are_not_escorts() {
     for sibling in [false, true] {
         let mut s = Scene::new(4, 10);
         if sibling {
-            s.fauna.body_mut(s.adult).pack.as_mut().unwrap().pup = true;
+            // BONDS stage 1: a dependent young (a real mother, newborn).
+            let mut a = s.fauna.body_mut(s.adult);
+            a.mother = Some(999);
+            a.age_ticks = 0;
         } else {
+            // BONDS stage 1: another group's adult holds no bond with the pup and another den.
             let other = found_in(&mut s.fauna, &s.world, site(28, 6));
-            s.fauna.body_mut(s.adult).pack.as_mut().unwrap().pack = other;
+            crate::test_social::detach(&mut s.fauna, s.adult);
+            crate::test_social::make_group(&mut s.fauna, &[other, s.adult], site(28, 6), false);
         }
         s.stays_at_den(if sibling {
             "a feeding sibling is dependent"
@@ -321,7 +324,7 @@ fn independent_young_and_grown_members_can_eat_without_a_pup_escort() {
         put(&mut s.fauna, s.pup, s.kill);
         {
             let mut a = s.fauna.body_mut(s.pup);
-            a.pack.as_mut().unwrap().pup = false;
+            a.mother = None; // BONDS stage 1: grown, not a dependent young
             if grown {
                 a.body = adult_body;
             }

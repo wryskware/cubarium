@@ -14,7 +14,7 @@
 //! relies on and takes its bounds and the trench's dimensions from it (the step, the cruise,
 //! the controller period); no shipped default, ratio or verdict is asserted.
 
-use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, PackMember, Pose, StartingStores};
+use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, Pose, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
@@ -121,7 +121,7 @@ fn place(fauna: &mut Fauna, world: &World, id: u64, x_m: f64, z_m: f64, y: u32) 
 fn pack(fauna: &mut Fauna, world: &World, c: &FaunaConfig) -> (Site, u64, u64) {
     let den = Site { x: X1 + 12, y: TOP, z: (lane_z(c) / V).floor() as u32 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
-    let p = fauna.packs()[0].id;
+    let p = crate::test_social::carrier(&fauna).expect("a carrier");
     let adult = fauna.animals().iter().find(|a| a.founder == Some(CH)).expect("founded").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(adult, crate::controller::heuristic(CH, teachers));
@@ -241,7 +241,7 @@ fn a_pup_away_from_its_den_walks_home_round_a_pit() {
         }
     ));
     let pup = fauna.animals().last().expect("introduced").id;
-    animal_mut(&mut fauna, pup).pack = Some(PackMember { pack: p, pup: true, calling_ticks: 0 });
+    crate::test_social::make_dependent(&mut fauna, pup, p);
     let teachers = fauna.config.teachers;
     fauna.controllers.set(pup, crate::controller::heuristic(CH, teachers));
     let start = (f64::from(X0) - 6.0) * V;

@@ -47,8 +47,8 @@ fn pack_at_den(fauna: &mut Fauna, world: &World, adults: usize) -> (u64, Vec<u64
     p.pack_size = adults;
     fauna.config_mut().founders[C.index()].pack = Some(p);
     assert!(fauna.apply(world, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: EAST }));
-    let pack = fauna.packs().last().expect("founded").id;
-    let ids: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let ids: Vec<u64> = fauna.animals().iter().filter(|a| crate::test_social::hound(a)).map(|a| a.id).collect();
     let (x, z) = den_m();
     for (k, &id) in ids.iter().enumerate() {
         place(fauna, id, x + 0.3 * k as f64, z, EAST);
@@ -191,7 +191,7 @@ fn a_pup_with_a_spent_reserve_and_an_empty_stomach_starves() {
             a.reserve = 0.0;
             a.stomach = crate::Stomach::default();
             if adult {
-                a.pack.as_mut().expect("member").pup = false;
+                a.mother = None; // BONDS stage 1: grown, not a dependent young
             }
         }
         if fed {
