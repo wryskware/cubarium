@@ -517,6 +517,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   scale we use is much smaller and not actually kg, although it would be nice to show like real kg units in player
   facing dociers, etc." So: the count-per-host simulation (the latchmote proposal's approach) is wanted for the
   pest; any leaf may do as its food; its size is open; player-facing dossiers should show real weights.
+  - Rimling size (same review): "yeah closer to 1g seems right. though possibly going larger like 2g depending on
+    look and feel". Live weight; about 0.3 g dry in the sim's units (dry mass is roughly 30 % of live weight).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
