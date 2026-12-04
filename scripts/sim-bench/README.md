@@ -51,7 +51,9 @@ scripts/sim-bench/submit.py --water gpu --base main --tip main
 
 The job builds each commit's own probe, checks each binary for two measured ticks on the
 shared 5090 lane, then takes the exclusive timing phase once for all dry and rainy arms.
-Each arm uses one L3 group and defaults to 12 sim threads on the desktop. The host CPU
+Each arm uses one L3 group and defaults to 10 sim threads on the desktop (`--threads N` sets the
+sim threads); the job asks labd for the sim threads + 2, 12 by default, on one L3 group, which fits
+beside ordinary desktop load (14 left it waiting for outside load to drop). The host CPU
 is shared. Read the two base timings and the load averages in `arms.json` together.
 
 The GPU route requires GPU-LEG clocks. An incomplete arm, a CPU fallback on any measured

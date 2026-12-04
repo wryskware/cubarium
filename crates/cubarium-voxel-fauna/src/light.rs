@@ -746,11 +746,10 @@ impl Beacons {
     /// `plant_clock` is on and the list reaches back to the last read (FAUNA-MAPS M2): the
     /// same beacons, in the same order, at the same shares.
     pub(crate) fn refresh_clocked(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, plant_clock: bool) {
-        let stamp = Self::read_stamp(view, fv);
-        if self.stamp == Some(stamp) {
+        if self.current(view, fv, nectar_full) {
             return;
         }
-        self.stamp = Some(stamp);
+        self.stamp = Some(Self::read_stamp(view, fv));
         // PLANT-SPREAD E: a spread plant step's beacons are indexed by cells; a change of mode
         // builds afresh.
         let dims = (fv.config.spread_slices() > 1).then_some((view.config.width, view.config.depth, view.config.voxel_m));
@@ -892,6 +891,13 @@ impl Beacons {
 
     fn read_stamp(view: &VoxelView<'_>, fv: &FloraView<'_>) -> (u64, u64, u64, u64) {
         (fv.tick, view.terrain_version, fv.crowns.generation(), fv.crowns.spread_epoch())
+    }
+
+    /// Whether a refresh would do nothing: read at this plant tick, terrain and crowns, and
+    /// built under this `nectar_full` (a knob changed between two reads of the same plant
+    /// tick builds again; a hand-placed list, built under none, is held).
+    fn current(&self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) -> bool {
+        self.stamp == Some(Self::read_stamp(view, fv)) && self.key.is_none_or(|k| k.nectar_full_bits == nectar_full.to_bits())
     }
 
     /// Terrain affects only the sky sample, never the emitter position or the index bounds.
@@ -1848,7 +1854,7 @@ pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &Flor
 /// refresh would do nothing).
 pub(crate) fn beacons_warm(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv: &FloraView<'_>) -> bool {
     let fauna = &fauna.see();
-    fauna.beacons.stamp == Some(Beacons::read_stamp(view, fv))
+    fauna.beacons.current(view, fv, fauna.config.scent.nectar_full)
 }
 
 /// FAUNA-PAR: bring the beacons up before the parallel pass when any lineage with a due body

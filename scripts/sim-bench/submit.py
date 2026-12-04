@@ -26,6 +26,11 @@ from uuid import uuid4
 from run import PROBE_PATH, arm_command, supports_sets
 
 HERE = Path(__file__).resolve().parent
+# The GPU desktop job: 10 sim threads by default, and labd asked for the sim threads + 2
+# (12 on one L3 group), which fits beside ordinary desktop load; 14 did not (labd kept it
+# "waiting for outside load to drop").
+GPU_SIM_THREADS = 10
+GPU_JOB_EXTRA_THREADS = 2
 TREE = HERE.parents[1]
 # labkit/kinds/build.py SOURCE_EXCLUDES: what the remote cargo-test archives leave out.
 EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes", "assets/voxel-textures")
@@ -63,7 +68,7 @@ def main():
     ap.add_argument("--save", default=str(main_tree / "runs/sim-bench/fixtures/world5-162129"),
                     help="a saved world dir with SHA256SUMS (default: World 5 at tick 162129, schema 29)")
     ap.add_argument("--tip-save", help="a second saved world dir (SHA256SUMS) the tip arms load instead of --save")
-    ap.add_argument("--threads", type=int, help="sim threads (default 8 on eidolon, 12 on the GPU desktop)")
+    ap.add_argument("--threads", type=int, help="sim threads (default 8 on eidolon, 10 on the GPU desktop, where the job asks labd for these + 2)")
     ap.add_argument("--water", choices=("cpu", "gpu"), default="cpu",
                     help="gpu times all arms in the RTX 5090 lane's exclusive phase")
     ap.add_argument("--warm", type=int, default=400)
@@ -76,7 +81,7 @@ def main():
     a = ap.parse_args()
     gpu = a.water == "gpu"
     if a.threads is None:
-        a.threads = 12 if gpu else 8
+        a.threads = GPU_SIM_THREADS if gpu else 8
     if min(a.threads, a.ticks, a.window) <= 0 or a.warm < 0:
         ap.error("threads, ticks and window must be positive and warm must be nonnegative")
 
@@ -159,7 +164,7 @@ def main():
         if tip_save:
             (prep / "save-tip").symlink_to(tip_save, target_is_directory=True)
         phase = ["python3", str(prep / "bench" / "run.py"), str(prep), str(out / "run")]
-        spec.update(gpu="5090", vram_gb=6, threads=max(14, a.threads), l3=True,
+        spec.update(gpu="5090", vram_gb=6, threads=a.threads + GPU_JOB_EXTRA_THREADS, l3=True,
                     prebuild=[*phase, "build"], argv=[*phase, "smoke"], timing=[*phase, "arms"],
                     timing_max_min=max(5, round(len(arms) * ((a.warm + a.ticks) * 0.14 / 60 + 0.5) + 3)))
     else:

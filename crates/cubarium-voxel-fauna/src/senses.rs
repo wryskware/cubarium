@@ -980,25 +980,28 @@ impl Senses {
     /// An empty, unsettled senses handle whose field runs on `cue`'s numbers (a world
     /// whose [`crate::FaunaConfig::cue`] is not the default builds its handle here).
     pub fn with_cue(cue: CueConfig) -> Senses {
-        Senses {
-            field: DetritusField { cue, ..DetritusField::default() },
-            fungal: DetritusField {
-                cue: CueConfig {
-                    half_life_s: cue.fungal_half_life_s,
-                    ..cue
-                },
-                source: CueSource::Fungal,
-                ..DetritusField::default()
-            },
-            film: DetritusField {
-                cue,
-                source: CueSource::Film,
-                ..DetritusField::default()
-            },
+        let mut senses = Senses {
+            field: DetritusField { source: CueSource::Detritus, ..DetritusField::default() },
+            fungal: DetritusField { source: CueSource::Fungal, ..DetritusField::default() },
+            film: DetritusField { source: CueSource::Film, ..DetritusField::default() },
             chem_trend: FxHashMap::default(),
             cone: None,
             light: None,
-        }
+        };
+        senses.follow_cue(cue);
+        senses
+    }
+
+    /// **The fields' numbers from `cue`, the animals' layer's [`crate::FaunaConfig::cue`] as
+    /// it stands** (SMALLS 2026-12-04): a knob changed while the world runs is the one the next
+    /// update runs under, as a world loaded under the new config ([`Senses::restore`]) would.
+    /// The levels and held sources stay as they are. The fungal field takes
+    /// [`CueConfig::fungal_half_life_s`] as its half-life. The layer's tick calls this before
+    /// each field update; nothing moves when `cue` is unchanged.
+    pub fn follow_cue(&mut self, cue: CueConfig) {
+        self.field.cue = cue;
+        self.fungal.cue = CueConfig { half_life_s: cue.fungal_half_life_s, ..cue };
+        self.film.cue = cue;
     }
 
     /// Save just active support cells and each receptor's smoothed last reading.

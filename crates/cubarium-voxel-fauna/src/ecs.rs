@@ -677,6 +677,7 @@ impl FaunaParam<'_, '_> {
 
     /// [`Fauna::step_with_senses`] on this world.
     pub fn step_with_senses(&mut self, world: &World, flora: &mut Flora, threads: usize, senses: &mut Senses) {
+        senses.follow_cue(self.core.config.cue);
         crate::step::step_with_senses(&mut self.core, &mut self.bodies, world, flora, senses, threads);
     }
 
@@ -694,9 +695,13 @@ impl FaunaParam<'_, '_> {
         tick: &FaunaTick,
         world: &World,
         flora: &Flora,
-        senses: Option<&mut Senses>,
+        mut senses: Option<&mut Senses>,
         threads: usize,
     ) {
+        // A cue knob changed between ticks is the one this tick's field update runs under.
+        if let Some(s) = senses.as_deref_mut() {
+            s.follow_cue(self.core.config.cue);
+        }
         cubarium_voxel::voxel_phase!(FaunaStep, {
             crate::step::read(&mut self.core, &mut self.bodies, world, flora, senses, &tick.0, threads)
         });

@@ -1,6 +1,10 @@
 extends SceneTree
 ## Run each phase in a fresh process with the same scratch directory.
 ## After -- pass DIR and one of old, four, half, full, override, restored.
+## In that order: each phase reads the file the one before saved. `override` takes the launch
+## flags it checks after the phase name: `-- DIR override --antialiasing four_samples
+## --render-scale 100`. `picture` (a PNG path after it) and `renderer` read the 67 % choice
+## `full` saved and need a renderer (a GPU), so not `--headless`.
 
 func _initialize() -> void:
 	run.call_deferred()
