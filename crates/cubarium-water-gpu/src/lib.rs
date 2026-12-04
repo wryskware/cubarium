@@ -434,6 +434,28 @@ struct Readback {
     checkpoint: Option<wgpu::BufferView>,
 }
 
+/// A tick submitted and its maps requested, for [`GpuWater::collect`]: the submission, where
+/// each region lies in the staging buffer, and what the submitter knew.
+pub(crate) struct Submitted {
+    t: Tick,
+    sub: wgpu::SubmissionIndex,
+    span: u64,
+    est: u32,
+    steps: Vec<(Kernel, How)>,
+    checkpoint: bool,
+    q_used: u32,
+    profile: bool,
+    substeps: usize,
+    n_src: usize,
+    ucap: u64,
+    got_words: u64,
+    q_bytes: u64,
+    /// Staging offsets: the glob, unplaced, spring, got, discharges, deltas.
+    at: [u64; 6],
+    /// The submitter's own wall time.
+    took: Duration,
+}
+
 /// What one tick did and cost.
 #[derive(Clone, Debug, Default)]
 pub struct Tick {
@@ -1296,6 +1318,16 @@ impl GpuWater {
     }
 
     fn tick_while(&mut self, gpu: &Gpu, input: &TickIn<'_>, defer_q: bool, read: impl FnOnce()) -> Result<Readback> {
+        let sent = self.submit(input, defer_q)?;
+        read();
+        self.collect(gpu, sent)
+    }
+
+    /// The device's half of a tick that needs no world: the uploads, the encoding and the
+    /// submission with its maps requested ([`GpuWater::collect`] joins it). GPU-BOOKENDS: the leg
+    /// runs it beside the frozen reader, on another thread; only this water's own buffers and
+    /// its queue are touched, and nothing the reader reads.
+    pub(crate) fn submit(&mut self, input: &TickIn<'_>, defer_q: bool) -> Result<Submitted> {
         let start = Instant::now();
         let substeps = self.rules.substeps as usize;
         let n_src = input.n_sources as usize;
@@ -1432,9 +1464,19 @@ impl GpuWater {
         }
         #[cfg(feature = "profile")]
         drop(seq);
-        let read_start = Instant::now();
-        read();
-        let read_time = read_start.elapsed();
+        Ok(Submitted {
+            t, sub, span, est, steps, checkpoint, q_used, profile, substeps, n_src, ucap, got_words, q_bytes,
+            at: [o_glob, o_unpl, o_spring, o_got, o_q, o_deltas],
+            took: start.elapsed(),
+        })
+    }
+
+    /// The tick's join: waits for the submission [`GpuWater::submit`] made, then reads it back.
+    pub(crate) fn collect(&mut self, gpu: &Gpu, sent: Submitted) -> Result<Readback> {
+        let start = Instant::now();
+        let Submitted { mut t, sub, span, est, steps, checkpoint, q_used, profile, substeps, n_src, ucap, got_words, q_bytes, at, took } = sent;
+        let [o_glob, o_unpl, o_spring, o_got, o_q, o_deltas] = at;
+        let stamps = self.queries.as_ref().filter(|_| self.timestamps);
         let joined = Instant::now();
         cubarium_voxel::voxel_spot!("gpu.wait", { gpu.wait(sub) })?;
         gpu.check()?;
@@ -1553,7 +1595,7 @@ impl GpuWater {
             let empty = planned - t.steps.min(planned);
             t.live_dispatches = t.dispatches.saturating_sub(empty * 4);
         }
-        t.wall_ms = (start.elapsed() - read_time).as_secs_f64() * 1e3;
+        t.wall_ms = (took + start.elapsed()).as_secs_f64() * 1e3;
         t.scattered_cells = full.as_ref().map_or(pairs.len(), Vec::len);
         let mapped = if checkpoint {
             let slot = &mut self.checkpoints.as_mut().unwrap()[self.next_checkpoint];

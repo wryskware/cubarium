@@ -62,6 +62,20 @@ impl FrozenReader<'_> {
             before.read(w, read);
         }
     }
+
+    /// GPU-BOOKENDS: `device` on another thread while the reader takes its turn on the frozen
+    /// world, both reading it shared; with no reader (or one that already ran), `device` alone
+    /// on this thread.
+    fn beside<R: Send>(&mut self, w: &mut World, device: impl FnOnce(&World) -> R + Send) -> R {
+        match (self.before.take(), self.reader.take()) {
+            (Some(mut before), Some(read)) => before.read_beside(w, read, device),
+            (before, reader) => {
+                self.before = before;
+                self.reader = reader;
+                device(w)
+            }
+        }
+    }
 }
 
 impl GpuLeg {
@@ -215,9 +229,9 @@ impl GpuLeg {
         if let Some(why) = bridge::unsupported(w) {
             bail!(Unsupported(why));
         }
-        // GPU-BOOKENDS: every piece the tick's thread runs before the reader starts has a
-        // `gpu.*` spot (before, follow, audit, rooms, weather, sources, upload, encode, finish_enc,
-        // submit, map, frozen_swap), and so has the join after it (wait).
+        // GPU-BOOKENDS: every piece of the leg before the reader starts has a `gpu.*` spot
+        // (before, follow, audit, weather, sources, frozen_swap on the tick's thread; rooms,
+        // upload, encode, finish_enc, submit, map beside the reader), and so has the join (wait).
         let (groups, pairs) = cubarium_voxel::voxel_spot!("gpu.follow", { self.follow(w, frozen.before.as_mut()) })?;
         // The audit's check of the mirror and the journal: the world's water as it goes up.
         let world = cubarium_voxel::voxel_spot!("gpu.audit", {
@@ -225,7 +239,9 @@ impl GpuLeg {
                 w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
             })
         });
-        let room_entries = cubarium_voxel::voxel_spot!("gpu.rooms", { self.rooms.refresh(w, &self.infil, threads) });
+        // The rooms are refreshed beside the reader, after the weather: the weather writes no
+        // soil (its rain and springs are reserved for the device, not placed), and on the CPU's
+        // order the substeps' infiltration meets the soil after the rain anyway.
         let (mut plan, pending) = cubarium_voxel::voxel_spot!("gpu.weather", { bridge::begin(w) });
         if plan.rain_open_exact > 0.0 {
             let exact = plan.rain_open_exact + self.rain_carry;
@@ -234,8 +250,8 @@ impl GpuLeg {
             plan.rain_open_units = u as u32;
         }
         let saved_fills = frozen.before.as_ref().map(bridge::BeforeWater::saved_fills);
-        match self.run(&plan, &groups, &pairs, || frozen.run(w)) {
-            Ok((crate::Readback { mut tick, fills, checkpoint }, placed)) => {
+        match self.run(w, &plan, &groups, &pairs, threads, frozen) {
+            Ok((crate::Readback { mut tick, fills, checkpoint }, placed, room_entries)) => {
                 tick.overlapped_read = saved_fills.is_some();
                 tick.room_entries = room_entries;
                 tick.saved_fills = saved_fills.unwrap_or(0);
@@ -297,9 +313,18 @@ impl GpuLeg {
     /// The device's part of a step: the tick on the GPU and its readback into the world. The
     /// sources past the layout's room are left out (placed 0, so refunded) and the next state is
     /// laid out for them.
-    fn run(&mut self, plan: &bridge::Plan, groups: &[[u32; 3]], pairs: &[[u32; 2]], read: impl FnOnce()) -> Result<(crate::Readback, Vec<u64>)> {
+    ///
+    /// GPU-BOOKENDS: the rooms, the uploads, the encoding and the submission run beside the
+    /// frozen reader ([`FrozenReader::beside`]): they read the world's soil only (shared, as the
+    /// reader does) and write this leg's own room cache and device buffers. The join waits for
+    /// both before the readback, so the readback still lands in this tick.
+    fn run(
+        &mut self, w: &mut World, plan: &bridge::Plan, groups: &[[u32; 3]], pairs: &[[u32; 2]], threads: usize,
+        frozen: &mut FrozenReader<'_>,
+    ) -> Result<(crate::Readback, Vec<u64>, usize)> {
         cubarium_voxel::voxel_seq!(seq, "gpu.sources");
-        let water = self.water.as_mut().expect("a state");
+        let GpuLeg { gpu, water, rooms, infil, .. } = self;
+        let water = water.as_mut().expect("a state");
         let room = water.options().sources;
         let n = plan.n_sources;
         let substeps = plan.sources.len() / (n.max(1) as usize);
@@ -309,19 +334,24 @@ impl GpuLeg {
         } else {
             (0..substeps).flat_map(|s| plan.sources[s * n as usize..s * n as usize + kept as usize].to_vec()).collect()
         };
-        let input = TickIn {
-            rain_units: plan.rain_units,
-            rain_open_units: plan.rain_open_units,
-            evap_units: plan.evap_units,
-            sources: &sources,
-            n_sources: kept,
-            rooms: self.rooms.values(),
-            groups,
-            pairs,
-        };
         #[cfg(feature = "profile")]
         drop(seq);
-        let result = water.tick_while(&self.gpu, &input, true, read)?;
+        let sent = frozen.beside(w, |w: &World| -> Result<(crate::Submitted, usize)> {
+            let room_entries = cubarium_voxel::voxel_spot!("gpu.rooms", { rooms.refresh(w, infil, threads) });
+            let input = TickIn {
+                rain_units: plan.rain_units,
+                rain_open_units: plan.rain_open_units,
+                evap_units: plan.evap_units,
+                sources: &sources,
+                n_sources: kept,
+                rooms: rooms.values(),
+                groups,
+                pairs,
+            };
+            Ok((water.submit(&input, true)?, room_entries))
+        });
+        let (sent, room_entries) = sent?;
+        let result = water.collect(gpu, sent)?;
         // Kept on the tick too (small): the audit books the spring against it.
         let got = &result.tick.placed;
         let mut placed = vec![0u64; plan.sources.len()];
@@ -336,7 +366,7 @@ impl GpuLeg {
             self.opts = Some(o);
             self.water = None;
         }
-        Ok((result, placed))
+        Ok((result, placed, room_entries))
     }
 }
 
