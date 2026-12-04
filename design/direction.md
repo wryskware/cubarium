@@ -1050,6 +1050,10 @@ ambient piece stays a mode.
   "keep 2x at 40 and set 3x to 120": "sure, although we might want headroom on other cpus". At 3x a
   plant is then refreshed every 2 real seconds, as at 1x. Wardian (Ryzen 5 5600, water on the CPU) ran
   the same world at 42.9 ms, so it holds 1x only.
+- **The game should run on Macs, eventually** (2026-12-03): asked after the first build on the MacBook
+  (M3: 28 to 33 ms a tick on World 5 with the water on the CPU), "yes i do want it to run on mac
+  eventually". Known gaps from that run: the GPU crate needs naga's SPIR-V writer switched on to compile
+  on macOS, and the water asks for a Vulkan device only, so it fell back to the CPU.
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
