@@ -551,6 +551,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     so they swarm -- which kindof makes an interesting tradeoff. gmo plants that are super efficient to grow for
     food but clearly hurt the environment unless you are like very careful with how they are planted
     (greenhouses, hydroponics, etc)."
+  - The new bird's diet (same review; choosing rimlings plus fruit as a fallback, young fed rimlings only): "B is
+    fine. if they have other animal sources, it would be like worms or other bugs. unhosted lanterjaw larvae are
+    the only things that really fit this niche. littershredders work too if the population supports it (fully
+    grown littershredders are probably too big though)".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
