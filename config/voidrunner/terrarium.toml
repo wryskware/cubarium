@@ -174,21 +174,22 @@ founding_count = 4
 core.reproduction.young_per_birth = 2
 # SP-PROTEIN: insect flesh digests as the other foods here (GUT-MASS rescaled every class but larva, added later; it ran at the code default 60 s, 6x faster than carrion).
 
-# R3: the chorister, a diurnal pack hunter (frondgrazer, loftstrider, lanternjaw,
-# grounded seedporter) living as packs with a covered den, one breeder, provisioned
-# pups and a territory. The count is packs of pack_size (4) adults; the code default is
-# 0, so training worlds are unchanged.
+# R3 and BONDS stage 1: the Veilhound, a diurnal pack hunter (frondgrazer, loftstrider,
+# lanternjaw, grounded seedporter) living in bonded groups. Each founded group is pack_size
+# (4) adults at a covered den: a mated pair and their grown young. After that, bonds make the
+# groups: any two adults may pair, the better-fed partner carries, the group provisions the
+# den's pups, and scent marks claim ground. There is no pack record, breeder or size limit.
+# The count is groups; the code default is 0, so training worlds are unchanged.
 
 [fauna.founders.chorister]
-# Role call 2 (B1): young leave once grown; pups still at the den do not count.
-dispersal.enabled = true # Wrysk chose B1
-dispersal.at = "independent" # judged when a pup reaches independence
-dispersal.group_max = 4 # a pack of 4 adults plus up to 4 pups at the den
+# No dispersal keys: the code never disperses a Veilhound (a grown young stays, or leaves by
+# hunger ranging and pairing, never out of the world), so dispersal.* is not set here.
 founding_count = 1
-# LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter per pack per 8-h biological
-# year, conceived within 2.0 world days (24 min) after a Core dry season ends (falling back
-# to biological-year phase 0.20..0.35 when dry seasons are off); 1.5x pregnancy upkeep; only
-# a breeder at 0.6 of its reserve cap conceives, litter 1-4 by condition.
+# LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter a year for each partner of a
+# pair (an 8-h biological year), conceived within 2.0 world days (24 min) after a Core dry
+# season ends (falling back to biological-year phase 0.20..0.35 when dry seasons are off);
+# 1.5x pregnancy upkeep. Only a carrier (the better-fed partner, with its mate at their
+# shared den, one brood per den) at 0.6 of its reserve cap conceives, litter 1-4 by condition.
 core.reproduction.litters_per_year = 1
 core.reproduction.breeding_phase = 0.2
 core.reproduction.breeding_window = 0.15

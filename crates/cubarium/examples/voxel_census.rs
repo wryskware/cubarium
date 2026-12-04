@@ -2705,6 +2705,11 @@ fn print_header() {
         header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_bodies_{n},arrival_supply_{n},arrival_need_{n}"));
     }
     header.push_str(",veilhound_packs,veilhound_pairs,veilhound_loners,veilhound_strays,veilhound_dependants_by_group");
+    // BONDS P4, saved with the world: Veilhound meetings begun, yields, chases begun and fights
+    // begun, each counted by the hound that took the step (`FaunaLedger::meeting_*`). A Veilhound
+    // killed by a hound's strike is `kills_chorister_chorister` above: no lineage's default prey
+    // table holds the Veilhound, so a meeting's fight is the only hound-on-hound strike.
+    header.push_str(",veilhound_meetings,veilhound_meeting_yields,veilhound_meeting_chases,veilhound_meeting_fights");
     println!("{header}");
 }
 
@@ -3459,6 +3464,8 @@ fn print_row(
     let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
     row.extend([groups.groups.len(), groups.pairs(), groups.loners.len(), groups.strays.len()].map(|n| n.to_string()));
     row.push(groups.groups.iter().map(|g| format!("{}:{}", g.label, g.dependants.len())).collect::<Vec<_>>().join(";"));
+    let l = &sim.fauna().view().ledger;
+    row.extend([l.meetings, l.meeting_yields, l.meeting_chases, l.meeting_fights].map(|n| n.to_string()));
     println!("{}", row.join(","));
 }
 
