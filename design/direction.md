@@ -555,6 +555,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     fine. if they have other animal sources, it would be like worms or other bugs. unhosted lanterjaw larvae are
     the only things that really fit this niche. littershredders work too if the population supports it (fully
     grown littershredders are probably too big though)".
+  - Who else eats rimlings (same review; all four accepted): seedporters take young attached under leaves;
+    the tree-guard colony takes young on its own tree; lanternjaws take fliers at night at the lure (and keep
+    catching bellwings at flowers); littershredders eat the dead. Bellwings do not eat them.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
