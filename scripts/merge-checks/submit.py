@@ -78,8 +78,13 @@ def changed(repo, base, sha, paths):
     return [f for f in files if f.startswith(tuple(paths))]
 
 
-def specs(repo, sha, label, base, render, godot_tree, out):
+def specs(repo, sha, label, base, render, godot_tree, out, card="5090"):
     gpu = gpu_filter(repo, sha)
+    # The device jobs' lane. The RTX 5080 (Wrysk's display card) is for when ComfyUI fills the 5090:
+    # labd admits a 5080 task only while the Godot app is closed and the card has the declared memory
+    # plus 3 GiB free, one task at a time (no sharing on that lane).
+    lane = {"gpu": "5090", "gpu_share": True} if card == "5090" else {"gpu": card}
+    select = {"5090": "10de:2b85!", "5080": "10de:2c02!"}[card]
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -97,15 +102,14 @@ def specs(repo, sha, label, base, render, godot_tree, out):
         "cargo", "check", "--workspace", "--release", "--lib", "--bins", "--examples"])
     script = out / "godot-shell.sh"
     s["godot"] = {
-        "kind": "command", "gpu": "5090", "gpu_share": True, "vram_gb": 4,
+        "kind": "command", **lane, "vram_gb": 4,
         "threads": 8, "mem_gb": 16, "l3": True, "local_only": True, "cwd": str(godot_tree),
         "timeout_h": 1, "est_h": 0.4, "priority": 10, "done_marker": "DONE", "fail_marker": "FAILED",
-        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", "MESA_VK_DEVICE_SELECT": "10de:2b85!"},
+        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", "MESA_VK_DEVICE_SELECT": select},
         "prebuild": ["bash", str(script), "build", sha, "{out}"],
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
-    gpu_test = dict(cargo_test, gpu="5090", gpu_share=True, vram_gb=4, mem_gb=24,
-                    env={"MESA_VK_DEVICE_SELECT": "10de:2b85!"})
+    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env={"MESA_VK_DEVICE_SELECT": select})
     render_hits = changed(repo, base, sha, RENDER_PATHS)
     water_hits = changed(repo, base, sha, WATER_PATHS)
     notes = {}
@@ -137,6 +141,8 @@ def main():
     ap.add_argument("--render", choices=["auto", "yes", "no"], default="auto",
                     help="the render and water jobs: by changed paths (auto), always, or never")
     ap.add_argument("--godot-tree", help="the Godot job's worktree (default <main>/.claude/worktrees/pm-shell)")
+    ap.add_argument("--gpu", choices=["5090", "5080"], default="5090",
+                    help="the card for the godot, render and water jobs (5080: when ComfyUI fills the 5090)")
     ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS))
     ap.add_argument("--dry-run", action="store_true", help="write and print the specs, submit nothing")
     a = ap.parse_args()
@@ -157,7 +163,7 @@ def main():
     # The Godot job runs this copy: the tree that submitted may be gone by the time it starts.
     shutil.copy2(HERE / "godot-shell.sh", out / "godot-shell.sh")
 
-    s, notes = specs(repo, sha, label, base, a.render, tree, out)
+    s, notes = specs(repo, sha, label, base, a.render, tree, out, a.gpu)
     only = set(a.only.split(",")) if a.only else None
     if only and not only <= set(JOBS):
         sys.exit(f"submit.py: --only takes {','.join(JOBS)}")
