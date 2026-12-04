@@ -617,6 +617,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Stage 1 plan question 5, pack size (same review): "yes no limit". No stored maximum for a Veilhound pack;
     size follows from one litter per den, mate choice and food (this replaces the fixed maximum behind the
     2026-10-26 "until a place opens").
+  - Stage 1 plan question 6, the dead (same review): "hounds dont eat hounds". A Veilhound's body is remains for
+    every other eater, and Veilhounds leave it, so killing a neighbour never feeds a pack.
 - **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
   `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
   so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
