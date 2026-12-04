@@ -577,6 +577,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   do think it should be blue and have a warm accent though. the way birds are pretty and decorated. i do think gpt
   b,c,d are all cute though. gemini a is okay but the others arent so good. have astra and fable do a round of text
   based description proposals".
+- **Bonded groups review, decision 1: marks and calls carry identity** (Wrysk, 2026-12-04, reviewing the two
+  proposals at `/build/scratch/BONDS/proposal-astra.md` and `proposal-fable.md`). Asked "why do scent marks have
+  to be anonymous? same for calls." Accepted ("yes lets go with this version"): Veilhounds leave scent marks, the
+  new bird and the bellwing call, and both carry the individual that made them, recognised only by animals that
+  hold a bond to that individual (packmate, known neighbour or stranger). No guessing "ours" by distance from
+  home.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
