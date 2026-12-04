@@ -541,6 +541,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     flowering plants, builds one small nest and raises one or two young at a time; no crown larvae; numbers
     follow the count of flower patches. Rimling young on leaves replace the larvae as food for seedporters and
     tree-guards.
+  - The swarm trigger (same review; accepted: "yeah this sounds good"): feeders that have eaten a plant down lift
+    off together; in mixed wild growth a lifted group scatters and is hunted, on a dense bed of one crop it lands
+    together on the next row and repeats. A swarm needs both enough surviving rimlings (fewer birds, or a
+    rain-timed hatch) and dense planting. Nothing watches the colony. "i like something about naively farming
+    makes the plants more attractive to pests."
+  - Crops, an idea and not a decision ("we also havent decided anything about what the crops are"): "maybe they
+    are invasive non-native plants (or you have that option) and the pests love them / get extra nutrient density
+    so they swarm -- which kindof makes an interesting tradeoff. gmo plants that are super efficient to grow for
+    food but clearly hurt the environment unless you are like very careful with how they are planted
+    (greenhouses, hydroponics, etc)."
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
