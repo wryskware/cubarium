@@ -120,6 +120,51 @@ pub fn water_weather() -> &'static Registry {
     ], vec![], vec![]))
 }
 
+/// The painted meadow's wind, `[render.meadow]` (GRASS-5). Presentation only, never saved.
+/// Wrysk, 2026-12-04: "wind strength should vary based on weather" and the meadow should
+/// show "the lightness sheen that we observed from zelda".
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeadowWindConfig {
+    /// Grass wind strength at the weather's calm anchor (`[water.weather] wind_calm`): an
+    /// idle sway, above zero so a calm meadow still breathes.
+    pub strength_calm: f32,
+    /// Strength at the lake anchor (a breezy day).
+    pub strength_breezy: f32,
+    /// Strength at the lively anchor and beyond.
+    pub strength_lively: f32,
+    /// The sheen: how far the gust's crest lifts the grass toward its lighter, paler tone,
+    /// per unit of wind strength (so it grows with the weather). `0`: no sheen.
+    pub sheen: f32,
+    /// The sheen's lighter tone: the grass's own colour times `1 + sheen_lift`.
+    pub sheen_lift: f32,
+    /// The sheen's paleness: the share of the way toward the colour's own grey.
+    pub sheen_desaturate: f32,
+    /// The sheen band's breadth, a share of the gust's wavelength (soft at both edges).
+    pub sheen_width: f32,
+}
+
+impl Default for MeadowWindConfig {
+    fn default() -> Self {
+        Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
+            sheen: 0.5, sheen_lift: 0.6, sheen_desaturate: 0.3, sheen_width: 0.6 }
+    }
+}
+
+/// `[render.meadow]`.
+pub fn meadow_wind() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.meadow.strength_calm", "x gust", Range::nonneg(), "grass wind strength in calm weather (idle sway)"),
+        Row::new("render.meadow.strength_breezy", "x gust", Range::nonneg(), "grass wind strength at the lake (breezy) weather anchor"),
+        Row::new("render.meadow.strength_lively", "x gust", Range::nonneg(), "grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s"),
+        Row::new("render.meadow.sheen", "per strength", Range::nonneg(), "light sheen at the gust crest per unit wind strength (0 off)"),
+        Row::new("render.meadow.sheen_lift", "fraction", Range::nonneg(), "the sheen's tone: the grass colour this much lighter"),
+        Row::new("render.meadow.sheen_desaturate", "fraction", Range::fraction(), "the sheen's tone: this share toward the colour's grey"),
+        Row::new("render.meadow.sheen_width", "of wavelength", Range::closed(0.05, 1.0), "breadth of the soft sheen band along the gust"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

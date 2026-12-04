@@ -102,6 +102,20 @@ struct Args {
     /// the middle of a gust.
     #[arg(long)]
     wind: Option<f32>,
+    /// GRASS-5: without `--wind`, a painted meadow's strength follows the weather. This sets
+    /// the weather's wind (dry packet peaks; `[water.weather]`'s calm, lake and lively anchors
+    /// are 0, 0.5 and 1 by default), eased as in the app; without it, the save's own weather.
+    #[arg(long)]
+    weather_wind: Option<f32>,
+    /// GRASS-5: `[render.meadow]` sheen knobs for this run (sheen 0 is off).
+    #[arg(long)]
+    sheen: Option<f32>,
+    #[arg(long)]
+    sheen_lift: Option<f32>,
+    #[arg(long)]
+    sheen_desaturate: Option<f32>,
+    #[arg(long)]
+    sheen_width: Option<f32>,
     /// Painted meadow field wavelengths in world voxels, broad to fine.
     #[arg(long, value_delimiter = ',', num_args = 1..=3)]
     meadow_scales: Vec<f32>,
@@ -845,6 +859,20 @@ struct Arm<'a> {
     look: &'a dyn CoverLook,
     name: String,
     wind: f32,
+    /// A painted meadow's fixed strength (`--wind`, or 0 for `:still`); `None` follows the weather.
+    meadow_wind: Option<f32>,
+}
+
+/// The run's `[render.meadow]` overrides and weather wind over the app's look.
+fn meadow_look(args: &Args, core: &mut RenderCore, mut look: CoreLook) -> CoreLook {
+    let m = &mut look.meadow;
+    for (knob, value) in [(&mut m.sheen, args.sheen), (&mut m.sheen_lift, args.sheen_lift),
+        (&mut m.sheen_desaturate, args.sheen_desaturate), (&mut m.sheen_width, args.sheen_width)] {
+        if let Some(v) = value { *knob = v; }
+    }
+    core.set_water_weather_wind(args.weather_wind);
+    core.reset_water_weather();
+    look
 }
 
 fn paint_ground(gpu: &cubarium_gpu::Gpu, core: &mut RenderCore, arm: &Arm<'_>, faces: &Faces) -> Result<()> {
@@ -852,7 +880,7 @@ fn paint_ground(gpu: &cubarium_gpu::Gpu, core: &mut RenderCore, arm: &Arm<'_>, f
     let paint = arm.look.meadow().map_or_else(Vec::new, |m| faces.faces.iter().map(|f| GroundPaint {
         site: [f.site.x, f.site.y, f.site.z], rgba: m.ground(f),
     }).collect());
-    core.set_meadow(gpu, &paint, arm.wind, arm.look.meadow().is_some_and(|m| m.layered))
+    core.set_meadow(gpu, &paint, arm.meadow_wind, arm.look.meadow().is_some_and(|m| m.layered))
 }
 
 /// Arrange examples in a paused, disposable copy. Preserve animal size and species materials.
@@ -917,7 +945,8 @@ fn main() -> Result<()> {
         let look = meadows.iter().find(|m| base == m.name()).map(|m| m as &dyn CoverLook).or_else(|| cover_looks::by_name(base)).with_context(|| format!("no candidate {base}"))?;
         let default_wind = if look.meadow().is_some() { 1.0 } else { 0.0 };
         let wind = if still { 0.0 } else { args.wind.unwrap_or(default_wind) };
-        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind })
+        let meadow_wind = if still { Some(0.0) } else { args.wind };
+        Ok(Arm { look, name: if still { format!("{base}-still") } else { base.to_string() }, wind, meadow_wind })
     }).collect::<Result<_>>()?;
     ensure!(args.today != !arms.is_empty(), "give --today or --looks");
     let species: Vec<Species> = if arms.is_empty() { vec![Species::Springturf] } else {
@@ -1093,6 +1122,7 @@ fn main() -> Result<()> {
             let lod = LodLook { target_px, ..lod };
             for (li, arm) in arms.iter().enumerate() {
                 paint_ground(gpu, core, arm, &input.faces)?;
+                let look = meadow_look(&args, core, look);
                 let moving = arm.wind > 0.0 && arm.look.name() == "G-D";
                 let mut out = Film::new(&film_dir(&arm.name), fsize)?;
                 core.reset_history();
@@ -1128,6 +1158,7 @@ fn main() -> Result<()> {
                     dropped = dropped.max(core.fine_stats().map_or(0, |s| s.dropped));
                 }
                 out.finish()?;
+                eprintln!("cover_look_capture: meadow strength {:.3} at the last frame", core.meadow_strength());
                 eprintln!("cover_look_capture: film {film} {} ({} groups, at most {dropped} instances dropped) at {:.1} s", arm.name, groups.len(), t0.elapsed().as_secs_f64());
             }
             core.set_fine_models(gpu, app_models)?;
@@ -1159,6 +1190,7 @@ fn main() -> Result<()> {
                 let groups = groups(&input.faces, std::slice::from_ref(&view), pose.fov, size.1, fine_target, args.near_brick, &arms);
                 for (li, arm) in arms.iter().enumerate() {
                     paint_ground(gpu, core, arm, &input.faces)?;
+                    let look = meadow_look(&args, core, look);
                     let t = Instant::now();
                     let env = Env { seconds: tb as f32, wind: 0.0, today: Some(&input.today) };
                     let w = wind_at(arm.wind, 0.0);

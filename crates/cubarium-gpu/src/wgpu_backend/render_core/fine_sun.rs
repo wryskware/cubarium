@@ -254,12 +254,25 @@ impl FineSun {
         }
         if !words.is_empty() { gpu.queue.write_buffer(&self.buffer, base, bytemuck::cast_slice(words)); }
         self.header[26] = if words.is_empty() { 0 } else { (base / 4) as u32 };
-        self.header[28] = wind.clamp(0.0, 2.0).to_bits();
+        self.header[28] = wind.clamp(0.0, 4.0).to_bits();
         self.header[29] = self.world[0];
         self.header[30] = self.world[2];
         self.header[31] = u32::from(layered);
         self.header_written = false;
         Ok(resize)
+    }
+
+    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..36).
+    pub(super) fn set_meadow_wind(&mut self, strength: f32, look: &super::meadow::MeadowLook) {
+        if self.header[26] == 0 { return; }
+        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0),
+            look.sheen_width.clamp(0.05, 1.0)].map(f32::to_bits);
+        let strength = strength.clamp(0.0, 4.0).to_bits();
+        if self.header[28] != strength || self.header[32..36] != words {
+            self.header[28] = strength;
+            self.header[32..36].copy_from_slice(&words);
+            self.header_written = false;
+        }
     }
 
     pub(super) fn layered_wind(&self) -> bool {

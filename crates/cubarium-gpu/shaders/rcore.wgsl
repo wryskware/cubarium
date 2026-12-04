@@ -880,6 +880,40 @@ fn rcMeadowWind(p: vec2<f32>) -> f32 {
     return smoothstep(-0.45, 0.85, cos(6.2831853*phase)) * rxF(28u);
 }
 
+// GRASS-5: the light sheen (Wrysk, 2026-12-04: "the lightness sheen that we observed from
+// zelda"). The lean's own travelling phase (rcMeadowGust, rcMeadowWind), so the band rides
+// the gust front; a soft band, 1 at the crest and 0 beyond `sheen_width` (word 35) of a
+// wavelength; no per-blade term. Its share grows with the weather's strength (word 28)
+// times `sheen` (word 32), and it tints toward the grass's own colour made paler (word 34)
+// and lighter (word 33).
+fn rcMeadowPhase(p: vec2<f32>) -> f32 {
+    let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
+    let uv = p / extent;
+    var phase = 0.0;
+    if (rcExtra[31] != 0u) {
+        let cycles = max(vec2(1.0), round(extent / vec2(28.0, 54.0)));
+        phase = uv.x * cycles.x + 0.22*sin(6.2831853*uv.y*cycles.y) - rxF(27u)/8.0;
+    } else {
+        let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
+        phase = dot(uv, cycles) + 0.24*sin(6.2831853*uv.y*3.0) - rxF(27u)*0.125;
+    }
+    return phase;
+}
+
+fn rcMeadowSheen(p: vec2<f32>) -> f32 {
+    var s = 0.0;
+    if (rcExtra[28] != 0u && rxF(32u) > 0.0) {
+        let band = smoothstep(1.0 - 2.0*rxF(35u), 1.0, cos(6.2831853*rcMeadowPhase(p)));
+        s = clamp(rxF(32u) * rxF(28u) * band, 0.0, 1.0);
+    }
+    return s;
+}
+
+fn rcMeadowSheenColour(rgb: vec3<f32>, s: f32) -> vec3<f32> {
+    let grey = vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(rgb, mix(rgb, grey, rxF(34u)) * (1.0 + rxF(33u)), s);
+}
+
 fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32> {
     let base = rcExtra[26];
     let col = u32(wrapZ(c.z)*W + wrapX(c.x));
@@ -892,8 +926,10 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32
     if (rgba != 0u) {
         let rgb = vec3<f32>(vec3(rgba >> 16u, rgba >> 8u, rgba) & vec3u(255u)) / 255.0;
         let layered = rcExtra[31] != 0u;
-        let wind = rcMeadowWind(select(vec2<f32>(c.xz) + 0.5, surface, layered));
-        result = mix(body, rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*wind), f32(rgba >> 24u)/255.0);
+        let at = select(vec2<f32>(c.xz) + 0.5, surface, layered);
+        let wind = rcMeadowWind(at);
+        let paint = rcMeadowSheenColour(rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*wind), rcMeadowSheen(at));
+        result = mix(body, paint, f32(rgba >> 24u)/255.0);
     }
     return result;
 }

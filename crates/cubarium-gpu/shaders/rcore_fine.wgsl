@@ -254,6 +254,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
     var q = fc.q;
     var gain = 1.0;
+    var sheen = 0.0;
     var meadowRoot = vec3(0.0);
     if (e.sway.z < -0.5) {
         // Height above the root travels in the unrigged voxel's bone byte.
@@ -288,8 +289,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             let bend = weight * fineMeadowBend(f32(tag & 15u), h, e.pos.w, wind);
             q = vec3(xz.x + bend, meadowRoot.y + weight*h, xz.y);
             gain = (1.0 + 0.10*wind) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
+            sheen = rcMeadowSheen(foot);
         } else {
             let wind = rcMeadowWind(q.xz);
+            sheen = rcMeadowSheen(q.xz);
             let centre = fc.mid - fc.n*(0.5*e.pos.w);
             q.x = mix(centre.x, q.x, e.sway.x) + e.sway.x*0.18*h*h*wind;
             q.z = mix(centre.z, q.z, e.sway.x);
@@ -306,7 +309,8 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
     out.vN = fc.n;
     if (e.sway.z < -0.5) {
-        out.vN = vec3(0.0, gain, 0.0);
+        // A meadow face is lit as the ground it grows from; x carries its sheen.
+        out.vN = vec3(sheen, gain, 0.0);
         out.vInfo.y = select(-1, -2, e.sway.z < -1.5);
     }
     out.vLevel = e.k.w;
@@ -396,12 +400,12 @@ fn rcFineFrag(f: FineV) -> FineOut {
         debug.emit = vec4(0.0);
         return debug;
     }
-    let n = normalize(f.vN);
+    let n = select(normalize(f.vN), vec3(0.0, 1.0, 0.0), f.vInfo.y < 0);
     let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
     let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
     var ao = 1.0;
     var base = pe.base.rgb;
-    if (f.vInfo.y < 0) { base *= f.vN.y; }
+    if (f.vInfo.y < 0) { base = rcMeadowSheenColour(base * f.vN.y, f.vN.x); }
     else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);

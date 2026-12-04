@@ -223,6 +223,8 @@ pub struct CoreLook {
     pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
+    /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
+    pub meadow: meadow::MeadowLook,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -376,6 +378,7 @@ impl CoreLook {
             shadow_hold_tiles: true,
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
+            meadow: meadow::MeadowLook::DEFAULT,
         }
     }
 }
@@ -934,6 +937,11 @@ pub struct RenderCore {
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
     presentation_clock: screen_water::weather::PresentationClock,
+    /// GRASS-5: the meadow's own eased weather, its fixed strength when a capture gives one
+    /// ([`RenderCore::set_meadow`]), and the strength the last frame drew.
+    meadow_weather: screen_water::weather::WeatherState,
+    meadow_wind: Option<f32>,
+    meadow_strength: f32,
 }
 
 /// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
@@ -1838,6 +1846,9 @@ impl RenderCore {
             water_weather: Default::default(),
             water_weather_wind: None,
             presentation_clock: Default::default(),
+            meadow_weather: Default::default(),
+            meadow_wind: None,
+            meadow_strength: 0.0,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -2887,6 +2898,7 @@ impl RenderCore {
     /// Capture-only: start an independent weather arm without inheriting the last arm.
     pub fn reset_water_weather(&mut self) {
         self.water_weather = Default::default();
+        self.meadow_weather = Default::default();
     }
 
     /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
@@ -3105,6 +3117,7 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let look = self.ready_look(look);
+        self.meadow_frame(renderer, view, &look);
         self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
