@@ -466,3 +466,7 @@ fn colony_batches_match_every_beacon_and_sky_sample() {
 /// SIM3X-EDITS (independent pass): colony edits on a torus, on both plant clocks.
 #[path = "colony_edit_beacon_indep_tests.rs"]
 mod colony_edit_indep;
+
+/// SMALLS live config (independent pass): the held beacons under a running fauna step.
+#[path = "beacon_live_config_indep_tests.rs"]
+mod live_config_indep;
