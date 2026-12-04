@@ -656,6 +656,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   attached in front. like give it some shape and some texture, maybe ridges? probably better to do in concept
   art first than on the model". The four are kept in `art/gen/runs/bird-candidates-2026-12-04/` (untracked).
   A favourite, not a final pick. Keep: the offset pupils and the tongue hanging out.
+  - On the throat (same day, from the word "pleated" in the list of concept variants, before seeing pictures):
+    "pleated made me think of like that dragonscale texture you can make with crochet, or maybe im thinking of
+    dragon eggs. where its that like wedged scales look, although these would be soft more like feathers". An
+    idea to see drawn: overlapping wedge-shaped scales, soft like feathers.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
