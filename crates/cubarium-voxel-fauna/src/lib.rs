@@ -288,6 +288,8 @@ mod bonds_core_tests;
 mod bonds_indep_tests;
 #[cfg(test)]
 mod bonds_layer_indep_tests;
+#[cfg(test)]
+mod bonds_int_tests;
 mod edit;
 pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 

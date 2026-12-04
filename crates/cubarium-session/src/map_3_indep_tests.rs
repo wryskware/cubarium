@@ -575,3 +575,8 @@ fn removed_rows_are_one_per_transaction_and_follow_undo_and_redo() {
 #[cfg(test)]
 #[path = "map_vanish_tests.rs"]
 mod vanish;
+
+// BONDS-INT: moving an occupied Veilhound den in the editor.
+#[cfg(test)]
+#[path = "map_den_move_tests.rs"]
+mod den_move;
