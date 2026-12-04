@@ -854,6 +854,13 @@ pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     }
 }
 
+/// Whether bodies `a` and `b` are in a contest with each other (a meeting either holds
+/// against the other, past carrying on): not calm time together.
+fn contesting(fauna: &crate::live::Cx<'_>, a: u64, b: u64) -> bool {
+    let c = |x: u64, y: u64| fauna.side.hounds.get(&x).is_some_and(|h| h.meet.contests(y));
+    c(a, b) || c(b, a)
+}
+
 /// Whether body `a` is calm for its bonds (BONDS stage 1): its flight is not running and it
 /// is in no emergency.
 fn calm(fauna: &crate::live::Cx<'_>, a: &Animal, now: u64) -> bool {
@@ -888,7 +895,7 @@ fn social_sense(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>,
                 .filter(|t| t.class == class::KIN && t.d_m <= s.bond_near_m)
                 .filter_map(|t| {
                     let o = fauna.animals.binary_search_by_key(&t.id, |b| b.id).ok().map(|k| fauna.animals[k])?;
-                    if !calm(fauna, &o, now) {
+                    if !calm(fauna, &o, now) || contesting(fauna, a.id, o.id) {
                         return None;
                     }
                     let resting = a.state == crate::State::Asleep && o.state == crate::State::Asleep;

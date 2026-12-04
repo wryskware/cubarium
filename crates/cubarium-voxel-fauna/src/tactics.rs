@@ -635,6 +635,17 @@ pub struct Meeting {
     /// The other was last seen turned away from it (heading within `flee_deg` of straight
     /// away): breaking off.
     pub away: bool,
+    /// It contests the other (it displays, chases, fights or yields), as against carrying on
+    /// past it with no stake. Time in a contest is not calm time together: its tie to the
+    /// one it contests does not grow (`perception::social_sense`).
+    pub contest: bool,
+}
+
+impl Meeting {
+    /// Whether this hound is in a contest with body `other`.
+    pub fn contests(&self, other: u64) -> bool {
+        self.contest && self.rival == Some(other)
+    }
 }
 
 impl Hound {
@@ -2773,6 +2784,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
 
     // Yield, at any step.
     if resolve < tac.yield_ratio * other {
+        mem.meet.contest = true;
         if mem.meet.phase != MeetPhase::Yield {
             mem.meet.phase = MeetPhase::Yield;
             fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
@@ -2790,6 +2802,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             fauna.ledger_mut().meeting_fights += 1;
         }
         mem.meet.phase = MeetPhase::Fight;
+        mem.meet.contest = true;
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         return Some(close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0)));
@@ -2797,13 +2810,16 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // No stake: it does not contest; it carries on.
     if !stake {
         mem.meet.phase = MeetPhase::Display;
+        mem.meet.contest = false;
         if before != mem.meet {
             fauna.side.hounds.insert(id, mem);
         }
         return None;
     }
-    // Chase, on its own ground, once, as far as `chase_max_m`.
-    if shown && home {
+    mem.meet.contest = true;
+    // Chase, on its own ground, once, as far as `chase_max_m`: a chase it left (it yielded, or
+    // stood again) is over for this meeting.
+    if shown && home && (!mem.meet.chased || mem.meet.phase == MeetPhase::Chase) {
         if !mem.meet.chased {
             mem.meet.chased = true;
             mem.meet.chase_from = [a.pose.x, a.pose.z];
