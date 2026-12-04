@@ -373,8 +373,9 @@ fn main() -> Result<()> {
     );
     let save = args.save.as_ref().context("--save DIR is required")?;
     let mut cfg: VoxelConfig = toml::from_str(&std::fs::read_to_string(&args.config)?)?;
-    // App slots have versioned world/layer files; study saves use world.voxel.
-    let (world, flora, fauna) = if save.join("world.voxel").is_file() {
+    // App slots have versioned world/layer files; study saves use world.voxel or world.bin
+    // (`cubarium_voxel_sim::saved::save`).
+    let (world, flora, fauna) = if save.join("world.voxel").is_file() || save.join("world.bin").is_file() {
         let saved = cubarium_voxel_sim::saved::load(save, &[]).map_err(anyhow::Error::msg)?;
         (saved.world, saved.flora, saved.fauna)
     } else {
