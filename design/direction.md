@@ -1134,6 +1134,10 @@ ambient piece stays a mode.
   controlled by wind strength. definitely should not be uniformly colored. also the motion being uniform
   looks weird.. less like wind and more like im on acid getting visuals lol. if the motion is not quite
   uniform, and sheen folows from how much displacement is made, then it falls out naturally."
+- **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
+  keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
+  changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
+  experiement we need precise data from."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
