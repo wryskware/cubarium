@@ -602,6 +602,19 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   - Stage 1 plan question 1, sexes (same review; plan at `/build/scratch/BONDS/plan-stage1.md`): "any two adults
     is fine btw". Veilhounds have no sexes in stage 1: any two adults may pair, and the better-fed one carries.
     Sexes stay a separate, later question.
+  - Stage 1 plan question 2, parent and young (same review): parent and its own young never pair. "never is fine
+    as long as arrival by capacity is turned on and also only activates when the current population cant breed.
+    and tbh idk if we even want to turn it on because its like oops you extincted the veilhound, good job.. as
+    part of a regular game scenario." So: a population that cannot breed may die out, and that extinction is a
+    leaning toward being a real outcome of a regular game. If animals ever re-arrive after the first arrival, it
+    is only when the population present cannot breed (re-arrival is off by default today,
+    `fauna.founding.arrival.rearrive`).
+- **The new bird's look, round 2 reactions** (Wrysk, 2026-12-04, on the ten written looks rendered at
+  `/build/scratch/BIRD/r2-gpt/` and `/build/scratch/BIRD/r2-gemini/`; nothing chosen): "OMG why are gpt images all
+  so derpy looking. its hilarious. the gemini ones kinda are too. tbh i have no idea now." Back-pocket is out:
+  "yah backpocket is a no. looks like a weird vagina slot." Flag-hands: "flag hands is weird. like its was okay
+  maybe overall but would prefer the accent at the wingtips or something. flag hands dont make biological sense
+  unless its like using them as semaphores.."
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
