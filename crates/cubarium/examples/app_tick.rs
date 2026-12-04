@@ -155,6 +155,16 @@ struct Args {
     /// Smooth sampling's scene reduction, 1 (native) to 2 (half size); unset keeps the config's.
     #[arg(long)]
     render_ratio: Option<f32>,
+    /// AA-TIMING: the app's fixed camera (locked orthographic, the whole face) instead of the
+    /// free perspective one.
+    #[arg(long)]
+    locked: bool,
+    /// AA-TIMING: zoom the framed camera by this factor (under 1 moves in) before the warm-up.
+    #[arg(long)]
+    zoom: Option<f32>,
+    /// AA-TIMING: the last full-size frame of the window as a PNG, to see what was timed.
+    #[arg(long)]
+    snap: Option<PathBuf>,
 }
 
 /// SUN-FLASH: the mean Rec. 601 luma of an RGBA picture, 0-255.
@@ -444,7 +454,7 @@ fn main() -> Result<()> {
         }
         host.set_core_only(true);
         host.free_set_size(size);
-        host.free_set_locked(false);
+        host.free_set_locked(args.locked);
         if !args.no_fine {
             host.set_fine_enabled(true);
         }
@@ -550,6 +560,16 @@ fn main() -> Result<()> {
         }
         eprintln!("APP_TICK_SUN_MAP_READY");
     }
+    if let (Some(factor), Some(h)) = (args.zoom, &host) {
+        // The rig exists once a free frame was framed: wait for one, then zoom.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while drawn.frames == 0 {
+            ensure!(Instant::now() < deadline, "no free frame to zoom");
+            run(0.05, 0, &mut drawn)?;
+        }
+        ensure!(factor.is_finite() && factor > 0.0, "--zoom takes a positive factor");
+        h.free_zoom(factor);
+    }
     run(args.warm, args.start_tick.unwrap_or(0).saturating_sub(30), &mut drawn)?;
     let pinned = pin(&rules)?;
     run(1.0, args.start_tick.unwrap_or(0), &mut drawn)?;
@@ -623,6 +643,9 @@ fn main() -> Result<()> {
     }
     if let Some(f) = &drawn.film {
         std::fs::write(f.dir.join("index.txt"), &f.index)?;
+    }
+    if let (Some(path), Some(frame)) = (&args.snap, &drawn.last) {
+        write_png(path, frame)?;
     }
     if let (Some(path), Some((log, _))) = (&args.luma, &drawn.luma) {
         std::fs::write(path, log)?;
