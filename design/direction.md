@@ -510,6 +510,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   bond. like they should be very eusocial." Corrected the same day: "i guess i meant prosocial or something if
   theres another word for it". So: a highly social (gregarious) animal in which every loftstrider bonds with
   the others it lives beside, with no defended ground; not castes or a single breeder.
+- **Pest review, first answers** (Wrysk, 2026-12-03 evening, reviewing the rimling against the latchmote; the
+  rimling is the concept being carried forward, its details still under review): "i still think we'll benefit from
+  implementing the new simulation approach in the long run. idk if we really need to use the \"tender leaves\"
+  notion or just any leaves will be fine. 0.1g seems.. small. like iirc veilhound are \"7.5kg\" so i guess the
+  scale we use is much smaller and not actually kg, although it would be nice to show like real kg units in player
+  facing dociers, etc." So: the count-per-host simulation (the latchmote proposal's approach) is wanted for the
+  pest; any leaf may do as its food; its size is open; player-facing dossiers should show real weights.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
