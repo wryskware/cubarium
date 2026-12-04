@@ -1123,6 +1123,10 @@ ambient piece stays a mode.
 - **Grass wind follows the weather, and wants the light sheen** (2026-12-04, on the AG-9 wind films at
   strengths 1 and 2): "i think wind strength should vary based on weather. the ranges shown seem fine.
   only comment would be that they dont have the lightness sheen that we observed from zelda."
+  On the AG-10 sheen films (subtle, medium, strong; one travelling band): "medium or strong. possible
+  controlled by wind strength. definitely should not be uniformly colored. also the motion being uniform
+  looks weird.. less like wind and more like im on acid getting visuals lol. if the motion is not quite
+  uniform, and sheen folows from how much displacement is made, then it falls out naturally."
 - **Colonist party mode** (2026-10-26, "for much later"): "one of them can DJ and they have a party with a
   bunch of cool LED lights (we do the lighting to animate it too) and music and dancing, and like even the
   animals can get involved if theyre on friendly terms with the colonists. like loftstriders wander over and
