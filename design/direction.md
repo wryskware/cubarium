@@ -648,6 +648,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   bell about 10 cm, vanes spanning 22 to 25 cm). On the bird: "the tail-pad seems smaller than the others btw? is
   the 3 voxel wingspang something that is fixed or can we make these guys a little bigger?" (a leaning toward a
   somewhat bigger bird; the 3 to 5 voxel span was never Wrysk's number).
+- **Bird candidates kept; Slat-throat the favourite, its throat to be reworked in concept art** (Wrysk,
+  2026-12-04, on the four jay-size models): "so i think we should save all of these as other potential bird
+  candidates, maybe recolored or slightly modified. the slat jaw is kindof my favorite though not because its
+  necessarily the best but because its so endearingly derpy. the offset pupils and tongue hanging out are so
+  great. i do think its worth reworking the throat thing though so its not just like a perfect ball thats
+  attached in front. like give it some shape and some texture, maybe ridges? probably better to do in concept
+  art first than on the model". The four are kept in `art/gen/runs/bird-candidates-2026-12-04/` (untracked).
+  A favourite, not a final pick. Keep: the offset pupils and the tongue hanging out.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
