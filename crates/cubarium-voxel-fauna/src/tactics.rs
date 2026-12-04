@@ -2662,7 +2662,8 @@ pub(crate) fn tactic(
 ///   howl as it starts. With no stake it does not display: it carries on (`None`).
 /// - **Chase**: after the display, with a stake, while it stands on its own ground and within
 ///   `chase_max_m` of where its chase began, it runs at the other.
-/// - **Fight**: after the display, the other within `close_in_m` (touch), neither yielded (the
+/// - **Fight**: after the display, with a stake (no stake, no fight), the other within
+///   `close_in_m` (touch), neither yielded (the
 ///   other not seen turned away from it: one breaking off is chased, never struck): it closes
 ///   and strikes ([`close_in`]); the strike rule lets it strike only that body
 ///   ([`strike_rule`], [`contest_rival`]) and the strike and its wound go the normal path.
@@ -2796,6 +2797,15 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         return Some(yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z]));
     }
+    // No stake: it does not contest, ever: no chase and no fight; it carries on.
+    if !stake {
+        mem.meet.phase = MeetPhase::Display;
+        mem.meet.contest = false;
+        if before != mem.meet {
+            fauna.side.hounds.insert(id, mem);
+        }
+        return None;
+    }
     let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
     // Fight: in touch after the display, neither yielding (the other not seen turned away:
     // one that breaks off is chased, not struck).
@@ -2808,15 +2818,6 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         return Some(close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0)));
-    }
-    // No stake: it does not contest; it carries on.
-    if !stake {
-        mem.meet.phase = MeetPhase::Display;
-        mem.meet.contest = false;
-        if before != mem.meet {
-            fauna.side.hounds.insert(id, mem);
-        }
-        return None;
     }
     mem.meet.contest = true;
     // Chase, on its own ground, once, as far as `chase_max_m`: a chase it left (it yielded, or

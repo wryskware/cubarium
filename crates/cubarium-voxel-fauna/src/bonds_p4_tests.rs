@@ -297,3 +297,34 @@ fn a_meeting_gives_the_same_world_at_one_thread_and_at_four() {
     assert!(meetings > 0 && fights > 0, "fixture: a meeting reached a fight ({meetings} meetings, {fights} fights)");
     assert!(one == four, "one thread and four give the same world");
 }
+
+// ------------------------------------------------------------------ no stake, no fight
+
+/// **No stake, no fight** (the plan's "loners on unmarked ground are not contested"): two
+/// grown hounds with no den, no young and no ground of their own, 1.5 m apart (in touch:
+/// `close_in_m` 2.5 m; inside `meet_m` 3 m), facing each other. `yield_ratio` 0 here, so
+/// neither yields whatever the sides weigh (resolve 0 is never under 0 × the other): the case
+/// asks only whether a hound without a stake ever steps up past its display. Stepped 20 s,
+/// more than six times the 3 s display: neither reaches a fight or a chase, no fight is
+/// counted, nobody strikes, nobody is wounded; they did meet (the ladder ran).
+#[test]
+fn hounds_with_no_stake_never_fight_even_when_neither_yields() {
+    let w = clock_off(86);
+    let mut c = config();
+    c.founders[VH.index()].pack.as_mut().expect("pack").tactics.yield_ratio = 0.0;
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let a = hound(&mut f, &w, 5.125, 1.625, EAST);
+    let b = hound(&mut f, &w, 6.625, 1.625, WEST);
+    let mut flora = Flora::new(FloraConfig::default());
+    for k in 0..400 {
+        f.step_with(&w, &mut flora, 1);
+        for id in [a, b] {
+            let p = meet(&f, id).phase;
+            assert!(!matches!(p, MeetPhase::Fight | MeetPhase::Chase), "tick {k}: hound {id} with no stake is at {p:?}");
+        }
+    }
+    assert!(f.ledger.meetings > 0, "fixture: the two met");
+    assert_eq!((f.ledger.meeting_fights, f.ledger.meeting_chases, strikes(&f)), (0, 0, 0), "no fight, chase or strike");
+    assert_eq!((wound(&f, a), wound(&f, b)), (0.0, 0.0), "nobody wounded");
+}
