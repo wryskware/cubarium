@@ -216,40 +216,93 @@ const WHOLE_SEARCH_SHARE: usize = 16;
 /// shortest-route searches over the same reciprocal unit edges as the whole search, so the
 /// distances are the whole search's (the shortest route length to a source is unique).
 fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) -> bool, flipped: &[usize], max_steps: u32) -> usize {
+    redistance_in(graph, &mut Plain(dist, is_source), flipped, max_steps)
+}
+
+/// FAUNA-TRIM: what [`redistance_in`] reads and writes: one kind's distance by node, and
+/// whether a node is that kind's source now.
+trait Field {
+    fn get(&self, i: usize) -> u16;
+    fn set(&mut self, i: usize, d: u16);
+    fn source(&self, i: usize) -> bool;
+}
+
+/// Distances in a slice of their own, sources by a test ([`redistance`]).
+struct Plain<'a, F>(&'a mut [u16], F);
+
+impl<F: Fn(usize) -> bool> Field for Plain<'_, F> {
+    fn get(&self, i: usize) -> u16 {
+        self.0[i]
+    }
+    fn set(&mut self, i: usize, d: u16) {
+        self.0[i] = d;
+    }
+    fn source(&self, i: usize) -> bool {
+        (self.1)(i)
+    }
+}
+
+/// FAUNA-TRIM: one kind's distances where the field keeps them, in its nodes, with the
+/// nodes' facts as the sources: a sparse update touches only the nodes it visits, instead
+/// of copying every node's distance out and back.
+struct InNodes<'a> {
+    nodes: &'a mut [Node],
+    bit: u32,
+}
+
+impl Field for InNodes<'_> {
+    fn get(&self, i: usize) -> u16 {
+        if self.bit == WET_LAND { self.nodes[i].land } else { self.nodes[i].water }
+    }
+    fn set(&mut self, i: usize, d: u16) {
+        if self.bit == WET_LAND {
+            self.nodes[i].land = d;
+        } else {
+            self.nodes[i].water = d;
+        }
+    }
+    fn source(&self, i: usize) -> bool {
+        self.nodes[i].facts & self.bit != 0
+    }
+}
+
+/// [`redistance`] over any [`Field`].
+fn redistance_in(graph: &RouteGraph, dist: &mut impl Field, flipped: &[usize], max_steps: u32) -> usize {
     let limit = max_steps.min(u32::from(u16::MAX - 1));
     let (mut removed, mut added) = (Vec::new(), Vec::new());
     for &i in flipped {
         if !graph.is_node(i) {
             continue;
         }
-        if is_source(i) {
+        if dist.source(i) {
             added.push(i);
-        } else if dist[i] == 0 {
+        } else if dist.get(i) == 0 {
             removed.push(i);
         }
     }
     let mut work = 0;
     if !removed.is_empty() {
-        let mut lost = vec![false; dist.len()];
+        // FAUNA-TRIM: the lost nodes as a set, not a flag for every node.
+        let mut lost: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
         let mut all = Vec::new();
         let mut layer = removed;
         for &i in &layer {
-            lost[i] = true;
+            lost.insert(i);
         }
         while !layer.is_empty() {
             all.extend_from_slice(&layer);
             let mut next = Vec::new();
             for &i in &layer {
-                let d = dist[i];
+                let d = dist.get(i);
                 if u32::from(d) >= limit {
                     continue;
                 }
                 for j in graph.row(i) {
-                    if lost[j] || dist[j] != d + 1 {
+                    if lost.contains(&j) || dist.get(j) != d + 1 {
                         continue;
                     }
-                    if !graph.row(j).any(|k| dist[k] == d && !lost[k]) {
-                        lost[j] = true;
+                    if !graph.row(j).any(|k| dist.get(k) == d && !lost.contains(&k)) {
+                        lost.insert(j);
                         next.push(j);
                     }
                 }
@@ -257,15 +310,15 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
             layer = next;
         }
         for &i in &all {
-            dist[i] = u16::MAX;
+            dist.set(i, u16::MAX);
         }
         // Each lost node's best through a kept neighbour, then a search in distance order
         // that merges those starts with the nodes it reaches.
         let mut starts: Vec<(u16, usize)> = Vec::new();
         for &i in &all {
-            let best = graph.row(i).filter(|&k| dist[k] != u16::MAX && u32::from(dist[k]) < limit).map(|k| dist[k] + 1).min();
+            let best = graph.row(i).filter(|&k| dist.get(k) != u16::MAX && u32::from(dist.get(k)) < limit).map(|k| dist.get(k) + 1).min();
             if let Some(b) = best {
-                dist[i] = b;
+                dist.set(i, b);
                 starts.push((b, i));
             }
         }
@@ -274,9 +327,9 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
         loop {
             let i = match (starts.get(next_start), queue.get(head)) {
                 (Some(&(d, s)), Some(&q)) => {
-                    if d <= dist[q] {
+                    if d <= dist.get(q) {
                         next_start += 1;
-                        if dist[s] != d {
+                        if dist.get(s) != d {
                             continue;
                         }
                         s
@@ -287,7 +340,7 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
                 }
                 (Some(&(d, s)), None) => {
                     next_start += 1;
-                    if dist[s] != d {
+                    if dist.get(s) != d {
                         continue;
                     }
                     s
@@ -298,13 +351,13 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
                 }
                 (None, None) => break,
             };
-            let d = dist[i];
+            let d = dist.get(i);
             if u32::from(d) >= limit {
                 continue;
             }
             for j in graph.row(i) {
-                if dist[j] > d + 1 {
-                    dist[j] = d + 1;
+                if dist.get(j) > d + 1 {
+                    dist.set(j, d + 1);
                     queue.push(j);
                 }
             }
@@ -313,21 +366,21 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
     }
     let mut queue: Vec<usize> = Vec::with_capacity(added.len());
     for &i in &added {
-        if dist[i] != 0 {
-            dist[i] = 0;
+        if dist.get(i) != 0 {
+            dist.set(i, 0);
             queue.push(i);
         }
     }
     let mut head = 0;
     while let Some(&i) = queue.get(head) {
         head += 1;
-        let d = dist[i];
+        let d = dist.get(i);
         if u32::from(d) >= limit {
             continue;
         }
         for j in graph.row(i) {
-            if dist[j] > d + 1 {
-                dist[j] = d + 1;
+            if dist.get(j) > d + 1 {
+                dist.set(j, d + 1);
                 queue.push(j);
             }
         }
@@ -476,49 +529,72 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
             out
         };
         let (water_flips, land_flips) = (flips(WATER), flips(WET_LAND));
-        let nodes = &field.nodes;
         let water_steps = steps(params.4, am.water_search_m, graph.voxel_m());
         let land_steps = steps(params.4, am.roam_search_m, graph.voxel_m());
         // A kind none of whose faces flipped keeps its distances; one that did is searched
-        // again from its flips, or whole after a reset or when many flipped. `None`: kept.
-        let search = |bit: u32, flipped: &[usize], max_steps: u32, old: fn(&Node) -> u16| -> Option<(Vec<u16>, usize)> {
-            let sources = || nodes.iter().enumerate().filter_map(move |(i, n)| (n.facts & bit != 0).then_some(i));
-            if reset || flipped.len() * WHOLE_SEARCH_SHARE > n.max(1) {
-                Some((graph.distances_multi(sources(), max_steps), n))
-            } else if flipped.is_empty() {
-                None
+        // again from its flips, or whole after a reset or when many flipped.
+        let whole = |flipped: &[usize]| reset || flipped.len() * WHOLE_SEARCH_SHARE > n.max(1);
+        let kinds = [(WATER, &water_flips, water_steps, whole(&water_flips)), (WET_LAND, &land_flips, land_steps, whole(&land_flips))];
+        // The whole searches on the workers, from the facts.
+        let nodes = &field.nodes;
+        let sources = move |bit: u32| nodes.iter().enumerate().filter_map(move |(i, n)| (n.facts & bit != 0).then_some(i));
+        let jobs: Vec<crate::par::Job<'_, Option<Vec<u16>>>> = kinds
+            .iter()
+            .map(|&(bit, _, max_steps, whole)| -> crate::par::Job<'_, Option<Vec<u16>>> {
+                Box::new(move || whole.then(|| graph.distances_multi(sources(bit), max_steps)))
+            })
+            .collect();
+        let mut searched = 0;
+        for ((bit, ..), d) in kinds.iter().zip(crate::par::run(threads, jobs)) {
+            let Some(d) = d else { continue };
+            searched += n;
+            for (node, d) in field.nodes.iter_mut().zip(d) {
+                if *bit == WET_LAND {
+                    node.land = d;
+                } else {
+                    node.water = d;
+                }
+            }
+        }
+        // FAUNA-TRIM: a few flipped faces update their kind's distances where the nodes hold
+        // them, touching only the nodes the update visits.
+        for &(bit, flipped, max_steps, whole) in &kinds {
+            if whole || flipped.is_empty() {
+                continue;
+            }
+            if crate::old_path(crate::Trim::Maps) {
+                let old = |n: &Node| if bit == WET_LAND { n.land } else { n.water };
+                let mut d: Vec<u16> = field.nodes.iter().map(old).collect();
+                let nodes = &field.nodes;
+                searched += redistance(graph, &mut d, |i| nodes[i].facts & bit != 0, flipped, max_steps);
+                for (n, d) in field.nodes.iter_mut().zip(d) {
+                    if bit == WET_LAND {
+                        n.land = d;
+                    } else {
+                        n.water = d;
+                    }
+                }
             } else {
-                let mut d: Vec<u16> = nodes.iter().map(old).collect();
-                let work = redistance(graph, &mut d, |i| nodes[i].facts & bit != 0, flipped, max_steps);
-                debug_assert!(
-                    d == graph.distances_multi(sources(), max_steps),
-                    "MAPS-SPREAD: the distances updated from the flipped faces differ from a whole search"
-                );
-                Some((d, work))
+                searched += redistance_in(graph, &mut InNodes { nodes: &mut field.nodes, bit }, flipped, max_steps);
             }
-        };
-        let jobs: Vec<crate::par::Job<'_, Option<(Vec<u16>, usize)>>> = vec![
-            Box::new(|| search(WATER, &water_flips, water_steps, |n| n.water)),
-            Box::new(|| search(WET_LAND, &land_flips, land_steps, |n| n.land)),
-        ];
-        let mut distances = crate::par::run(threads, jobs).into_iter();
-        let water = distances.next().expect("two fields");
-        let land = distances.next().expect("two fields");
+            debug_assert!(
+                field.nodes.iter().map(|n| if bit == WET_LAND { n.land } else { n.water }).collect::<Vec<u16>>()
+                    == graph.distances_multi(field.nodes.iter().enumerate().filter_map(|(i, n)| (n.facts & bit != 0).then_some(i)), max_steps),
+                "MAPS-SPREAD: the distances updated from the flipped faces differ from a whole search"
+            );
+        }
         #[cfg(feature = "profile")]
-        cubarium_voxel::profile::add(
-            cubarium_voxel::profile::Count::WaterMapSearched,
-            (water.as_ref().map_or(0, |w| w.1) + land.as_ref().map_or(0, |l| l.1)) as u64,
-        );
-        if let Some((water, _)) = water {
-            for (n, d) in field.nodes.iter_mut().zip(water) {
-                n.water = d;
-            }
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::WaterMapSearched, searched as u64);
+        #[cfg(feature = "profile")]
+        {
+            // Fine clocks only: the faces flipped, and the distance entries copied out and
+            // back (the replaced sparse path's two copies of every node, per kind updated).
+            let sparse = kinds.iter().filter(|k| !k.3 && !k.1.is_empty()).count();
+            cubarium_voxel::profile::spot::count("maps.water.flipped", (water_flips.len() + land_flips.len()) as u64);
+            cubarium_voxel::profile::spot::count("maps.water.sparse_updates", sparse as u64);
+            cubarium_voxel::profile::spot::count("maps.water.sparse_visited", searched.saturating_sub(n * kinds.iter().filter(|k| k.3).count()) as u64);
         }
-        if let Some((land, _)) = land {
-            for (n, d) in field.nodes.iter_mut().zip(land) {
-                n.land = d;
-            }
-        }
+        let _ = searched;
         field.read_through = tick;
     }
     let _ = read;

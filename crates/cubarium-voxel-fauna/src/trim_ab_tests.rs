@@ -58,10 +58,18 @@ fn flora_config() -> FloraConfig {
 /// The mixed world stepped `TICKS` ticks at `threads`, `arm` called before each tick (it sets
 /// the switch under test); the saved fauna and flora bytes and the world's tick.
 pub(super) fn run(threads: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, Vec<u8>, u64) {
-    run_for(threads, TICKS, arm)
+    let (fauna, flora, tick, _) = run_for(threads, TICKS, arm);
+    (fauna, flora, tick)
 }
 
-fn run_for(threads: usize, ticks: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, Vec<u8>, u64) {
+/// What the run exercised: the water map held, and the forage index's plant builds and
+/// patches.
+struct Exercised {
+    water_map: bool,
+    forage_builds: u64,
+}
+
+fn run_for(threads: usize, ticks: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, Vec<u8>, u64, Exercised) {
     let mut world = world();
     let mut flora = Flora::new(flora_config());
     for x in [0i64, 12, 30, 47] {
@@ -85,6 +93,8 @@ fn run_for(threads: usize, ticks: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, 
         (Founder::Capgnawer, 12, 2),
         (Founder::Blind, 47, 10),
         (Founder::Blind, 26, 7),
+        (Founder::RippleSnail, 19, 9),
+        (Founder::RippleSnail, 23, 11),
     ];
     for (founder, x, z) in ground {
         assert!(fauna.apply(&world, Command::IntroduceFounder { x, z, founder, stores: HUNGRY, heading_rad: 0.0 }), "{founder:?}");
@@ -110,7 +120,12 @@ fn run_for(threads: usize, ticks: usize, arm: &dyn Fn(&mut Fauna)) -> (Vec<u8>, 
         flora.step(&mut world);
         fauna.step_with(&world, &mut flora, threads);
     }
-    (fauna.save(), cubarium_voxel_flora::snapshot::encode(&flora), world.tick())
+    let core = fauna.core();
+    let exercised = Exercised {
+        water_map: core.maps.water.0.is_some(),
+        forage_builds: core.maps.forage.plant_builds + core.maps.forage.plant_patches,
+    };
+    (fauna.save(), cubarium_voxel_flora::snapshot::encode(&flora), world.tick(), exercised)
 }
 
 /// Both arms at `threads`: equal saved bytes, and the fixture did something (the animals
@@ -128,9 +143,11 @@ pub(super) fn assert_same(threads: usize, old: &dyn Fn(&mut Fauna), new: &dyn Fn
 #[test]
 fn the_fixture_is_not_idle() {
     let start = run_for(1, 0, &|_| {});
-    let end = run(1, &|_| {});
+    let end = run_for(1, TICKS, &|_| {});
     assert!(start.0 != end.0, "fixture: the animals changed");
     assert!(start.1 != end.1, "fixture: the plants changed");
+    assert!(end.3.water_map, "fixture: the ripple-snails' water map was built");
+    assert!(end.3.forage_builds > 0, "fixture: the seedporters' forage index was built");
 }
 
 /// FAUNA-TRIM 1: the fine clocks on or off change nothing an animal or a plant does.
@@ -146,4 +163,19 @@ fn fine_clocks_on_or_off_step_the_same_world() {
         );
     }
     cubarium_voxel::profile::set_fine(false);
+}
+
+fn old(trim: crate::Trim, on: bool) {
+    crate::OLD_PATHS[trim as usize].store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// FAUNA-TRIM 2: the water map's distances updated in its nodes, the forage index's face
+/// kinds patched by dirty block and its stand kinds by a mask, and the roost ledges warmed
+/// without a copy, against the paths they replaced.
+#[test]
+fn map_refresh_trims_step_the_same_world() {
+    for threads in [1, 4] {
+        assert_same(threads, &|_| old(crate::Trim::Maps, true), &|_| old(crate::Trim::Maps, false), "map refresh");
+    }
+    old(crate::Trim::Maps, false);
 }

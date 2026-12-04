@@ -229,6 +229,43 @@ impl Csr {
         Csr { start, refs }
     }
 
+    /// FAUNA-TRIM: [`Csr::spliced`] for a patch that moves only the entries of blocks
+    /// `dirty`: each dirty block's entries that `keep` keeps, with its `fresh` entries (pairs
+    /// ascending by block, then entry, every one in a dirty block) merged in ascending; every
+    /// other block copied as it stands. The same index as `spliced` with `map` dropping what
+    /// `keep` refuses, when every entry `keep` refuses lies in a dirty block.
+    fn patched(&self, dirty: &[bool], keep: impl Fn(ForageRef) -> bool, fresh: &[(u32, ForageRef)]) -> Csr {
+        let blocks = self.start.len().saturating_sub(1);
+        let mut start = Vec::with_capacity(blocks + 1);
+        let mut refs = Vec::with_capacity(self.refs.len() + fresh.len());
+        start.push(0u32);
+        let mut f = 0usize;
+        for b in 0..blocks {
+            let from = f;
+            while f < fresh.len() && fresh[f].0 as usize == b {
+                f += 1;
+            }
+            if !dirty.get(b).copied().unwrap_or(false) {
+                debug_assert_eq!(from, f, "FAUNA-TRIM: a fresh entry in a block not marked dirty");
+                refs.extend_from_slice(self.block(b));
+            } else {
+                let mut kept = self.block(b).iter().copied().filter(|&r| keep(r)).peekable();
+                let mut new = fresh[from..f].iter().map(|p| p.1).peekable();
+                loop {
+                    let take_kept = match (kept.peek(), new.peek()) {
+                        (Some(a), Some(b)) => a < b,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                        (None, None) => break,
+                    };
+                    refs.push(if take_kept { kept.next() } else { new.next() }.expect("peeked"));
+                }
+            }
+            start.push(refs.len() as u32);
+        }
+        Csr { start, refs }
+    }
+
     /// From `(block, ref)` pairs in ascending ref order (a counting sort: each block's refs
     /// stay ascending).
     fn of(blocks: usize, pairs: &[(u32, ForageRef)]) -> Csr {
@@ -287,6 +324,10 @@ pub(crate) struct ForageIndex {
     /// PLANT-SPREAD C: where the plants' change list stood at the last plant build or patch.
     touch: Option<cubarium_voxel_flora::TouchCursor>,
     kinds: [Csr; Kind::COUNT],
+    /// FAUNA-TRIM: the block each cover slot's face entries are filed in (`u32::MAX`: none),
+    /// set wherever the face kinds file a slot, so that a patch knows the blocks a listed slot
+    /// leaves without reading every entry.
+    face_block: Vec<u32>,
     /// Readout: plant builds and ledge builds so far.
     pub(crate) plant_builds: u64,
     pub(crate) ledge_builds: u64,
@@ -348,8 +389,8 @@ impl ForageIndex {
                 || self.plants != key && match since.as_ref().map(|l| (l.splices.as_deref(), &*l.faces, &*l.stands)) {
                     None | Some((None, _, _)) => true,
                     Some((Some(splices), faces, stands)) if splices.from_len as usize == self.plants.map_or(0, |k| k.stands) => {
-                        self.patch_plants(&grid, fv, climb_min, splices, stands);
-                        self.patch_faces(&grid, fv, faces);
+                        cubarium_voxel::voxel_spot!("maps.forage.patch_plants", { self.patch_plants(&grid, fv, climb_min, splices, stands) });
+                        cubarium_voxel::voxel_spot!("maps.forage.patch_faces", { self.patch_faces(&grid, fv, faces) });
                         if oracle_on() {
                             let mut whole = self.clone();
                             whole.build_plants(&grid, fv, climb_min);
@@ -394,6 +435,8 @@ impl ForageIndex {
             }
         }
         let (mut fruit_faces, mut leafy) = (Vec::new(), Vec::new());
+        self.face_block.clear();
+        self.face_block.resize(fv.cover.face_count(), u32::MAX);
         for k in 0..fv.cover.face_count() {
             let Some(cf) = fv.cover.in_slot(k) else { continue };
             let f = cf.face;
@@ -406,6 +449,9 @@ impl ForageIndex {
             }
             if cf.leafiness > 0.0 {
                 leafy.push((b, k as u32));
+            }
+            if cf.fruit > 0.0 || cf.leafiness > 0.0 {
+                self.face_block[k] = b;
             }
         }
         let n = grid.blocks();
@@ -439,9 +485,17 @@ impl ForageIndex {
         climb.sort_unstable();
         fruit.sort_unstable();
         let map = splices.dense();
+        // FAUNA-TRIM: whether a stand is re-read, by its index, instead of a search per entry.
+        let mut fresh_stand = vec![false; if crate::old_path(crate::Trim::Maps) { 0 } else { n }];
+        for &k in &reread {
+            if let Some(m) = fresh_stand.get_mut(k as usize) {
+                *m = true;
+            }
+        }
         let moved = |r: ForageRef| match map[r as usize] {
             u32::MAX => u32::MAX,
-            k if reread.binary_search(&k).is_ok() => u32::MAX,
+            k if crate::old_path(crate::Trim::Maps) && reread.binary_search(&k).is_ok() => u32::MAX,
+            k if fresh_stand.get(k as usize).copied().unwrap_or(false) => u32::MAX,
             k => k,
         };
         for (kind, fresh) in [(Kind::Climb, climb), (Kind::Fruit, fruit)] {
@@ -460,26 +514,61 @@ impl ForageIndex {
         let mut slots = listed.to_vec();
         slots.sort_unstable();
         slots.dedup();
+        // FAUNA-TRIM: the blocks a listed slot's entries leave (where it was filed) or enter;
+        // only those are merged, every other block is copied whole.
+        let mut dirty = vec![false; grid.blocks()];
         let (mut fruit_faces, mut leafy) = (Vec::new(), Vec::new());
         for &k in &slots {
-            let Some(cf) = fv.cover.in_slot(k as usize) else { continue };
-            let f = cf.face;
-            if f.dir.is_underside() {
-                continue;
+            let slot = k as usize;
+            if let Some(&b) = self.face_block.get(slot).filter(|&&b| b != u32::MAX) {
+                dirty[b as usize] = true;
             }
-            let Some(b) = grid.block_of(f.x, f.z) else { continue };
-            if cf.fruit > 0.0 {
-                fruit_faces.push((b, k));
+            let mut filed = u32::MAX;
+            if let Some(cf) = fv.cover.in_slot(slot) {
+                let f = cf.face;
+                if !f.dir.is_underside() {
+                    if let Some(b) = grid.block_of(f.x, f.z) {
+                        if cf.fruit > 0.0 {
+                            fruit_faces.push((b, k));
+                        }
+                        if cf.leafiness > 0.0 {
+                            leafy.push((b, k));
+                        }
+                        if cf.fruit > 0.0 || cf.leafiness > 0.0 {
+                            filed = b;
+                            dirty[b as usize] = true;
+                        }
+                    }
+                }
             }
-            if cf.leafiness > 0.0 {
-                leafy.push((b, k));
+            if filed != u32::MAX && slot >= self.face_block.len() {
+                self.face_block.resize(slot + 1, u32::MAX);
+            }
+            if let Some(at) = self.face_block.get_mut(slot) {
+                *at = filed;
             }
         }
         fruit_faces.sort_unstable();
         leafy.sort_unstable();
-        let keep = |r: ForageRef| if slots.binary_search(&r).is_ok() { u32::MAX } else { r };
+        // Fine clocks only: the patch's work, the entries read through `keep` against all.
+        #[cfg(feature = "profile")]
+        if cubarium_voxel::profile::fine() {
+            use cubarium_voxel::profile::spot;
+            let kinds = [Kind::FruitFace, Kind::LeafyFace].map(|k| &self.kinds[k as usize]);
+            let merged: usize = kinds.iter().map(|c| (0..grid.blocks()).filter(|&b| dirty[b]).map(|b| c.block(b).len()).sum::<usize>()).sum();
+            spot::count("maps.forage.faces_listed", slots.len() as u64);
+            spot::count("maps.forage.faces_dirty_blocks", dirty.iter().filter(|&&d| d).count() as u64);
+            spot::count("maps.forage.faces_blocks", dirty.len() as u64);
+            spot::count("maps.forage.faces_entries", kinds.iter().map(|c| c.refs.len() as u64).sum());
+            spot::count("maps.forage.faces_entries_merged", merged as u64);
+        }
+        let keep = |r: ForageRef| slots.binary_search(&r).is_err();
         for (kind, fresh) in [(Kind::FruitFace, fruit_faces), (Kind::LeafyFace, leafy)] {
-            self.kinds[kind as usize] = self.kinds[kind as usize].spliced(keep, &fresh);
+            self.kinds[kind as usize] = if crate::old_path(crate::Trim::Maps) {
+                self.kinds[kind as usize].spliced(|r| if keep(r) { r } else { u32::MAX }, &fresh)
+            } else {
+                self.kinds[kind as usize].patched(&dirty, keep, &fresh)
+            };
         }
     }
 

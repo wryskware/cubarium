@@ -161,6 +161,31 @@ mod body_bins;
 /// NEST-INDEX measurement (`profile` feature only): `[queries, indexed, query_ns, scan_ns, checked, mismatches]`.
 #[cfg(feature = "profile")]
 pub use nest_index::profile as nest_profile;
+
+/// FAUNA-TRIM: the animal step's trims, each with a switch back to the path it replaced for
+/// the A/B equality tests (`trim_ab_tests`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trim {
+    /// The water and forage maps' refresh (`maps`, the roost ledges' warm).
+    Maps,
+}
+
+#[cfg(test)]
+pub(crate) static OLD_PATHS: [std::sync::atomic::AtomicBool; 1] = [std::sync::atomic::AtomicBool::new(false)];
+
+/// Whether `trim`'s replaced path runs ([`OLD_PATHS`]; `false` outside tests).
+#[inline]
+pub(crate) fn old_path(trim: Trim) -> bool {
+    #[cfg(test)]
+    {
+        OLD_PATHS[trim as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = trim;
+        false
+    }
+}
 mod step;
 mod still;
 pub use still::{still_reason, still_reason_of};

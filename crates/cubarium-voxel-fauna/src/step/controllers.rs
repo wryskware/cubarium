@@ -363,7 +363,12 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
             let _ = fauna.open_air(view, &flight);
         }
         if phys.glider.is_some_and(|g| g.roost_budget_m > 0.0) {
-            let _ = ledges_of(fauna, view, fv);
+            // FAUNA-TRIM: re-read when due, without the copy of the list `ledges_of` returns.
+            if crate::old_path(crate::Trim::Maps) {
+                let _ = ledges_of(fauna, view, fv);
+            } else {
+                crate::step::ledges_fresh(fauna, view, fv);
+            }
         }
     }
     // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
