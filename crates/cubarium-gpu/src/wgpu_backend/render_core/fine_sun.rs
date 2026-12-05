@@ -276,6 +276,16 @@ impl FineSun {
         }
     }
 
+    /// ROCK-LOOK: how bare rock is drawn (words 36..50, all zero for today's look).
+    pub(super) fn set_rock_look(&mut self, look: super::rock_look::RockDraw) {
+        let words = look.words();
+        let at = super::rock_look::WORD..super::rock_look::WORD + super::rock_look::WORDS;
+        if self.header[at.clone()] != words {
+            self.header[at].copy_from_slice(&words);
+            self.header_written = false;
+        }
+    }
+
     pub(super) fn layered_wind(&self) -> bool {
         self.header[26] != 0 && self.header[28] != 0 && self.header[31] != 0
     }

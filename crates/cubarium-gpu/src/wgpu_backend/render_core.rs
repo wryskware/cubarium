@@ -41,6 +41,7 @@ pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
 pub mod meadow;
+pub mod rock_look;
 pub mod life;
 mod layer_b;
 mod vine_bounds;
@@ -225,6 +226,9 @@ pub struct CoreLook {
     pub figure_sun: FigureSun,
     /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
     pub meadow: meadow::MeadowLook,
+    /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockDraw`]): Wrysk's cap-grain by
+    /// default (ROCK-BLEND); [`rock_look::RockDraw::TODAY`] is the picture before it.
+    pub rock: rock_look::RockDraw,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -379,6 +383,7 @@ impl CoreLook {
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
             meadow: meadow::MeadowLook::DEFAULT,
+            rock: rock_look::RockDraw::DEFAULT,
         }
     }
 }
@@ -3155,6 +3160,7 @@ impl RenderCore {
     ) -> Result<()> {
         let look = self.ready_look(look);
         self.meadow_frame(renderer, view, &look);
+        self.fine_sun.set_rock_look(look.rock);
         self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).

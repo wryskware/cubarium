@@ -160,11 +160,23 @@ struct Args {
     seed: u64,
     #[arg(long, default_value = "config/desktop/terrarium.toml")]
     sim_config: PathBuf,
+    /// `--found`: `torus` (the default) or `ring` (the strip, as a desktop terrarium is).
+    #[arg(long, value_parser = ["torus", "ring"], default_value = "torus")]
+    topology: String,
     #[arg(long)]
     save_to: Option<PathBuf>,
     /// `--found`: registry `PATH=VALUE` overrides, as `cubarium voxel --set` takes them.
     #[arg(long = "set")]
     sets: Vec<String>,
+    /// ROCK-LOOK: after the cameras, each of these rock looks in turn, as
+    /// `LOOK[+STRATA][@CAP]` (`[render] rock_look` names: today, lift, lift-more, pale-cap,
+    /// slate, rose, grain, strata, cap-grain; `rock_strata` names: seams, bands, veins; CAP
+    /// the `[render.rock] cap` amount, the config's other amounts kept): every camera's
+    /// settled still in `OUT/<camera>-rock-<label>/000000.png` (the label the spec with `+`
+    /// and `@` as `-`), and with `--orbit` the orbit in `OUT/orbit-rock-<label>/` (in place of
+    /// the plain orbit).
+    #[arg(long, value_delimiter = ',')]
+    rock_looks: Vec<String>,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -527,7 +539,7 @@ fn found(args: &Args, root: &Path) -> Result<()> {
     let spec = WorldSpec {
         config: Some(root.join(&args.sim_config)),
         size: Some([args.size[0], args.size[1], args.size[2]]),
-        topology: Some(cubarium_voxel::config::Topology::Torus),
+        topology: Some(if args.topology == "ring" { cubarium_voxel::config::Topology::Ring } else { cubarium_voxel::config::Topology::Torus }),
         seed: Some(args.seed),
         sets: args.sets.clone(),
         ..Default::default()
@@ -560,7 +572,7 @@ fn found(args: &Args, root: &Path) -> Result<()> {
             Err(e) => bail!("the founded world was not saved: {e}"),
         }
     };
-    println!("hosted_capture: founded {:?} torus world (seed {}) saved to {} at tick {}", args.size, args.seed, to.display(), meta.tick);
+    println!("hosted_capture: founded {:?} {} world (seed {}) saved to {} at tick {}", args.size, args.topology, args.seed, to.display(), meta.tick);
     session.close();
     Ok(())
 }
@@ -813,6 +825,53 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
+    // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
+    let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();
+    for spec in &args.rock_looks {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::{RockLook, RockStrata};
+        let (rest, cap) = match spec.split_once('@') {
+            Some((rest, cap)) => (rest, Some(cap.parse::<f32>().with_context(|| format!("rock look {spec:?}: the cap amount"))?)),
+            None => (spec.as_str(), None),
+        };
+        let (look_part, strata_part) = rest.split_once('+').unwrap_or((rest, "none"));
+        let look = RockLook::from_name(look_part).with_context(|| format!("unknown rock look {look_part:?}"))?;
+        let strata = RockStrata::from_name(strata_part).with_context(|| format!("unknown rock strata {strata_part:?}"))?;
+        let mut rock = rock_base;
+        rock.look = look;
+        rock.strata = strata;
+        if let Some(cap) = cap { rock.amounts.cap = cap; }
+        let look_name = &spec.replace(['+', '@'], "-");
+        live.host.free_edit_look(|l| l.rock = rock);
+        for name in &args.cameras {
+            let cam = chosen[name].camera(size);
+            live.aim(&cam)?;
+            let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let label = format!("{name}-rock-{look_name}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            let drawn = live.host.free_look().map(|l| l.rock);
+            ensure!(drawn == Some(rock), "{label}: the free camera draws rock look {drawn:?}");
+            shown.insert(label, json!({"rock_look": spec, "cap": rock.amounts.cap, "tick": f.tick, "generation": f.generation}));
+        }
+        if args.orbit > 0.0 {
+            let cam = chosen[&args.orbit_camera].camera(size);
+            live.aim(&cam)?;
+            live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
+            let label = format!("orbit-rock-{look_name}");
+            let drawn = record(&mut live, &out.join(&label), secs, args.fps, |l, e| {
+                if let Some(c) = l.host.free_camera() {
+                    let want = yaw0 + deg * (e / secs) as f32;
+                    let d = (want - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
+                    if d.abs() > 1e-3 {
+                        l.host.free_orbit(d, 0.0);
+                    }
+                }
+            })?;
+            clips.insert(label, json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn, "rock_look": spec}));
+        }
+    }
     if args.vine_fill > 0. {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.host.set_vine_fine(false);
@@ -833,7 +892,7 @@ fn main() -> Result<()> {
         clips.insert("fill".into(), json!({"frames_drawn":drawn, "ticks":[before,live.clock().map(|c|c.tick)],
             "counts":live.host.vine_counts()}));
     }
-    if args.orbit > 0.0 {
+    if args.orbit > 0.0 && args.rock_looks.is_empty() {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.aim(&cam)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
