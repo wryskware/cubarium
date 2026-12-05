@@ -2299,7 +2299,7 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
 /// Take `snap` into `mirror` and pack it.
 /// COVER-WIRE: the cover bricks' faces put in place on one frame, about (a plant step's
 /// changed bricks then go up over a few frames instead of in one stall).
-const COVER_PUT_BYTES: usize = 6 << 20;
+const COVER_PUT_BYTES: usize = 2 << 20;
 
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
     stager.packer.cover_faces = snap.cover_faces();
