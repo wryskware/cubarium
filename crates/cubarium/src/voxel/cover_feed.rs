@@ -848,6 +848,8 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
     POOL.get_or_init(|| rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .thread_name(|i| format!("cubarium-cover-{i}"))
+        // APP-PACE: made from a build the presenter asked for; off its reserved CPUs.
+        .start_handler(|_| { cubarium_session::place_off_presenter(); })
         .build()
         .ok()).as_ref()
 }
@@ -878,6 +880,7 @@ impl CoverBuilder {
             let faces = faces.clone();
             let mut cache = self.cache.take().unwrap_or_default();
             self.job = std::thread::Builder::new().name("cubarium-cover".into()).spawn(move || {
+                cubarium_session::place_off_presenter();
                 let built = match pool() {
                     Some(p) => p.install(|| build(&faces, &mut cache)),
                     None => build(&faces, &mut cache),
