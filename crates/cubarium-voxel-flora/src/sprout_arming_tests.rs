@@ -1,6 +1,6 @@
-//! The D5 seed mark shows only a **recent** landing (within [`FloraConfig::seed_mark_recent_s`])
-//! or a site **about to sprout** — armed at a check whose gates passed, germinating at the
-//! next one.
+//! A banked seed **arms** its site at a check whose gates passed and germinates at the next
+//! one ([`crate::Ground::sprouting`]). These tests began as package SM's seed-mark tests; the
+//! marks are gone (Wrysk, 2026-12-05) and the arming they watched stays.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, TICK_HZ, World};
 
@@ -86,61 +86,30 @@ fn run_to(flora: &mut Flora, world: &mut World, tick: u64) {
     }
 }
 
+/// The species [`SITE`] is armed to sprout at its next check.
 fn mark(flora: &Flora) -> Option<Species> {
-    flora
-        .view()
-        .ground_at(SITE)
-        .and_then(|g| g.seed_mark(flora.tick, &flora.config))
+    flora.view().ground_at(SITE).and_then(|g| g.sprouting)
 }
 
 fn config() -> FloraConfig {
     let mut c = FloraConfig::default();
-    // These fixtures are about the mark, not about seeds dying.
+    // These fixtures are about arming, not about seeds dying.
     c.bloomcrown.seed_attrition_per_s = 0.0;
     c
 }
 
-/// A landing marks its site for [`FloraConfig::seed_mark_recent_s`] and no longer: on dry ground,
-/// where the gates never pass, the mark goes when the landing stops being recent, while
-/// the seed stays banked.
-#[test]
-fn a_landing_marks_its_site_for_two_minutes_and_then_the_waiting_bank_shows_nothing() {
-    let mut world = slab(0.05); // under the wilting point: the water gate is shut
-    let mut flora = Flora::new(config());
-    flora.tick = 1000;
-    land(&mut flora);
-    assert_eq!(mark(&flora), Some(Species::Bloomcrown), "just landed");
-
-    let recent = (config().seed_mark_recent_s * f64::from(TICK_HZ)).round() as u64;
-    run_to(&mut flora, &mut world, 1000 + recent);
-    assert_eq!(mark(&flora), Some(Species::Bloomcrown), "still recent");
-    flora.step(&mut world);
-    assert_eq!(
-        mark(&flora),
-        None,
-        "past the window, and the gates are shut"
-    );
-    let g = flora.view().ground_at(SITE).expect("banked");
-    assert!(
-        g.seed_organic(Species::Bloomcrown) > 0.0,
-        "the seed still waits"
-    );
-    assert_eq!(g.sprouting, None);
-}
-
-/// Gates that pass at a check **arm** the site — it shows the mark of the species that
-/// will sprout — and the seed germinates at the **next** check, not the one that armed it.
+/// Gates that pass at a check **arm** the site with the species that will sprout, and the seed germinates at the **next** check, not the one that armed it.
 #[test]
 fn passing_gates_arm_the_site_at_one_check_and_it_sprouts_at_the_next() {
     let mut world = slab(cubarium_voxel::Materials::DEFAULT.field_capacity(Material::Soil));
     let mut flora = Flora::new(config());
     land(&mut flora);
-    // An hour later the landing is long past recent: only the flag can mark it now.
+    // An hour later: a landing alone arms nothing.
     flora.tick += 3600 * u64::from(TICK_HZ);
     assert_eq!(
         mark(&flora),
         None,
-        "an old landing on its own shows nothing"
+        "a landing alone does not arm the site"
     );
 
     let first = next_check(&flora, flora.tick);
@@ -166,8 +135,7 @@ fn passing_gates_arm_the_site_at_one_check_and_it_sprouts_at_the_next() {
     assert_eq!(mark(&flora), None, "the seed is spent and the flag cleared");
 }
 
-/// An armed site whose gates have shut by its next check does not sprout, and its flag
-/// and mark go.
+/// An armed site whose gates have shut by its next check does not sprout, and its flag goes.
 #[test]
 fn an_armed_site_whose_gates_shut_before_the_next_check_does_not_sprout() {
     let mut world = slab(cubarium_voxel::Materials::DEFAULT.field_capacity(Material::Soil));

@@ -471,7 +471,6 @@ fn rows() -> Vec<Row> {
             .grade("C").prov("derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale"),
         r("flora.carrion_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: a carcass's density in a pile")
             .grade("B").prov("literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199)"),
-        r("flora.seed_mark_recent_s", "s", nonneg, "how long a seed landing keeps its site's mark").search(10.0, 600.0),
         r("flora.min_layer_area_m2", "m2", positive, "floor on a foliage layer's area in the shade exponent")
             .search(0.01, 0.25),
         r("flora.founder_wood_fractions.*", "fraction of wood_max", fraction, "founding: a founder's starting wood, cycled in placement order")

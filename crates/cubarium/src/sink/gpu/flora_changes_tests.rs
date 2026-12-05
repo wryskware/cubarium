@@ -431,24 +431,18 @@ fn fresh_marks(cfg: &VoxelConfig, lib: &Arc<ModelLibrary>, snap: &PackSnapshot, 
 }
 
 /// **The marks-only pass compares no stand and still follows every clock**: through spread
-/// steps, a ground-only tick (a deposit and nothing else), a terrain edit under a covered vine
-/// face and a seed mark that fades with no take (its `seed_mark_recent_s` window passing), the
+/// steps, a ground-only tick (a seed deposit and nothing else, which draws no mark), a terrain
+/// edit under a covered vine face and later posts whose changes do not name the seed's site, the
 /// change-only encoder's marks equal a fresh encoder's after every post.
 #[test]
 fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits_and_ageing_marks() {
     let (mut world, mut flora) = busy_at(20, 0.25);
-    {
-        let mut c = flora.config().clone();
-        c.seed_mark_recent_s = 0.5;
-        flora.set_config_rebinned(c);
-    }
     world.set_wall_clock(Some(123456.0));
     let fauna = Fauna::new(FaunaConfig::default());
     let (cfg, lib) = (encoder_config(&world), models(&world));
     let mut enc = Encoder::new(&cfg, lib.clone()).unwrap();
     let (mut feed, mut copier, mut snap, mut image) = (producer(), SnapshotCopier::new(0), PackSnapshot::default(), FeedImage::default());
     let seed_site = Site { x: 30, y: 2, z: 5 };
-    let mut seed_marked: Vec<bool> = Vec::new();
     let mut quiet_ground = 0;
     let mut vine_moved = false;
     let (w, h) = (world.config().width, world.config().height);
@@ -489,12 +483,8 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
         }
         image.apply(&packet);
         assert_eq!(marks(&image), fresh_marks(&cfg, &lib, &snap, now), "marks after post {k}");
-        let (_, v, _) = snap.scene_views();
-        seed_marked.push(v.ground_at(seed_site).is_some_and(|g| g.seed_mark(v.tick, v.config).is_some()));
     }
-    assert!(seed_marked[5], "fixture: the landing marks its site");
-    assert!(!seed_marked[39], "fixture: the seed mark fades inside the run");
-    assert!(quiet_ground > 0, "fixture: the mark aged on posts whose changes did not name its site");
+    assert!(quiet_ground > 0, "fixture: posts whose changes did not name the seed's site");
     assert!(vine_moved, "fixture: the edit moved marks on the vine's wall");
 }
 

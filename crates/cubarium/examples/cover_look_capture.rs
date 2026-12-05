@@ -22,7 +22,6 @@
 //! - `--moss-plot`: a full-growth moss specimen around the first camera's focus (one species,
 //!   `--moss-species`); `--moss-plot-at velvetpad:-14:6,stonecushion:12:-4` places one plot per
 //!   species at those column offsets from the focus, beside the save's own cover.
-//! - `--hide-seed-marks`: hide ground seed-bank marks in either type of capture.
 //!
 //! Rows (plan §3.6): `normal` (the save), `straw` (every stand of the species cured as the
 //! sim cures one: `cure_shed` of its foliage shed from the top layer down), `grazed` (every
@@ -81,9 +80,6 @@ struct Args {
     /// Today's app picture per row.
     #[arg(long)]
     today: bool,
-    /// Suppress seed-bank marks in the disposable flora snapshot used by the specimen.
-    #[arg(long)]
-    hide_seed_marks: bool,
     /// Hold all candidate bricks at their authored world-voxel level for a still.
     #[arg(long)]
     mid_only: bool,
@@ -305,18 +301,6 @@ fn with_flora_field(world: &World, flora: &Flora, field: &str, value: ciborium::
     cubarium_voxel_flora::snapshot::decode_in_world(&bytes, world)
 }
 
-/// Clear the seed mark triggers on the capture copy, keeping the seed stock and other marks.
-fn without_seed_marks(world: &World, flora: &Flora) -> Result<Flora> {
-    let mut ground = flora.view().ground.to_vec();
-    for site in &mut ground {
-        site.last_landing = None;
-        site.sprouting = None;
-        site.sprouting_fungus = None;
-    }
-    let value = ciborium::Value::Bytes(cubarium_voxel::statecodec::compact::encode(&ground));
-    with_flora_field(world, flora, "ground", value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,28 +328,6 @@ mod tests {
                 assert_eq!(old, *new);
             }
         }
-    }
-
-    #[test]
-    fn hiding_marks_keeps_the_seed_bank() -> Result<()> {
-        let world = World::empty(cubarium_voxel::Config {
-            width: 8, height: 8, depth: 8, ..Default::default()
-        });
-        let mut flora = Flora::new(FloraConfig::default());
-        let site = Site { x: 2, y: 1, z: 2 };
-        let species = Species::Velvetpad;
-        assert!(flora.deposit_seeds(site, species, 1.0, 0.0, 0.0));
-        let view = flora.view();
-        let ground = view.ground_at(site).unwrap();
-        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
-
-        let hidden = without_seed_marks(&world, &flora)?;
-        let hidden = hidden.view();
-        let hidden_ground = hidden.ground_at(site).unwrap();
-        assert_eq!(hidden_ground.seed_mark(hidden.tick, hidden.config), None);
-        assert_eq!(hidden_ground.seed_organic(species), ground.seed_organic(species));
-        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
-        Ok(())
     }
 }
 
@@ -1376,7 +1338,6 @@ fn main() -> Result<()> {
     // The driver's pipeline cache kept between runs (each run is its own process).
     cubarium_gpu::pipeline_cache::set_dir(Some(std::env::var_os("COVER_LOOK_PIPELINE_CACHE")
         .map_or_else(|| PathBuf::from("/build/scratch/LOOK-GRASS/pipeline-cache"), PathBuf::from)));
-    let flora = if args.hide_seed_marks { without_seed_marks(&world, &flora)? } else { flora };
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
     let vc: VoxelConfig = toml::from_str(&std::fs::read_to_string(root.join(&args.config))?)?;
     let breeze = vc.plants.wind.breeze();

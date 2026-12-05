@@ -2249,8 +2249,8 @@ impl PhaseWindow {
     }
 }
 
-/// The seed-bank line on stderr, once a simulated hour: how many sites hold a bank (what
-/// D5's seed marks draw), recruits so far, and the SeedBank / Propagate phases' cost per
+/// The seed-bank line on stderr, once a simulated hour: how many sites hold a bank,
+/// recruits so far, and the SeedBank / Propagate phases' cost per
 /// tick over the hour just past. Measurement only.
 #[derive(Default)]
 struct SeedWindow {
@@ -2399,10 +2399,9 @@ fn print_header() {
     // The water's own reading: the lake's mean surface in voxels (`y + free` of its open
     // surface cells), its volume and visible area, and the in-world stores beside it.
     header.push_str(",lake_level_v,lake_m3,lake_m2,free_m3,pore_m3,aquifer_m3,tick_ms");
-    // Package SM: sites holding a seed bank, free sites showing a D5 seed mark (a recent
-    // landing or about to sprout), the marked sites that are about to sprout, and every
-    // support face in the world, the share's denominator.
-    header.push_str(",banked_sites,marked_sites,sprouting_sites,support_sites");
+    // Package SM: sites holding a seed bank, the banked sites armed to sprout at their next
+    // check, and every support face in the world, the share's denominator.
+    header.push_str(",banked_sites,sprouting_sites,support_sites");
     // Package mobility: deaths by cause per lineage, cumulative.
     for f in Founder::ALL {
         header.push_str(&format!(",starved_{0},drowned_{0}", f.name()));
@@ -2789,12 +2788,6 @@ fn print_row(
     row.push(format!("{:.4}", w.aquifer_m3));
     row.push(format!("{tick_ms:.3}"));
     let banked = f.ground.iter().filter(|g| !g.seeds.is_empty()).count();
-    // Showing: a mark on a site with no stand on it (a stand's own cells outrank it).
-    let marked = f
-        .ground
-        .iter()
-        .filter(|g| g.seed_mark(f.tick, f.config).is_some() && f.stand_at(g.site).is_none())
-        .count();
     let c = world.config();
     let mut supports = 0usize;
     for z in 0..c.depth {
@@ -2805,10 +2798,9 @@ fn print_row(
     let sprouting = f
         .ground
         .iter()
-        .filter(|g| g.sprouting.is_some() && g.seed_mark(f.tick, f.config) == g.sprouting)
+        .filter(|g| g.sprouting.is_some_and(|sp| g.seed_organic(sp) > 0.0))
         .count();
     row.push(banked.to_string());
-    row.push(marked.to_string());
     row.push(sprouting.to_string());
     row.push(supports.to_string());
     for founder in Founder::ALL {
