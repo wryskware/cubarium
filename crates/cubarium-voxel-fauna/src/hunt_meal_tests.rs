@@ -432,7 +432,9 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
 fn veilhound_meal_of(meal_first: bool, max: Option<u32>, dead: Founder, leaves: bool) -> (f64, Option<u32>) {
     let world = clock_off(16);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut config = quick_meal_config(HuntConfig { meal_first, ..patrol() }, Founder::Blind);
+    // BONDS-PATROL: the patrol off in both arms. A hungry hound now patrols, and the patrol's
+    // own patch choice finds the carcass too: the case compares the meal rule alone.
+    let mut config = quick_meal_config(HuntConfig { meal_first, patrol: false, ..patrol() }, Founder::Blind);
     config.founders[Founder::Chorister.index()].hunter.as_mut().expect("the Veilhound hunts").leaves_own_dead = leaves;
     let mut fauna = Fauna::new(config);
     let den = Site { x: 16, y: SURFACE_Y, z: 6 };

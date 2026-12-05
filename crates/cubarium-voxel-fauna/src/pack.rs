@@ -428,16 +428,31 @@ pub(crate) fn pass_reserve(fauna: &mut crate::live::Cx<'_>, g: usize, k: usize, 
     (taken.organic, taken.organic - lost_organic)
 }
 
-/// Whether body `i` wants to sleep now: out of its activity phase and not in an emergency
-/// — the circadian stage's own reading for an awake body (the satiated rest went with the
-/// minimal gut).
+/// Whether body `i` wants to sleep now: out of its activity phase, not in an emergency and
+/// not a hungry hound ([`hungry`]) — the circadian stage's own reading for an awake body
+/// (the satiated rest went with the minimal gut).
 pub(crate) fn wants_rest(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, clock_on: bool, daylight: f64) -> bool {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     if a.founder.is_none() {
         return false;
     }
-    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency
+    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency && !hungry(&fauna.config, a)
+}
+
+/// **A hungry hound** (BONDS-PATROL, Wrysk 2026-12-04: "reserves dont generally correspond
+/// to how hungry something is"): a grown body of a pack lineage whose appetite is open — its
+/// eating latch on, or its stomach at or under the line the latch goes on at
+/// (`gut.s_start · K`, [`crate::Gut::s_start`]), which a sleeper's latch cannot reach. Its
+/// stomach, not its reserve, says it is hungry; it stays up (the circadian rest and
+/// [`wants_rest`]) and its search patrols ([`crate::pack::tactics`]) until it has eaten to
+/// full. A pup (a dependent) and a body of no pack lineage are never hungry by this rule.
+pub(crate) fn hungry(config: &crate::FaunaConfig, a: &Animal) -> bool {
+    let Some(f) = a.founder.filter(|_| grown_hound(config, a)) else {
+        return false;
+    };
+    let phys = config.founder(f);
+    a.eating || a.stomach.organic() <= phys.gut.s_start(crate::step::hunger(a, &phys.core)) * phys.gut.capacity(a.body)
 }
 
 /// The node pack body `a` starts its way home from on `graph`, with the steps to it: its

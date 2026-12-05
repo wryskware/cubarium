@@ -16,6 +16,9 @@ mod vh_drag_independent;
 #[path = "vh_idle_tests.rs"]
 mod vh_idle;
 
+#[path = "bonds_patrol_tests.rs"]
+mod bonds_patrol;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
