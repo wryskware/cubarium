@@ -3693,7 +3693,8 @@ fn drive_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, o
 }
 
 /// **Search** (nothing to hunt): a hunt cue it heard (toward the caller), a regroup howl it
-/// remembers, the scent, the nearest packmate it sees beyond `follow_m`, the patrol; at its
+/// remembers, the scent, the nearest packmate it sees beyond `follow_m`, the patrol; one that
+/// does not search ([`crate::pack::searches`]) with no hunt in hand rests (home first); at its
 /// den, hungry, it howls now and then.
 #[allow(clippy::too_many_arguments)]
 fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, held: Actions, occupancy: Option<crate::senses::Occ<'_>>, den: Site) -> Actions {
@@ -3748,6 +3749,22 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }
+    }
+    // BONDS-GORGE-INDEP (Wrysk 2026-12-05, "gorge then rest like wolves do"): one that does not
+    // search, with no hunt in hand and nothing above to go to, does not walk on its heuristic's
+    // own walk (the ambush teacher's walk to a crown, its move on from a fruitless wait), which
+    // took a well-stocked hungry hound 3-4 m off its den in its hours: it rests, walking home
+    // first as a fed hound does.
+    if !crate::pack::searches(&fauna.config, &a) && mem.target.is_none() {
+        if crate::pack::must_walk_home(fauna, i, view) {
+            let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+            if routed {
+                label(fauna, a.id, "den", Subject::None);
+                return route_go(fauna, view, &a, founder, to, ring, 0.0);
+            }
+        }
+        label(fauna, a.id, "rest", Subject::None);
+        return Actions::REST;
     }
     held
 }
@@ -3921,8 +3938,9 @@ pub(crate) fn social_feast(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anima
 /// eating food that is there). Any of, read off its own memory and senses:
 /// - the carcass its memory holds ([`Hound::carcass`]: its kill or one it fed at), still
 ///   lying with meat on it;
-/// - a carcass its senses hold (its percept's carcasses: within `hunt.carcass_scan_m`, not of
-///   its own lineage's dead it leaves);
+/// - a carcass its senses hold (within `hunt.carcass_scan_m`, not of its own lineage's dead it
+///   leaves): awake, the scan where it stands now (it looks before it sleeps); asleep, its
+///   percept's record;
 /// - either of those only when it does not shun it ([`shuns_carcass`]) and its meal walk has
 ///   not marked the place fruitless ([`crate::hunt::HuntMemory::is_meal_fruitless`]): the
 ///   meal step would not walk there;
@@ -3931,7 +3949,8 @@ pub(crate) fn social_feast(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anima
 ///   neither it nor the point a metre up the gradient within `carrion_trail_shun_m` of a place
 ///   a trail was given up);
 /// - a regroup howl of its own (a packmate's feast call) heard within `howl_keep_s`, from
-///   farther than `follow_m`, when its tactic heeds howls.
+///   farther than `follow_m`, when its tactic heeds howls: the one it remembers or, newer, the
+///   one its ears hold (so a hungry sleeper wakes to it).
 ///
 /// Its appetite is not read here: [`crate::pack::stays_up`] asks it.
 pub(crate) fn meal_known(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal) -> bool {
@@ -3957,7 +3976,11 @@ pub(crate) fn meal_known(fauna: &(impl crate::live::AsSee + ?Sized), view: &Voxe
         return true;
     }
     let p = see.percept(a.id);
-    if p.is_some_and(|p| p.carcass_ids().any(usable)) {
+    // BONDS-GORGE-INDEP: an awake hound looks before it sleeps (the carcass scan where it
+    // stands now, [`crate::perception::carcass_scan`]: its record is refreshed only when its
+    // tactic runs, after the circadian stage); a sleeper keeps what its last look left.
+    let sensed: Vec<u64> = if a.state == crate::State::Asleep { p.map(|p| p.carcass_ids().collect()).unwrap_or_default() } else { crate::perception::carcass_scan(&see.config, &see.remains, a, view) };
+    if sensed.into_iter().any(usable) {
         return true;
     }
     if crate::perception::follows_carrion(&see.config, f) && !mem.trail_spent {
@@ -3972,10 +3995,15 @@ pub(crate) fn meal_known(fauna: &(impl crate::live::AsSee + ?Sized), view: &Voxe
             }
         }
     }
-    tac.heed_howl
-        && mem.howl_tick > 0
-        && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s
-        && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m
+    // BONDS-GORGE-INDEP: the howl its ears hold as well as the one its memory holds
+    // ([`remember_howl`] runs only in its tactic, so a sleeper's memory never takes one in):
+    // a heard regroup howl of its own pack wakes a hungry sleeper.
+    let heard = crate::calls::heard(&see, a.id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL && crate::calls::from_own(r)).max_by_key(|r| r.tick).copied();
+    let (howl, howl_tick) = match heard {
+        Some(r) if r.tick > mem.howl_tick => ([r.x, r.z], r.tick),
+        _ => (mem.howl, mem.howl_tick),
+    };
+    tac.heed_howl && howl_tick > 0 && now.saturating_sub(howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, howl[0], howl[1], ring).2 > tac.follow_m
 }
 
 #[cfg(test)]
