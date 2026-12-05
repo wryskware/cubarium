@@ -753,6 +753,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.resolve_ally", "resolve", nonneg, "BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength").optional(),
         r("pack.tactics.resolve_wound_half", "wound", Range::positive(), "BONDS P4: resolve x 0.5^(own wound / this)").optional(),
         r("pack.tactics.rival_factor", "fraction", fraction, "BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to").optional(),
+        r("pack.tactics.feed_carrier", "switch", fraction, "BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded)").optional(),
         // BONDS stage 1 (`crate::Social`, the bond plan of 2026-12-04): the Veilhound's only,
         // `None` on the others. Time knobs are world days (`life.ecological_day_s`).
         r("social.bond_slots", "slots", nonneg, "BONDS: the most bodies one remembers (a capacity and the cost bound)").optional(),

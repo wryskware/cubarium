@@ -2710,6 +2710,10 @@ fn print_header() {
     // killed by a hound's strike is `kills_chorister_chorister` above: no lineage's default prey
     // table holds the Veilhound, so a meeting's fight is the only hound-on-hound strike.
     header.push_str(",veilhound_meetings,veilhound_meeting_yields,veilhound_meeting_chases,veilhound_meeting_fights");
+    // BONDS-CARRIER, saved with the world: transfers into a carrying Veilhound by a packmate at
+    // the den (one per giver, carrier and tick) and the organic matter carriers received by them
+    // (`FaunaLedger::carrier_feeds`, `carrier_fed_organic`).
+    header.push_str(",veilhound_carrier_feeds,veilhound_carrier_fed_organic");
     println!("{header}");
 }
 
@@ -3466,6 +3470,8 @@ fn print_row(
     row.push(groups.groups.iter().map(|g| format!("{}:{}", g.label, g.dependants.len())).collect::<Vec<_>>().join(";"));
     let l = &sim.fauna().view().ledger;
     row.extend([l.meetings, l.meeting_yields, l.meeting_chases, l.meeting_fights].map(|n| n.to_string()));
+    row.push(l.carrier_feeds.to_string());
+    row.push(format!("{:.6}", l.carrier_fed_organic));
     println!("{}", row.join(","));
 }
 
