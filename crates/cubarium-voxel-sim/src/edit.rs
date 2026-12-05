@@ -545,7 +545,7 @@ impl<'a> Edit<'a> {
                 }
                 members.sort_by_key(|a| {
                     let dependent = p.dependants.contains(&a.id);
-                    let paired = p.pair.is_some_and(|(l, r)| a.id == l || a.id == r);
+                    let paired = p.pairs.iter().any(|&(l, r)| a.id == l || a.id == r);
                     (!dependent, paired, a.age_ticks, a.id)
                 });
                 groups.push((format!("pack {}", p.label), members.iter().map(|a| a.id).collect()));

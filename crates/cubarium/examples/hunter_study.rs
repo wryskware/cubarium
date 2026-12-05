@@ -319,8 +319,8 @@ fn pack_probe(args: &[String]) {
         );
         let groups = cubarium_voxel_fauna::social::groups(fa);
         for g in &groups.groups {
-            println!("P,{sec},pack={},pair={:?},den={:?},grown={},dependants={}",
-                g.label, g.pair, fa.den_of(g.label), g.grown.len(), g.dependants.len());
+            println!("P,{sec},pack={},pairs={:?},den={:?},grown={},dependants={}",
+                g.label, g.pairs, fa.den_of(g.label), g.grown.len(), g.dependants.len());
         }
         for a in view.animals.iter().filter(|a| a.founder == Some(ch)) {
             let cap = p.core.reserve_of(a.body).max(1e-300);
@@ -1187,8 +1187,7 @@ fn run(args: &[String]) {
     }
     if let Some(n) = arg(args, "litter=").and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0) {
         let groups = cubarium_voxel_fauna::social::groups(&fauna);
-        for g in groups.groups {
-            let Some((a, b)) = g.pair else { continue };
+        for (a, b) in groups.groups.iter().flat_map(|g| g.pairs.iter().copied()) {
             let fullness = |a: &cubarium_voxel_fauna::Animal| {
                 let core = cubarium_voxel_fauna::effective_config(fauna.config(), a);
                 a.reserve / core.reserve_of(a.body).max(f64::MIN_POSITIVE)

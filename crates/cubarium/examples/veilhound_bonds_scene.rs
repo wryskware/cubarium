@@ -111,7 +111,7 @@ fn dump(fauna: &Fauna, world: &World) {
     let out = social::groups(fauna);
     println!("== tick {now} (min {:.2}): {} Veilhounds; packs {} pairs {} loners {:?} strays {:?}", minute(now), hounds.len(), out.groups.len(), out.pairs(), out.loners, out.strays);
     for g in &out.groups {
-        println!("   pack {} pair {:?} grown {:?} dependants {:?}", g.label, g.pair, g.grown, g.dependants);
+        println!("   pack {} pairs {:?} grown {:?} dependants {:?}", g.label, g.pairs, g.grown, g.dependants);
     }
     for a in &hounds {
         let Some(r) = Rules::of_body(fauna.config(), a) else { continue };
