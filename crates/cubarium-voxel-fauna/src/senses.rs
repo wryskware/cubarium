@@ -487,6 +487,10 @@ pub(crate) enum CueSource {
 #[path = "source_scan_tests.rs"]
 mod source_scan_tests;
 
+#[cfg(test)]
+#[path = "dense_field_tests.rs"]
+mod dense_field_tests;
+
 /// The detritus stock at one support face — its litter plus its carrion — and
 /// therefore the emitter strength.
 ///
