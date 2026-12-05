@@ -658,13 +658,11 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
 // ------------------------------------------------------------------ routes (HUNTER-MEAL)
 
 /// A hunter's place on its lineage's walking route graph ([`HuntConfig::reachable_only`]):
-/// the graph, its node, the route field from that node out to the steps it walks before it
-/// gives a walk up, and how near a node must be to a food face for its mouth to take it.
+/// the graph, the route field from its node out to the steps it walks before it gives a walk
+/// up, and how near a node must be to a food face for its mouth to take it.
 pub(crate) struct Route {
     pub graph: Arc<RouteGraph>,
-    pub from: usize,
     pub field: FxHashMap<usize, u32>,
-    pub steps: u32,
     pub food_r: u32,
 }
 
@@ -705,9 +703,16 @@ struct RouteStart {
 }
 
 impl RouteStart {
+    /// The node a body takes `site` from (within its mouth's reach of the face), as
+    /// [`Route::reach`] finds it, without its distance.
+    fn node_for(&self, site: Site, v: f64) -> Option<usize> {
+        let centre = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
+        self.graph.node_near(site, centre, self.food_r)
+    }
+
     fn route(self) -> Route {
         let field = self.graph.distances(self.from, self.steps);
-        Route { graph: self.graph, from: self.from, field, steps: self.steps, food_r: self.food_r }
+        Route { graph: self.graph, field, food_r: self.food_r }
     }
 }
 
@@ -945,13 +950,19 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         leave(fauna, m);
         return None;
     }
-    // The carcass to go to, and the point to head for.
-    let route = route_from(fauna, i, view);
+    // The carcass to go to, and the point to head for. HOUND-COST: the route distances of
+    // the carcasses' nodes alone ([`RouteGraph::distances_of`]), not the whole field out to
+    // the walk's steps, which it searched and dropped every decision.
+    let route = route_start(fauna, i, view);
     let (site, go) = match &route {
         Some(r) => {
-            let best = near
+            let picks: Vec<(Site, usize)> = near.iter().filter_map(|&(s, _)| r.node_for(s, v).map(|j| (s, j))).collect();
+            let nodes: Vec<usize> = picks.iter().map(|p| p.1).collect();
+            let found = r.graph.distances_of(r.from, r.steps, &nodes);
+            let best = picks
                 .iter()
-                .filter_map(|&(s, _)| r.reach(s, v).map(|(j, d)| (d, s, j)))
+                .zip(found)
+                .filter_map(|(&(s, j), d)| d.map(|d| (d, s, j)))
                 .min_by(|p, q| p.0.cmp(&q.0).then(p.1.cmp(&q.1)));
             let Some((_, s, j)) = best else {
                 leave(fauna, m);
