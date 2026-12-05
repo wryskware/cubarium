@@ -19,6 +19,9 @@ mod vh_idle;
 #[path = "bonds_patrol_tests.rs"]
 mod bonds_patrol;
 
+#[path = "bonds_patrol_indep_tests.rs"]
+mod bonds_patrol_indep;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
