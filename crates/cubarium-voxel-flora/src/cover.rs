@@ -1789,6 +1789,14 @@ pub struct VineConfig {
     /// times the mean cycle, so the long-run supply of a colony of `N` faces is
     /// `N · nectar_per_face_s` whatever [`VineConfig::spur_share`] is.
     pub nectar_per_face_s: f64,
+    /// **The pigment its nectar carries** (BELLWING-PIGMENT, as
+    /// [`crate::SpeciesConfig::nectar_pigment`]): none for the latticevine.
+    #[serde(default)]
+    pub nectar_pigment: Option<crate::Pigment>,
+    /// **The strength of that pigment** (as [`crate::SpeciesConfig::nectar_pigment_strength`]):
+    /// 0 is none.
+    #[serde(default)]
+    pub nectar_pigment_strength: f64,
     /// **Faces per bloom** (POLLINATION, Wrysk 2026-10-22: vine flowers open in clusters,
     /// "one bloom spans about 30 faces and one sip pollinates the cluster"; POLLINATION-2:
     /// about this many whatever the vines' coverage): the covered faces of one direction are
@@ -1940,6 +1948,9 @@ impl Default for VineConfig {
             // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
             // 0.01 fruit; a 0.125 m face a quarter of that.
             nectar_per_face_s: 0.002 / 3600.0,
+            // BELLWING-PIGMENT (Wrysk 2026-12-05): vine nectar carries no pigment.
+            nectar_pigment: None,
+            nectar_pigment_strength: 0.0,
             // POLLINATION (Wrysk 2026-10-22): "one bloom spans about 30 faces" — his number.
             faces_per_bloom: 30.0,
             // POLLINATION-2: a plausible start, untuned: 16 voxels on the wide world's
