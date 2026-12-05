@@ -216,3 +216,8 @@ fn dense_field_update_timing() {
         }
     }
 }
+
+/// The independent test pass (DETRITUS-SPIKE-TESTS), kept beside these as a child module so
+/// that no production file changes to register it.
+#[path = "detritus_spike_indep_tests.rs"]
+mod indep;
