@@ -430,8 +430,8 @@ fn pooled_publisher_matches_serial_and_fresh_whatever_the_threads() {
     let xs: Vec<u32> = (0..24).map(|k| 2 + 4 * k).collect();
     for &x in &xs {
         world.apply_batch(&[
-            CellEdit { x, y: 3, z: 4, material: Material::Soil },
-            CellEdit { x, y: 4, z: 5, material: Material::Rock },
+            CellEdit { x: x.into(), y: 3, z: 4, material: Material::Soil },
+            CellEdit { x: x.into(), y: 4, z: 5, material: Material::Rock },
         ]);
     }
     let pools: Vec<rayon::ThreadPool> =
@@ -439,7 +439,7 @@ fn pooled_publisher_matches_serial_and_fresh_whatever_the_threads() {
     let mut serial = live::Publisher::default();
     let mut pooled: Vec<live::Publisher> = pools.iter().map(|_| live::Publisher::default()).collect();
     let bakes = |s: &live::Source| -> Vec<(Cell, Vec<[u32; 2]>)> { s.bricks.keys().map(|&b| (b, s.bake(b, 0))).collect() };
-    let mut publish = |flora: &Flora, world: &World, serial: &mut live::Publisher, pooled: &mut [live::Publisher]| {
+    let publish = |flora: &Flora, world: &World, serial: &mut live::Publisher, pooled: &mut [live::Publisher]| {
         serial.update(&world.view(), flora.view(), false, false, &[]);
         let want = serial.source.clone().unwrap();
         for (p, pool) in pooled.iter_mut().zip(&pools) {
