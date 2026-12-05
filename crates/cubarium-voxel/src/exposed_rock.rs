@@ -141,9 +141,70 @@ pub fn expose(world: &mut World) -> Exposed {
             }
         }
     }
-    let datum = world.lake_datum_y;
+    // Pools: wherever the founding pours water besides the lake, the ground under it and the
+    // shore just above its water line keep what they were built with too.
+    for (i, line) in pool_lines(world).into_iter().enumerate() {
+        if line == i32::MIN {
+            continue;
+        }
+        let (x, z) = (i as i64 % i64::from(c.width), i as i64 / i64::from(c.width));
+        let top = (0..c.height).rev().find(|&y| world.material[c.index(x, y, z as u32)].is_solid());
+        if top.is_some_and(|t| (t as i32) < line - 1 + (SHORE_M / c.voxel_m).round() as i32) {
+            keep[i] = true;
+        }
+    }
+    let datum = lake_line(world);
     let material = std::sync::Arc::make_mut(&mut world.material);
     expose_in(&c, &s, material, datum, &keep)
+}
+
+/// The row above the lake's water, as the founding fills it ([`crate::hydrate::hydrate`]
+/// fills the lake to the rows under it, and floods every open basin under it on a lake
+/// joined to the aquifer): the datum a terrarium or a planned map names, or else the
+/// outlet's row, which a staged or ridge world seats one row above the water it holds back.
+fn lake_line(world: &World) -> Option<u32> {
+    world.lake_datum_y.or(world.outlet_cell.map(|(_, y, _)| y))
+}
+
+/// For each column (`z * width + x`), the highest water line (the row above the water) of
+/// a pool the founding may fill within [`SHORE_M`] of it, or `i32::MIN` for none. The
+/// founding ([`crate::hydrate::hydrate`]) pours a recipe's inventory into every basin it
+/// has not filled as the lake by catchment share, up to each basin's spill row; a planned
+/// map's secondary bowls start dry, and a world without a water recipe (a ridge, a
+/// hand-built terrain) is poured nothing. A basin that never spills (a closed ring holding
+/// the lake) is the lake's, and [`lake_line`] places its water.
+fn pool_lines(world: &World) -> Vec<i32> {
+    let c = &world.config;
+    let plane = c.width as usize * c.depth as usize;
+    let mut lines = vec![i32::MIN; plane];
+    if c.landform.water().is_none() || matches!(c.landform, crate::Landform::Planned(_)) {
+        return lines;
+    }
+    let reach = (SHORE_M / c.voxel_m).round().max(1.0) as i64;
+    let mut own = vec![i32::MIN; plane];
+    for b in crate::hydrate::basins(world) {
+        if b.spill_y >= c.height {
+            continue;
+        }
+        for &cell in &b.cells {
+            let k = cell % plane;
+            own[k] = own[k].max(b.spill_y as i32);
+        }
+    }
+    for (k, &line) in own.iter().enumerate() {
+        if line == i32::MIN {
+            continue;
+        }
+        let (x, z) = (k as i64 % i64::from(c.width), k as i64 / i64::from(c.width));
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                if let Some(j) = c.index_at(x + dx, 0, z + dz) {
+                    lines[j] = lines[j].max(line);
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// [`expose`] over a material array: `datum` is the row above the lake's water, when the
@@ -535,6 +596,35 @@ mod tests {
         expose_in(&c, &all, &mut m, None, &keep);
         assert!(bare(&c, &m).iter().all(|&(_, z)| z != 12));
         assert!(bare(&c, &m).iter().any(|&(_, z)| z == 11));
+    }
+
+    /// A pool the founding fills keeps its bed and the shore over its brim. A torus plateau
+    /// (skyline 16) draining to low ground at the back, with a pit sunk to 6 in `x, z`
+    /// 12..20: a perched basin brimming at row 16
+    /// (spill 17). Under a recipe with water, the founding pours a share into it, so with
+    /// every way at 1 no column within two voxels (0.25 m) of the pit changes, while the
+    /// plateau beyond is bared; a world with no water recipe (`Ridge`) pours none and bares
+    /// the pit's lip.
+    #[test]
+    fn a_pool_the_founding_fills_keeps_its_bed_and_shore() {
+        let all = ExposedRock { crests: 1.0, ledges: 1.0, scree: 1.0, outcrops: 1.0 };
+        let pit = |x: i64, z: i64| (12..20).contains(&x) && (12..20).contains(&z);
+        let near = |x: i64, z: i64| (10..22).contains(&x) && (10..22).contains(&z);
+        let mut near_bared = Vec::new();
+        for landform in [Landform::Staged(crate::Recipe::DEFAULT), Landform::Ridge] {
+            let c = Config { width: 32, height: 32, depth: 32, landform, exposed_rock: all, ..config(Topology::Torus) };
+            // Low ground at the back (rows 26..32, skyline 3) is where the plateau drains, so
+            // the pit is a perched pool spilling at its brim, not the world's lowest basin.
+            let ground = ground(&c, |x, z| if pit(x, z) { 6 } else if z >= 26 { 3 } else { 16 });
+            let mut world = World::from_terrain(c.clone(), ground.clone()).unwrap();
+            expose(&mut world);
+            let changed = |x: i64, z: i64| (0..c.height).any(|y| world.material[c.index(x, y, z as u32)] != ground[c.index(x, y, z as u32)]);
+            let all_cols = (0..32).flat_map(|z| (0..32).map(move |x| (x, z)));
+            assert!(all_cols.clone().any(|(x, z)| !near(x, z) && changed(x, z)), "fixture: the plateau is bared");
+            near_bared.push(all_cols.filter(|&(x, z)| near(x, z) && changed(x, z)).count());
+        }
+        assert_eq!(near_bared[0], 0, "a pool's bed or shore was bared");
+        assert!(near_bared[1] > 0, "fixture: with no water poured the pit's lip is bared");
     }
 
     #[test]
