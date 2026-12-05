@@ -552,6 +552,10 @@ mod bonds_dens_tests;
 #[cfg(test)]
 #[path = "../bonds_second_tests.rs"]
 mod bonds_second_tests;
+// BONDS-SECOND: the independent pass over a second pair breeding apart in abundance.
+#[cfg(test)]
+#[path = "../bonds_second_indep_tests.rs"]
+mod bonds_second_indep_tests;
 // BONDS-DENS: the independent pass over the mate rule and the litter rule for dens.
 #[cfg(test)]
 #[path = "../bonds_dens_indep_tests.rs"]
