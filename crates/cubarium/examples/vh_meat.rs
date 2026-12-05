@@ -5,11 +5,15 @@
 //! vh_meat found seed=N [config=FILE] [minutes=240] [threads=T] [every=10] [set=P=V ...]
 //! vh_meat load=DIR    [config=FILE] [minutes=20]  [threads=T] [every=10] [set=P=V ...]
 //! vh_meat scene       [config=FILE] [minutes=30]  [threads=T] [every=5] [size=4] [prey=6] [prey_m=13] [reserve=0.3]
+//!                     [pups=0] [pup_age=0] [pup_reserve=born]
 //! ```
 //!
 //! `found` founds the config's world (as `hunter_study found` does) and runs it; `load`
 //! continues a save; `scene` (bonds only) founds one group on bare soil with `prey`
-//! frondgrazers `prey_m` from its den, the hounds at `reserve` of a full reserve.
+//! frondgrazers `prey_m` from its den, the hounds at `reserve` of a full reserve; with `pups`,
+//! the first grown hound that can pay whelps that many at the den (paid at a full reserve, then
+//! set back to `reserve`), aged `pup_age` of the lineage's independence age, each pup's reserve
+//! at `pup_reserve` of its cap when given.
 //!
 //! Every tick it follows each dead body a Veilhound killed in the window (its remains record,
 //! by the dead animal's id) and books what leaves it: rot (from the record's `rot`), bites
@@ -24,7 +28,9 @@
 //! the tactic's held labels.
 //!
 //! Lines: `M,` progress every `every` minutes; at the end `K,` one per kill, `H,` one per hound,
-//! `L,` the Veilhound's ledger over the window.
+//! `L,` the Veilhound's ledger over the window. A pup's `gross_stomach_rise` less its
+//! `from_kills` is what was regurgitated to it (a pup's stomach has no other source);
+//! `provision_received` is the reserve fallback, which goes to its reserve.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -166,6 +172,7 @@ struct Ledger {
     carrion: f64,
     given: f64,
     received: f64,
+    regurgitated: f64,
     carrier_fed: f64,
     home: u64,
     drag: u64,
@@ -186,6 +193,7 @@ fn ledger(f: &Fauna) -> Ledger {
         carrion: l.eaten_carrion_by_founder[k],
         given: l.provision_given_organic,
         received: l.provision_received_organic,
+        regurgitated: l.regurgitated.organic,
         carrier_fed: branch::carrier_fed(f),
         home: l.hound_kills_home,
         drag: l.hound_kills_drag,
@@ -240,6 +248,9 @@ fn scene(args: &[String]) -> Sim {
     let prey: usize = arg(args, "prey=").map_or(6, |s| s.parse().unwrap());
     let prey_m: f64 = arg(args, "prey_m=").map_or(13.0, |s| s.parse().unwrap());
     let reserve: f64 = arg(args, "reserve=").map_or(0.3, |s| s.parse().unwrap());
+    let pups: u32 = arg(args, "pups=").map_or(0, |s| s.parse().unwrap());
+    let pup_age: f64 = arg(args, "pup_age=").map_or(0.0, |s| s.parse().unwrap());
+    let pup_reserve: Option<f64> = arg(args, "pup_reserve=").map(|s| s.parse().unwrap());
     let base = params.world.clone();
     let v = base.voxel_m;
     let (width, depth) = (((40.0 / v).ceil() as u32).max(64), ((20.0 / v).ceil() as u32).max(16));
@@ -262,6 +273,27 @@ fn scene(args: &[String]) -> Sim {
     let stores = cubarium_voxel_fauna::StartingStores { body: 1.0, reserve };
     let founded = fauna.found_group(&world, den, VH, stores, 0.0, size);
     assert!(!founded.is_empty(), "the group could not be founded at {den:?}");
+    let mut litter = Vec::new();
+    if pups > 0 {
+        for &mother in &founded {
+            fauna.set_reserve_fraction(mother, 1.0);
+            let born = fauna.whelp(&world.view(), mother, pups);
+            fauna.set_reserve_fraction(mother, reserve);
+            if let Ok(ids) = born {
+                let independence = params.fauna.founder(VH).pack.map_or(0.0, |p| p.independence_age_s);
+                let age = (pup_age.max(0.0) * independence * f64::from(TICK_HZ)) as u64;
+                for &p in &ids {
+                    fauna.body_mut(p).age_ticks = age;
+                    if let Some(r) = pup_reserve {
+                        fauna.set_reserve_fraction(p, r);
+                    }
+                }
+                litter = ids;
+                break;
+            }
+        }
+        assert!(!litter.is_empty(), "no grown hound could whelp at {den:?}");
+    }
     let mut placed = Vec::new();
     for k in 0..prey {
         let dz = (k as f64 - (prey as f64 - 1.0) / 2.0) * 1.2;
@@ -283,7 +315,7 @@ fn scene(args: &[String]) -> Sim {
         }
     }
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
-    println!("scene: group {founded:?} at den {den:?}, reserve {reserve}; prey {placed:?} at {prey_m} m; {width}x{depth} cells at {v} m");
+    println!("scene: group {founded:?} at den {den:?}, reserve {reserve}; pups {litter:?} aged {pup_age} of independence; prey {placed:?} at {prey_m} m; {width}x{depth} cells at {v} m");
     Sim::ambient(world, flora, fauna, SimConfig::experiment())
 }
 
@@ -633,7 +665,7 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
     }
     let l = ledger(sim.fauna());
     println!(
-        "L,swallowed={:.4},carrion={:.4},upkeep={:.4},motor={:.4},strikes={},hits={},provision_given={:.4},provision_received={:.4},carrier_fed={:.4},kills_home={},kills_drag={},kills_left={},drags_home={},drag_m={:.1}",
+        "L,swallowed={:.4},carrion={:.4},upkeep={:.4},motor={:.4},strikes={},hits={},provision_given={:.4},provision_received={:.4},regurgitated={:.4},carrier_fed={:.4},kills_home={},kills_drag={},kills_left={},drags_home={},drag_m={:.1}",
         l.swallowed - l0.swallowed,
         l.carrion - l0.carrion,
         l.upkeep - l0.upkeep,
@@ -642,6 +674,7 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
         l.hits - l0.hits,
         l.given - l0.given,
         l.received - l0.received,
+        l.regurgitated - l0.regurgitated,
         l.carrier_fed - l0.carrier_fed,
         l.home - l0.home,
         l.drag - l0.drag,
