@@ -15,8 +15,9 @@
 //! Every mark here is made by the rule that makes it in play (the trail's give-up through
 //! `carrion_trail`, the patrol's through `hunt::steer` waiting on a patch, the meal's through
 //! `hunt::meal_step` walking to a carcass), never written into memory by hand. The meal's
-//! give-up is reached by setting `patrol_give_up_s` under one controller period for the one
-//! walk sample, then putting it back far above the walk. Whole-tick scenes then watch a hungry
+//! give-up is reached by sampling the meal step on a body that never moves (the rule alone, no
+//! physics) until the walk's give-up runs out; the give-up itself is not shrunk, because it
+//! also sets the walk's route reach. Whole-tick scenes then watch a hungry
 //! hound on its own heuristic, neutral temperament. Every knob a case relies on is set here; no
 //! tuned default is asserted; "no bite" is judged against twice the time the same scene without
 //! a mark took. A child of `tactics_tests`.
@@ -179,28 +180,34 @@ fn patrol_give_up(f: &mut Fauna, world: &World, flora: &Flora, id: u64, p: (f64,
     assert!(done, "fixture: the patrol's wait on the patch ran out and marked it within {bound} samples");
 }
 
-/// **The meal's give-up** of the carcass at [`SPOT`]: hound `id`, out of its mouth's reach and
-/// standing still, walks to it for one sample under a give-up shorter than a sample, and gives
-/// it up. The walk's give-up is put back after.
-fn meal_give_up(f: &mut Fauna, world: &World, id: u64) {
+/// **The meal's give-up** of the carcass at `at` (metres): animal `id`, out of its mouth's reach,
+/// is sampled by the meal step a controller period apart while its body never moves (only the
+/// rule runs, no physics), so its walk never arrives and, once the walk's give-up
+/// ([`GIVE_UP_S`]) has run out, it gives the carcass up. The give-up is left as the scene has it:
+/// it also sets how far the walk's route field reaches (`cruise × give-up`), so shrinking it
+/// would take the carcass off the route instead of making the walk fail.
+fn meal_give_up_at(f: &mut Fauna, world: &World, id: u64, at: (f64, f64)) {
     let founder = animal(f, id).founder.expect("a founder");
-    let keep = f.config.hunt.patrol_give_up_s;
-    Arc::make_mut(&mut f.config).hunt.patrol_give_up_s = 1e-6;
-    let (mut walked, mut gave_up) = (false, false);
-    for _ in 0..4 {
+    let period_s = period(founder) as f64 * cubarium_voxel::DT;
+    let bound = (f.config.hunt.patrol_give_up_s / period_s).ceil() as usize + 4;
+    let (mut walked, mut gave_up) = (0usize, false);
+    for _ in 0..bound {
         f.tick += period(founder);
         let i = index(f, id);
         match f.lane(|cx| crate::hunt::meal_step(cx, i, &world.view())) {
-            Some(_) => walked = true,
+            Some(_) => walked += 1,
             None => {
                 gave_up = true;
                 break;
             }
         }
     }
-    Arc::make_mut(&mut f.config).hunt.patrol_give_up_s = keep;
-    assert!(walked && gave_up, "fixture: the meal step walked to the carcass (walked {walked}) and gave it up ({gave_up})");
-    assert!(marked(f, id, centre(SPOT), world), "fixture: the meal's give-up marked the carcass's place");
+    assert!(walked > 0 && gave_up, "fixture: the meal step walked to the carcass ({walked} samples) and gave it up within {bound} ({gave_up})");
+    assert!(marked(f, id, at, world), "fixture: the meal's give-up marked the carcass's place");
+}
+
+fn meal_give_up(f: &mut Fauna, world: &World, id: u64) {
+    meal_give_up_at(f, world, id, centre(SPOT));
 }
 
 // ------------------------------------------------------------------ the Veilhound scene
@@ -381,22 +388,7 @@ fn the_patrol_avoids_a_patch_marked_by_any_give_up_while_the_mark_lasts() {
             Mark::Patrol => patrol_give_up(&mut f, &world, &flora, lj, p),
             Mark::Meal => {
                 f.lay_remains(carcass, Founder::Blind, 0.5, 0.0, VOXEL_M).expect("a body is laid");
-                let keep = f.config.hunt.patrol_give_up_s;
-                Arc::make_mut(&mut f.config).hunt.patrol_give_up_s = 1e-6;
-                let (mut walked, mut gave_up) = (false, false);
-                for _ in 0..4 {
-                    f.tick += period(LJ);
-                    let i = index(&f, lj);
-                    match f.lane(|cx| crate::hunt::meal_step(cx, i, &world.view())) {
-                        Some(_) => walked = true,
-                        None => {
-                            gave_up = true;
-                            break;
-                        }
-                    }
-                }
-                Arc::make_mut(&mut f.config).hunt.patrol_give_up_s = keep;
-                assert!(walked && gave_up, "fixture: the lanternjaw's meal step walked to the carcass on P and gave it up");
+                meal_give_up_at(&mut f, &world, lj, p);
             }
             Mark::None | Mark::Trail => {}
         }
