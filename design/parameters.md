@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6512 rows)
+**`fauna.*`** (6501 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2466,7 +2466,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.littershredder.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.littershredder.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.littershredder.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.littershredder.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.littershredder.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.littershredder.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.littershredder.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -2512,9 +2512,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.littershredder.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.littershredder.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.littershredder.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.littershredder.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.littershredder.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -3021,7 +3020,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.frondgrazer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.frondgrazer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.frondgrazer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.frondgrazer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.frondgrazer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.frondgrazer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.frondgrazer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3067,9 +3066,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.frondgrazer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.frondgrazer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.frondgrazer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.frondgrazer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.frondgrazer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -3576,7 +3574,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.lanternjaw.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.lanternjaw.hunter.lure_power` | 1.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.lanternjaw.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.lanternjaw.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.lanternjaw.hunter.prey_weight.*` | 0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.lanternjaw.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.lanternjaw.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3622,9 +3620,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.lanternjaw.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.lanternjaw.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.lanternjaw.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.lanternjaw.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.lanternjaw.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4131,7 +4128,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.capgnawer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.capgnawer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.capgnawer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.capgnawer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.capgnawer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.capgnawer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.capgnawer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4177,9 +4174,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.capgnawer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.capgnawer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.capgnawer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.capgnawer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.capgnawer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4686,7 +4682,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.loftstrider.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.loftstrider.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.loftstrider.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.loftstrider.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.loftstrider.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.loftstrider.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.loftstrider.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4732,9 +4728,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.loftstrider.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.loftstrider.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.loftstrider.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.loftstrider.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.loftstrider.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5241,7 +5236,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.ripple-snail.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.ripple-snail.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.ripple-snail.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.ripple-snail.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.ripple-snail.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.ripple-snail.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.ripple-snail.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5287,9 +5282,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.ripple-snail.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.ripple-snail.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.ripple-snail.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.ripple-snail.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.ripple-snail.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5796,7 +5790,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.bellwing.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.bellwing.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.bellwing.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.bellwing.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.bellwing.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.bellwing.flight.span_m` | 0.375 | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.bellwing.flight.band_max_m` | 2.5 | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5842,9 +5836,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.bellwing.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.bellwing.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.bellwing.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.bellwing.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.bellwing.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6351,7 +6344,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.hunter.recovery_s` | 1.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.seedporter.hunter.strike_cost_s` | 2.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.seedporter.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.seedporter.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.seedporter.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.seedporter.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.seedporter.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.seedporter.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6397,9 +6390,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.seedporter.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.seedporter.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.seedporter.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.seedporter.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.seedporter.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6906,7 +6898,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.chorister.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.chorister.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.chorister.hunter.leaves_own_dead` | true | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.chorister.hunter.leaves_own_dead` | true | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.chorister.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.chorister.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.chorister.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6952,9 +6944,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.den_cover_m` | 3.0 | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.chorister.pack.drag_home_m` | 10.0 | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.chorister.pack.drag_max_body_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.chorister.pack.drag_speed_fraction` | 0.3 | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.chorister.pack.pup_travel_age_fraction` | 0.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.chorister.pack.pup_kill_m` | 30.0 | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -7461,7 +7452,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colony.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colony.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.colony.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.colony.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colony.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colony.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colony.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -7507,9 +7498,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.colony.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.colony.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.colony.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.colony.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.colony.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -8016,7 +8006,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colonist.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colonist.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
-| `fauna.founders.colonist.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal, no carcass it knows, no kill it drags; ordinary remains for every other eater (on for the Veilhound) |
+| `fauna.founders.colonist.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colonist.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colonist.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colonist.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -8062,9 +8052,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.colonist.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.colonist.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.colonist.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.colonist.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.colonist.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
