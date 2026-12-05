@@ -40,7 +40,8 @@ def supports_sets(source):
 
 def arm_command(run_study, binary, save, arm, probe, water="cpu", card=None):
     switch = "on" if water == "gpu" else "off"
-    # A remote host's own card (plan "remote_gpu"): no labd lane names it, so the arm names it itself.
+    # A remote host's own card (plan "remote_gpu"): the arm names it itself (on a labd lane, the same
+    # name labd set).
     named = [f"CUBARIUM_GPU={card}"] if card else []
     return [
         "python3", str(run_study), "--slot", "0", "--", "env", f"CUBARIUM_WATER_GPU={switch}", *named,
@@ -92,8 +93,9 @@ def main():
     plan = json.loads((bench / "plan.json").read_text())
     phase = sys.argv[3] if len(sys.argv) > 3 else "all"
     gpu = plan.get("water", "cpu") == "gpu"
-    # remote_gpu = {"card": name the water matches, "device": the adapter name's ending}: GPU water on a
-    # remote host's own card, run as one unphased job like the CPU bench (labd has no lane for it).
+    # remote_gpu = {"card": name the water matches, "device": a part of the adapter name}: GPU water on a
+    # remote host's own card, run as one unphased job like the CPU bench. With "lane" and "select" it
+    # runs on that host's labd lane (submit.py lane_plan), which sets CUBARIUM_GPU and the selector.
     remote = plan.get("remote_gpu")
     phased = gpu and not remote
     work = Path(plan["work"]) if phased else inputs.parent / "work"
@@ -109,6 +111,10 @@ def main():
     if phased and phase != "build" and (os.environ.get("CUBARIUM_GPU") != "5090"
                                       or os.environ.get("MESA_VK_DEVICE_SELECT") != "10de:2b85!"):
         die("the job service did not select the RTX 5090")
+    if remote and remote.get("lane") and (os.environ.get("CUBARIUM_GPU") != remote["card"]
+                                          or os.environ.get("MESA_VK_DEVICE_SELECT") != remote["select"]):
+        die(f"the job service did not select the {remote['lane']} lane's card (CUBARIUM_GPU="
+            f"{os.environ.get('CUBARIUM_GPU')!r}, MESA_VK_DEVICE_SELECT={os.environ.get('MESA_VK_DEVICE_SELECT')!r})")
 
     save = inputs / "save"
     tip_save = inputs / "save-tip" if any(arm.get("save") == "save-tip" for arm in plan["arms"]) else None

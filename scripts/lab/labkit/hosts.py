@@ -68,7 +68,7 @@ the task itself, every pass, so queued tasks follow the rules too:
   - local files: local_only, hidden (scripts/hidden.sh is local), and meta.local_inputs (the
     command kind: argv/cwd naming local paths that `files` does not stage) run on a local host only.
   - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true is the 5090; the
-    5080 and 3070 only when a spec names them).
+    5080 and the remote lanes, core.REMOTE_GPU_LANES, only when a spec names them).
   - same host: a job with `timing`, or `same_host = true`, keeps its tasks on the host of its first
     placed task and, for L3 tasks, in groups of that task's L3 size class (`same_host_bind`, set by
     the scheduler as transient Task.l3_classes; Host.l3_mb, sysfs on a local host).
@@ -673,17 +673,24 @@ def refits(task, host, usage, group, external=0):
     return True
 
 
+def shares_lane(host, lane):
+    """May shared tasks run on `lane` of `host`: a local host's lane, or an ssh host's own card
+    (core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti)."""
+    from .core import remote_lane
+    return host.kind == "local" or (host.kind == "ssh" and remote_lane(lane))
+
+
 def gpu_waiting(task, host, usage):
     """Is a GPU task kept off this host by its GPU slots alone being taken?"""
-    from .core import gpu_lane
+    from .core import gpu_lane, remote_lane
     name = gpu_lane(task.gpu)
     if not task.gpu:
         return False
     held = [t for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == name]
     if name not in host.gpu_names:
         return True
-    if task.gpu_share and name in ("5090", "3070"):
-        return ((host.kind != "local" and not (host.kind == "ssh" and name == "3070"))
+    if task.gpu_share and (name == "5090" or remote_lane(name)):
+        return (not shares_lane(host, name)
                 or len(held) >= host.gpu_share_max
                 or any(not t.gpu_share for t in held))
     return bool(held)
@@ -745,8 +752,7 @@ def could_ever_fit(task, host):
     from .core import gpu_lane
     if task.gpu and gpu_lane(task.gpu) not in host.gpu_names:
         return False
-    if task.gpu_share and ((host.kind != "local" and not (host.kind == "ssh" and gpu_lane(task.gpu) == "3070"))
-                           or host.gpu_share_max < 1):
+    if task.gpu_share and (not shares_lane(host, gpu_lane(task.gpu)) or host.gpu_share_max < 1):
         return False
     if task.l3 and host.groups is not None:
         if any(task.threads <= host.group_cap(g) for g in range(len(host.groups))):

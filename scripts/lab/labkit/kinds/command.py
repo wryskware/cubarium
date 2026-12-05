@@ -29,7 +29,7 @@ import math
 from pathlib import Path
 import re
 
-from ..core import Kind, SpecError, Task, gpu_lane, needs_pin
+from ..core import GPU_DEVICES, Kind, SpecError, Task, gpu_lane, needs_pin
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
@@ -158,7 +158,7 @@ class Command(Kind):
             if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
                 raise SpecError(f"{phase} must be a nonempty list of strings")
             if not spec.get("gpu"):
-                raise SpecError(f"{phase} requires an explicit gpu lane (true, 5090, 5080 or 3070)")
+                raise SpecError(f"{phase} requires an explicit gpu lane (true or one of {', '.join(GPU_DEVICES)})")
             headless_check(command, spec.get("hidden", False))
         if "timing" in spec:
             if gpu_lane(spec["gpu"]) != "5090":

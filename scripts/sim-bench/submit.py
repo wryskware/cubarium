@@ -11,6 +11,8 @@ each commit (labd's source exclusions), the bench scripts and legacy probe (put 
 own probe lacks tick_ms), run-study.py and the fixture; writes spec.json beside it and
 `lab submit`s it. Arms per condition: base, each tip, base again (the base twice shows the noise).
 The job runs on eidolon (named: labd has no CPU "quiet host" need; see README), owns all its threads.
+`--water gpu` times the 5090 lane's exclusive phase; with `--host H` it times H's own card: on H's labd
+lane when hosts.toml gives H one (vesper's "3080ti"), else named by `--remote-gpu` (no lane).
 """
 
 import argparse
@@ -32,6 +34,11 @@ HERE = Path(__file__).resolve().parent
 GPU_SIM_THREADS = 10
 GPU_JOB_EXTRA_THREADS = 2
 TREE = HERE.parents[1]
+sys.path.insert(0, str(TREE / "scripts/lab"))
+from labkit.core import GPU_DEVICES, gpu_adapter, remote_lane  # noqa: E402
+# The GPU water's declared peak (World 5 water plus the probe's buffers): the 5090 job's vram_gb,
+# and a remote lane's default (--vram-gb).
+GPU_VRAM_GB = 6
 # labkit/kinds/build.py SOURCE_EXCLUDES: what the remote cargo-test archives leave out.
 EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes", "assets/voxel-textures")
 
@@ -54,6 +61,18 @@ def tip_assignment(text):
     return int(index), assignment(rest)
 
 
+def host_lane(hosts, name):
+    """The labd remote lane hosts.toml gives host `name` (core.REMOTE_GPU_LANES), else None."""
+    return next((lane for lane in (hosts.get(name) or {}).get("gpu_lanes", []) if remote_lane(lane)), None)
+
+
+def lane_plan(lane):
+    """plan["remote_gpu"] for a run on labd lane `lane`: labd sets CUBARIUM_GPU and the selector; the
+    runner checks both and that every arm reports an adapter whose name holds `device`."""
+    name = gpu_adapter(lane)
+    return dict(card=name, device=name, lane=lane, select=GPU_DEVICES[lane])
+
+
 def main():
     main_tree = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -70,23 +89,36 @@ def main():
     ap.add_argument("--tip-save", help="a second saved world dir (SHA256SUMS) the tip arms load instead of --save")
     ap.add_argument("--threads", type=int, help="sim threads (default 8 on eidolon, 10 on the GPU desktop, where the job asks labd for these + 2)")
     ap.add_argument("--water", choices=("cpu", "gpu"), default="cpu",
-                    help="gpu times all arms in the RTX 5090 lane's exclusive phase")
+                    help="gpu times all arms in the RTX 5090 lane's exclusive phase; with --host, on that "
+                         "host's labd lane (vesper's 3080ti) or its --remote-gpu card")
     ap.add_argument("--warm", type=int, default=400)
     ap.add_argument("--ticks", type=int, default=1200)
     ap.add_argument("--window", type=int, default=200)
     ap.add_argument("--rain", default="dry,steady", help="conditions: dry (rain held off), steady (a downpour)")
-    ap.add_argument("--host", default="eidolon", help="CPU bench host (default eidolon)")
+    ap.add_argument("--host", help="bench host (default eidolon for --water cpu; with --water gpu a host "
+                                   "with a labd lane, or --remote-gpu, moves the GPU bench there)")
     ap.add_argument("--remote-gpu", metavar="CARD:DEVICE",
-                    help="with --water gpu and --host: time GPU water on that host's own card, as one job like the "
-                         "CPU bench (no labd lane). CARD is what CUBARIUM_GPU names, DEVICE a part of the adapter "
+                    help="with --water gpu and --host of a host with no labd lane: time GPU water on that host's own "
+                         "card, as one job like the CPU bench. CARD is what CUBARIUM_GPU names, DEVICE a part of the adapter "
                          "name the run must report, e.g. 3080:'RTX 3080 Ti'")
+    ap.add_argument("--vram-gb", type=float, default=GPU_VRAM_GB,
+                    help=f"the GPU job's declared VRAM peak on a host's labd lane (default {GPU_VRAM_GB}; labd "
+                         "admits it while this plus 3 GiB is free)")
     ap.add_argument("--out", help="default <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>")
     ap.add_argument("--no-submit", action="store_true", help="prepare, write spec.json and print planned arms")
     a = ap.parse_args()
     gpu = a.water == "gpu"
     if a.remote_gpu and (not gpu or ":" not in a.remote_gpu):
         ap.error("--remote-gpu takes CARD:DEVICE and needs --water gpu")
-    local_gpu = gpu and not a.remote_gpu
+    import tomllib
+    hosts = tomllib.loads((main_tree / "config/lab/hosts.toml").read_text())["hosts"]
+    lane = host_lane(hosts, a.host) if gpu and a.host else None
+    if lane and a.remote_gpu:
+        ap.error(f"{a.host} has the labd lane {lane!r}: drop --remote-gpu (labd guards that card)")
+    if gpu and a.host and not lane and not a.remote_gpu and hosts.get(a.host, {}).get("kind") != "local":
+        ap.error(f"{a.host} has no labd GPU lane: name its card with --remote-gpu CARD:DEVICE")
+    a.host = a.host or "eidolon"
+    local_gpu = gpu and not a.remote_gpu and not lane
     if a.threads is None:
         a.threads = GPU_SIM_THREADS if gpu else 8
     if min(a.threads, a.ticks, a.window) <= 0 or a.warm < 0:
@@ -146,6 +178,8 @@ def main():
     if a.remote_gpu:
         card, _, device = a.remote_gpu.partition(":")
         plan["remote_gpu"] = dict(card=card, device=device)
+    elif lane:
+        plan["remote_gpu"] = lane_plan(lane)
     if local_gpu:
         plan["work"] = f"/build/sim-bench-work/{label}-{uuid4().hex}"
     else:
@@ -174,13 +208,14 @@ def main():
         if tip_save:
             (prep / "save-tip").symlink_to(tip_save, target_is_directory=True)
         phase = ["python3", str(prep / "bench" / "run.py"), str(prep), str(out / "run")]
-        spec.update(gpu="5090", vram_gb=6, threads=a.threads + GPU_JOB_EXTRA_THREADS, l3=True,
+        spec.update(gpu="5090", vram_gb=GPU_VRAM_GB, threads=a.threads + GPU_JOB_EXTRA_THREADS, l3=True,
                     prebuild=[*phase, "build"], argv=[*phase, "smoke"], timing=[*phase, "arms"],
                     timing_max_min=max(5, round(len(arms) * ((a.warm + a.ticks) * 0.14 / 60 + 0.5) + 3)))
     else:
-        # The CPU bench owns the remote host's threads and stages its input files there.
-        import tomllib
-        hosts = tomllib.loads((main_tree / "config/lab/hosts.toml").read_text())["hosts"]
+        # The CPU bench owns the remote host's threads and stages its input files there. On a
+        # host's labd lane it is that lane's shared, budgeted GPU task as well.
+        if lane:
+            spec.update(gpu=lane, vram_gb=a.vram_gb)
         spec.update(hosts=[a.host], threads=hosts[a.host]["cpus"], l3=False,
                     files={str(prep / "bench"): "{job}/inputs/bench", str(prep / "src"): "{job}/inputs/src",
                            str(save): "{job}/inputs/save", **({str(tip_save): "{job}/inputs/save-tip"} if tip_save else {})},
@@ -195,7 +230,8 @@ def main():
         for arm in arms:
             binary = f"{work}/bin/{arm['commit'][:12]}/gpu_water_probe"
             print(shlex.join(arm_command(f"{inputs}/bench/run-study.py", binary,
-                                         f"{inputs}/{arm.get('save', 'save')}", arm, plan["probe"], a.water)))
+                                         f"{inputs}/{arm.get('save', 'save')}", arm, plan["probe"], a.water,
+                                         plan.get("remote_gpu", {}).get("card"))))
         return
     lab = main_tree / "scripts/lab/lab"
     r = subprocess.run([str(lab), "submit", str(out / "spec.json")], cwd=main_tree, capture_output=True, text=True)
