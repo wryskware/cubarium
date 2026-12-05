@@ -864,9 +864,12 @@ pub struct RenderCore {
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
     /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock),
-    /// and its figures' version (RESOLVE-DEFAULT).
-    life_clock: Option<(crate::voxel::FrameClock, f64, u64)>,
+    /// and its figures' version (RESOLVE-DEFAULT); WIND-PAUSE: and the meadow's wind clock.
+    life_clock: Option<(crate::voxel::FrameClock, f64, u64, f64)>,
     fine_clock: f64,
+    /// WIND-PAUSE: the meadow wind's clock (seconds), apart from the fine pass's: the app
+    /// holds it while the world is paused ([`Self::set_meadow_clock`]).
+    meadow_clock: f64,
     /// RESOLVE-LEVELS: pick fine levels by the render target's pixels, as before the fix
     /// (`CUBARIUM_LEVELS_BY=render`; the bench's `app_default_render_levels` arm). Off: by the
     /// output picture's.
@@ -1799,6 +1802,7 @@ impl RenderCore {
             }),
             life_clock: None,
             fine_clock: 0.0,
+            meadow_clock: 0.0,
             levels_by_render_px: std::env::var("CUBARIUM_LEVELS_BY").is_ok_and(|v| v == "render"),
             scene_draws: 0,
             motion: false,
@@ -2779,12 +2783,26 @@ impl RenderCore {
     }
 
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
+    /// The meadow's wind clock moves with it ([`Self::set_meadow_clock`] after it sets that one
+    /// alone).
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
-        self.fine_sun.meadow_clock(seconds);
+        self.set_meadow_clock(seconds);
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock (seconds) alone: the gust field, the old single wave
+    /// and the sheen that follows them (scene word 27). The fine pass's clock is untouched.
+    pub fn set_meadow_clock(&mut self, seconds: f64) {
+        self.meadow_clock = seconds;
+        self.fine_sun.meadow_clock(seconds);
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock the last frame was given (diagnostics, tests).
+    pub fn meadow_clock(&self) -> f64 {
+        self.meadow_clock
     }
 
     /// FINE-SKIN-APP: draw each fine face as an indexed quad (four vertex invocations, so
@@ -3156,12 +3174,12 @@ impl RenderCore {
         // sample alone each frame and its edges flickered (RESOLVE-DEFAULT).
         // A change of the figures drawn (a body posed, highlighted, come or gone) moves the
         // animals as the clock does: their pixels start afresh and learn their range again.
-        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version());
+        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version(), self.meadow_clock);
         let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
-        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
+        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures, _)|
             frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
         let meadow_moves = self.fine_sun.layered_wind()
-            && self.life_clock.is_some_and(|(_, fine, _)| fine != clock.1);
+            && self.life_clock.is_some_and(|(_, _, _, meadow)| meadow != clock.3);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };

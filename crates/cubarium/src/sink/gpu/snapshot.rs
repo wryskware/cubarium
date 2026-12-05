@@ -539,6 +539,14 @@ impl SnapshotCopier {
         }
     }
 
+    /// COVER-PAUSED: the cover looks' faces of `view`'s world as a fill would hand them on
+    /// (`None`: the switch is off), for an install, which posts no snapshot: a world opened
+    /// paused draws its ground cover without waiting for a tick or an edit.
+    pub fn read_cover_faces(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) -> Option<Arc<crate::voxel::cover_feed::CoverFaces>> {
+        let world_id = view.terrain_cache_key().map(|k| k.0);
+        self.cover.as_mut().map(|c| c.read(view, flora, world_id))
+    }
+
     /// DIG-512's switch for the pore water after a terrain edit: on (the default), a listed
     /// edit owes only the soil columns of its dirty bricks, every row of them (an edit
     /// re-lays its column's water, `cubarium_voxel::water::set_material`), when the

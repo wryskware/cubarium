@@ -77,6 +77,7 @@ fn with_the_switch_off_the_tufts_stay_and_nothing_new_is_fed() {
     let (world, flora, fauna) = rig();
     let f = meadow(flora.config(), |_, _| {});
     let mut copier = SnapshotCopier::new(1);
+    copier.set_cover_looks(false);
     let mut snap = PackSnapshot::default();
     let (stands, cover) = fill(&mut copier, &world, &flora, &fauna, &f, 0, &mut snap);
     let tufts: Vec<Species> = stands.iter().filter(|s| is_tuft(s.id)).map(|s| s.species).collect();
@@ -85,7 +86,6 @@ fn with_the_switch_off_the_tufts_stay_and_nothing_new_is_fed() {
         assert!(tufts.contains(&sp), "{sp:?} still drawn as tufts");
     }
     assert!(cover.is_none(), "switch off: no cover faces fed");
-    assert!(!crate::voxel::RenderConfig::default().meadow.cover_looks, "the switch is off by default");
 }
 
 #[test]

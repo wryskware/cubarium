@@ -30,7 +30,7 @@ use cubarium_gpu::fine::{Colour, Fill, Grid, Level as FineLevel, Model, ModelSpe
 use cubarium_gpu::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters};
 use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace};
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{FieldCursor, FloraConfig, FloraView, Site, Species, Stand};
+use cubarium_voxel_flora::{FloraConfig, FloraView, Site, Species, Stand};
 use rustc_hash::{FxHashMap, FxHasher};
 
 use super::cover_looks::{self, Colours, CoverLook, Env, FaceIn, Level, NO_GROUND, Neighbours};
@@ -202,15 +202,14 @@ pub fn read(view: &VoxelView<'_>, flora: FloraView<'_>) -> CoverFaces {
 
 /// **The faces as of the last plant step**, on the simulation's thread (the copier). Kept
 /// between fills, re-read when a plant step has passed since the last read, when the world
-/// is another, and when the field changed while the tick stood still (an edit to a paused
-/// world); otherwise every fill hands out the same list.
+/// is another, and on every fill at the tick of the last read (an edit to a paused world);
+/// otherwise every fill hands out the same list.
 #[derive(Default)]
 pub struct CoverReader {
     faces: Option<Arc<CoverFaces>>,
-    /// The plant step, tick, field cursor and world of the last read.
+    /// The plant step, tick and world of the last read.
     step: u64,
     tick: u64,
-    cursor: Option<FieldCursor>,
     world: Option<u64>,
     /// Reads made (diagnostics and tests).
     pub reads: u64,
@@ -220,19 +219,18 @@ impl CoverReader {
     /// Forget the faces: the next fill reads again.
     pub fn reset(&mut self) {
         self.faces = None;
-        self.cursor = None;
     }
 
     /// The faces for this fill, re-read when due.
     pub fn read(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, world: Option<u64>) -> Arc<CoverFaces> {
         let step = flora.tick / u64::from(flora.config.step_every.max(1));
-        let cursor = flora.field.cursor();
+        // COVER-PAUSED: a fill at the tick of the last read is an edit to a world standing
+        // still (the session posts a paused world only when it was edited): read again
+        // whatever moved. A stand placed or removed, or a dig beside the cover, moves no
+        // field cursor, and a paused paint was seen to move none either.
         let due = match &self.faces {
             None => true,
-            Some(_) => self.world != world
-                || step != self.step
-                || flora.tick < self.tick
-                || (flora.tick == self.tick && self.cursor != Some(cursor)),
+            Some(_) => self.world != world || step != self.step || flora.tick <= self.tick,
         };
         if due {
             self.faces = Some(Arc::new(read(view, flora)));
@@ -240,7 +238,6 @@ impl CoverReader {
         }
         self.step = step;
         self.tick = flora.tick;
-        self.cursor = Some(cursor);
         self.world = world;
         self.faces.clone().expect("read above")
     }

@@ -83,6 +83,8 @@ mod light;
 #[doc(hidden)]
 pub use light::{SkyBakeCompare, compare_sky_bakes};
 mod palette;
+#[path = "gpu/meadow_clock.rs"]
+mod meadow_clock;
 #[doc(hidden)]
 pub mod pack_timer;
 
