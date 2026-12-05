@@ -33,6 +33,9 @@ mod bonds_gorge_indep2;
 #[path = "bonds_pupflee_tests.rs"]
 mod bonds_pupflee;
 
+#[path = "bonds_pupfollow_tests.rs"]
+mod bonds_pupfollow;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
