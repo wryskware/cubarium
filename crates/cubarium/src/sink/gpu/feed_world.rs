@@ -153,6 +153,12 @@ pub(super) struct FeedWorld {
     /// the frame clock each frame into the glow's sources and the emitter table.
     mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
     pub(super) animal_emitters: std::sync::Arc<[([u32; 3], [f32; 3])]>,
+    /// PIC-SHAPES: what the life feed's mark emitters and vine fades were last made from: the
+    /// version's glow, the animals' emitters (both held, so neither address is reused while
+    /// compared) and the frame clock's bits. The same three make the same lists
+    /// ([`super::encode::MarkGlow::at`] is a function of its glow and the clock), so they are
+    /// kept rather than made again (a paused world's frames: the clock stands still).
+    glow_from: Option<(std::sync::Arc<super::encode::MarkGlow>, std::sync::Arc<[([u32; 3], [f32; 3])]>, u64)>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -309,6 +315,7 @@ impl FeedWorld {
             live: FxHashMap::default(),
             by_stand: FxHashMap::default(),
             mark_glow: None,
+            glow_from: None,
             animal_emitters: Default::default(),
             epoch: 0.0,
             styles: vec![VoxelStyle::default(); MAX_STYLES],
@@ -863,12 +870,18 @@ impl FeedWorld {
             if planes.life {
                 let gains = renderer.emit_gains();
                 if let Some(g) = &self.mark_glow {
-                    let at = std::time::Instant::now();
-                    let (mut sources, cells) = g.at(now);
-                    sources.extend_from_slice(&self.animal_emitters);
-                    self.life.mark_emitters(&sources);
-                    self.life.vine_fades(&cells);
-                    glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
+                    let same = self.glow_from.as_ref().is_some_and(|(glow, animals, clock)| {
+                        std::sync::Arc::ptr_eq(glow, g) && std::sync::Arc::ptr_eq(animals, &self.animal_emitters) && *clock == now.to_bits()
+                    });
+                    if !same {
+                        let at = std::time::Instant::now();
+                        let (mut sources, cells) = g.at(now);
+                        sources.extend_from_slice(&self.animal_emitters);
+                        self.life.mark_emitters(&sources);
+                        self.life.vine_fades(&cells);
+                        self.glow_from = Some((g.clone(), self.animal_emitters.clone(), now.to_bits()));
+                        glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
+                    }
                 }
                 if lit {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
