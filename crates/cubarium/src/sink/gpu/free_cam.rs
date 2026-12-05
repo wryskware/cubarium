@@ -493,6 +493,14 @@ impl FreeRig {
             self.held = None;
             self.drawn = Some(shown);
         }
+        self.zoom_held(factor, nearest);
+    }
+
+    /// ZOOM-LATCH: zoom by `factor` about the focus as it is, coming in no nearer than
+    /// `nearest` (a camera already nearer stays where it is): the zoom of a wheel notch whose
+    /// anchor an earlier notch of the gesture picked and made the focus
+    /// ([`Self::zoom_to_ground_near`]).
+    pub(super) fn zoom_held(&mut self, factor: f32, nearest: f32) {
         if factor < 1.0 {
             let floor = nearest.min(self.target.zoom);
             self.target.zoom = (self.target.zoom * factor).max(floor);
