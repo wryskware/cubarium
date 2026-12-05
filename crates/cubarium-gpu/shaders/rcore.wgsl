@@ -1036,17 +1036,24 @@ fn rcUnit(h: u32) -> f32 {
     return f32(h & 65535u) / 32767.5 - 1.0;
 }
 
-// ROCK-BLEND: smooth value noise in [-1, 1] over the ground plane, a lattice `cell` voxels
-// apart, its corners wrapped as the world wraps (seamless where `cell` divides the width).
+// ROCK-BLEND: smooth value noise in [-1, 1] over the ground plane, a lattice about `cell`
+// voxels apart. Seamless on any map: along an axis that wraps, the lattice is a whole number
+// of steps round the world (the step nearest `cell` that divides the lap, at least one step a
+// lap), and a corner is keyed on its step round the lap. Where `cell` divides the lap the step
+// is `cell` and a corner's key its wrapped cell, as before.
 fn rcBedNoise(x: f32, z: f32, cell: i32, salt: i32) -> f32 {
-    let gx = floor(x / f32(cell));
-    let gz = floor(z / f32(cell));
-    let fx = x / f32(cell) - gx;
-    let fz = z / f32(cell) - gz;
-    let x0 = wrapX(i32(gx) * cell);
-    let x1 = wrapX(i32(gx) * cell + cell);
-    let z0 = wrapZ(i32(gz) * cell);
-    let z1 = wrapZ(i32(gz) * cell + cell);
+    let nx = max(1, i32(round(f32(W) / f32(cell))));
+    let sx = f32(W) / f32(nx);
+    let nz = max(1, i32(round(f32(D) / f32(cell))));
+    let sz = select(f32(cell), f32(D) / f32(nz), WRAP_Z);
+    let gx = floor(x / sx);
+    let gz = floor(z / sz);
+    let fx = x / sx - gx;
+    let fz = z / sz - gz;
+    let x0 = wrapMod(i32(gx), nx) * cell;
+    let x1 = wrapMod(i32(gx) + 1, nx) * cell;
+    let z0 = select(i32(gz), wrapMod(i32(gz), nz), WRAP_Z) * cell;
+    let z1 = select(i32(gz) + 1, wrapMod(i32(gz) + 1, nz), WRAP_Z) * cell;
     let ux = fx * fx * (3.0 - 2.0 * fx);
     let uz = fz * fz * (3.0 - 2.0 * fz);
     let a = mix(rcUnit(cellHash(x0, 0, z0, salt)), rcUnit(cellHash(x1, 0, z0, salt)), ux);

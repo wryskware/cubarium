@@ -245,12 +245,17 @@ fn fine_strata_touch_rock_sides_only_and_vanish_far_away() {
 }
 
 /// The world wraps in x, so one picture wide enough shows a cell twice, a lap (W voxels)
-/// apart. The rock look is a function of a cell's wrapped world coordinates only, so both
-/// copies draw the same grain, flecks and fine strata. Orthographic, yaw 0 (screen right is
-/// world +x) at 13 pixels a voxel: the copy is exactly `13 W` columns over. A look keyed on
-/// unwrapped (lap-relative) or camera-relative cells gives the two copies different grain on
-/// most of their rock pixels. Tolerance as WRAP-RENDER's: float ties at texel edges, at most
-/// 1% of the rock pixels past 2 sRGB steps.
+/// apart. The rock look is a function of a cell's wrapped world coordinates and face only, so
+/// where the two copies' pixels show the same face texel of the same wrapped cell, they draw
+/// the same grain, flecks and fine strata. Orthographic, yaw 0 (screen right is world +x) at
+/// 13 pixels a voxel: the copy is exactly `13 W` columns over, both at the same distance (so
+/// the strata's fade is the same), and the camera sits half a pixel off the voxel grid so no
+/// pixel centre lies on a voxel's edge. Pairs whose two pixels hit different texels (float
+/// ties of where a ray lands, at most a few in a hundred) are sampling, not look, and are
+/// counted apart. A look keyed on unwrapped (lap-relative) or camera-relative cells gives the
+/// two copies different grain on most matched pairs; at most 1% may differ past 2 sRGB steps.
+/// Both primaries are measured before either is judged. `CUBARIUM_COPY_DIFF_DIR` (optional)
+/// writes each primary's pairs as a picture there: grey the same, red differing, blue unmatched.
 #[test]
 fn a_cell_and_its_copy_a_lap_away_draw_the_same_rock() {
     const PX: u32 = 13;
@@ -267,34 +272,68 @@ fn a_cell_and_its_copy_a_lap_away_draw_the_same_rock() {
     }
     let Some(mut rig) = rig() else { return };
     rig.load(&s);
-    // Screen x 0.4 .. 46.6: the tower at x 2..5 and its copy at 42..45 both in view.
-    let view = CoreCamera::orthographic([23.5, 8.0, 12.5], 0.0, 45.0, size.1 as f32 / PX as f32).view(size);
+    // Screen x 0.4 .. 46.6: the tower at x 2..5 and its copy at 42..45 both in view. At 23.5
+    // the 600 pixel centres fall at x = (c + 6) / 13, on every voxel edge 13 columns apart;
+    // half a pixel over they fall between.
+    let centre = [23.5 + 0.5 / PX as f32, 8.0, 12.5];
+    let view = CoreCamera::orthographic(centre, 0.0, 45.0, size.1 as f32 / PX as f32).view(size);
     let shot = |core: &mut RenderCore, look: CoreLook| {
         let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, size).expect("core frame");
         Shot { rgba, surface: core.read_surface(&rig.gpu).expect("surface") }
     };
     let rock = |s: [u32; 4]| kind(s) == 1 && material(s) == 2;
+    // The same wrapped cell (x | y << 12 | z << 21), face and texel.
+    let wrapped = |s: [u32; 4]| ((s[0] & 0xfff) % W, s[0] >> 12, s[1]);
+    let dump = std::env::var_os("CUBARIUM_COPY_DIFF_DIR").map(std::path::PathBuf::from);
+    let mut verdicts = Vec::new();
     for (what, base) in looks() {
         let mut core = rig.core();
         let today = shot(&mut core, base);
         let look = draw(base, RockLook::CapGrain, RockStrata::Bands, RockAmounts::DEFAULT);
         let new = shot(&mut core, look);
-        let (mut pairs, mut off, mut lifted) = (0, 0, 0);
+        let (mut pairs, mut matched, mut off, mut lifted) = (0, 0, 0, 0);
+        let (mut off_tops, mut off_sides) = (0, 0);
+        let mut picture = vec![0u8; 3 * size.0 as usize * size.1 as usize];
         for row in 0..size.1 as usize {
             for col in 0..size.0 as usize - lap {
                 let (p, q) = (row * size.0 as usize + col, row * size.0 as usize + col + lap);
-                if !rock(new.surface[p]) || !rock(new.surface[q]) {
+                let (sp, sq) = (new.surface[p], new.surface[q]);
+                if !rock(sp) || !rock(sq) {
                     continue;
                 }
                 pairs += 1;
-                off += usize::from(diff(&new.rgba, p, &new.rgba, q) > 2);
                 lifted += usize::from(step(&new.rgba, &today.rgba, p) > 2);
+                let mark = if wrapped(sp) != wrapped(sq) {
+                    [40, 60, 255]
+                } else {
+                    matched += 1;
+                    if diff(&new.rgba, p, &new.rgba, q) > 2 {
+                        off += 1;
+                        if face(sp) == 1 { off_tops += 1 } else { off_sides += 1 }
+                        [255, 40, 40]
+                    } else {
+                        [110, 110, 110]
+                    }
+                };
+                picture[3 * p..3 * p + 3].copy_from_slice(&mark);
+                picture[3 * q..3 * q + 3].copy_from_slice(&mark);
             }
         }
-        eprintln!("{what}: {pairs} rock pixel pairs a lap apart, {off} differ, {lifted} differ from today's");
+        eprintln!("{what}: {pairs} rock pixel pairs a lap apart, {matched} on the same texel, {off} of those differ \
+                   ({off_tops} on tops, {off_sides} on sides), {lifted} differ from today's");
+        if let Some(dir) = &dump {
+            std::fs::create_dir_all(dir).expect("diff dir");
+            let mut ppm = format!("P6 {} {} 255\n", size.0, size.1).into_bytes();
+            ppm.extend_from_slice(&picture);
+            std::fs::write(dir.join(format!("{what}-copy-diff.ppm")), ppm).expect("diff picture");
+        }
+        verdicts.push((what, pairs, matched, off, lifted));
+    }
+    for (what, pairs, matched, off, lifted) in verdicts {
         assert!(pairs >= 1000, "{what}: fixture: both copies of the tower in view ({pairs} pairs)");
+        assert!(matched * 10 >= pairs * 9, "{what}: the two copies should hit the same texels ({matched} of {pairs})");
         assert!(lifted * 2 > pairs, "{what}: fixture: cap-grain with bands shows on the tower ({lifted} of {pairs})");
-        assert!(off * 100 <= pairs, "{what}: {off} of {pairs} rock pixels differ from their copy a lap away");
+        assert!(off * 100 <= matched, "{what}: {off} of {matched} rock pixels differ from their copy a lap away");
     }
     rig.no_errors();
 }
