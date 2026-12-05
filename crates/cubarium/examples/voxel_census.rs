@@ -2687,6 +2687,11 @@ fn print_header() {
     // a host (free scavengers from their quest's end), and of them the starved, the otherwise
     // dead (killed, drowned...) and the living.
     header.push_str(",lj_hostless_hatched,lj_hostless_starved,lj_hostless_died_other,lj_hostless_alive");
+    // BELLWING-PIGMENT (2026-12-05): the mean amount of each nectar pigment over the living
+    // bellwings at the sample, 0 to 1 (0 with none alive).
+    for p in cubarium_voxel_fauna::pigment::Pigment::ALL {
+        header.push_str(&format!(",pigment_{}_bellwing", p.name()));
+    }
     println!("{header}");
 }
 
@@ -3413,6 +3418,10 @@ fn print_row(
         row.push(sim.fauna().hatch_seekers().to_string());
     }
     row.extend(lj.hostless().iter().map(|n| n.to_string()));
+    {
+        let (mean, _) = cubarium_voxel_fauna::pigment::mean_of(a.animals.iter(), Founder::Bellwing);
+        row.extend(mean.iter().map(|m| format!("{m:.4}")));
+    }
     println!("{}", row.join(","));
 }
 
