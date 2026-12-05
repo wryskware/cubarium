@@ -460,11 +460,20 @@ impl WorldRenderer {
         }
     }
 
-    /// Wheel zoom toward the ground seen at the middle of the picture.
+    /// Wheel zoom toward the ground seen at the middle of the picture: a gesture's first notch,
+    /// which picks the anchor.
     #[func]
     fn free_wheel_zoom(&self, factor: f64) {
         if let Some(h) = &self.hosted {
             h.free_wheel_zoom(factor as f32);
+        }
+    }
+
+    /// ZOOM-LATCH: a later notch of the same wheel gesture, about the anchor the first picked.
+    #[func]
+    fn free_wheel_zoom_held(&self, factor: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_wheel_zoom_held(factor as f32);
         }
     }
 

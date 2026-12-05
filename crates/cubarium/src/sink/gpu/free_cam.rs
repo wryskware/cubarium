@@ -493,6 +493,14 @@ impl FreeRig {
             self.held = None;
             self.drawn = Some(shown);
         }
+        self.zoom_held(factor, nearest);
+    }
+
+    /// ZOOM-LATCH: zoom by `factor` about the focus as it is, coming in no nearer than
+    /// `nearest` (a camera already nearer stays where it is): the zoom of a wheel notch whose
+    /// anchor an earlier notch of the gesture picked and made the focus
+    /// ([`Self::zoom_to_ground_near`]).
+    pub(super) fn zoom_held(&mut self, factor: f32, nearest: f32) {
         if factor < 1.0 {
             let floor = nearest.min(self.target.zoom);
             self.target.zoom = (self.target.zoom * factor).max(floor);
@@ -2722,6 +2730,39 @@ mod tests {
             let q = cam.view((800, 600)).project(p, (800, 600)).unwrap();
             assert!((q[0] - 400.0).hypot(q[1] - 300.0) < 0.01);
         }
+    }
+
+    /// ZOOM-LATCH: a wheel gesture's later notches zoom about the anchor its first notch moved
+    /// the focus onto, mid-ease too, compounding, and stop at the first notch's floor. By hand:
+    /// the shown camera's middle ray meets the ground `164` voxels out, so the first notch
+    /// (0.5) asks 82; three held notches ask 41, 20.5 and 10.25; the floor is 10.
+    #[test]
+    fn held_wheel_notches_keep_the_first_notchs_anchor_and_its_floor() {
+        let wraps = Wraps::of(128, 64, true);
+        let shown = CoreCamera::perspective([120.0, 32.0, 55.0], 0.0, 30.0, 50.0, 100.0);
+        let mut rig = FreeRig::new(shown);
+        let depth = 100.0 + 32.0 / 0.5;
+        rig.zoom_to_ground_near(shown, depth, 0.5, wraps, 10.0);
+        let anchor = rig.target.focus;
+        assert!(anchor[1].abs() < 1e-4, "fixture: the first notch's anchor is on the ground: {anchor:?}");
+        assert!((rig.target.zoom - 82.0).abs() < 1e-3, "{}", rig.target.zoom);
+        // The same point of the torus (the ease may hand the focus back wrapped).
+        let same = |r: &FreeRig| {
+            let p = wraps.nearest(r.target.focus, anchor);
+            (0..3).all(|i| (r.target.focus[i] - p[i]).abs() < 1e-4)
+        };
+        for want in [41.0, 20.5, 10.25] {
+            rig.advance(0.02, wraps); // the next notch lands mid-ease
+            rig.zoom_held(0.5, 10.0);
+            assert!(same(&rig), "the anchor held: {:?} vs {anchor:?}", rig.target.focus);
+            assert!((rig.target.zoom - want).abs() < 1e-3, "zoom {} vs {want}", rig.target.zoom);
+        }
+        for _ in 0..5 {
+            rig.zoom_held(0.5, 10.0);
+        }
+        assert_eq!(rig.target.zoom, 10.0, "no nearer than the first notch's floor");
+        rig.zoom_held(2.0, 10.0);
+        assert!((rig.target.zoom - 20.0).abs() < 1e-3 && same(&rig), "and out again about the same point");
     }
 
     #[test]

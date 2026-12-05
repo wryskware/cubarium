@@ -44,14 +44,6 @@ use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species}
 const DEFAULT_RAIN_M3: f64 = 1.0;
 /// World ticks a second.
 const TICK_HZ: u32 = 20;
-/// Seconds of the default rain before a seeded strip holds a **seed cohort**, and so
-/// before the sprout glyph is anywhere in the picture.
-///
-/// Measured, not chosen: `propagule_rate` is 0.0002 of reserve a second, and on this
-/// fixture the first bank appears between 300 and 400 s and the last is gone by 1000 s.
-/// Without a scene in that window the sprout rule is never drawn and the checklist
-/// cannot say anything about it.
-const SPROUT_SECONDS: f64 = 400.0;
 
 struct Args {
     out: PathBuf,
@@ -181,18 +173,6 @@ fn main() -> Result<()> {
         worst = worst.max(compare(
             &args,
             "fixtures",
-            &cfg,
-            proj,
-            &world,
-            &flora,
-            &empty_fauna,
-            &mut gpu,
-        )?);
-        let sprout_ticks = (SPROUT_SECONDS * f64::from(TICK_HZ)).round() as u64;
-        let (world, flora) = build(&world_cfg, true, Some(sprout_ticks));
-        worst = worst.max(compare(
-            &args,
-            "authored-sprout",
             &cfg,
             proj,
             &world,
@@ -575,7 +555,7 @@ fn plant_census(world: &World, flora: &Flora) -> (usize, String) {
     let view = world.view();
     let mut stands = Stands::empty(c.width, c.height, c.depth);
     stands.rebuild(&view, flora.view());
-    let (mut trunk, mut crown, mut heart, mut sprout) = (0usize, 0, 0, 0);
+    let (mut trunk, mut crown, mut heart) = (0usize, 0, 0);
     for z in 0..c.depth {
         for y in 0..c.height {
             for x in 0..i64::from(c.width) {
@@ -583,15 +563,14 @@ fn plant_census(world: &World, flora: &Flora) -> (usize, String) {
                     Part::Trunk(_) => trunk += 1,
                     Part::Crown { heart: true, .. } => heart += 1,
                     Part::Crown { heart: false, .. } => crown += 1,
-                    Part::Sprout(_) => sprout += 1,
                     Part::Log(_) | Part::Litter(_) | Part::Carrion(_) | Part::Film(_) | Part::None => {}
                 }
             }
         }
     }
     (
-        trunk + crown + heart + sprout,
-        format!("{trunk} trunk, {crown} crown, {heart} heart, {sprout} sprout"),
+        trunk + crown + heart,
+        format!("{trunk} trunk, {crown} crown, {heart} heart"),
     )
 }
 
@@ -736,7 +715,6 @@ fn rules(
         "a partial roof clipping a water top row by row",
         "trunk cylinder shading across four pixels",
         "crown silhouette edge and shaded skirt",
-        "sprout glyph on a seed bank",
     ];
     let mut out: Vec<Rule> = names
         .iter()
@@ -938,10 +916,6 @@ fn rules(
                         // The cap is lit and the skirt below it is shaded toward the
                         // stand's own wood.
                         p.brighter((fc + 1, tr + rise - 1), (fc + 1, fr + 1), &mut out[13]);
-                    }
-                    Part::Sprout(_) => {
-                        out[14].voxels += 1;
-                        p.worst_over((fc, fr, proj.s, proj.s), &mut out[14]);
                     }
                     Part::Log(_) | Part::Litter(_) | Part::Carrion(_) | Part::Film(_) | Part::None => {}
                 }

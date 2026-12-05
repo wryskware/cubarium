@@ -1281,6 +1281,11 @@ struct FreeState {
     elevation_deg: f32,
     /// ORBIT-PIVOT: an orbit drag still waiting for the pick at its press pixel.
     grab: Option<GrabWait>,
+    /// ZOOM-LATCH: the nearest zoom the last wheel notch's anchor allowed, while that notch
+    /// moved the focus onto the ground it aimed at ([`Hosted::free_wheel_zoom`]); a held
+    /// notch ([`Hosted::free_wheel_zoom_held`]) zooms on about the same point. `None`:
+    /// the last notch zoomed about the focus as it was (sky, following, locked, orthographic).
+    wheel_hold: Option<f32>,
 }
 
 impl FreeState {
@@ -1303,6 +1308,7 @@ impl FreeState {
             locked: false,
             elevation_deg: 30.0,
             grab: None,
+            wheel_hold: None,
         }
     }
 }
@@ -3605,8 +3611,30 @@ impl Hosted {
                     _ => ZOOM_MIN,
                 };
                 r.zoom_to_ground_near(cam, distance, factor, m.wraps(), nearest);
+                fs.wheel_hold = Some(nearest);
             } else {
                 r.zoom_by(factor);
+                fs.wheel_hold = None;
+            }
+        });
+    }
+
+    /// ZOOM-LATCH (Wrysk, 2026-12-05: the zoom "takes the new raycast point (or object) as the
+    /// reference anchor and gets all glitchy"): a wheel notch of a gesture already running. The
+    /// view calls this instead of [`Self::free_wheel_zoom`] while the pointer is still and the
+    /// wheel has not gone quiet (`game/world/world_view.gd`, `ZOOM_ANCHOR_MOVE_PX` and
+    /// `ZOOM_ANCHOR_QUIET_S`). It zooms about the anchor the gesture's first notch picked, which
+    /// that notch made the focus, and does not aim again, so neither the ease's lag nor a plant
+    /// or an animal coming into the middle moves it. With no anchor held (the first notch found
+    /// no ground, or the view is following, locked or orthographic) it is a plain zoom about
+    /// the focus, as such a first notch was.
+    pub fn free_wheel_zoom_held(&self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 { return; }
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            match fs.wheel_hold {
+                Some(nearest) if fs.follow.is_none() && r.lock.is_none() && fs.perspective => r.zoom_held(factor, nearest),
+                _ => r.zoom_by(factor),
             }
         });
     }

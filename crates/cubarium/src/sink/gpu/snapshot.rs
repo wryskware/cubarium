@@ -149,11 +149,6 @@ pub struct PackSnapshot {
     /// cover looks draw, as of the last plant step ([`crate::voxel::cover_feed::CoverReader`]);
     /// the same list (by pointer) until it is read again. `None` with the switch off.
     cover: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,
-    /// SEED-MARKS: with a ground-cover field (drawn here as tufts among the stands, the view
-    /// having no field), every face it grows cover on ([`crate::voxel::tufts::Tufts::covered`]),
-    /// so no seed mark draws there; the same list (by pointer) until a face comes or goes.
-    /// `None` without a field, where the stands say it all.
-    covered: Option<Arc<Vec<cubarium_voxel_flora::Site>>>,
 }
 
 struct WorldPart {
@@ -253,7 +248,6 @@ impl Default for PackSnapshot {
             soil_at: None,
             copy_parts: Vec::new(),
             cover: None,
-            covered: None,
             applied: true,
             copy_ms: 0.0,
             dirty: None,
@@ -326,12 +320,6 @@ impl PackSnapshot {
     /// COVER-WIRE: the covered faces the cover looks draw (`None`: the switch is off).
     pub fn cover_faces(&self) -> Option<Arc<crate::voxel::cover_feed::CoverFaces>> {
         self.cover.clone()
-    }
-
-    /// SEED-MARKS: the field's covered faces, as [`crate::voxel::stand::Stands::set_covered_faces`]
-    /// takes them (`None` without a field).
-    pub fn covered_faces(&self) -> Option<Arc<Vec<cubarium_voxel_flora::Site>>> {
-        self.covered.clone()
     }
 
     /// RENDER-FEED: the material and field records it carries, taken (the snapshot counts
@@ -750,13 +738,11 @@ impl SnapshotCopier {
         if flora.field.is_empty() {
             f.stands.clear();
             f.stands.extend_from_slice(flora.stands);
-            snap.covered = None;
         } else {
             // The field drawn as tufts among the stands (the view then omits the field).
             self.tufts.update(flora, view.config.width, view.config.depth);
             let drawn = kept_tufts(self.tufts.drawn(), self.cover.is_some(), &mut self.cover_tufts);
             crate::voxel::tufts::merge_into(flora.stands, drawn, &mut f.stands);
-            snap.covered = Some(self.tufts.covered());
         }
         snap.cover = self.cover.as_mut().map(|c| c.read(view, flora, world_id));
         lap("copy stands");
@@ -887,7 +873,7 @@ impl SnapshotCopier {
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
         let SnapshotCopier { tufts, material_feed, flora_track, render_cover, cover: cover_reader, cover_tufts, .. } = self;
-        let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, cover: cover_faces, covered, .. } = snap;
+        let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, cover: cover_faces, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -916,13 +902,11 @@ impl SnapshotCopier {
                     *tick = flora.tick;
                     if flora.field.is_empty() {
                         stands_copied = copy_stands(stands, flora.stands, touched.as_ref());
-                        *covered = None;
                     } else {
                         tufts.update(flora, view.config.width, view.config.depth);
                         let drawn = kept_tufts(tufts.drawn(), cover_reader.is_some(), cover_tufts);
                         crate::voxel::tufts::merge_into(flora.stands, drawn, stands);
                         stands_copied = stands.len();
-                        *covered = Some(tufts.covered());
                     }
                     *cover_faces = cover_reader.as_mut().map(|c| c.read(view, flora, world_id));
                     stands_ms = ms(t);

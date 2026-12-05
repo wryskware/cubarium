@@ -155,7 +155,6 @@ pub fn plant_class(part: Part) -> u8 {
         Part::Trunk(_) => 1,
         Part::Crown { heart: false, .. } => 2,
         Part::Crown { heart: true, .. } => 3,
-        Part::Sprout(_) => 4,
         Part::Log(_) => 6,
         Part::Litter(_) | Part::Carrion(_) | Part::Film(_) => 7,
     }

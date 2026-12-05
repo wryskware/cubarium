@@ -264,9 +264,7 @@ func run() -> void:
 	view._gui_input(button(MOUSE_BUTTON_RIGHT, false, Vector2(280, 415)))
 	check(r.ends == 1, "letting go ends the orbit once (%d)" % r.ends)
 	view._process(0.0)
-	# CAM-ANCHOR: the pointer was captured for the drag and is given back where it was pressed.
-	var back := Vector2(250, 420) if view.anchor_glyph else Vector2(280, 415)
-	check(r.pointer == back, "and the pick follows the cursor again, at %s (%s)" % [back, r.pointer])
+	check(r.pointer == Vector2(280, 415), "and the pick follows the cursor again (%s)" % r.pointer)
 	view.raster_size = Vector2i(400, 300)
 	r.clear()
 	view._gui_input(button(MOUSE_BUTTON_MIDDLE, true, Vector2(250, 420)))
