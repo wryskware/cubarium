@@ -49,6 +49,9 @@ pub struct Counts {
     pub fading: u32,
     /// First fully ready frame since detail was enabled; zero while still cold.
     pub first_ready_frame: u64,
+    /// PRESENTER-LEAN: vine bricks whose visibility and level this frame tested (0 when the
+    /// frame kept the last frame's copies, [`Presenter::keep`]).
+    pub scanned: u32,
 }
 #[derive(Default)]
 struct Queue {
@@ -132,8 +135,27 @@ pub struct Presenter {
     /// VINE-VRAM: forgotten since the last frame: the visible bricks are owed a request, so
     /// the presenter keeps drawing until they are asked for again ([`Self::pending`]).
     forgotten: bool,
+    /// PRESENTER-LEAN: what the last chosen frame was chosen for, when it left nothing in
+    /// progress ([`Self::keep`]).
+    settled: Option<Settled>,
+    /// PRESENTER-LEAN: a level state set back by the admission this frame (its next update
+    /// may start a fade): the frame is not settled.
+    reset: bool,
     pub counts: Counts,
     pub frames: u64,
+}
+
+/// PRESENTER-LEAN: the inputs of a frame that left nothing in progress: no bake waited for,
+/// no level fading and none set back, nothing forgotten. Asked again with the same inputs,
+/// [`Presenter::frame`] would choose the same copies and leave the same state (a fixed point:
+/// a settled level state does not move for the same ideal, and every mesh drawn is uploaded
+/// whole), so those copies are kept instead ([`Presenter::keep`]).
+struct Settled {
+    source: Arc<Source>,
+    view: CoreView,
+    size: (u32, u32),
+    look: LodLook,
+    limits: (u32, u32),
 }
 
 pub(super) fn surviving_ranges(source: &Source, runs: &[OwnerRun]) -> Option<Ranges> {
@@ -175,6 +197,29 @@ impl Presenter {
         self.forgotten || self.counts.waiting > 0 || self.counts.fading > 0
     }
 
+    /// PRESENTER-LEAN: **whether this frame keeps the copies the last one chose**, with no scan
+    /// of the visible bricks: true when the last frame was settled ([`Settled`]) and this one
+    /// asks for the same source (the world version's vines), view, size, level look and caps.
+    /// The caller then leaves the core's vine draws as they are; on false it calls
+    /// [`Self::frame`]. A kept frame uploads nothing and counts no scanned bricks.
+    pub fn keep(&mut self, source: Option<&Arc<Source>>, view: &CoreView, size: (u32, u32), look: LodLook, limits: Option<(u32, u32)>) -> bool {
+        let same = match (&self.settled, source, limits) {
+            (Some(s), Some(source), Some(limits)) => {
+                Arc::ptr_eq(&s.source, source) && s.view == *view && s.size == size && s.look == look && s.limits == limits
+            }
+            _ => false,
+        };
+        if same {
+            self.frames += 1;
+            let c = &mut self.counts;
+            c.scanned = 0;
+            c.upload_writes = 0;
+            c.upload_bytes = 0;
+            c.table_bytes = 0;
+        }
+        same
+    }
+
     /// VINE-VRAM: **the device's vine meshes are gone** (the render core dropped or made anew,
     /// or the vines forgotten after a fault in their allocations): everything this presenter
     /// knew of them is forgotten, as for a fresh build (what is allocated, held or charged,
@@ -192,6 +237,7 @@ impl Presenter {
             received,
             generation: self.generation + 1,
             forgotten: true,
+            settled: None,
             frames: self.frames,
             ..Default::default()
         };
@@ -218,6 +264,9 @@ impl Presenter {
         }
         self.world_id = Some(source.world_id.clone());
         self.forgotten = false;
+        self.settled = None;
+        self.reset = false;
+        let mut moving = false;
         let previous = self.counts;
         self.counts = Counts::default();
         self.frames += 1;
@@ -270,6 +319,8 @@ impl Presenter {
                     let id = (brick, (lx, lz));
                     let mut lod = old.remove(&id).unwrap_or_else(|| LodState::new(ideal, 4));
                     lod.update(ideal, 4, now, &look);
+                    self.counts.scanned += 1;
+                    moving |= lod.fading(now, &look);
                     let (a, b) = lod.draw(now, &look);
                     self.book.insert(id, lod);
                     if a == WORLD && b.is_none() {
@@ -302,6 +353,9 @@ impl Presenter {
         } else {
             first_ready
         };
+        if !self.pending() && !moving && !self.reset {
+            self.settled = Some(Settled { source: source.clone(), view: *view, size, look, limits: (qcap, bcap) });
+        }
         draws
     }
 
@@ -423,8 +477,12 @@ impl Presenter {
                 draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges,
                     layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
                 self.book.insert(id, LodState::new(f32::from(k.2), 4));
+                self.reset = true;
             } else {
-                if b.is_some() { self.book.insert(id, LodState::new(f32::from(WORLD), 4)); }
+                if b.is_some() {
+                    self.book.insert(id, LodState::new(f32::from(WORLD), 4));
+                    self.reset = true;
+                }
                 self.counts.copies_by_level[3] += 1;
             }
         }
@@ -769,5 +827,58 @@ mod tests {
         }
         report.send((key, faces(), Vec::new(), 1)).unwrap();
         assert!(!frame(&mut p).is_empty(), "the bake asked again is drawn");
+    }
+
+    /// PRESENTER-LEAN: a settled choice asked again with the same inputs keeps its copies and
+    /// scans nothing; a moved camera, another world version (a new source), a frame still
+    /// waiting for a bake, or a fade in progress choose again.
+    #[test]
+    fn a_still_settled_frame_keeps_its_copies_and_a_change_scans_again() {
+        let c = Config { width: 32, height: 16, depth: 32, topology: Topology::Torus, ..Default::default() };
+        let built = |rev| {
+            let mut s = empty_source(c.clone());
+            s.set_brick([0; 3], Some(rev));
+            Arc::new(s)
+        };
+        let source = built(1);
+        let size = (320, 180);
+        let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
+        let look = LodLook { target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125, ..Default::default() };
+        let mut p = Presenter::default();
+        for l in 0..3 {
+            p.ready.insert(([0; 3], 1, l), Arc::new(vec![[l as u32, 0]]));
+            p.costs.insert(([0; 3], 1, l), 1);
+        }
+        let limits = Some((1000, 1000));
+        let drawn = p.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
+        assert!(!drawn.is_empty() && !p.pending());
+        assert!(p.counts.scanned > 0, "the first frame tests the visible bricks");
+        // The same inputs a moment later: kept, nothing scanned.
+        assert!(p.keep(Some(&source), &view, size, look, limits));
+        assert_eq!(p.counts.scanned, 0);
+        // A camera move, another world version or other caps: chosen again.
+        let moved = CoreCamera::perspective([4., 4., 4.], 10., 5., 45., 12.).view(size);
+        assert!(!p.keep(Some(&source), &moved, size, look, limits));
+        assert!(!p.keep(Some(&built(1)), &view, size, look, limits), "a new source is a new world version");
+        assert!(!p.keep(Some(&source), &view, size, look, Some((999, 1000))));
+        assert!(!p.keep(None, &view, size, look, limits));
+        // A frame drawn from the moved camera is settled for that camera only.
+        p.frame(Some(&source), &moved, size, look, 1., limits, |_, _| (true, 0));
+        assert!(p.keep(Some(&source), &moved, size, look, limits));
+        assert!(!p.keep(Some(&source), &view, size, look, limits));
+        // Waiting for a bake (nothing ready for the new revision): never settled.
+        let next = built(2);
+        let mut q = Presenter::default();
+        q.frame(Some(&next), &view, size, look, 0., limits, |_, _| (true, 0));
+        assert!(q.pending() && !q.keep(Some(&next), &view, size, look, limits));
+        // A level change fading (a coarser aim moves the near brick two levels): never settled
+        // until its fade ends.
+        let coarse = LodLook { target_px: look.target_px * 4., ..look };
+        p.frame(Some(&source), &view, size, look, 2., limits, |_, _| (true, 0));
+        p.frame(Some(&source), &view, size, coarse, 2.01, limits, |_, _| (true, 0));
+        assert!(p.counts.fading > 0, "the coarser aim changes the brick's level");
+        assert!(!p.keep(Some(&source), &view, size, coarse, limits), "a fade in progress is drawn every frame");
+        p.frame(Some(&source), &view, size, coarse, 2.01 + f64::from(look.fade_s) + 0.01, limits, |_, _| (true, 0));
+        assert!(p.keep(Some(&source), &view, size, coarse, limits), "settled once the fade is over");
     }
 }

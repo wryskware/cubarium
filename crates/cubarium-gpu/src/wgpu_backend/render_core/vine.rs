@@ -75,6 +75,12 @@ impl RenderCore {
         self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.set_vines(gpu, copies))
     }
 
+    /// PRESENTER-LEAN: the vine draw lists the core built afresh, and those it kept because
+    /// the same copies came again (counters since the core's meshes were made).
+    pub fn vine_builds(&self) -> (u64, u64) {
+        self.mesh.as_ref().map_or((0, 0), |m| m.vine_builds())
+    }
+
     /// VINE-VRAM: the set of vine allocations the core holds (`None`: no meshes yet). It
     /// changes whenever they are gone: a new core, new meshes, or [`Self::forget_vines`].
     pub fn vine_epoch(&self) -> Option<u64> {
