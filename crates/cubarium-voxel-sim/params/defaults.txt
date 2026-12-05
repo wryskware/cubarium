@@ -515,6 +515,9 @@ fauna.founders.bellwing.senses.still_settle_s	0.5
 fauna.founders.bellwing.senses.tremor_m	0.5
 fauna.founders.bellwing.senses.tremor_min	0.003
 fauna.founders.bellwing.sleep_upkeep	0.19999999999999998
+fauna.founders.bellwing.social.abundance_days	(absent)
+fauna.founders.bellwing.social.abundance_reserve_fraction	(absent)
+fauna.founders.bellwing.social.abundance_share	(absent)
 fauna.founders.bellwing.social.birth_bond	(absent)
 fauna.founders.bellwing.social.birth_bond_others	(absent)
 fauna.founders.bellwing.social.bond_drop	(absent)
@@ -1070,6 +1073,9 @@ fauna.founders.capgnawer.senses.still_settle_s	0.5
 fauna.founders.capgnawer.senses.tremor_m	1.5
 fauna.founders.capgnawer.senses.tremor_min	0.003
 fauna.founders.capgnawer.sleep_upkeep	0.19999999999999998
+fauna.founders.capgnawer.social.abundance_days	(absent)
+fauna.founders.capgnawer.social.abundance_reserve_fraction	(absent)
+fauna.founders.capgnawer.social.abundance_share	(absent)
 fauna.founders.capgnawer.social.birth_bond	(absent)
 fauna.founders.capgnawer.social.birth_bond_others	(absent)
 fauna.founders.capgnawer.social.bond_drop	(absent)
@@ -1625,6 +1631,9 @@ fauna.founders.chorister.senses.still_settle_s	0.5
 fauna.founders.chorister.senses.tremor_m	1.0
 fauna.founders.chorister.senses.tremor_min	0.003
 fauna.founders.chorister.sleep_upkeep	0.3333333333333333
+fauna.founders.chorister.social.abundance_days	2.0
+fauna.founders.chorister.social.abundance_reserve_fraction	0.85
+fauna.founders.chorister.social.abundance_share	0.8
 fauna.founders.chorister.social.birth_bond	1.0
 fauna.founders.chorister.social.birth_bond_others	0.5
 fauna.founders.chorister.social.bond_drop	0.05
@@ -2180,6 +2189,9 @@ fauna.founders.colonist.senses.still_settle_s	0.5
 fauna.founders.colonist.senses.tremor_m	0.5
 fauna.founders.colonist.senses.tremor_min	0.003
 fauna.founders.colonist.sleep_upkeep	0.3333333333333333
+fauna.founders.colonist.social.abundance_days	(absent)
+fauna.founders.colonist.social.abundance_reserve_fraction	(absent)
+fauna.founders.colonist.social.abundance_share	(absent)
 fauna.founders.colonist.social.birth_bond	(absent)
 fauna.founders.colonist.social.birth_bond_others	(absent)
 fauna.founders.colonist.social.bond_drop	(absent)
@@ -2735,6 +2747,9 @@ fauna.founders.colony.senses.still_settle_s	0.0
 fauna.founders.colony.senses.tremor_m	0.0
 fauna.founders.colony.senses.tremor_min	0.0
 fauna.founders.colony.sleep_upkeep	0.19999999999999998
+fauna.founders.colony.social.abundance_days	(absent)
+fauna.founders.colony.social.abundance_reserve_fraction	(absent)
+fauna.founders.colony.social.abundance_share	(absent)
 fauna.founders.colony.social.birth_bond	(absent)
 fauna.founders.colony.social.birth_bond_others	(absent)
 fauna.founders.colony.social.bond_drop	(absent)
@@ -3290,6 +3305,9 @@ fauna.founders.frondgrazer.senses.still_settle_s	0.5
 fauna.founders.frondgrazer.senses.tremor_m	1.0
 fauna.founders.frondgrazer.senses.tremor_min	0.003
 fauna.founders.frondgrazer.sleep_upkeep	0.3333333333333333
+fauna.founders.frondgrazer.social.abundance_days	(absent)
+fauna.founders.frondgrazer.social.abundance_reserve_fraction	(absent)
+fauna.founders.frondgrazer.social.abundance_share	(absent)
 fauna.founders.frondgrazer.social.birth_bond	(absent)
 fauna.founders.frondgrazer.social.birth_bond_others	(absent)
 fauna.founders.frondgrazer.social.bond_drop	(absent)
@@ -3845,6 +3863,9 @@ fauna.founders.lanternjaw.senses.still_settle_s	0.5
 fauna.founders.lanternjaw.senses.tremor_m	3.0
 fauna.founders.lanternjaw.senses.tremor_min	0.003
 fauna.founders.lanternjaw.sleep_upkeep	0.19999999999999998
+fauna.founders.lanternjaw.social.abundance_days	(absent)
+fauna.founders.lanternjaw.social.abundance_reserve_fraction	(absent)
+fauna.founders.lanternjaw.social.abundance_share	(absent)
 fauna.founders.lanternjaw.social.birth_bond	(absent)
 fauna.founders.lanternjaw.social.birth_bond_others	(absent)
 fauna.founders.lanternjaw.social.bond_drop	(absent)
@@ -4400,6 +4421,9 @@ fauna.founders.littershredder.senses.still_settle_s	0.5
 fauna.founders.littershredder.senses.tremor_m	2.0
 fauna.founders.littershredder.senses.tremor_min	0.003
 fauna.founders.littershredder.sleep_upkeep	0.19999999999999998
+fauna.founders.littershredder.social.abundance_days	(absent)
+fauna.founders.littershredder.social.abundance_reserve_fraction	(absent)
+fauna.founders.littershredder.social.abundance_share	(absent)
 fauna.founders.littershredder.social.birth_bond	(absent)
 fauna.founders.littershredder.social.birth_bond_others	(absent)
 fauna.founders.littershredder.social.bond_drop	(absent)
@@ -4955,6 +4979,9 @@ fauna.founders.loftstrider.senses.still_settle_s	0.5
 fauna.founders.loftstrider.senses.tremor_m	2.0
 fauna.founders.loftstrider.senses.tremor_min	0.003
 fauna.founders.loftstrider.sleep_upkeep	0.3333333333333333
+fauna.founders.loftstrider.social.abundance_days	(absent)
+fauna.founders.loftstrider.social.abundance_reserve_fraction	(absent)
+fauna.founders.loftstrider.social.abundance_share	(absent)
 fauna.founders.loftstrider.social.birth_bond	(absent)
 fauna.founders.loftstrider.social.birth_bond_others	(absent)
 fauna.founders.loftstrider.social.bond_drop	(absent)
@@ -5510,6 +5537,9 @@ fauna.founders.ripple-snail.senses.still_settle_s	0.5
 fauna.founders.ripple-snail.senses.tremor_m	1.0
 fauna.founders.ripple-snail.senses.tremor_min	0.003
 fauna.founders.ripple-snail.sleep_upkeep	0.19999999999999998
+fauna.founders.ripple-snail.social.abundance_days	(absent)
+fauna.founders.ripple-snail.social.abundance_reserve_fraction	(absent)
+fauna.founders.ripple-snail.social.abundance_share	(absent)
 fauna.founders.ripple-snail.social.birth_bond	(absent)
 fauna.founders.ripple-snail.social.birth_bond_others	(absent)
 fauna.founders.ripple-snail.social.bond_drop	(absent)
@@ -6065,6 +6095,9 @@ fauna.founders.seedporter.senses.still_settle_s	0.5
 fauna.founders.seedporter.senses.tremor_m	0.5
 fauna.founders.seedporter.senses.tremor_min	0.003
 fauna.founders.seedporter.sleep_upkeep	0.3333333333333333
+fauna.founders.seedporter.social.abundance_days	(absent)
+fauna.founders.seedporter.social.abundance_reserve_fraction	(absent)
+fauna.founders.seedporter.social.abundance_share	(absent)
 fauna.founders.seedporter.social.birth_bond	(absent)
 fauna.founders.seedporter.social.birth_bond_others	(absent)
 fauna.founders.seedporter.social.bond_drop	(absent)

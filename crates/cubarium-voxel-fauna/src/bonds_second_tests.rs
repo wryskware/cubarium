@@ -32,6 +32,9 @@ fn site(x: u32) -> Site {
 fn config() -> FaunaConfig {
     let mut c = FaunaConfig::default();
     c.founders[VH.index()].active = crate::Activity::Always;
+    // The breeding season open all year: the fixture world is never stepped, so its year
+    // stays at phase 0, and a pair "ready to conceive but for its den" must be in season.
+    c.founders[VH.index()].core.reproduction.breeding_window = 1.0;
     let day_s = c.life.ecological_day_s;
     let s = c.founders[VH.index()].social.as_mut().expect("the Veilhound keeps bonds");
     s.abundance_days = SPAN as f64 * crate::DT / day_s;
@@ -270,6 +273,10 @@ fn two_dens_only_while_two_litters_exist() {
     assert_eq!(dens_held(&f), { let mut v = vec![family, new]; v.sort_unstable(); v }, "two litters, two dens");
     come_of_age(&mut f);
     assert!(!crate::social::dependent(f.config(), &animal(&f, pup)), "fixture: the pup grown");
+    // The first pair lean too: a pair in abundance beside another pair's brood would itself
+    // breed apart and keep its own den.
+    live(&mut f, &[c, m], x, SPAN);
+    assert!(!abundant(&f, c) && !abundant(&f, m), "fixture: the first pair not in abundance");
     for _ in 0..3 {
         pass(&mut f, &w);
     }
