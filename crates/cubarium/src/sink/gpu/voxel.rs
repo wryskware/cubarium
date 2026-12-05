@@ -1154,10 +1154,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return None;
         }
         let scope = self.gpu.fault_scope();
+        let select_at = Instant::now();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
         let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
+        let set_at = Instant::now();
         let table = core.set_vine_draws(&self.gpu,copies);
+        self.vine_presenter.counts.select_ms = (set_at - select_at).as_secs_f32() * 1e3;
+        self.vine_presenter.counts.set_ms = set_at.elapsed().as_secs_f32() * 1e3;
         let fault = scope.end();
         let table = match (fault, table) {
             (None, Ok(table)) => table,

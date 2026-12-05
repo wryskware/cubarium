@@ -52,6 +52,10 @@ pub struct Counts {
     /// PRESENTER-LEAN: vine bricks whose visibility and level this frame tested (0 when the
     /// frame kept the last frame's copies, [`Presenter::keep`]).
     pub scanned: u32,
+    /// PIC-VINES: this frame's vine work on the presenter, ms: choosing the copies (the scan
+    /// and admission, uploads included) and setting them on the core (draws, rows, table).
+    pub select_ms: f32,
+    pub set_ms: f32,
 }
 #[derive(Default)]
 struct Queue {

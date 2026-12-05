@@ -65,6 +65,8 @@ pub(super) struct Vines {
     built_keys: std::collections::HashSet<usize>,
     /// PRESENTER-LEAN: lists built afresh and lists kept as they were.
     pub(super) builds: (u64, u64),
+    /// PIC-VINES: vine buffers made (packed meshes, tables), for the meter.
+    buffers: u64,
 }
 
 /// PRESENTER-LEAN: what of a copy its draws and rows are made of: its place, its lap, its
@@ -114,6 +116,7 @@ impl Vines {
             built: Vec::new(),
             built_keys: Default::default(),
             builds: (0, 0),
+            buffers: 1,
         }
     }
     fn table(gpu: &Gpu, n: usize) -> wgpu::Buffer {
@@ -189,6 +192,11 @@ impl MeshCore {
         self.vines.builds
     }
 
+    /// PIC-VINES: the draw calls the vine pass records, and the vine buffers made.
+    pub(crate) fn vine_meter(&self) -> (u64, u64) {
+        (self.vines.draws.len() as u64, self.vines.buffers)
+    }
+
     /// VINE-VRAM: the set of vine allocations this core holds (changes when they are forgotten).
     pub(crate) fn vine_epoch(&self) -> u64 {
         self.vines.epoch
@@ -234,6 +242,7 @@ impl MeshCore {
         }
         v.requested.insert(key);
         let (_, buffer, offset) = v.staging.entry(key).or_insert_with(|| {
+            v.buffers += 1;
             let buffer = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("vine packed quads"), size: size as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -301,6 +310,7 @@ impl MeshCore {
                             return (held, buf, Coverage::default());
                         }
                         // Direct fixture callers can install an already prepared draw list.
+                        v.buffers += 1;
                         let buf = gpu.buffer(&wgpu::BufferDescriptor {
                             label: Some("vine packed quads"),
                             size: faces.len() as u64 * 8,
@@ -340,6 +350,7 @@ impl MeshCore {
         let mut table_bytes = 0;
         if rows != v.rows {
             if rows.len() as u64 * 16 > v.table.size() {
+                v.buffers += 1;
                 let ((table, group), fault) = gpu.scoped(|| {
                     let table = Vines::table(gpu, rows.len().next_power_of_two());
                     let group = Vines::group_of(&table, gpu, &self.pipes, &self.raster_cam, &self.lap_buffer);
