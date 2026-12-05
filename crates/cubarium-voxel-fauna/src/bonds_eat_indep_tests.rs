@@ -17,8 +17,8 @@
 //! a case relies on is set here (den radius 1 m, `pup_feast_m` 2 m, `pup_kill_m` 8 m unless a
 //! case moves it, independence at 1000 s with travel from half of it, sight 12 m all round);
 //! no tuned default is asserted. The meeting case (6) reuses the predation fixture's 12 m plain
-//! and the meeting tests' staging. The howl (7) is written into the pup's hearing as a packmate's
-//! record, the way `vh_mend_indep_tests` stages one. A child of `tactics_tests`.
+//! and the meeting tests' staging. The howl (7) is really heard: the pup's mother howls as she
+//! feeds at a kill out of the pup's sight. A child of `tactics_tests`.
 
 use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, drive};
 use crate::bonds::BondKind;
@@ -125,7 +125,13 @@ struct Scene {
 }
 
 fn scene() -> Scene {
-    let mut f = Fauna::new(config());
+    scene_with(|_| {})
+}
+
+fn scene_with(edit: impl FnOnce(&mut FaunaConfig)) -> Scene {
+    let mut c = config();
+    edit(&mut c);
+    let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     Scene { w: plain(), f, flora: Flora::new(FloraConfig::default()) }
 }
@@ -427,70 +433,127 @@ fn bonds_eat_indep_a_travelling_pup_no_longer_hungry_walks_home_from_the_kill() 
 
 // ------------------------------------------------------------------ 7. the howl
 
-/// A hungry pup `age_s` old at the den, its mother standing still 4 m west (not feeding, not at
-/// the den: no escort, no provisioning); a regroup howl of a packmate heard from 6 m east of the
-/// den; `pup_kill_m` as given. Watched; the pup's nearest approach to the howl and farthest from
-/// the den.
-fn howl_case(age_s: f64, kill_m: f64) -> (f64, f64) {
-    let mut s = scene();
+/// The regroup howl's kind (the Veilhound's second call).
+const REGROUP: usize = super::super::REGROUP_HOWL;
+/// Sight in the howl cases, metres: from the den the pup cannot see its mother feeding 5 m
+/// out, so only her howl can tell it of the kill.
+const HOWL_SIGHT_M: f64 = 3.0;
+
+/// What a howl watch saw of the pup: where the first regroup howl of its own it heard came
+/// from (and how far that is from the den), its nearest approach to that point, its farthest
+/// from the den, whether it was beyond the den radius while still farther than its sight from
+/// its mother, and whether it was hungry every tick.
+#[derive(Debug)]
+struct HowlSeen {
+    howl: Option<(f64, f64)>,
+    howl_from_den_m: f64,
+    near_m: f64,
+    far_m: f64,
+    left_unseen: bool,
+    hungry_throughout: bool,
+}
+
+/// The pup really hears its mother: she feeds (held hungry every tick) at a kill 6 m east of
+/// the den and howls there as she feeds. Her calls are explicit here: heard 20 m off, a
+/// regroup howl at most once a second, records kept 60 s, voices known. The pup, `age_s` old
+/// and hungry at the den, sees [`HOWL_SIGHT_M`], so it cannot see her feed from the den;
+/// `pup_kill_m` as given.
+fn howl_case(age_s: f64, kill_m: f64) -> HowlSeen {
+    let mut s = scene_with(|c| {
+        let phys = &mut c.founders[VH.index()];
+        phys.senses.sight_m = HOWL_SIGHT_M;
+        phys.senses.sight_night_m = HOWL_SIGHT_M;
+        let t = &mut phys.calls;
+        t.range_m = 20.0;
+        t.loudness[REGROUP] = 1.0;
+        t.cooldown_s[REGROUP] = 1.0;
+        t.sensed[REGROUP] = false;
+        t.records = 4;
+        t.keep_s = 60.0;
+        t.refractory_s = 0.5;
+        t.dedup_m = 2.0;
+        t.recognise_voice = true;
+    });
     set_kill_m(&mut s.f, kill_m);
     let b = grown(&mut s, 1)[0];
     let p = pup(&mut s, b, age_s);
-    let (cx, cz) = den_centre();
-    place(&mut s.f, b, (cx - 4.0, cz), EAST);
-    drive(&mut s.f, b, 0.0, false);
-    let howl = (cx + 6.0, cz);
-    let tick = s.f.tick;
-    s.f.side_mut(|side| {
-        side.heard.insert(
-            p,
-            crate::calls::Heard {
-                records: vec![crate::calls::CallRecord {
-                    kind: super::super::REGROUP_HOWL as u8,
-                    relation: crate::calls::PACKMATE,
-                    x: howl.0,
-                    z: howl.1,
-                    y_m: crate::surface_m(SURFACE_Y, VOXEL_M),
-                    tick,
-                    loudness: 1.0,
-                    proximity: 0.5,
-                    ..Default::default()
-                }],
-            },
-        );
-    });
-    let (mut near, mut far) = (f64::INFINITY, 0.0f64);
+    let site = site_east(6.0);
+    let k = face_centre(site);
+    place(&mut s.f, b, (k.0 - 0.9, k.1), EAST);
+    hungry(&mut s.f, b, 1.0);
+    lay(&mut s, site);
+    let mut seen = HowlSeen { howl: None, howl_from_den_m: f64::NAN, near_m: f64::INFINITY, far_m: 0.0, left_unseen: false, hungry_throughout: true };
     for _ in 0..ticks(WATCH_S) {
         s.step();
-        near = near.min(s.from(p, howl));
-        far = far.max(s.from_den(p));
+        hungry(&mut s.f, b, 1.0);
+        if seen.howl.is_none() {
+            seen.howl = crate::calls::heard(&s.f, p).iter().find(|r| usize::from(r.kind) == REGROUP && crate::calls::from_own(r)).map(|r| (r.x, r.z));
+            if let Some(h) = seen.howl {
+                let (dx, dz) = s.w.config().wrap_m().delta(den_centre(), h);
+                seen.howl_from_den_m = dx.hypot(dz);
+            }
+        }
+        if let Some(h) = seen.howl {
+            seen.near_m = seen.near_m.min(s.from(p, h));
+        }
+        let d = s.from_den(p);
+        seen.far_m = seen.far_m.max(d);
+        let mother = {
+            let a = animal(&s.f, b);
+            (a.pose.x, a.pose.z)
+        };
+        seen.left_unseen |= d > DEN_R && s.from(p, mother) > HOWL_SIGHT_M;
+        seen.hungry_throughout &= animal(&s.f, p).eating;
     }
-    (near, far)
+    seen
 }
 
-/// **Requirement 7.** A hungry travelling pup hearing its pack's regroup howl from 6 m (within
-/// `pup_kill_m` 8 m) walks to within a metre of where it came from. A young pup hearing the
-/// same howl, and a travelling pup whose howl came from beyond its reach (`pup_kill_m` 4 m),
-/// stay within the den radius.
+/// **Requirement 7.** A hungry travelling pup that hears its mother's regroup howl from about
+/// 5 m (within `pup_kill_m` 8 m, beyond the den radius and beyond its sight) sets out toward it
+/// while it still cannot see her, and comes to where it came from (within 1.5 m: the point is
+/// her body, feeding). A young pup hearing the same howl, and a travelling pup whose howl came
+/// from beyond its reach (`pup_kill_m` 4 m), hungry throughout, stay within the den radius.
 #[test]
 fn bonds_eat_indep_a_travelling_pup_walks_toward_its_packs_howl_and_a_young_one_does_not() {
-    let (near, far) = howl_case(TRAVEL_AGE_S, KILL_M);
-    assert!(near <= 1.0, "the travelling pup walks to the howl (nearest {near:.2} m, farthest from den {far:.2} m)");
-    let (near, far) = howl_case(YOUNG_AGE_S, KILL_M);
-    assert!(far <= DEN_R, "the young pup stays at the den (farthest {far:.2} m, nearest the howl {near:.2} m)");
-    let (near, far) = howl_case(TRAVEL_AGE_S, 4.0);
-    assert!(far <= DEN_R, "a howl beyond reach is not followed (farthest {far:.2} m, nearest the howl {near:.2} m)");
+    let seen = howl_case(TRAVEL_AGE_S, KILL_M);
+    assert!(seen.howl.is_some(), "fixture: the pup hears its mother's regroup howl ({seen:?})");
+    assert!(seen.howl_from_den_m > HOWL_SIGHT_M + DEN_R && seen.howl_from_den_m <= KILL_M, "fixture: the howl comes from within reach, out of sight of the den ({seen:?})");
+    assert!(seen.left_unseen, "the travelling pup sets out toward the howl before it can see its mother ({seen:?})");
+    assert!(seen.near_m <= 1.5, "the travelling pup walks to the howl ({seen:?})");
+
+    let seen = howl_case(YOUNG_AGE_S, KILL_M);
+    assert!(seen.howl.is_some() && seen.hungry_throughout, "fixture: the young pup hears the howl, hungry throughout ({seen:?})");
+    assert!(seen.far_m <= DEN_R, "the young pup stays at the den ({seen:?})");
+
+    let seen = howl_case(TRAVEL_AGE_S, 4.0);
+    assert!(seen.howl.is_some() && seen.hungry_throughout, "fixture: the pup hears the howl, hungry throughout ({seen:?})");
+    assert!(seen.howl_from_den_m > 4.0, "fixture: the howl comes from beyond a 4 m reach ({seen:?})");
+    assert!(seen.far_m <= DEN_R, "a howl beyond reach is not followed ({seen:?})");
 }
 
 // ------------------------------------------------------------------ 6. a pup at a kill, a meeting
 
-/// **Requirement 6.** The meeting tests' standoff (two grown hounds of different packs 2 m apart
-/// on the predation fixture's 12 m plain, each on ground of its own marks, the ladder's knobs as
-/// there), both sated, with hound A's own travelling-aged dependent pup standing still between
-/// them on a fresh kill. Over a minute the grown strike each other; the pup is never wounded and
-/// never anyone's rival.
-#[test]
-fn bonds_eat_indep_a_pup_at_a_kill_is_never_struck_by_a_stranger_meeting_its_carer() {
+#[derive(Debug, Default)]
+struct MeetSeen {
+    strikes: u64,
+    pup_wounded_at: Option<u64>,
+    pup_rival_at: Option<u64>,
+    young_wounds: u64,
+    /// Ticks some grown hound held each phase with the other as its rival: display, chase,
+    /// fight.
+    displayed: u32,
+    chased: u32,
+    fought: u32,
+    /// The nearest either grown hound came to the pup while it held a meeting.
+    near_pup_m: f64,
+}
+
+/// The meeting tests' standoff: two sated grown hounds of different packs 2 m apart on the
+/// predation fixture's 12 m plain, each on ground of its own marks (resolve home 1 each against
+/// 1 × 0.5: both hold, and in touch after the display they fight). Hound A's own
+/// travelling-aged dependent pup stands still on a fresh kill at the lane's midpoint, `pup_dz`
+/// metres off the line between them. Watched a minute.
+fn meeting_at_kill(pup_dz: f64) -> MeetSeen {
     use super::fixture::{clock_off, introduce};
     const LANE_Z: f64 = 1.625;
     const RING_M: f64 = 12.0;
@@ -548,21 +611,60 @@ fn bonds_eat_indep_a_pup_at_a_kill_is_never_struck_by_a_stranger_meeting_its_car
     let p = introduce(&mut f, &w, VH, StartingStores { body: 0.3, reserve: 0.5 });
     make_dependent(&mut f, p, a);
     f.body_mut(p).age_ticks = ((travel + 0.1).min(0.95) * independence / DT).round() as u64;
-    place(&mut f, p, (6.125, LANE_Z), EAST);
+    place(&mut f, p, (6.125, LANE_Z + pup_dz), EAST);
     drive(&mut f, p, 0.0, false);
     assert!(crate::social::dependent(f.config(), &animal(&f, p)), "fixture: a dependent pup");
-    let kill = Site { x: (6.125 / VOXEL_M) as u32, y: SURFACE_Y, z: (LANE_Z / VOXEL_M) as u32 };
+    let kill = Site { x: (6.125 / VOXEL_M) as u32, y: SURFACE_Y, z: ((LANE_Z + pup_dz) / VOXEL_M) as u32 };
     f.lay_remains(kill, PREY, CARCASS_ORGANIC, 0.0, VOXEL_M).expect("a kill");
     let mut flora = Flora::new(FloraConfig::default());
+    let mut seen = MeetSeen { near_pup_m: f64::INFINITY, ..MeetSeen::default() };
     for _ in 0..ticks(60.0) {
         f.step_with(&w, &mut flora, 1);
-        let pa = f.view().animal(p).copied();
-        assert!(pa.is_some_and(|x| x.wound == 0.0), "tick {}: the pup at the kill is never struck", f.tick);
+        let hurt = !f.view().animal(p).is_some_and(|x| x.wound == 0.0);
+        if hurt && seen.pup_wounded_at.is_none() {
+            seen.pup_wounded_at = Some(f.tick);
+        }
         for id in [a, b] {
-            let rival = f.side().hounds.get(&id).and_then(|h| h.meet.rival);
-            assert_ne!(rival, Some(p), "tick {}: {id} never meets the pup", f.tick);
+            let m = f.side().hounds.get(&id).map(|h| h.meet).unwrap_or_default();
+            if m.rival == Some(p) && seen.pup_rival_at.is_none() {
+                seen.pup_rival_at = Some(f.tick);
+            }
+            if m.rival.is_some_and(|r| r == a || r == b) {
+                match m.phase {
+                    crate::pack::tactics::MeetPhase::Display => seen.displayed += 1,
+                    crate::pack::tactics::MeetPhase::Chase => seen.chased += 1,
+                    crate::pack::tactics::MeetPhase::Fight => seen.fought += 1,
+                    _ => {}
+                }
+                let (x, y) = (animal(&f, id), animal(&f, p));
+                let (dx, dz) = crate::pose::wrapped_delta(x.pose.x, x.pose.z, y.pose.x, y.pose.z, cubarium_voxel::WrapM::ring(RING_M, f64::INFINITY));
+                seen.near_pup_m = seen.near_pup_m.min(dx.hypot(dz));
+            }
         }
     }
-    assert!(f.ledger.strikes_by_founder[VH.index()] > 0, "the grown fought (not a vacuous case)");
-    assert_eq!(f.harm_tally().young_wounds[VH.index()][VH.index()], 0, "no young wound booked");
+    seen.strikes = f.ledger.strikes_by_founder[VH.index()];
+    seen.young_wounds = f.harm_tally().young_wounds[VH.index()][VH.index()];
+    seen
+}
+
+/// **Requirement 6.** Hound A's own pup at a kill while a hound of another pack meets A there.
+///
+/// On the line between them, the two display and come to the fight phase over the pup and its
+/// kill, passing within half a metre of it; a metre off the line, they land strikes on each
+/// other. In both the pup is never wounded, never anyone's rival, and no young wound is booked.
+/// (Strikes cannot be staged with the kill on the line: the hounds reach the fight phase there
+/// but land none, the kill within 0.75 m of the line or under them; reported, not asserted.)
+#[test]
+fn bonds_eat_indep_a_pup_at_a_kill_is_never_struck_by_a_stranger_meeting_its_carer() {
+    for (dz, case) in [(0.0, "on the line"), (1.0, "a metre off the line")] {
+        let seen = meeting_at_kill(dz);
+        assert_eq!(seen.pup_wounded_at, None, "{case}: the pup at the kill is never struck ({seen:?})");
+        assert_eq!(seen.pup_rival_at, None, "{case}: no hound meets the pup ({seen:?})");
+        assert_eq!(seen.young_wounds, 0, "{case}: no young wound booked ({seen:?})");
+        assert!(seen.displayed > 0 && seen.fought > 0, "{case}: the grown displayed and came to a fight (not a vacuous case) ({seen:?})");
+        assert!(seen.near_pup_m <= dz + 0.5, "{case}: the meeting came close to the pup ({seen:?})");
+        if dz > 0.0 {
+            assert!(seen.strikes > 0, "{case}: the grown land strikes (not a vacuous case) ({seen:?})");
+        }
+    }
 }
