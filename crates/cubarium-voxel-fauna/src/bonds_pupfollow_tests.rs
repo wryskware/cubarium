@@ -11,7 +11,8 @@
 //! independence 1000 s with travel from half of it, a track lost after [`LOST_S`],
 //! `pup_follow_m` [`FOLLOW_M`], `pup_follow_lost_s` 4 s, howls not heeded (but in the howl case).
 //! The walking hound is scripted: before every tick it is put on its path, facing along it, its
-//! held forward a walk ([`WALK`]) or a run ([`RUN`]), its eating latch on. A child of
+//! held forward a walk ([`WALK`]) or a run ([`RUN`]), its eating latch on; the pup is founded
+//! before it (a lower id) so the pup reads the scripted command (see [`Scene::new`]). A child of
 //! `tactics_tests`.
 
 use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal};
@@ -148,19 +149,25 @@ fn hold(f: &mut Fauna, id: u64, at: (f64, f64), heading_rad: f64, forward: f64) 
 impl Scene {
     /// The mother founded at [`DEN`] on her own heuristic, and her hungry pup `age_s` old at the
     /// den centre; `edit` changes the config first.
+    ///
+    /// The pup is founded FIRST, so its id is below the mother's: the hound tactic runs in id
+    /// order on the live lane, and a lower-id mother's own tactic would overwrite the scripted
+    /// held command ([`hold`]) before the pup reads it, so the pup would never see the scripted
+    /// walk or run.
     fn new(age_s: f64, edit: impl FnOnce(&mut FaunaConfig)) -> Scene {
         let mut c = config();
         edit(&mut c);
         let mut f = Fauna::new(c);
         f.set_births_enabled(false);
         let w = plain();
-        let mother = f.found_group(&w, DEN, VH, StartingStores::FULL, EAST, 1)[0];
-        own_heuristic(&mut f, mother);
         assert!(
             f.apply(&w, Command::IntroduceFounderOnFace { site: DEN, founder: VH, stores: StartingStores { body: 0.3, reserve: 0.5 }, heading_rad: EAST }),
             "fixture: the pup"
         );
         let pup = f.animals().last().expect("just introduced").id;
+        let mother = f.found_group(&w, DEN, VH, StartingStores::FULL, EAST, 1)[0];
+        assert!(pup < mother, "fixture: the pup decides before its mother");
+        own_heuristic(&mut f, mother);
         make_dependent(&mut f, pup, mother);
         own_heuristic(&mut f, pup);
         f.body_mut(pup).age_ticks = (age_s / DT).round() as u64;
