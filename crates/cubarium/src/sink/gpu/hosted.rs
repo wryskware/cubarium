@@ -2806,7 +2806,7 @@ impl Shared {
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
                     "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
-                    "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    "uploads_ms":c.uploads_ms,"upload_record_ms":c.upload_record_ms,"feed_ms":c.feed_ms,"world_tick":sub.world_tick,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
                     "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds}));

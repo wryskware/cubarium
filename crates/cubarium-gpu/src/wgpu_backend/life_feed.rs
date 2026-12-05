@@ -310,6 +310,11 @@ impl ShapeLib {
         self.heads.is_empty()
     }
 
+    /// The words the GPU holds of it: one a shape, one a cell.
+    pub fn words_len(&self) -> usize {
+        self.heads.len() + self.cells.len()
+    }
+
     /// Cells of shape `id`.
     pub fn cell_count(&self, id: u32) -> u32 {
         self.heads.get(id as usize).map_or(0, |h| h[1])
