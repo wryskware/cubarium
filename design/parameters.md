@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6534 rows)
+**`fauna.*`** (6556 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2517,6 +2517,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.littershredder.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.littershredder.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.littershredder.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.littershredder.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.littershredder.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -3074,6 +3076,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.frondgrazer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.frondgrazer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.frondgrazer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.frondgrazer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.frondgrazer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -3631,6 +3635,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.lanternjaw.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.lanternjaw.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.lanternjaw.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.lanternjaw.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.lanternjaw.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -4188,6 +4194,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.capgnawer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.capgnawer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.capgnawer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.capgnawer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.capgnawer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -4745,6 +4753,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.loftstrider.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.loftstrider.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.loftstrider.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.loftstrider.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.loftstrider.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5302,6 +5312,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.ripple-snail.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.ripple-snail.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.ripple-snail.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.ripple-snail.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.ripple-snail.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5859,6 +5871,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.bellwing.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.bellwing.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.bellwing.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.bellwing.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.bellwing.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6416,6 +6430,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.seedporter.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.seedporter.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.seedporter.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.seedporter.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.seedporter.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6973,6 +6989,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.chorister.pack.founder_age_min` | 1.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.chorister.pack.founder_age_max` | 1.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.chorister.pack.provision_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.chorister.pack.provision_rate_per_s` | 0.00010016025641025642 | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.chorister.pack.provision_efficiency` | 0.7 | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -7530,6 +7548,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.colony.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.colony.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.colony.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colony.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colony.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -8087,6 +8107,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.colonist.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.colonist.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
