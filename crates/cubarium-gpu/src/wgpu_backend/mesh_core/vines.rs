@@ -117,7 +117,7 @@ impl Patcher {
             compilation_options: Default::default(),
             cache: gpu.disk_pipeline_cache(),
         });
-        Self { layout, pipeline, buffer: Self::buffer(gpu, 1), cap: 0, group: None }
+        Self { layout, pipeline, buffer: Self::buffer(gpu, 0), cap: 0, group: None }
     }
     fn buffer(gpu: &Gpu, patches: usize) -> wgpu::Buffer {
         gpu.buffer(&wgpu::BufferDescriptor {
@@ -265,9 +265,11 @@ impl Table {
         }
         ranks
     }
+    /// Empty, no rows at all (a copy-row capacity kept here could be one the GPU table never
+    /// got, its growth refused: every later set would ask for it again).
     fn reset(&mut self) {
         self.rows.clear();
-        self.rows.resize(self.copy_cap as usize, [0; 4]);
+        self.copy_cap = 0;
         self.hash_cap = 0;
         self.used = 0;
         self.live = 0;
@@ -621,6 +623,33 @@ impl Vines {
         }
     }
 
+    /// PIC-VINES: room in the patch buffer for every entry the next scatter may carry (those
+    /// changed since the last scatter and those of scatters not known submitted); the pipeline
+    /// made on first use. Called by the set, so a refused buffer is the vine's fault, handed back
+    /// from a scope of its own (the caller forgets the vines, [`MeshCore::forget_vines`]).
+    fn patch_room(&mut self, gpu: &Gpu) -> Result<(), crate::wgpu_backend::memory::GpuFault> {
+        let n = self.table.dirty.len() + self.args.dirty.len()
+            + self.unconfirmed.iter().map(|u| u.1.len() + u.2.len()).sum::<usize>();
+        if n == 0 || self.patcher.as_ref().is_some_and(|p| n <= p.cap) {
+            return Ok(());
+        }
+        let cap = n.next_power_of_two();
+        let made = self.patcher.is_none();
+        let (buffer, fault) = gpu.scoped(|| {
+            if made {
+                self.patcher = Some(Patcher::new(gpu));
+            }
+            Patcher::buffer(gpu, cap)
+        });
+        self.buffers += 1;
+        if let Some(fault) = fault {
+            return Err(fault);
+        }
+        let p = self.patcher.as_mut().unwrap();
+        (p.buffer, p.cap, p.group) = (buffer, cap, None);
+        Ok(())
+    }
+
     /// PIC-VINES: a table or argument buffer made again (or laid out again) is written whole
     /// now; what then waits for a scatter is moot. The bytes written; the writes counted.
     fn write_whole(&mut self, gpu: &Gpu, writes: &mut u32) -> usize {
@@ -685,13 +714,8 @@ impl Vines {
         patches.extend(rows_at.iter().flat_map(|&i| [[i, 0, 0, 0], rows[i as usize]]));
         patches.extend(args_at.iter().flat_map(|&i| [[i, 1, 0, 0], a.cpu[i as usize]]));
         let n = rows_at.len() + args_at.len();
-        let p = self.patcher.get_or_insert_with(|| Patcher::new(gpu));
-        if n > p.cap {
-            p.cap = n.next_power_of_two();
-            p.buffer = Patcher::buffer(gpu, p.cap);
-            self.buffers += 1;
-            p.group = None;
-        }
+        // The patch buffer is made by the set, in the vine's own fault scope ([`Self::patch_room`]).
+        let Some(p) = self.patcher.as_mut().filter(|p| n <= p.cap) else { return 0 };
         let group = p.group.get_or_insert_with(|| group(gpu, "vine patches", &p.layout, &[
             (0, p.buffer.as_entire_binding()),
             (1, self.table_buffer.as_entire_binding()),
@@ -905,6 +929,9 @@ impl MeshCore {
         v.table.reset();
         v.args = Args::default();
         v.unconfirmed.clear();
+        if let Some(p) = &mut v.patcher {
+            (p.cap, p.group) = (0, None);
+        }
         v.allocation_left = 0;
     }
 
@@ -1043,6 +1070,7 @@ impl MeshCore {
             if let Some(p) = &mut v.patcher { p.group = None; }
         }
         n.bytes = v.write_whole(gpu, &mut n.writes);
+        v.patch_room(gpu)?;
         n.us[2] = at.elapsed().as_micros() as u32;
         v.last = n;
         Ok(n.bytes)
