@@ -200,6 +200,36 @@ fn scenes(world: &World, flora: &Flora) -> (Option<[f32; 3]>, Option<[f32; 3]>) 
     (best(false), best(true))
 }
 
+/// COVER-WIRE-2: where the cover looks' species stand, for `--scenes`: per species, the
+/// 16 x 16 column cell with the most of its stands (count and mean site), and `mosses`, the
+/// cell with the most of the rarer moss where the other moss also stands.
+fn cover_scenes(flora: &Flora) -> serde_json::Value {
+    let species = [Species::Springturf, Species::Velvetpad, Species::Stonecushion];
+    let mut cells: BTreeMap<(u32, u32), ([u32; 3], [f64; 3])> = BTreeMap::new();
+    for s in flora.view().stands {
+        let Some(i) = species.iter().position(|&k| k == s.species) else { continue };
+        let e = cells.entry((s.site.x / 16, s.site.z / 16)).or_default();
+        e.0[i] += 1;
+        for (acc, v) in e.1.iter_mut().zip([s.site.x, s.site.y, s.site.z]) {
+            *acc += f64::from(v);
+        }
+    }
+    let at = |(n, sum): &([u32; 3], [f64; 3])| {
+        let total = f64::from(n.iter().sum::<u32>());
+        json!({"counts": n, "mean_site": sum.map(|v| (v / total * 10.0).round() / 10.0)})
+    };
+    let mut out = serde_json::Map::new();
+    for (i, s) in species.iter().enumerate() {
+        if let Some(c) = cells.values().max_by_key(|(n, _)| n[i]).filter(|(n, _)| n[i] > 0) {
+            out.insert(format!("{s:?}").to_lowercase(), at(c));
+        }
+    }
+    if let Some(c) = cells.values().max_by_key(|(n, _)| n[1].min(n[2])).filter(|(n, _)| n[1].min(n[2]) > 0) {
+        out.insert("mosses".into(), at(c));
+    }
+    serde_json::Value::Object(out)
+}
+
 /// The named shots of `world` (see the header), then the camera file's.
 fn shots(args: &Args, world: &World, flora: &Flora) -> Result<BTreeMap<String, Shot>> {
     let c = world.config();
@@ -551,6 +581,7 @@ fn main() -> Result<()> {
             "night": {"wall_clock": night_wall, "tick": night_tick}, "day": {"wall_clock": day_wall, "tick": day_tick},
             "shots": all, "forest_found": scenes(&world, &flora).0.is_some(), "cave_found": scenes(&world, &flora).1.is_some(),
             "look": look_scenes(&world, &flora, &root),
+            "cover": cover_scenes(&flora),
         }))?);
         return Ok(());
     }
