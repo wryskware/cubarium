@@ -127,6 +127,8 @@ class Host:
     build_overcommit_threads: int = 0
     quick_overcommit_threads: int = 0
     gpus: int | None = None          # GPU slots; None: 1 on a local host, 0 elsewhere
+    gpu_reserve_threads: int = 0     # kept for this local host's GPU-lane tasks (labkit/reserve.py)
+    gpu_reserve_mem_gb: float = 0
 
     gpu_lanes: list | None = None    # named devices; true always requests 5090
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
