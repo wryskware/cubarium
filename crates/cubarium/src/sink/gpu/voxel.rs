@@ -1318,7 +1318,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else if cover_on {
             for (slot, model) in self.cover_scene.puts(COVER_PUT_BYTES) {
                 if !core.put_fine_model(&self.gpu, head + slot, (*model).clone())? {
-                    // No room: the whole list goes up next frame.
+                    // No room even grown (the device's limits; PIC-FINE: a brick that outgrows its
+                    // slots takes freed ones or grows the buffers on the device): the whole list
+                    // goes up next frame.
                     self.cover_scene.base = None;
                     break;
                 }

@@ -34,7 +34,7 @@
 //! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
@@ -219,10 +219,109 @@ struct ModelGpu {
     levels: Vec<(u32, u32, i32)>,
     bounds: Vec<super::vine_bounds::ModelBounds>,
     palette: u32,
-    /// COVER-WIRE: the face and palette slots it holds from `levels[0].0` and `palette`
-    /// ([`FinePass::put_model`] writes a model that fits them in place).
+    /// COVER-WIRE: the face and palette slots it holds from `face_at` and `palette`
+    /// ([`FinePass::put_model`] writes a model that fits them in place; PIC-FINE: one that
+    /// does not gives them back to the arena and takes slots elsewhere).
+    face_at: u32,
     face_room: u32,
     palette_room: u32,
+}
+
+/// **PIC-FINE: the slots of a buffer the fine pass holds models in** (faces, or palette rows),
+/// taken and given back by range. A model put in place of one it outgrows gives the old range
+/// back ([`Slots::give`], joined to its free neighbours) and takes the best-fitting free range
+/// ([`Slots::take`]); only when none fits does the buffer grow ([`FinePass::put_model`]), its
+/// contents copied on the device. COVER-WIRE took fresh slots past the last written instead and
+/// never gave any back, so a running world's growing bricks used the room up within a minute
+/// and the presenter then sent every cover model again in one picture (0.6-1.2 s on World 5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Slots {
+    /// The slots the buffer holds.
+    cap: u32,
+    /// Free ranges, start to length, never touching one another.
+    free: BTreeMap<u32, u32>,
+    /// The same ranges by (length, start): the best fit is the first at least as long.
+    by_len: BTreeSet<(u32, u32)>,
+}
+
+impl Slots {
+    /// `used` slots taken from the start of a buffer of `cap`, the rest free.
+    pub(super) fn new(used: u32, cap: u32) -> Slots {
+        let mut s = Slots { cap: used.max(cap), ..Slots::default() };
+        s.give(used, s.cap - used);
+        s
+    }
+
+    pub(super) fn cap(&self) -> u32 {
+        self.cap
+    }
+
+    /// Slots free, in all.
+    pub(super) fn free(&self) -> u64 {
+        self.free.values().map(|&n| u64::from(n)).sum()
+    }
+
+    /// `n` slots in a row (the shortest free range that holds them, its start), or `None`.
+    /// Nothing is taken for `n` = 0.
+    pub(super) fn take(&mut self, n: u32) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        let &(len, at) = self.by_len.range((n, 0)..).next()?;
+        self.by_len.remove(&(len, at));
+        self.free.remove(&at);
+        if len > n {
+            self.insert(at + n, len - n);
+        }
+        Some(at)
+    }
+
+    /// Slots `at..at + n` free again, joined to the free ranges either side.
+    pub(super) fn give(&mut self, at: u32, n: u32) {
+        if n == 0 {
+            return;
+        }
+        let (mut at, mut n) = (at, n);
+        if let Some((&before, &len)) = self.free.range(..at).next_back()
+            && before + len == at
+        {
+            self.free.remove(&before);
+            self.by_len.remove(&(len, before));
+            at = before;
+            n += len;
+        }
+        if let Some(len) = self.free.remove(&(at + n)) {
+            self.by_len.remove(&(len, at + n));
+            n += len;
+        }
+        self.insert(at, n);
+    }
+
+    /// Whether [`Self::take`] would find `n` slots once `given` (a taken range) is given back,
+    /// without changing anything.
+    pub(super) fn fits(&self, n: u32, given: Option<(u32, u32)>) -> bool {
+        if n == 0 || self.by_len.range((n, 0)..).next().is_some() {
+            return true;
+        }
+        let Some((at, len)) = given.filter(|g| g.1 > 0) else { return false };
+        let before = self.free.range(..at).next_back().filter(|(b, l)| **b + **l == at).map_or(0, |(_, l)| *l);
+        let after = self.free.get(&(at + len)).copied().unwrap_or(0);
+        u64::from(before) + u64::from(len) + u64::from(after) >= u64::from(n)
+    }
+
+    /// The buffer now holds `cap` slots (more than before): the new ones are free.
+    pub(super) fn grow(&mut self, cap: u32) {
+        let old = self.cap;
+        if cap > old {
+            self.cap = cap;
+            self.give(old, cap - old);
+        }
+    }
+
+    fn insert(&mut self, at: u32, n: u32) {
+        self.free.insert(at, n);
+        self.by_len.insert((n, at));
+    }
 }
 
 /// One draw: a level's faces for its entries in one layer.
@@ -426,10 +525,12 @@ pub(super) struct FinePass {
     quads: wgpu::Buffer,
     indexed: bool,
     models: Vec<ModelGpu>,
-    /// COVER-WIRE: faces and palette entries written from the buffers' starts (past them,
-    /// room for [`Self::put_model`]).
-    faces_used: u32,
-    palette_used: u32,
+    /// COVER-WIRE: the face and palette buffers' slots, taken and free (PIC-FINE: a model put
+    /// in place of one it outgrows gives the old ones back, [`Slots`]).
+    face_slots: Slots,
+    palette_slots: Slots,
+    /// PIC-FINE: how often the arenas grew (diagnostics and tests).
+    pub(super) arena_grows: u32,
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
     poses: Vec<[[f32; 4]; 3]>,
@@ -468,9 +569,10 @@ struct Uploaded {
     skin: wgpu::Buffer,
     models: Vec<ModelGpu>,
     bytes: u64,
-    /// Faces and palette entries written, from the buffers' starts; the rest is room.
-    faces_used: u32,
-    palette_used: u32,
+    /// The face and palette slots: those written taken, from the buffers' starts; the rest
+    /// free.
+    face_slots: Slots,
+    palette_slots: Slots,
 }
 
 /// The faces of a model and its level table from `first` (no skin: the caller checks).
@@ -518,7 +620,8 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
         }
         let bounds = model_bounds(m);
         let face_room = levels.iter().map(|l| l.1).sum();
-        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_room, palette_room: m.palette.len() as u32 });
+        let face_at = (faces.len() as u32).saturating_sub(face_room);
+        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
     }
     ensure!(palette.len() < (1 << 20), "too many fine palette entries");
@@ -538,8 +641,10 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
     if !palette.is_empty() {
         gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
     }
+    let face_slots = Slots::new(faces.len() as u32, (faces_buf.size() / 8) as u32);
+    let palette_slots = Slots::new(palette.len() as u32, (palette_buf.size() / 32) as u32);
     Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes,
-        faces_used: faces.len() as u32, palette_used: palette.len() as u32 })
+        face_slots, palette_slots })
 }
 
 /// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
@@ -658,9 +763,39 @@ fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.max(16),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        // PIC-FINE: COPY_SRC so a model arena grows by a copy on the device.
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
+}
+
+/// PIC-FINE: `buffer` (of `slots`, `unit` bytes each) made to hold at least `need` free slots in
+/// a row: a new buffer half as large again (or larger, as `need` asks), the old one's bytes
+/// copied into it on the device and the new slots free. `false`: the device's limits leave no
+/// room for it (nothing changed).
+///
+/// Ordering: the copy is submitted at once, on the queue every write goes through. Writes made
+/// into the old buffer before it (`Queue::write_buffer`, staged until a submission) go to the
+/// device ahead of the first submission after them, whichever thread makes it, so ahead of the
+/// copy; writes after it name the new buffer and reach the device after the copy's submission.
+/// The old buffer lives until the device has finished the work naming it. Draws name the new
+/// buffer from the next prepare on (the data group is keyed by the buffers it binds).
+fn grow_arena(gpu: &Gpu, buffer: &mut wgpu::Buffer, slots: &mut Slots, need: u32, unit: u64, label: &str) -> bool {
+    let limits = gpu.device.limits();
+    let most = (limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / unit).min(u64::from(u32::MAX >> 2));
+    let cap = u64::from(slots.cap());
+    let want = (cap + cap / 2).max(cap + u64::from(need)).max(16);
+    let cap_new = want.min(most);
+    if cap_new < cap + u64::from(need) {
+        return false;
+    }
+    let grown = storage(gpu, label, cap_new * unit);
+    let mut encoder = gpu.encoder("core fine arena grows");
+    encoder.copy_buffer_to_buffer(buffer, 0, &grown, 0, buffer.size().min(grown.size()));
+    gpu.queue.submit([encoder.finish()]);
+    *buffer = grown;
+    slots.grow(cap_new as u32);
+    true
 }
 
 /// Shared across every fine scene of a warmed core. Models and poses are bound at draw time.
@@ -734,7 +869,7 @@ impl FinePass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, faces_used, palette_used } = upload(gpu, &scene.models)?;
+        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, face_slots, palette_slots } = upload(gpu, &scene.models)?;
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
@@ -764,8 +899,9 @@ impl FinePass {
             quads,
             indexed: true,
             models,
-            faces_used,
-            palette_used,
+            face_slots,
+            palette_slots,
+            arena_grows: 0,
             scene,
             poses: Vec::new(),
             poses_moved: false,
@@ -800,8 +936,8 @@ impl FinePass {
         self.palette = up.palette;
         self.skin = up.skin;
         self.models = up.models;
-        self.faces_used = up.faces_used;
-        self.palette_used = up.palette_used;
+        self.face_slots = up.face_slots;
+        self.palette_slots = up.palette_slots;
         self.stats.model_bytes = up.bytes;
         self.scene.models = models;
         Ok(())
@@ -809,10 +945,11 @@ impl FinePass {
 
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
     /// the count), written into the pass's buffers in place: into the slots the old model held
-    /// when it fits them, else after the last model written when the buffers have the room.
-    /// Only its own bytes go up; the buffers, the bind group, the instances and every key's
-    /// level and fade are kept. `false` (nothing changed): an unskinned model would not fit
-    /// (the caller sets the whole list again), or the model is skinned.
+    /// when it fits them, else (PIC-FINE) into the best-fitting free slots, the old model's
+    /// given back first; when none fit, the buffers grow on the device ([`grow_arena`]). Only
+    /// its own bytes go up; the instances and every key's level and fade are kept (a grown
+    /// buffer is bound afresh). `false` (nothing changed): the model is skinned, or the
+    /// device's limits leave no room (the caller sets the whole list again).
     pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, model: Model) -> Result<bool> {
         ensure!(index <= self.models.len(), "model {index} past the {} models", self.models.len());
         if model.levels.iter().any(|l| !l.skin.is_empty()) {
@@ -820,29 +957,45 @@ impl FinePass {
         }
         let faces: u32 = model.levels.iter().map(|l| l.faces.len() as u32).sum();
         let colours = model.palette.len() as u32;
-        let (face_cap, pal_cap) = (self.faces.size() / 8, self.palette.size() / 32);
-        let old = self.models.get(index);
+        // Room first, so a refusal changes nothing: what this put needs past what is free (the
+        // old model's slots counted as free when it gives them up).
+        let old = self.models.get(index).map(|o| (o.face_at, o.face_room, o.palette, o.palette_room));
+        let grow_faces = !old.is_some_and(|o| faces <= o.1) && !self.face_slots.fits(faces, old.map(|o| (o.0, o.1)));
+        let grow_colours = !old.is_some_and(|o| colours <= o.3) && !self.palette_slots.fits(colours, old.map(|o| (o.2, o.3)));
+        if grow_faces && !grow_arena(gpu, &mut self.faces, &mut self.face_slots, faces, 8, "core fine faces") {
+            return Ok(false);
+        }
+        if grow_colours && !grow_arena(gpu, &mut self.palette, &mut self.palette_slots, colours, 32, "core fine palette") {
+            return Ok(false);
+        }
+        self.arena_grows += u32::from(grow_faces) + u32::from(grow_colours);
         let (first, face_room) = match old {
-            Some(o) if !o.levels.is_empty() && faces <= o.face_room => (o.levels[0].0, o.face_room),
-            _ if u64::from(self.faces_used) + u64::from(faces) <= face_cap => (self.faces_used, faces),
-            _ => return Ok(false),
+            Some((at, room, _, _)) if faces <= room => (at, room),
+            _ => {
+                if let Some((at, room, _, _)) = old { self.face_slots.give(at, room); }
+                (self.face_slots.take(faces).expect("room checked"), faces)
+            }
         };
         let (palette, palette_room) = match old {
-            Some(o) if colours <= o.palette_room => (o.palette, o.palette_room),
-            _ if u64::from(self.palette_used) + u64::from(colours) <= pal_cap => (self.palette_used, colours),
-            _ => return Ok(false),
+            Some((_, _, at, room)) if colours <= room => (at, room),
+            _ => {
+                if let Some((_, _, at, room)) = old { self.palette_slots.give(at, room); }
+                (self.palette_slots.take(colours).expect("room checked"), colours)
+            }
         };
-        let packed: Vec<[u32; 2]> = model.levels.iter().flat_map(|l| l.faces.iter().copied()).collect();
-        if !packed.is_empty() {
-            gpu.queue.write_buffer(&self.faces, u64::from(first) * 8, bytemuck::cast_slice(&packed));
+        // Each level straight from the model into the queue's staging (no packed copy first).
+        let mut at = u64::from(first);
+        for l in &model.levels {
+            if !l.faces.is_empty() {
+                gpu.queue.write_buffer(&self.faces, at * 8, bytemuck::cast_slice(&l.faces));
+            }
+            at += l.faces.len() as u64;
         }
         let rows = palette_rows(&model);
         if !rows.is_empty() {
             gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
-        if first == self.faces_used { self.faces_used += faces; }
-        if palette == self.palette_used { self.palette_used += colours; }
-        let entry = ModelGpu { levels: level_table(&model, first), bounds: model_bounds(&model), palette, face_room, palette_room };
+        let entry = ModelGpu { levels: level_table(&model, first), bounds: model_bounds(&model), palette, face_at: first, face_room, palette_room };
         if index == self.models.len() {
             self.models.push(entry);
             self.scene.models.push(model);
@@ -850,7 +1003,8 @@ impl FinePass {
             self.models[index] = entry;
             self.scene.models[index] = model;
         }
-        self.stats.model_bytes = u64::from(self.faces_used) * 8 + u64::from(self.palette_used) * 32;
+        let taken = |s: &Slots| u64::from(s.cap()) - s.free();
+        self.stats.model_bytes = taken(&self.face_slots) * 8 + taken(&self.palette_slots) * 32;
         Ok(true)
     }
 
@@ -1693,5 +1847,45 @@ mod tests {
         assert!(a > 0.0 && b > 0.0);
         assert!((a / b - 2.0).abs() < 0.02, "{a} {b}");
         assert_eq!(px_per_voxel(&view, size, at(-120.0)), 0.0);
+    }
+
+    /// PIC-FINE: a range given back joins its free neighbours, and a model that outgrows its
+    /// slots takes the freed ones again: replacing models over and over in a buffer that holds
+    /// what is live never runs out (COVER-WIRE's slots ran out after a buffer's worth of puts).
+    #[test]
+    fn slots_given_back_are_taken_again() {
+        let mut s = Slots::new(10, 10);
+        assert_eq!(s.take(1), None, "a full buffer has no slot");
+        s.give(0, 4);
+        s.give(6, 4);
+        assert_eq!(s.take(5), None, "two ranges of four apart hold no five in a row");
+        assert!(s.fits(5, Some((4, 2))), "giving back the two between joins all ten");
+        s.give(4, 2);
+        assert_eq!(s.free(), 10);
+        assert_eq!(s.take(10), Some(0), "joined, the whole buffer is one range");
+        // Best fit: the shortest free range holding the ask.
+        let mut s = Slots::new(0, 20);
+        let a = s.take(5).unwrap();
+        let b = s.take(3).unwrap();
+        let c = s.take(6).unwrap();
+        s.give(a, 5);
+        s.give(c, 6);
+        assert_eq!(s.take(4), Some(a), "the five-slot hole, not the larger one past it");
+        let _ = b;
+        // One model put again and again, each time a slot larger, beside a model that stays:
+        // the buffer holding both at their largest is enough, whatever the order.
+        let mut s = Slots::new(0, 2 * 64 + 1);
+        let stay = s.take(64).unwrap();
+        let (mut at, mut n) = (s.take(1).unwrap(), 1);
+        for next in 2..=64 {
+            assert!(s.fits(next, Some((at, n))), "put {next} fits once {n} at {at} is given back");
+            s.give(at, n);
+            at = s.take(next).unwrap();
+            n = next;
+            assert!(at + n <= s.cap() && (at + n <= stay || at >= stay + 64), "never over the model that stays");
+        }
+        s.grow(200);
+        assert_eq!(s.cap(), 200);
+        assert_eq!(s.take(200 - 129 + 1), Some(128), "grown: the new slots join the free one before them");
     }
 }
