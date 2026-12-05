@@ -18,7 +18,11 @@
 set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 godot_bin=${GODOT_BIN:-$(command -v godot || command -v godot4)}
-args=(--path "$repo_dir/game" --gpu-index "${CUBARIUM_GODOT_GPU:-0}")
+# A hybrid laptop lists its integrated GPU first: the host's profile may name the index of the
+# card to use (GODOT_GPU in config/hosts/$(hostname).env; CUBARIUM_GODOT_GPU still overrides).
+host_gpu=""
+[ -f "$repo_dir/config/hosts/$(hostname).env" ] && host_gpu=$(. "$repo_dir/config/hosts/$(hostname).env"; echo "${GODOT_GPU:-}")
+args=(--path "$repo_dir/game" --gpu-index "${CUBARIUM_GODOT_GPU:-${host_gpu:-0}}")
 [[ -n "${WAYLAND_DISPLAY:-}" ]] && args+=(--display-driver wayland)
 
 agent=0
