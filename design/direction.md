@@ -710,6 +710,7 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     too much further on the model at this point before an artist does their own pass". The rough models stop
     here; an artist's pass comes later. The uniformity of the scales is the known flaw to hand to that pass.
 - **Hungry Veilhounds patrol; reserves are not hunger** (Wrysk 2026-12-04, on hounds that stood or slept at the den until their reserves fell below 10 %, offered "patrol when hungry / raise the emergency point / leave it"): "yah reserves dont generally correspond to how hungry something is. definitely 1". A hungry hound leaves the den to look for prey; hunger is not read off the reserve level.
+- **Packmates feed a carrying Veilhound** (Wrysk 2026-12-04, on pregnancies that ended because the carrier's reserve could not pay for them, offered "packmates feed a carrier at the den / wait for the patrol change / soften the failure rule / accept it"): "1, packmates should feed the carrier".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
