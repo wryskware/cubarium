@@ -7,6 +7,10 @@ host), with its exit status. The suite runs in the slot, so it holds the slot's 
     command = ["cargo", "nextest", "run", "--workspace", "--exclude", "cubarium-gpu"]
     profile = "debug"      # which target/<profile> to seed by reflink
     gpu = true             # the suite uses the GPU (one GPU task at a time per GPU; labkit/hosts.py)
+    artifacts = { "libcubarium_godot.so" = "release/libcubarium_godot.so" }
+                           # optional: files under the target dir copied to {out}/artifact/NAME, with
+                           # meta.json (commit, sha256) beside them; a remote host's come home with
+                           # the outputs (scripts/app-ext-remote.py builds the app extension so)
 
 No `hosts` needed: the suite runs only where labd's rust at the desktop's version is (a remote host
 after `lab bootstrap HOST`), a `cargo nextest` command only where nextest is too (hosts.toml `tools`
@@ -30,6 +34,11 @@ class CargoTest(Kind):
         if not isinstance(spec["command"], list) or spec["command"][:1] != ["cargo"]:
             raise SpecError("command must be a cargo argv list")
         spec.setdefault("profile", "debug")
+        artifacts = spec.setdefault("artifacts", {})
+        if not isinstance(artifacts, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) and k and "/" not in k and k not in (".", "..")
+                and v and not v.startswith("/") and ".." not in v.split("/") for k, v in artifacts.items()):
+            raise SpecError("artifacts must map a file name to a path relative to the target dir")
         spec.setdefault("threads", ctx.inventory.build.get("threads", 16) if ctx.inventory else 16)
         spec.setdefault("mem_gb", ctx.inventory.build.get("mem_gb", 16) if ctx.inventory else 16)
         return spec
@@ -37,15 +46,16 @@ class CargoTest(Kind):
     def plan(self, job, ctx):
         spec = job.spec
         workspace, meta = workspace_args(ctx, spec["commit"])
+        collect = [a for name, rel in sorted(spec.get("artifacts", {}).items()) for a in ("--artifact", f"{name}={rel}")]
         argv = [ctx.python, str(ctx.lab_dir / "snaprun.py"), "--repo", spec["repo"], "--commit", spec["commit"],
                 *workspace, *[a for s in seeds(ctx, spec["repo"]) for a in ("--seed", s)],
-                "--profile", spec["profile"], "--out", "{out}", "--", *spec["command"]]
+                "--profile", spec["profile"], *collect, "--out", "{out}", "--", *spec["command"]]
         source = source_key(ctx, spec["repo"], spec["commit"])
         # Left unwrapped: the daemon wraps it at launch with the desktop's version then, so a task queued
         # across a desktop rust upgrade still runs (and places) at the desktop's current version.
         remote = ["{python}", "{lab}/snaprun.py", "--commit", spec["commit"], "--trees", "{lab}/../trees",
                   "--source-tar", "{input:" + source + "}", "--profile", spec["profile"], "--out", "{out}",
-                  "--target-dir", "{lab}/../target",
+                  "--target-dir", "{lab}/../target", *collect,
                   "--", *spec["command"]]
         return [Task(name="test", argv=argv, remote_argv=remote, inputs=[source],
                      hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), arch=ctx.arch, threads=spec["threads"], mem_gb=spec["mem_gb"],

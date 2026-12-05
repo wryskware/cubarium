@@ -248,9 +248,12 @@ class Command(Kind):
             return tasks
         # Ordinary persisted tasks reuse admission, cancellation, retries and reconciliation.
         # The CPU phase is an explicit CPU-only contract, like gpu=false, even for --no-run tests.
+        # A compile gains nothing from one L3 group, and an L3 prebuild waits for a whole free group
+        # on a busy desktop (2026-12-05: the Godot check's prebuild waited "no room in one L3 group"
+        # with 16 threads free), so the CPU phase floats; the GPU phase keeps the spec's l3.
         build_fields = {k: v for k, v in fields.items() if k not in (
             "gpu", "gpu_share", "vram_gb", "done_marker", "fail_marker", "liveness", "produces",
-            "resume_argv", "stdout", "stderr", "meta")}
+            "resume_argv", "stdout", "stderr", "meta", "l3", "instances")}
         # A remote command defaults to its run output directory. Keep the same cwd in both
         # phases while giving the build separate output/log files (and separate rc.json).
         build_fields["cwd"] = (run.cwd or "{out}").replace("{out}", "{job}/" + run.name)

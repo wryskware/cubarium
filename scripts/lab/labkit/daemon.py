@@ -1733,7 +1733,7 @@ class Daemon:
         self.preempt.begin()
         self.history.dep_wait.clear()
         claimed = self.ec2.claimed()
-        reserve_hosts, gpu_for, waiters = self.gpu_reserve_waiters(rows, specs, states, usage, claimed)
+        reserve_hosts, gpu_for, waiters, l3_waiters = self.gpu_reserve_waiters(rows, specs, states, usage, claimed)
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
@@ -1824,23 +1824,26 @@ class Daemon:
                                       "in use by other commits)")
                     continue
             # Desktop GPU reserve (labkit/reserve.py): a CPU task that can run elsewhere tries the other
-            # hosts first while the reserve host is busy; none starts there into the reserve, or reserves
-            # it, while one of its GPU tasks waits.
+            # hosts first; none starts there into the reserve, or reserves it, while one of its GPU tasks
+            # waits. A task that can run only there is never held: priority and reservations decide.
             owner = f"{row['job']}/{row['name']}"
             gpu_here = {h.name for h in reserve_hosts if reserve.gpu_task_of(task, h, gpu_for.get(owner))}
             had_note = task.meta.pop("placement_note", None) is not None
             away = None   # (reserve host, why, the order before) when it was moved last
+            mobile = set()   # reserve hosts this CPU task could leave for another host
             if reserve_hosts and not same_host(task, specs[row["job"]]):
                 for h in reserve_hosts:
                     if h.name in gpu_here or not any(c.name == h.name for c in candidates) \
                             or not reserve.can_leave(task, h, candidates):
                         continue
+                    mobile.add(h.name)
                     why = reserve.busy_reason(task, h, usage[h.name], live_mem, waiters[h.name],
-                                              reserve.running_gpu(h, usage[h.name]))
+                                              reserve.running_gpu(h, usage[h.name]),
+                                              any(o in l3_waiters for o in waiters[h.name]))
                     if why:
                         away = (h, why, [c.name for c in candidates])
                         candidates = [c for c in candidates if c.name != h.name] + [h]
-            held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name not in gpu_here}
+            held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name in mobile}
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
@@ -1871,7 +1874,8 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
                 if host.name in held_on and not reserve.keeps_reserve(
-                        task, host, view, group, live_mem if host.kind == "local" else None):
+                        task, host, view, group, live_mem if host.kind == "local" else None,
+                        any(o in l3_waiters for o in waiters[host.name])):
                     continue   # a GPU task waits here: the reserve stays free (the reason is set below)
                 # A quick task never waits behind a reservation (its own pool is above usable).
                 # Other backfill, including equal priority, may start on a reserved host only where
@@ -2207,11 +2211,12 @@ class Daemon:
         """For the desktop GPU reserve (labkit/reserve.py), once per pass: the hosts that keep one, the
         GPU value of the task each pending prebuild serves ("job/name" -> gpu), and per reserve host the
         "job/name" of its GPU tasks that wait to start: deps done, not paused, staging or claimed, a
-        free GPU slot of their lane there and able ever to fit the host. Fills `states` as the pass does."""
+        free GPU slot of their lane there and able ever to fit the host; and the set of those that need
+        one L3 group (the reserve is then kept inside one group). Fills `states` as the pass does."""
         reserve_hosts = [h for h in self.hosts() if reserve.reserve_of(h)]
-        gpu_for, waiters = {}, {h.name: [] for h in reserve_hosts}
+        gpu_for, waiters, l3_waiters = {}, {h.name: [] for h in reserve_hosts}, set()
         if not reserve_hosts:
-            return reserve_hosts, gpu_for, waiters
+            return reserve_hosts, gpu_for, waiters, l3_waiters
         for row, task in rows:
             owner = f"{row['job']}/{row['name']}"
             if task.meta.get("prebuild_for"):
@@ -2232,7 +2237,9 @@ class Daemon:
                 if (reserve.gpu_task_of(task, h, gpu_for.get(owner)) and h.up and could_ever_fit(task, h)
                         and not (task.gpu and gpu_waiting(task, h, usage[h.name]))):
                     waiters[h.name].append(owner)
-        return reserve_hosts, gpu_for, waiters
+                    if task.l3:
+                        l3_waiters.add(owner)
+        return reserve_hosts, gpu_for, waiters, l3_waiters
 
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
