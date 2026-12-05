@@ -32,9 +32,25 @@
 //!   (mate, else strongest tie) while within `den_radius_m` of that partner's den adopts it.
 //!   Sleeping within `rest_radius_m` of its own den keeps it; a den not slept at for
 //!   `den_forget_days` is forgotten. An adopted den keeps its age stamp.
+//!   **A pair that breeds apart** ([`ready_apart`], BONDS-SECOND, Wrysk 2026-12-05) is the
+//!   exception to both rules: a mated pair, neither mate with a litter of its own, ready to
+//!   conceive but for its den (the mate met within `mate_recent_days`, both past
+//!   `litter_interval_s` since their last litters, both inside their breeding season) and
+//!   both mates **in abundance** ([`abundant`]), while a packmate of either holds a den with
+//!   another pair's brood ([`other_brood`]). The litter rule does not pull it, and in the mate
+//!   rule a mate on a den holding another pair's brood yields to one on a den that does not
+//!   (then the yield above). Its lower id founds its own den ([`crate::pack::renew_dens`]
+//!   step 3) while its den holds another pair's brood. When it lapses before it conceives,
+//!   the rules above take it back; once it carries, its own litter keeps its den.
+//! - **Abundance** ([`track_abundance`], the serial upkeep, every tick): a grown hound's tick is
+//!   abundant while its reserve is at or above `abundance_reserve_fraction` of its cap and it
+//!   is not hungry ([`crate::pack::hungry`]); it is in abundance when at least
+//!   `abundance_share` of its last `abundance_days` was ([`crate::SurplusWindow`], the
+//!   conception hold's reading). Its own body only; a pair reads its two mates'.
 //! - **Conception** ([`pair_ready`]): only a carrier with a living mate met within
 //!   `mate_recent_days`, sharing its den, the better fed of the two (the lower id on a tie),
-//!   whose den holds no other gestation and no dependent young ([`brood_at`]).
+//!   whose den holds no other gestation and no dependent young ([`brood_at`]); while another
+//!   pair's brood is in its pack ([`other_brood`]), only with both mates in abundance.
 //! - **Deaths** ([`forget_dead`]): the dead are forgotten by every survivor's table, so a
 //!   widowed mate is free to pair again (decision 3); the litter already born keeps its
 //!   carers' care ties by its own slots.
@@ -243,7 +259,10 @@ fn mate_stays(theirs: Held, theirs_active: bool, mine: Option<Held>, mine_active
 /// tick's state before any write: `Some(den)` to adopt, `None` to keep its own. `active` is
 /// [`active_dens`] of the same state. A dependent, or a body of a lineage with no pack and
 /// social tables, never moves by these rules.
-pub(crate) fn den_move(fauna: &crate::live::See<'_>, a: &Animal, active: &rustc_hash::FxHashSet<(usize, Site)>) -> Option<Held> {
+///
+/// `apart`: whether `a`'s pair breeds apart ([`ready_apart`] and [`other_brood`], the same
+/// answer for both mates); `broods` is [`broods`] of the same state.
+pub(crate) fn den_move(fauna: &crate::live::See<'_>, a: &Animal, active: &rustc_hash::FxHashSet<(usize, Site)>, broods: &Broods, apart: bool) -> Option<Held> {
     if !crate::pack::grown_hound(&fauna.config, a) {
         return None;
     }
@@ -252,17 +271,26 @@ pub(crate) fn den_move(fauna: &crate::live::See<'_>, a: &Animal, active: &rustc_
     let is_active = |h: Option<Held>| h.is_some_and(|h| active.contains(&(lineage, h.site)));
     let now = fauna.tick;
     let mine = held(fauna, a.id);
-    // The mate rule: a mate holding a different den that stays is followed.
+    // The mate rule: a mate holding a different den that stays is followed. A pair breeding
+    // apart first leaves the den holding another pair's brood.
     let mate = living_mate(fauna, a.id);
     if let Some(theirs) = mate.and_then(|m| held(fauna, m))
         && mine.map(|h| h.site) != Some(theirs.site)
-        && mate_stays(theirs, is_active(Some(theirs)), mine, is_active(mine))
     {
-        return Some(theirs);
+        let pair = [a.id, mate.expect("a mate")];
+        let family = |h: Option<Held>| h.is_some_and(|h| foreign_brood(broods, lineage, h.site, pair));
+        let stays = match (apart && mine.is_some(), family(Some(theirs)), family(mine)) {
+            (true, false, true) => true,
+            (true, true, false) => false,
+            _ => mate_stays(theirs, is_active(Some(theirs)), mine, is_active(mine)),
+        };
+        if stays {
+            return Some(theirs);
+        }
     }
     // The litter rule: a pair with its own litter keeps its den; a body at an active den
-    // stays there.
-    if own_litter(fauna, a, &r, mate) || is_active(mine) {
+    // stays there; a pair breeding apart is not pulled.
+    if apart || own_litter(fauna, a, &r, mate) || is_active(mine) {
         return None;
     }
     let t = fauna.side.bonds().get(&a.id)?;
@@ -312,6 +340,8 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
     {
         let see = crate::live::AsSee::see(fauna);
         let active = active_dens(&see);
+        let broods = broods(&see);
+        let season = (view.year(), view.dry_season_clock());
         // Body `a`'s adoption beside its partner this pass, read from the state before any
         // write: its partner and the partner's den, when it sleeps beside the partner near
         // that den and holds another. Only a dependent, or a grown body holding no den: a
@@ -345,7 +375,8 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
             };
             // The mate rule and the litter rule, any state, to a den usable to it.
             let usable = |d: Site| graphs.iter().find(|(f, _)| Some(*f) == a.founder).is_some_and(|(_, g)| crate::pack::den_usable(&see, view, g, a, d));
-            if let Some(h) = den_move(&see, a, &active).filter(|h| usable(h.site)) {
+            let apart = ready_apart(&see, a, season).is_some_and(|m| other_brood(&see, a, m, &broods));
+            if let Some(h) = den_move(&see, a, &active, &broods, apart).filter(|h| usable(h.site)) {
                 writes.push((a.id, Some((h.site, h.since)), true));
                 continue;
             }
@@ -441,6 +472,140 @@ pub(crate) fn pair_ready(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -
     }
     if brood_at(fauna, a.founder?, den).iter().any(|&(b, _)| b != a.id) {
         return None;
+    }
+    // BONDS-SECOND: another pair's brood in the pack, only in abundance.
+    if !(abundant(fauna, a) && abundant(fauna, m)) && other_brood(fauna, a, m.id, &broods(fauna)) {
+        return None;
+    }
+    Some(m.id)
+}
+
+/// **The broods of a pack lineage's dens** at the tick as `fauna` sees it: each `(lineage
+/// index, den)` with the carriers of its brood ([`brood_at`]'s: a carrier for its gestation,
+/// a dependent young's mother).
+pub(crate) type Broods = rustc_hash::FxHashMap<(usize, Site), Vec<u64>>;
+
+/// [`Broods`] of the state `fauna` sees, in one pass over the roster.
+pub(crate) fn broods(fauna: &(impl crate::live::AsSee + ?Sized)) -> Broods {
+    let fauna = &fauna.see();
+    let mut out = Broods::default();
+    for b in fauna.animals.iter().filter(|b| crate::pack::hound(&fauna.config, b)) {
+        let carrier = if b.reproduction.escrow.is_some() {
+            b.id
+        } else if crate::social::dependent(&fauna.config, b) {
+            b.mother.unwrap_or(b.id)
+        } else {
+            continue;
+        };
+        let (Some(f), Some(d)) = (b.founder, crate::pack::den_of(fauna, b.id)) else { continue };
+        out.entry((f.index(), d)).or_default().push(carrier);
+    }
+    out
+}
+
+/// Whether den `den` of lineage `lineage` holds **another pair's brood**: a carrier of its
+/// brood that is neither of `pair`.
+pub(crate) fn foreign_brood(broods: &Broods, lineage: usize, den: Site, pair: [u64; 2]) -> bool {
+    broods.get(&(lineage, den)).is_some_and(|cs| cs.iter().any(|c| !pair.contains(c)))
+}
+
+/// **Whether another pair's brood is in the pack of body `a` and its mate `m`** (BONDS-SECOND):
+/// a den held by a packmate of either mate (a tie at `group_level` in that mate's own table,
+/// as the litter rule reads it) holds a brood whose carrier is neither mate. Both mates read
+/// the same answer.
+pub(crate) fn other_brood(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, m: u64, broods: &Broods) -> bool {
+    let fauna = &fauna.see();
+    let (Some(f), Some(r)) = (a.founder, Rules::of_body(&fauna.config, a)) else { return false };
+    let now = fauna.tick;
+    let pair = [a.id, m];
+    pair.iter().any(|&x| {
+        let Some(t) = fauna.side.bonds().get(&x) else { return false };
+        t.live(now, &r).any(|b| {
+            !pair.contains(&b.peer)
+                && crate::marks::class_of(&r, now, x, Some(t), b.peer) == crate::marks::MarkClass::Packmate
+                && fauna.animal_by_id(b.peer).is_some_and(|o| o.founder == Some(f))
+                && crate::pack::den_of(fauna, b.peer).is_some_and(|d| foreign_brood(broods, f.index(), d, pair))
+        })
+    })
+}
+
+/// The tick of abundance for grown body `a` (module note): its reserve at or above
+/// `abundance_reserve_fraction` of its cap, and not hungry.
+fn abundant_tick(fauna: &crate::live::See<'_>, a: &Animal, r: &Rules) -> bool {
+    fed(fauna, a) >= r.social.abundance_reserve_fraction && !crate::pack::hungry(&fauna.config, a)
+}
+
+/// The span abundance is read over, ticks (at least one).
+fn abundance_hold(r: &Rules) -> u64 {
+    cubarium_voxel::ticks_at_least_one(r.social.abundance_days.max(0.0) * r.day_s)
+}
+
+/// **Whether body `a` is in abundance** (module note): at least `abundance_share` of its last
+/// `abundance_days` abundant, as its own record holds it. Always, with a share of 0; never for
+/// a body of a lineage with no social table or with no record yet.
+pub(crate) fn abundant(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> bool {
+    let fauna = &fauna.see();
+    let Some(r) = Rules::of_body(&fauna.config, a) else { return false };
+    let share = r.social.abundance_share.clamp(0.0, 1.0);
+    if share <= 0.0 {
+        return true;
+    }
+    let hold = abundance_hold(&r);
+    fauna.side.abundance().get(&a.id).is_some_and(|w| w.count_for(hold) as f64 >= (share * hold as f64).ceil())
+}
+
+/// **Abundance kept** (module note): each grown hound of a social lineage records whether
+/// this tick is abundant. Run in the serial upkeep; each body writes only its own record.
+pub(crate) fn track_abundance(fauna: &mut crate::live::Cx<'_>) {
+    let mut writes: Vec<(u64, crate::SurplusWindow)> = Vec::new();
+    {
+        let see = crate::live::AsSee::see(fauna);
+        for a in see.animals.iter().filter(|a| crate::pack::grown_hound(&see.config, a)) {
+            let Some(r) = Rules::of_body(&see.config, a) else { continue };
+            let mut w = see.side.abundance().get(&a.id).copied().unwrap_or_default();
+            w.tick(abundant_tick(&see, a, &r), abundance_hold(&r));
+            writes.push((a.id, w));
+        }
+    }
+    for (id, w) in writes {
+        fauna.side.abundance.insert(id, w);
+    }
+}
+
+/// **Whether body `a`'s pair is ready to breed apart, but for its den** (module note), and its
+/// mate: a grown hound with a living grown mate, neither with a litter of its own (no
+/// gestation, no dependent young in its care), the mate met within `mate_recent_days` (by
+/// either's tie), both past `litter_interval_s` since their last litters and inside their
+/// breeding season at `(year, dry)`, and both in abundance ([`abundant`]). The same answer for
+/// both mates. Whether another pair's brood is in its pack is [`other_brood`].
+pub(crate) fn ready_apart(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, (year, dry): (Option<cubarium_voxel::weather::Year>, cubarium_voxel::weather::DrySeasonClock)) -> Option<u64> {
+    let fauna = &fauna.see();
+    if !crate::pack::grown_hound(&fauna.config, a) {
+        return None;
+    }
+    let r = Rules::of_body(&fauna.config, a)?;
+    let m = fauna.animal_by_id(living_mate(fauna, a.id)?)?;
+    if !crate::pack::grown_hound(&fauna.config, m) || !abundant(fauna, a) || !abundant(fauna, m) {
+        return None;
+    }
+    if own_litter(fauna, a, &r, Some(m.id)) || own_litter(fauna, m, &r, Some(a.id)) {
+        return None;
+    }
+    let now = fauna.tick;
+    let met = |x: u64, y: u64| fauna.side.bonds().get(&x).and_then(|t| t.live(now, &r).find(|b| b.kind == BondKind::Mate && b.peer == y).map(|b| b.met));
+    let last = met(a.id, m.id).max(met(m.id, a.id))?;
+    if now.saturating_sub(last) as f64 * DT > r.social.mate_recent_days * r.day_s {
+        return None;
+    }
+    for b in [a, m] {
+        let rule = crate::body::effective_config(&fauna.config, b).reproduction;
+        if !rule.season_allows_in(year, dry, b.reproduction.season) {
+            return None;
+        }
+        let t = b.founder.and_then(|f| fauna.config.founder(f).pack)?;
+        if b.reproduction.last_litter_tick.is_some_and(|last| now.saturating_sub(last) < cubarium_voxel::ticks_at_least_one(t.litter_interval_s)) {
+            return None;
+        }
     }
     Some(m.id)
 }

@@ -159,6 +159,7 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             }
         }
     }
+    crate::bonded::track_abundance(fauna);
     crate::bonded::pair_up(fauna);
     crate::bonded::dens(fauna, view);
     provision(fauna, view);
@@ -887,7 +888,9 @@ pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::b
 ///    den takes the best dry face on unmarked ground (no fresh mark of a body outside the
 ///    pair) within `den_search_m` of its lower id, which adopts it; its mate follows by the
 ///    mate rule ([`crate::bonded::dens`]). A pair whose den holds another pair's brood stays
-///    (BONDS-DENS, one active den per litter, Wrysk 2026-12-05).
+///    (BONDS-DENS, one active den per litter, Wrysk 2026-12-05), unless it **breeds apart**
+///    ([`crate::bonded::ready_apart`]: ready to conceive, both mates in abundance): then its
+///    lower id founds a den the same way (BONDS-SECOND, Wrysk 2026-12-05).
 ///
 /// Each body writes only its own den, in body order.
 pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig) {
@@ -937,11 +940,28 @@ pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
             }
         }
         // 3. A pair settles. (BONDS-DENS, 2026-12-05: a pair whose den holds another pair's
-        // brood no longer leaves it: one active den per litter, so it stays at the litter's den.)
+        // brood no longer leaves it: one active den per litter, so it stays at the litter's den.
+        // BONDS-SECOND, 2026-12-05: unless the pair breeds apart, ready to conceive in real
+        // abundance: then it founds its own.)
         let every = cubarium_voxel::ticks_at_least_one(r.social.pair_check_s);
-        if moved.is_none() && den.is_none() && a.id % every == now % every {
+        if moved.is_none() && a.id % every == now % every {
             if let Some(m) = crate::bonded::living_mate(fauna, a.id).filter(|&m| m > a.id) {
-                moved = best(fauna, &|see, s| unmarked_to_pair(see, &r, (a.id, m), s, view));
+                // `None`: it stays. `Some(broods)`: it founds, never on a den holding another
+                // pair's brood (`broods` empty for a pair with no den).
+                let found = match den {
+                    None => Some(crate::bonded::Broods::default()),
+                    Some(d) => {
+                        let see = crate::live::AsSee::see(fauna);
+                        crate::bonded::ready_apart(&see, &a, (view.year(), view.dry_season_clock())).and_then(|_| {
+                            let broods = crate::bonded::broods(&see);
+                            (crate::bonded::other_brood(&see, &a, m, &broods) && crate::bonded::foreign_brood(&broods, lineage.index(), d, [a.id, m])).then_some(broods)
+                        })
+                    }
+                };
+                if let Some(broods) = found {
+                    let pair = [a.id, m];
+                    moved = best(fauna, &|see, s| unmarked_to_pair(see, &r, (a.id, m), s, view) && !crate::bonded::foreign_brood(&broods, lineage.index(), s, pair));
+                }
             }
         }
         if let Some(to) = moved.filter(|&to| Some(to) != den) {
