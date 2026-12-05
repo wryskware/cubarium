@@ -674,7 +674,9 @@ impl<'a> Edit<'a> {
                             let label = members[0];
                             for id in members {
                                 self.fauna.set_arrival_stomach(id, stomach);
-                                if spec.age == ArrivalAge::Young {
+                                // BONDS-FOUNDERS: a pack lineage's founders are already young
+                                // adults in their founder age band.
+                                if spec.age == ArrivalAge::Young && self.fauna.config().founder(founder).pack.is_none() {
                                     let lifespan = cubarium_voxel_fauna::draw_young_lifespan_ticks(
                                         &self.fauna.config().life, core.lifespan_median_s, id, rng.next_u64(),
                                     );

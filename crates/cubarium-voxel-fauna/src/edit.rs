@@ -537,7 +537,9 @@ impl crate::live::Cx<'_> {
         let host_pose = host.and_then(|h| self.index_of(h)).map(|i| (self.animals[i].site, self.animals[i].pose));
         // SUMMON-AGES: a young adult's life replaces the arrival's steady-population draw
         // (the same grown-body rule the arrival uses: a youngster keeps its newborn's life).
-        let young = (spec.age == ArrivalAge::Young && body >= phys.core.birth_body).then(|| {
+        // BONDS-FOUNDERS: a lineage with a founder age band (the Veilhound) is already a young
+        // adult in that band, so the band stands.
+        let young = (spec.age == ArrivalAge::Young && body >= phys.core.birth_body && phys.pack.is_none()).then(|| {
             crate::draw_young_lifespan_ticks(&self.config.life, phys.core.lifespan_median_s, id, crate::lifespan_salt(stance.site, self.tick))
         });
         let i = self.index_of(id).expect("just placed");

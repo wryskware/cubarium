@@ -615,6 +615,12 @@ pub struct Hound {
     /// it stands at. By name; a save without it reads no meeting.
     #[serde(default)]
     pub meet: Meeting,
+    /// **BONDS-PUPFLEE, the stranger a pup sensed** ([`pup_alarmed`]): the last tick this
+    /// dependent pup sensed a grown Veilhound it holds no packmate tie with (0: never); it
+    /// keeps to its den while that is within `pup_flee_hold_s`. By name; a save without it
+    /// reads no stranger.
+    #[serde(default)]
+    pub stranger_tick: u64,
 }
 
 /// The step a hound stands at in a meeting ([`meeting`]).
@@ -2012,6 +2018,39 @@ pub(crate) fn pup_travels(pk: &Pack, a: &Animal) -> bool {
     a.age_ticks as f64 * DT >= pk.pup_travel_age_fraction.max(0.0) * pk.independence_age_s
 }
 
+/// **BONDS-PUPFLEE, a stranger near the litter** (Wrysk 2026-12-05: "pups run home when
+/// strangers show up"): whether dependent pup `a` senses, by its own percept (fresh within
+/// `lost_s`), a grown Veilhound — alive, not young-looking ([`looks_young`]) — that it holds no
+/// packmate tie with ([`crate::pack::packmate`]: a neighbour, a rival or one it has never met,
+/// as the meeting ladder tells a non-packmate). Sensing one, it writes the tick to its own
+/// memory ([`Hound::stranger_tick`]). True while it senses one and for `pup_flee_hold_s` after
+/// it last did.
+fn pup_alarmed(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics, pk: &Pack, lost_s: f64) -> bool {
+    let now = fauna.tick;
+    let Some(lineage) = a.founder.map(|f| f.index() as u8) else { return false };
+    let senses = {
+        let see = fauna.see();
+        see.percept(a.id).is_some_and(|p| {
+            p.tracks().iter().any(|t| {
+                t.known
+                    && t.class == class::KIN
+                    && t.lineage == lineage
+                    && t.id != a.id
+                    && age_s(t, now) <= lost_s
+                    && !looks_young(&see.config, tac, t)
+                    && see.animal_by_id(t.id).is_some()
+                    && !crate::pack::packmate(&see, a.id, t.id)
+            })
+        })
+    };
+    if senses {
+        fauna.side.hounds.entry(a.id).or_default().stranger_tick = now;
+        return true;
+    }
+    let last = memory(fauna, a.id).stranger_tick;
+    last != 0 && now.saturating_sub(last) as f64 * DT <= pk.pup_flee_hold_s.max(0.0)
+}
+
 /// **BONDS-EAT, a travelling pup to its pack's howl**: pup `a`'s remembered regroup howl
 /// ([`Hound::howl`]) heard within `howl_keep_s`, from farther than `den_radius_m` and at most
 /// `reach_m` from its den centre `(dcx, dcz)`: the step of its litter's wading way there
@@ -2099,7 +2138,8 @@ pub(crate) fn tactic(
         label(fauna, id, "den", Subject::None);
         // BONDS stage 1, the orphan rule: a dependent that has met no carer for `orphan_days`
         // follows the nearest grown hound it sees (any group's), so it reaches a den and is fed.
-        if crate::bonded::orphan(fauna, &a) {
+        let orphan = crate::bonded::orphan(fauna, &a);
+        if orphan {
             let lost = phys.intent.subject_lost_s;
             let lead = fauna.percept(id).and_then(|p| {
                 p.tracks()
@@ -2112,6 +2152,22 @@ pub(crate) fn tactic(
                 label(fauna, id, "follow", Subject::None);
                 return Some(go_to(&a, t.x, t.z, ring, pk.rest_radius_m.max(geometry.length_m), 0.0));
             }
+        }
+        // BONDS-PUPFLEE (Wrysk 2026-12-05, "pups run home when strangers show up"): a pup with a
+        // den, not an orphan (that one seeks out any grown hound), that senses a grown
+        // Veilhound with no packmate tie to it, or did within `pup_flee_hold_s` ([`pup_alarmed`]),
+        // keeps to its den: outside `den_radius_m` it drops what it is doing, hungry or not, and
+        // runs home at its sprint; within it, it sets out for no kill and no howl (below).
+        let alarmed = den_held.is_some() && !orphan && pup_alarmed(fauna, &a, &tac, &pk, phys.intent.subject_lost_s);
+        if alarmed && d_den > pk.den_radius_m {
+            let top = crate::gait::sprint_forward(&fauna.config, founder);
+            let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
+            return Some(if routed {
+                route_run(fauna, view, &a, founder, to, ring, top, 0.0)
+            } else {
+                let act = go_to(&a, to.0, to.1, ring, 0.0, 0.0);
+                Actions { forward: act.forward * top, ..act }
+            });
         }
         // BONDS-EAT (Wrysk 2026-12-05, "pups can come out of the den to eat at the kill"): a
         // pup old enough to travel ([`pup_travels`]) goes to a kill within `pup_kill_m` of its
@@ -2128,7 +2184,8 @@ pub(crate) fn tactic(
             let near = fauna.percept(id).and_then(|p| p.carcass_ids().chain(escorted.iter().copied()).filter(|&c| {
                 let (x, z) = at(fauna, c);
                 let (dx, dz) = ring.delta((dcx, dcz), (x, z));
-                feast_left(fauna, c) && (in_den(fauna, c) || ((dx * dx + dz * dz).sqrt() <= reach_m && escorted.contains(&c)))
+                // BONDS-PUPFLEE: alarmed, only a carcass within the den.
+                feast_left(fauna, c) && (in_den(fauna, c) || (!alarmed && (dx * dx + dz * dz).sqrt() <= reach_m && escorted.contains(&c)))
             }).min_by(|p, q| {
                 let (px, pz) = at(fauna, *p);
                 let (qx, qz) = at(fauna, *q);
@@ -2148,7 +2205,7 @@ pub(crate) fn tactic(
             // a kill) heard within `howl_keep_s`, from beyond the nursery and within
             // `pup_kill_m` of the den: it walks there by its litter's wading way, where the
             // feeding adults are its escort. Reached (within `follow_m`), that howl is spent.
-            if travels && tac.heed_howl {
+            if travels && tac.heed_howl && !alarmed {
                 if let Some(act) = pup_to_howl(fauna, view, founder, &a, &tac, &pk, &geometry, &h, (dcx, dcz), reach_m) {
                     label(fauna, id, "follow", Subject::None);
                     return Some(act);

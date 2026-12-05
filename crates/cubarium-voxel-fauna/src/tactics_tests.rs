@@ -27,6 +27,8 @@ mod bonds_eat_indep;
 
 #[path = "bonds_gorge_indep2_tests.rs"]
 mod bonds_gorge_indep2;
+#[path = "bonds_pupflee_tests.rs"]
+mod bonds_pupflee;
 
 use super::*;
 use crate::controller::Actions;

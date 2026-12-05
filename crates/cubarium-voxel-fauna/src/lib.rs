@@ -208,6 +208,8 @@ mod testpass3_support;
 #[cfg(test)]
 mod bonds_founders_tests;
 #[cfg(test)]
+mod bonds_founders_indep_tests;
+#[cfg(test)]
 mod testpass3_state_tests;
 pub use step::shore_egg_site;
 
