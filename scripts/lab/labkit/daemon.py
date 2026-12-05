@@ -34,8 +34,9 @@ from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_ki
 from .core import gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
-                    RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
-                    unprobed_benefit)
+                    RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, timing_host_ok,
+                    toolchain_note, unprobed_benefit)
+from . import hostos
 from . import reserve
 from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
@@ -240,7 +241,9 @@ class Daemon:
         self.transports[host.name] = transport
         python = self.ctx.python if host.kind == "local" else host.python
         choice = host.launcher if host.launcher != "auto" else "setsid"
-        self.launchers[host.name] = LAUNCHERS[choice](transport, python)
+        # Only a Darwin launcher keeps its host awake (hosts.toml caffeinate; Inventory checks the pair).
+        extra = dict(caffeinate=host.caffeinate) if choice == "darwin" else {}
+        self.launchers[host.name] = LAUNCHERS[choice](transport, python, **extra)
 
     def _due(self, name, interval):
         now = self.clock()
@@ -253,17 +256,9 @@ class Daemon:
         """Seconds-long: reachability, home, load, L3 groups (this host's own sysfs), linger, and
         labd's own toolchain under the host's root (labkit/toolchain.py probe_lines)."""
         transport = self.transports[host.name]
-        # Busy CPU over PROBE_CPU_S (user nice system irq softirq steal, as `external_cpu`): loadavg
-        # also counts threads asleep in the kernel, so a device poller read as 2.5 busy threads and
-        # held every 12-thread task off an idle eidolon for hours (openrgb, 2026-10-23).
-        busy = "awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat"
-        script = ('echo "home $HOME"; echo "nproc $(nproc)"; '
-                  'echo "load $(cut -d" " -f1 /proc/loadavg)"; '
-                  'echo "mem $(awk \'/MemAvailable/ {print $2}\' /proc/meminfo)"; '
-                  f'a=$({busy}); sleep {self.PROBE_CPU_S}; b=$({busy}); '
-                  f'echo "busy $((b - a)) $(getconf CLK_TCK) {self.PROBE_CPU_S}"; '
-                  + (toolchain.probe_lines(host.root) if getattr(host, "root", None) else "") +
-                  'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
+        # Linux reads /proc and sysfs, a Darwin host sysctl, vm_stat and top (labkit/hostos.py).
+        script = hostos.probe_script(host, self.PROBE_CPU_S,
+                                     toolchain.probe_lines(host.root) if getattr(host, "root", None) else "")
         sampled_at = time.time()
         done = transport.run(script, timeout=20)
         if done.returncode:
@@ -1371,8 +1366,7 @@ class Daemon:
                 return
             live["fetch"] = seen[0][3]
         if host and host.kind != "local" and not spec.get("minute_file"):
-            script = (f"find {shlex.quote(self.remote_out(host, job, view))} -type f -printf '%s %T@\\n' 2>/dev/null"
-                      " | awk '{n++; s+=$1; if ($2>m) m=$2} END {print n+0, s+0, m+0}'\n")
+            script = hostos.output_signature_script(host, self.remote_out(host, job, view))
             done = self.transports[host.name].run(script, timeout=30)
             signature = done.stdout.split() if done.returncode == 0 else None
         elif spec.get("minute_file"):
@@ -1786,6 +1780,8 @@ class Daemon:
                 bound = same_host_bind(task, self.job_places(row["job"], row["name"]), self.inv.hosts)
                 if bound:
                     candidates = [h for h in candidates if h.name == bound]
+                # A timing job lands on a reference host (hosts.toml timing_named_only) only by name.
+                candidates = [h for h in candidates if timing_host_ok(task, h)]
             closed = []
             guard_reasons = {}
             idle_reasons = {}

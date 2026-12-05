@@ -266,6 +266,33 @@ each fetched task whose checkpoint validates at home goes back on its home (x86_
 section of `design/lab-daemon.md`. Code: `labkit/ec2.py` (`hour_limit`, `down`, `home_spec`);
 tests: `tests/test_ec2_limit.py`.
 
+## The MacBook (macOS host)
+
+`space-puter` (Wrysk's MacBook, Apple M3, 8 cores, 16 GB) is `os = "darwin"` in hosts.toml. Wrysk,
+2026-12-05: "we should probably add space-puter.local to the cluster as well so we have a reference on
+mac", then "aparently the cpu is fast and its very power efficient so i think its not wrong to put cpu
+jobs there". Every macOS difference sits in one seam, `labkit/hostos.py`, and `launch.DarwinLauncher`;
+Linux hosts send exactly the scripts they did.
+
+| | Linux host | the Mac |
+|---|---|---|
+| probe | /proc, sysfs L3 groups | `sysctl` (threads, load), `vm_stat` (free + inactive + speculative), `top -l 2` (busy cores), one group over all cores |
+| launcher | systemd or `setsid -f` | `darwin`: a Python fork + setsid, under `caffeinate -i` (hosts.toml `caffeinate`) |
+| liveness, freeze | /proc, `pkill -s` | `ps`, a process-group signal (macOS pkill has no `-s`) |
+| boot id | `/proc/sys/kernel/random/boot_id` | `sysctl kern.bootsessionuuid` |
+| pinning, idle | L3 affinity, SCHED_IDLE + nice 19 | **none** (`lab hosts`: "no CPU pinning (macOS)"), nice 19 only |
+| cargo | labd's toolchain | the same, after `SDKROOT=$(xcrun --show-sdk-path)`, CC/CXX `/usr/bin/cc`, `-isysroot`, no release debug info, no incremental |
+
+Placement: `auto_place = true` lets CPU jobs that fit land there unnamed (`auto_place = false` would
+take only specs naming the host, and a host kind such as `hosts = ["ssh"]` would not count as a name);
+`timing_named_only = true` keeps timing and same-host jobs (`same_host`) off it unless the spec names it;
+a task with a labd-built binary (`binary:` input: a Linux build, whatever its arch) never runs there
+(`hosts.linux_binaries`); `max_mem_gb = 10` leaves the laptop about 6 GB; no GPU lanes; never idle
+overcommitted. Asleep or away it reads as down and work waits; a reboot is a blameless requeue (Host
+reboots). Cargo work there waits for `lab bootstrap space-puter`; nextest suites for a cargo-nextest
+there, and `cargo-test` jobs plan with the desktop's arch (`kinds/cargo_test.py`), so they stay off it.
+Tests: `tests/test_darwin_host.py`.
+
 ## Host reboots
 
 A run its host's shutdown or reboot killed is the host's fault, as a spot loss is: it requeues

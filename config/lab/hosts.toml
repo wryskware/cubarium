@@ -199,6 +199,41 @@ python = "python3"
 speed = 1.0
 enabled = true
 
+[hosts.space-puter]
+# Wrysk's MacBook (Apple M3: 4 performance + 4 efficiency cores, 16 GB, macOS 15.5, arm64; probed
+# 2026-12-05). Wrysk, 2026-12-05: "we should probably add space-puter.local to the cluster as well so
+# we have a reference on mac", then: "aparently the cpu is fast and its very power efficient so i
+# think its not wrong to put cpu jobs there". So ordinary CPU jobs that fit may land here unnamed
+# (auto_place), while timing / same-host jobs come only when they name it (timing_named_only: it is a
+# reference machine, its numbers never mix into another host's A/B). labkit/hostos.py holds every
+# macOS difference: sysctl/vm_stat/top probe, the darwin launcher (no setsid/systemd/proc), NO CPU
+# PINNING (one group over all 8 cores, mixed P and E cores), idle = nice 19 only (no SCHED_IDLE),
+# cargo under the SDK's sysroot. A binary labd built (Linux) never runs here (hosts.py linux_binaries).
+# It is a laptop: asleep, away or with the lid shut (on battery) it reads as down and work waits.
+kind = "ssh"
+os = "darwin"
+launcher = "darwin"
+caffeinate = true           # tasks run under `caffeinate -i`: no idle sleep while one runs
+auto_place = true           # CPU jobs that fit may land here without naming it
+timing_named_only = true    # timing / same-host jobs only when the spec names space-puter
+address = "space-puter.local"   # login shell is fish: labd always sends `bash -s` (macOS bash 3.2)
+arch = "aarch64"
+cpus = 8
+groups = "auto"             # the probe reports one group over every core: macOS cannot pin
+gpu_lanes = []              # GPU water needs Metal work first (sim-bench --water gpu refuses this host)
+tools = []                  # the probe adds labd's rust after `lab bootstrap space-puter`; no nextest
+mem_gb = 16
+max_mem_gb = 10             # leaves ~6 GB for macOS and Wrysk's own apps
+max_cpu_fraction = 1.0
+reserve_cpus = 0
+idle = true                 # nice 19 (macOS has no SCHED_IDLE)
+external_load = true        # Wrysk's own use of the laptop holds labd's work back
+idle_overcommit = false
+root = "/Users/steven/cubarium-lab"   # labd writes only here
+python = "/opt/homebrew/bin/python3"  # 3.14; /usr/bin/python3 is the old CommandLineTools 3.9
+speed = 1.0
+enabled = true
+
 [ec2]
 # docs/graviton-training.md. A launch needs `lab approve ec2 ID --max-hours H --max-usd D`
 # every time; labd calls `down` when the queue drains or a limit is hit.

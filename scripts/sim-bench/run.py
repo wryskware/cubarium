@@ -12,7 +12,8 @@ the tip arms load a second save (`--tip-save`; an arm's `save` names its dir, de
    own probe lacks `tick_ms` (recorded in manifest.json), and builds it in release into one shared
    CARGO_TARGET_DIR (registry crates built once; each commit's own crates built from its own tree).
 3. Runs the arms in plan order, one at a time, each through run-study.py --slot 0 (one L3 group),
-   with the plan's water backend, from its commit's tree. JSONL in OUT/arms/<arm>.jsonl.
+   with the plan's water backend, from its commit's tree. JSONL in OUT/arms/<arm>.jsonl. A plan with
+   "pin": false (a macOS host: no CPU affinity there) runs each arm unpinned, without run-study.
 4. reduce.py writes OUT/table.txt, table.tsv, phases.tsv; then OUT/SIM_BENCH_DONE.
 Any failure writes OUT/SIM_BENCH_FAILED with the reason and exits 1. Work trees are deleted at the end.
 """
@@ -38,13 +39,15 @@ def supports_sets(source):
     return '"tick_ms"' in source and SET_CAPABILITY in source
 
 
-def arm_command(run_study, binary, save, arm, probe, water="cpu", card=None):
+def arm_command(run_study, binary, save, arm, probe, water="cpu", card=None, pin=True):
     switch = "on" if water == "gpu" else "off"
     # A remote host's own card (plan "remote_gpu"): the arm names it itself (on a labd lane, the same
     # name labd set).
     named = [f"CUBARIUM_GPU={card}"] if card else []
+    # pin=False (macOS): no run-study slot, the arm floats over every core.
+    slot = ["python3", str(run_study), "--slot", "0", "--"] if pin else []
     return [
-        "python3", str(run_study), "--slot", "0", "--", "env", f"CUBARIUM_WATER_GPU={switch}", *named,
+        *slot, "env", f"CUBARIUM_WATER_GPU={switch}", *named,
         str(binary), f"save={save}", f"arm={arm['name']}", f"backend={water}", f"rain={arm['rain']}",
         *(f"{key}={value}" for key, value in probe.items()),
         *(f"set={assignment}" for assignment in arm.get("sets", [])),
@@ -73,7 +76,7 @@ def check_save(save):
 
 def loadavg():
     try:
-        return [float(x) for x in Path("/proc/loadavg").read_text().split()[:3]]
+        return [round(x, 2) for x in os.getloadavg()]
     except OSError:
         return None
 
@@ -129,14 +132,21 @@ def main():
         die(f"fixture check: {e}")
 
     run_study = bench / "run-study.py"
+    pin = plan.get("pin", True)
+    darwin = sys.platform == "darwin"
     host = {
-        "host": platform.node(), "cpu": capture(["sh", "-c", "grep -m1 'model name' /proc/cpuinfo"]),
-        "nproc": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0)),
-        "groups": capture([sys.executable, str(run_study), "--list"]),
+        "host": platform.node(),
+        "cpu": (capture(["sysctl", "-n", "machdep.cpu.brand_string"]) if darwin
+                else capture(["sh", "-c", "grep -m1 'model name' /proc/cpuinfo"])),
+        "nproc": os.cpu_count(),
+        "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+        "groups": (capture([sys.executable, str(run_study), "--list"]) if pin
+                   else "none: no CPU pinning (macOS)"),
         "loadavg_start": loadavg(), "rustc": capture(["rustc", "-V"]), "cargo": capture(["cargo", "-V"]),
         "rustup_toolchain": os.environ.get("RUSTUP_TOOLCHAIN"),
         "CUBARIUM_WATER_GPU": os.environ.get("CUBARIUM_WATER_GPU"),
-        "sched": capture(["chrt", "-p", str(os.getpid())]), "nice": os.nice(0),
+        "sched": "no SCHED_IDLE on macOS" if darwin else capture(["chrt", "-p", str(os.getpid())]),
+        "nice": os.nice(0), "SDKROOT": os.environ.get("SDKROOT"),
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     (out / "host.json").write_text(json.dumps(host, indent=1) + "\n")
@@ -157,8 +167,9 @@ def main():
         short = arm["commit"][:12]
         binary = work / "bin" / short / "gpu_water_probe"
         argv = arm_command(run_study, binary, inputs / arm.get("save", "save"), arm, p, plan.get("water", "cpu"),
-                           remote["card"] if remote else None)
-        argv[0] = sys.executable
+                           remote["card"] if remote else None, pin)
+        if pin:
+            argv[0] = sys.executable
         (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
         before, t = loadavg(), time.monotonic()
         with open(out / "arms" / f"{arm['name']}.jsonl", "w") as so, open(out / "arms" / f"{arm['name']}.err", "w") as se:

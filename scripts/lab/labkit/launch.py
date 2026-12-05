@@ -140,6 +140,8 @@ class PollResult(dict):
 
 class Launcher:
     name = "?"
+    # The host's boot id, read by every poll (taskwrap.py writes the boot a task ran in).
+    BOOT_ID = "cat /proc/sys/kernel/random/boot_id 2>/dev/null"
 
     def __init__(self, transport, python="python3"):
         self.transport = transport
@@ -152,7 +154,7 @@ class Launcher:
         # Liveness first, rc.json second: taskwrap writes rc.json before it exits, so a task
         # that was dead at the check has its rc.json by the time we look. Checking rc.json
         # first raced a task ending between the two checks into a false "gone without rc.json".
-        lines = ['echo "- BOOT $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+        lines = [f'echo "- BOOT $({self.BOOT_ID})"',
                  "for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
                  f"  a=$({self.alive_check('$u', '$d')})",
@@ -287,26 +289,40 @@ class SystemdLauncher(Launcher):
         return result
 
 
+# Signal every process in session $c (pkill -s; a plain process-group kill where pkill is missing).
+SESSION_SIGNAL = ('if command -v pkill >/dev/null 2>&1; then pkill -{sig} -s "$c" 2>/dev/null; '
+                  'else kill -{sig} -- -"$c" 2>/dev/null; fi')
+
+
 class SetsidLauncher(Launcher):
     """Fallback only: a session leader plus pid files, polled through /proc."""
     name = "setsid"
+    # Shell tests over the process table: Linux reads /proc; DarwinLauncher reads ps.
+    WRAPPER_TEST = "grep -q taskwrap /proc/$p/cmdline 2>/dev/null"        # is pid $p a taskwrap?
+    CHILD_STATE = 'sed "s/.*) //" /proc/$c/stat 2>/dev/null | cut -d" " -f1'   # $c's state letter (T: stopped)
+    FRESH = '-newermt "-60 seconds"'                                          # find: written in the last minute
+    SESSION_SIGNAL = SESSION_SIGNAL                                             # signal session $c (below)
+
+    def detach(self, argv):
+        """The shell words that start argv in its own session, detached from this one."""
+        return f"setsid -f {argv}"
 
     def start(self, unit, launch_path, lab_dir, cwd, mem_gb=None, timeout_h=None, taskwrap=None):
         q = shlex.quote
         script = (f"mkdir -p {q(str(lab_dir))} && cd {q(str(cwd))} && "
-                  f"setsid -f {q(self.python)} {q(str(taskwrap))} {q(str(launch_path))} "
-                  f"</dev/null >>{q(str(lab_dir))}/wrap.log 2>&1\n")
+                  + self.detach(f"{q(self.python)} {q(str(taskwrap))} {q(str(launch_path))}") +
+                  f" </dev/null >>{q(str(lab_dir))}/wrap.log 2>&1\n")
         done = self.transport.run(script, timeout=30)
         if done.returncode:
-            raise LaunchError(f"setsid launch failed: {done.stderr.strip()[-400:]}", done.returncode)
+            raise LaunchError(f"{self.name} launch failed: {done.stderr.strip()[-400:]}", done.returncode)
 
     def alive_check(self, unit, lab_dir):
         # The wrapper writes pid.json right after starting its child; before that a fresh
         # launch may still be starting. An unknown answer keeps a normal task running and
         # an uncertain start pending; neither adoption nor relaunch is justified yet.
         return (f'p=$(sed -n \'s/.*"wrapper": \\([0-9]*\\).*/\\1/p\' "{lab_dir}/pid.json" 2>/dev/null); '
-                f'if [ -n "$p" ] && grep -q taskwrap /proc/$p/cmdline 2>/dev/null; then echo "{unit} ALIVE"; '
-                f'elif [ -z "$p" ] && [ -n "$(find "{lab_dir}" -maxdepth 1 -name launch.json -newermt "-60 seconds" 2>/dev/null)" ]; '
+                f'if [ -n "$p" ] && {self.WRAPPER_TEST}; then echo "{unit} ALIVE"; '
+                f'elif [ -z "$p" ] && [ -n "$(find "{lab_dir}" -maxdepth 1 -name launch.json {self.FRESH} 2>/dev/null)" ]; '
                 f'then echo "{unit} UNKNOWN"; else echo "{unit} DEAD"; fi')
 
     def stop(self, unit, lab_dir):
@@ -316,7 +332,7 @@ class SetsidLauncher(Launcher):
             f'p=$(sed -n \'s/.*"wrapper": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
             f'c=$(sed -n \'s/.*"child": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
             # A frozen (SIGSTOPped) task only acts on SIGTERM once continued.
-            f'[ -n "$c" ] && {{ {SESSION_SIGNAL.format(sig="CONT")}; }}; '
+            f'[ -n "$c" ] && {{ {self.SESSION_SIGNAL.format(sig="CONT")}; }}; '
             '[ -n "$p" ] && kill -TERM "$p" 2>/dev/null; '
             'for i in 1 2 3 4 5 6 7 8 9 10; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null || break; sleep 0.5; done; '
             '[ -n "$c" ] && kill -KILL -- -"$c" 2>/dev/null; [ -n "$p" ] && kill -KILL "$p" 2>/dev/null; true\n')
@@ -348,9 +364,9 @@ class SetsidLauncher(Launcher):
             lines.append(
                 f'p=$(sed -n \'s/.*"wrapper": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
                 f'c=$(sed -n \'s/.*"child": \\([0-9]*\\).*/\\1/p\' {q}/pid.json 2>/dev/null); '
-                f'if [ -f {q}/rc.json ] || [ -z "$c" ] || [ -z "$p" ] || ! grep -q taskwrap /proc/$p/cmdline 2>/dev/null; '
-                f'then echo {u} GONE; else {SESSION_SIGNAL.format(sig=sig)}; '
-                f'for i in 1 2 3 4 5 6 7 8 9 10; do st=$(sed "s/.*) //" /proc/$c/stat 2>/dev/null | cut -d" " -f1); '
+                f'if [ -f {q}/rc.json ] || [ -z "$c" ] || [ -z "$p" ] || ! {self.WRAPPER_TEST}; '
+                f'then echo {u} GONE; else {self.SESSION_SIGNAL.format(sig=sig)}; '
+                f'for i in 1 2 3 4 5 6 7 8 9 10; do st=$({self.CHILD_STATE}); '
                 f'{stopped} && break; sleep 0.05; done; echo {u} STATE "${{st:-none}}"; fi')
         done = self.transport.run("\n".join(lines) + "\n", timeout=60)
         if done.returncode:
@@ -367,11 +383,32 @@ class SetsidLauncher(Launcher):
         return result
 
 
-# Signal every process in session $c (pkill -s; a plain process-group kill where pkill is missing).
-SESSION_SIGNAL = ('if command -v pkill >/dev/null 2>&1; then pkill -{sig} -s "$c" 2>/dev/null; '
-                  'else kill -{sig} -- -"$c" 2>/dev/null; fi')
+class DarwinLauncher(SetsidLauncher):
+    """A macOS host (labkit/hostos.py): no setsid, systemd or /proc. A Python fork + setsid detaches the
+    wrapper (as `setsid -f`); ps answers liveness and stop state; kern.bootsessionuuid is the boot id.
+    With `caffeinate` (hosts.toml) the wrapper runs under `caffeinate -i`, which holds the laptop out of
+    idle sleep until the wrapper exits; the wrapper's pid is still taskwrap's own (caffeinate execs nothing
+    in between), so stop, freeze and the poll work on it unchanged. bash 3.2 safe."""
+    name = "darwin"
+    BOOT_ID = "sysctl -n kern.bootsessionuuid 2>/dev/null"
+    WRAPPER_TEST = "ps -p $p -o command= 2>/dev/null | grep -q taskwrap"
+    CHILD_STATE = "ps -o state= -p $c 2>/dev/null | cut -c1"
+    FRESH = "-mtime -60s"     # BSD find: modified less than 60 s ago
+    # macOS pkill has no -s: signal the process group (taskwrap starts the child as its own session
+    # and group leader, so the group is the session unless a descendant made its own).
+    SESSION_SIGNAL = 'kill -{sig} -- -"$c" 2>/dev/null'
+    DETACH = "import os, sys\nif os.fork(): os._exit(0)\nos.setsid()\nos.execvp(sys.argv[1], sys.argv[1:])"
 
-LAUNCHERS = {"systemd": SystemdLauncher, "setsid": SetsidLauncher}
+    def __init__(self, transport, python="python3", caffeinate=False):
+        super().__init__(transport, python)
+        self.caffeinate = caffeinate
+
+    def detach(self, argv):
+        awake = "caffeinate -i " if self.caffeinate else ""
+        return f"{shlex.quote(self.python)} -c {shlex.quote(self.DETACH)} {awake}{argv}"
+
+
+LAUNCHERS = {"systemd": SystemdLauncher, "setsid": SetsidLauncher, "darwin": DarwinLauncher}
 
 
 def systemd_user_works(transport):

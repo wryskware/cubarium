@@ -17,7 +17,7 @@ import time
 import tomllib
 from types import SimpleNamespace
 
-from . import budget, history, learn, toolchain
+from . import budget, history, hostos, learn, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, remote_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
@@ -348,6 +348,12 @@ def print_hosts(store, paths, brief=False):
             notes += f"; {freed:g} threads freed by released instances"
         if probe.get("launcher"):
             notes += f"; launcher {probe['launcher']}"
+        if hostos.is_darwin(host):
+            notes += f"; {hostos.NO_PIN}; launcher darwin" + ("; caffeinate -i while tasks run" if host.caffeinate else "")
+        if not host.auto_place:
+            notes += "; takes only jobs that name it"
+        if host.timing_named_only:
+            notes += "; timing jobs only when they name it"
         if probe.get("load") is not None:
             notes += f"; load {probe['load']}"
         if host.kind == "local":
