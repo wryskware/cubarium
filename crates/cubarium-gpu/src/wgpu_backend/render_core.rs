@@ -2644,6 +2644,25 @@ impl RenderCore {
         }
     }
 
+    /// COVER-WIRE: [`Self::set_fine_models`] with `room` bytes of faces to spare for
+    /// [`Self::put_fine_model`].
+    pub fn set_fine_models_with_room(&mut self, gpu: &Gpu, models: Vec<crate::fine::Model>, room: u64) -> Result<()> {
+        match &mut self.fine {
+            Some(f) => f.set_models_with_room(gpu, models, room),
+            None => Ok(()),
+        }
+    }
+
+    /// COVER-WIRE: fine model `index` replaced (or, at the count, added) in place, only its
+    /// own bytes uploaded (`fine::FinePass::put_model`). `false`: it did not fit; set the
+    /// whole list again. Nothing without a fine pass.
+    pub fn put_fine_model(&mut self, gpu: &Gpu, index: usize, model: crate::fine::Model) -> Result<bool> {
+        match &mut self.fine {
+            Some(f) => f.put_model(gpu, index, model),
+            None => Ok(false),
+        }
+    }
+
     /// The fine pass's models (`None`: no fine pass).
     pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
         self.fine.as_ref().map(|f| f.models())

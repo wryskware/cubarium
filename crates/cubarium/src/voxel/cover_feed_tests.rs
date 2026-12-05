@@ -159,3 +159,46 @@ fn a_cover_change_in_the_field_reaches_the_feed_and_rebuilds_only_its_brick() {
     let same = |built: &Built| built.bricks.iter().find(|b| b.key == far).map(|b| b.model.clone()).expect("the far brick");
     assert!(Arc::ptr_eq(&same(&a), &same(&b)), "an unchanged brick is the same model");
 }
+
+/// Bricks of springturf at `xs` (one face each, full), as a build.
+fn built_at(xs: &[u32], cache: &mut BrickCache, fill: f32) -> Built {
+    let config = FloraConfig::default();
+    let faces = xs.iter().map(|&x| {
+        let face = FaceIn { site: Site { x, y: 3, z: 2 }, species: Species::Springturf, cover: 1.0, fill, size: 1.0,
+            cured: false, moisture: 1.0, defence: 0.0, stripped: false, parcel: 0.0, colours: colours(&config, Species::Springturf) };
+        CoverFace { face, solid: 0b111_111_111 }
+    }).collect();
+    build(&CoverFaces { faces, width: 64, height: 12, depth: 4, wrap_z: false, tick: 0 }, cache).expect("built")
+}
+
+#[test]
+fn the_scene_puts_only_changed_and_new_bricks_and_reuses_a_gone_bricks_slot() {
+    let mut cache = BrickCache::default();
+    let mut scene = CoverScene::default();
+    // Bricks at x 0, 8 and 16.
+    scene.take(built_at(&[1, 9, 17], &mut cache, 1.0));
+    let models = scene.whole(5);
+    assert_eq!((models.len(), scene.count, scene.base), (3, 3, Some(5)));
+    assert_eq!(scene.owed(), 0);
+    let slot_of = |scene: &CoverScene, x: u32| scene.instances(5).into_iter()
+        .find(|i| i.key == BrickKey::of(0, Site { x, y: 3, z: 2 }).id()).map(|i| i.model);
+    let at8 = slot_of(&scene, 9).expect("brick 8");
+
+    // Brick 8 grazed (its cells change), brick 16 gone, brick 24 new; brick 0 as it was.
+    let mut next = built_at(&[1, 17], &mut cache, 1.0);
+    let other = built_at(&[9, 25], &mut BrickCache::default(), 0.6);
+    assert_eq!(other.bricks.len(), 2, "the grazed brick still draws");
+    next.bricks.retain(|b| b.key.x == 0);
+    next.bricks.extend(other.bricks);
+    let at16 = slot_of(&scene, 17).expect("brick 16");
+    scene.take(next);
+    assert_eq!(scene.owed(), 2, "the changed and the new brick are owed, the kept one is not");
+    let puts = scene.puts(usize::MAX);
+    let slots: Vec<usize> = puts.iter().map(|(s, _)| *s + 5).collect();
+    assert!(slots.contains(&at8), "the changed brick keeps its slot");
+    assert!(slots.contains(&at16), "the new brick takes the gone brick's slot");
+    assert_eq!(scene.count, 3, "no slot added");
+    assert_eq!(scene.instances(5).len(), 3, "one instance a brick drawn");
+    assert!(slot_of(&scene, 17).is_none(), "the gone brick is not drawn");
+    assert_eq!(scene.puts(usize::MAX).len(), 0, "nothing left owed");
+}

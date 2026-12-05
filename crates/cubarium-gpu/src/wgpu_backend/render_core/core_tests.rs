@@ -1759,6 +1759,51 @@ fn switching_fine_off_draws_no_fine_instances() {
     rig.no_errors();
 }
 
+/// COVER-WIRE: models put in place (one replaced by a larger one, one added) draw exactly
+/// what a whole list holding them draws, and a put past the pass's room changes nothing.
+#[test]
+fn fine_models_put_in_place_draw_as_the_whole_list_would() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    // `n` cubes along x, a voxel apart (each its own six faces).
+    let row = |rgb: [f32; 3], n: i32| Model::build(&ModelSpec { name: "row".into(), finest: 1.0,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..n).map(|x| ([2 * x, 0, 0], 0, 0))),
+        vec![Colour { base: rgb, emit: None }]).unwrap();
+    let (red, blue, green) = (row([1.0, 0.0, 0.0], 1), row([0.0, 0.0, 1.0], 2), row([0.0, 1.0, 0.0], 1));
+    let at = |key: u64, model: usize, z: f32| FineInstance { key, model, place: FinePlace::Free { pos: [12.0, 5.0, z], heading: 0.0 } };
+    let both = vec![at(1, 0, 5.0), at(2, 1, 7.0)];
+    let look = crate::fine::LodLook::default();
+    let view = CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC);
+
+    let mut whole = rig.core();
+    whole.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![blue.clone(), green.clone()], ..Default::default() })).unwrap();
+    whole.set_fine_instances(both.clone(), look, Some(0));
+    let want = rig.shot(&mut whole, &view, CoreLook::default()).rgba;
+
+    let mut put = rig.core();
+    put.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    put.set_fine_models_with_room(&rig.gpu, vec![red.clone()], 4096).unwrap();
+    put.set_fine_instances(vec![at(1, 0, 5.0)], look, Some(0));
+    let first = rig.shot(&mut put, &view, CoreLook::default()).rgba;
+    assert_ne!(first, want, "the red model draws otherwise");
+    assert!(put.put_fine_model(&rig.gpu, 0, blue.clone()).unwrap(), "a larger model goes into the room");
+    assert!(put.put_fine_model(&rig.gpu, 1, green.clone()).unwrap(), "an added model goes into the room");
+    put.set_fine_instances(both, look, Some(0));
+    assert_eq!(put.fine_models().unwrap(), &[blue.clone(), green.clone()][..]);
+    let got = rig.shot(&mut put, &view, CoreLook::default()).rgba;
+    assert!(got == want, "put in place: the picture of the whole list");
+
+    let long = row([1.0, 1.0, 1.0], 120);
+    assert!(long.levels[0].bytes() > 4096);
+    assert!(!put.put_fine_model(&rig.gpu, 1, long).unwrap(), "past the room: refused");
+    assert_eq!(put.fine_models().unwrap(), &[blue, green][..], "a refused put changes nothing");
+    assert!(rig.shot(&mut put, &view, CoreLook::default()).rgba == want);
+    rig.no_errors();
+}
+
 /// FINE-RIG Arm SKIN: a skinned model posed by its rest rows draws what it draws unposed (its
 /// rest model), and turning one bone changes the picture.
 #[test]

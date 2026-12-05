@@ -127,6 +127,12 @@ struct Args {
     shower_still: bool,
     #[arg(long)]
     indexed_plant_quads: bool,
+    /// COVER-WIRE: after each camera's still, this many frames drawn again at it (the pass's
+    /// models and instances as the app last set them, the fine clock stepping at 60 a second):
+    /// their median GPU ms (the core and sky passes) and the fine pass's counts, in
+    /// `OUT/<camera>-gpu.json`.
+    #[arg(long, default_value_t = 0)]
+    measure_frames: u32,
     /// Advance the world during the orbit.
     #[arg(long)]
     orbit_live: bool,
@@ -702,6 +708,26 @@ fn main() -> Result<()> {
             })?;
         }
         png(&dir.join("000000.png"), &f)?;
+        if args.measure_frames > 0 {
+            let n = args.measure_frames;
+            let measured = live.host.with_frozen_free_frame(|gpu, r, core, look| {
+                let view = cam.view(size);
+                let mut ms = Vec::new();
+                for i in 0..n {
+                    core.set_fine_clock(10.0 + f64::from(i) / 60.0);
+                    if let Some(t) = core.render(gpu, r, &view, look, size)?.1 {
+                        ms.push(t.frame());
+                    }
+                }
+                ms.sort_by(f64::total_cmp);
+                let stats = core.fine_stats();
+                Ok(json!({"frames": ms.len(), "gpu_ms_median": ms.get(ms.len() / 2), "gpu_ms_min": ms.first(),
+                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name,
+                    "size": [size.0, size.1], "primary": format!("{:?}", look.primary), "temporal": look.temporal.is_some()}))
+            })?;
+            eprintln!("hosted_capture: {name} measured {measured}");
+            std::fs::write(out.join(format!("{name}-gpu.json")), serde_json::to_vec_pretty(&measured)?)?;
+        }
         shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for arm in &args.sampling {

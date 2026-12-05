@@ -297,6 +297,17 @@ impl BrickKey {
     pub fn id(&self) -> u64 {
         KEY | (u64::from(self.look) << 56) | (u64::from(self.x) << 32) | (u64::from(self.z) << 8) | u64::from(self.band & 0xff)
     }
+
+    /// How the fine pass places its brick: the layered levels' distance blend, with the
+    /// meadow's wind and sheen for the grass and still for the mosses (the capture's places).
+    pub fn place(&self) -> FinePlace {
+        FinePlace::Meadow { pos: [self.x as f32, 0.0, self.z as f32], layered: true, still: self.look != 0 }
+    }
+
+    /// Its brick's fine instance, its model at `model`.
+    pub fn instance(&self, model: usize) -> FineInstance {
+        FineInstance { key: self.id(), model, place: self.place() }
+    }
 }
 
 /// One built brick.
@@ -306,18 +317,16 @@ pub struct Brick {
     /// Its anchor (world voxels).
     pub pos: [f32; 3],
     pub model: Arc<Model>,
+    /// The faces it holds.
+    pub faces: usize,
+    /// Their mean support `y`.
+    pub y: f32,
 }
 
 impl Brick {
-    /// How the fine pass places it: the layered levels' distance blend, with the meadow's
-    /// wind and sheen for the grass and still for the mosses (the capture's places).
+    /// How the fine pass places it ([`BrickKey::place`]).
     pub fn place(&self) -> FinePlace {
-        FinePlace::Meadow { pos: self.pos, layered: true, still: self.key.look != 0 }
-    }
-
-    /// Its fine instance, its model at `model`.
-    pub fn instance(&self, model: usize) -> FineInstance {
-        FineInstance { key: self.key.id(), model, place: self.place() }
+        self.key.place()
     }
 }
 
@@ -350,6 +359,20 @@ impl Built {
     /// The device bytes of the bricks' faces (all levels).
     pub fn model_bytes(&self) -> usize {
         self.bricks.iter().flat_map(|b| &b.model.levels).map(FineLevel::bytes).sum()
+    }
+
+    /// One line for the log: per look its faces and bricks and its fullest brick's middle,
+    /// and the bricks' device bytes.
+    pub fn summary(&self) -> String {
+        let mut out = format!("{} faces (tick {})", self.faces, self.tick);
+        for (i, name) in LOOKS.iter().enumerate() {
+            let mine = self.bricks.iter().filter(|b| usize::from(b.key.look) == i);
+            let (n, faces) = mine.clone().fold((0, 0), |(n, f), b| (n + 1, f + b.faces));
+            let full = mine.max_by_key(|b| b.faces).map_or_else(String::new, |b|
+                format!(" fullest at ({:.0}, {:.0}, {:.0})", b.pos[0] + BRICK as f32 / 2.0, b.y + 1.0, b.pos[2] + BRICK as f32 / 2.0));
+            out += &format!("; {name}: {faces} faces in {n} bricks{full}");
+        }
+        out + &format!("; {:.1} MB of faces", self.model_bytes() as f64 / 1e6)
     }
 }
 
@@ -664,7 +687,8 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
     }
     let env = Env { seconds: 0.0, wind: 0.0, today: None };
     let old = &cache.bricks;
-    let made: Vec<(BrickKey, u64, Option<Arc<Model>>, bool)> = groups.par_iter().map(|(key, list)| {
+    let made: Vec<(BrickKey, u64, Option<Arc<Model>>, bool, usize, f32)> = groups.par_iter().map(|(key, list)| {
+        let y = list.iter().map(|(f, _)| f.face.site.y as f32).sum::<f32>() / list.len().max(1) as f32;
         let solid = Solid::of(list);
         let look = looks.look(usize::from(key.look));
         let levels = if key.look == 0 {
@@ -674,10 +698,10 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
         };
         let hash = cells_hash(&levels, list);
         if let Some((h, model)) = old.get(key) && *h == hash {
-            return Ok((*key, hash, model.clone(), false));
+            return Ok((*key, hash, model.clone(), false, list.len(), y));
         }
         if levels.is_empty() {
-            return Ok((*key, hash, None, true));
+            return Ok((*key, hash, None, true, list.len(), y));
         }
         let model = if key.look == 0 {
             meadow_model(look.name(), &levels)?
@@ -685,19 +709,128 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
             let occupancy = cushions::coarse_occupancy(look.name()).ok_or_else(|| anyhow!("{}: no coarse occupancy", look.name()))?;
             moss_model(look.name(), occupancy, &levels, *key, &solid)?
         };
-        Ok((*key, hash, Some(Arc::new(model)), true))
+        Ok((*key, hash, Some(Arc::new(model)), true, list.len(), y))
     }).collect::<Result<_>>()?;
     let mut built = Built { flat, quarters, faces: faces.faces.len(), tick: faces.tick, ..Built::default() };
     let mut bricks = FxHashMap::default();
-    for (key, hash, model, fresh) in made {
+    for (key, hash, model, fresh, faces, y) in made {
         if fresh { built.rebuilt += 1 } else { built.reused += 1 }
         if let Some(model) = &model {
-            built.bricks.push(Brick { key, pos: [key.x as f32, 0.0, key.z as f32], model: model.clone() });
+            built.bricks.push(Brick { key, pos: [key.x as f32, 0.0, key.z as f32], model: model.clone(), faces, y });
         }
         bricks.insert(key, (hash, model));
     }
     cache.bricks = bricks;
     Ok(built)
+}
+
+/// **The cover bricks as the fine pass holds them** (after the scene's other models): which
+/// slot of the pass's model list each brick's model sits in, and what is still to be put
+/// there. A build that changed some bricks puts only those, a few megabytes a frame
+/// (`RenderCore::put_fine_model`), so a plant step's growth never re-sends the whole list; the
+/// whole list goes up only on a fresh pass, when the models before the bricks changed, or
+/// when a brick no longer fits the pass's room.
+#[derive(Default)]
+pub struct CoverScene {
+    /// The newest build's bricks, in key order.
+    latest: Vec<Brick>,
+    /// Each brick drawn: its slot and the model put there.
+    slots: FxHashMap<BrickKey, (usize, Arc<Model>)>,
+    /// Slots of bricks gone, to be used again.
+    free: Vec<usize>,
+    /// Slots in the pass (its models past the scene's others).
+    pub count: usize,
+    /// Bricks whose newest model is not yet put.
+    pending: BTreeMap<BrickKey, Arc<Model>>,
+    /// The newest paint, owed to the core.
+    pub flat: Vec<GroundPaint>,
+    pub quarters: Vec<GroundQuarters>,
+    pub paint_owed: bool,
+    /// The count of the scene's other models the slots follow (`None`: the whole list is
+    /// owed).
+    pub base: Option<usize>,
+    /// Bytes put in place, and whole lists sent (diagnostics and tests).
+    pub put_bytes: u64,
+    pub wholes: u64,
+}
+
+impl CoverScene {
+    /// Whether any build has come in.
+    pub fn active(&self) -> bool {
+        !self.latest.is_empty() || !self.slots.is_empty() || self.paint_owed
+    }
+
+    /// Take in a build: its changed and new bricks owed, its gone bricks' slots freed, its
+    /// paint owed.
+    pub fn take(&mut self, built: Built) {
+        self.pending.clear();
+        let keep: rustc_hash::FxHashSet<BrickKey> = built.bricks.iter().map(|b| b.key).collect();
+        let gone: Vec<BrickKey> = self.slots.keys().filter(|k| !keep.contains(k)).copied().collect();
+        for k in gone {
+            if let Some((slot, _)) = self.slots.remove(&k) {
+                self.free.push(slot);
+            }
+        }
+        for b in &built.bricks {
+            if !self.slots.get(&b.key).is_some_and(|(_, m)| Arc::ptr_eq(m, &b.model)) {
+                self.pending.insert(b.key, b.model.clone());
+            }
+        }
+        self.latest = built.bricks;
+        self.flat = built.flat;
+        self.quarters = built.quarters;
+        self.paint_owed = true;
+    }
+
+    /// **The whole list**: every brick of the newest build in slots `0..`, its models in slot
+    /// order; nothing left owed. `base` is the count of the models before them.
+    pub fn whole(&mut self, base: usize) -> Vec<Arc<Model>> {
+        self.slots.clear();
+        self.free.clear();
+        self.pending.clear();
+        for (i, b) in self.latest.iter().enumerate() {
+            self.slots.insert(b.key, (i, b.model.clone()));
+        }
+        self.count = self.latest.len();
+        self.base = Some(base);
+        self.wholes += 1;
+        self.latest.iter().map(|b| b.model.clone()).collect()
+    }
+
+    /// The owed bricks to put this frame, up to about `budget` bytes of faces (at least one):
+    /// each with the slot it goes to (its own, a freed one, or the next past the last).
+    pub fn puts(&mut self, budget: usize) -> Vec<(usize, Arc<Model>)> {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        while bytes < budget {
+            let Some((key, model)) = self.pending.pop_first() else { break };
+            let slot = match self.slots.get(&key) {
+                Some((slot, _)) => *slot,
+                None => self.free.pop().unwrap_or_else(|| {
+                    self.count += 1;
+                    self.count - 1
+                }),
+            };
+            let b = model.levels.iter().map(FineLevel::bytes).sum::<usize>();
+            bytes += b;
+            self.put_bytes += b as u64;
+            self.slots.insert(key, (slot, model.clone()));
+            out.push((slot, model));
+        }
+        out
+    }
+
+    /// Bricks still owed.
+    pub fn owed(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// The fine instances of the bricks drawn, their models from `base`, in key order.
+    pub fn instances(&self, base: usize) -> Vec<FineInstance> {
+        let mut v: Vec<(&BrickKey, usize)> = self.slots.iter().map(|(k, (slot, _))| (k, *slot)).collect();
+        v.sort_unstable_by_key(|(k, _)| **k);
+        v.into_iter().map(|(key, slot)| key.instance(base + slot)).collect()
+    }
 }
 
 /// **The build off the presenter**: one thread at a time takes the newest faces and the
