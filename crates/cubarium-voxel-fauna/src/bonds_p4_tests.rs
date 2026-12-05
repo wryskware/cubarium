@@ -168,12 +168,20 @@ fn the_side_with_less_resolve_yields_without_a_fight() {
         let mut flora = Flora::new(FloraConfig::default());
         let mut yielded = false;
         let mut displayed = false;
+        // The one it yields to, read while it yields: a hound that yields walks out of `meet_m`
+        // within the display and its meeting ends (BONDS-GORGE: well-stocked strangers no
+        // longer patrol after it and hold it in range), so the end of the window need not
+        // still hold it.
+        let mut yielded_to = None;
         // The display's length: the step at which the stronger may first chase.
         let display_ticks = (f.config().founder(VH).pack.unwrap().tactics.display_s / crate::DT) as usize;
         for k in 0..display_ticks {
             f.step_with(&w, &mut flora, 1);
             let m = meet(&f, res);
             yielded |= m.phase == MeetPhase::Yield;
+            if m.phase == MeetPhase::Yield {
+                yielded_to = yielded_to.or(m.rival);
+            }
             displayed |= m.phase == MeetPhase::Display;
             for &g in &gang {
                 assert!(!matches!(meet(&f, g).phase, MeetPhase::Chase | MeetPhase::Fight), "with den {with_den}, tick {k}: a stranger with no stake never chases or fights");
@@ -184,7 +192,7 @@ fn the_side_with_less_resolve_yields_without_a_fight() {
             assert!(!yielded && displayed, "with its den the resident stands its display (yielded {yielded}, displayed {displayed})");
         } else {
             assert!(yielded, "without its den the resident yields");
-            let rival = meet(&f, res).rival.expect("it yields to one");
+            let rival = yielded_to.expect("it yields to one");
             assert!(gang.contains(&rival), "its rival is one of the strangers");
             assert_eq!(rival_kind(&f, res, rival), Some(BondKind::Rival { won: false }), "it remembers a rival it lost to");
         }

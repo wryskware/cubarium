@@ -1,8 +1,11 @@
 //! **BONDS-PATROL, independent contracts** (written from the brief's six requirements, not from
 //! the package's own tests; Wrysk 2026-12-04: "reserves dont generally correspond to how hungry
 //! something is"). A Veilhound's hunger is its stomach, not its energy reserve: one with an
-//! empty stomach and a full reserve leaves its den and patrols, a fed one rests there, and the
-//! reserve alone sends no one out.
+//! empty stomach leaves its den and patrols, a fed one rests there, and the reserve alone sends
+//! no one out. BONDS-GORGE (Wrysk 2026-12-05: "gorge then rest like wolves do") refines it: the
+//! stomach says it wants food, the reserve whether it is worth getting up for. A hungry hound
+//! gets up only with its reserve under `pack.tactics.search_reserve` (set here); over it, it
+//! rests on its empty stomach as a fed one does, and sleeps out of its hours.
 //!
 //! Whole-tick scenes: a Diurnal Veilhound group founded at a den on a flat plain, every body on
 //! its own heuristic with a neutral temperament, nothing else alive (no prey, no carcass). The
@@ -71,7 +74,7 @@ const MIDNIGHT: f64 = 0.0;
 /// The on/off rhythms; the Veilhound Diurnal with no night window and no lure; its emergency
 /// latch on only past 0.9 hunger (clear under 0.8), so a full or half reserve is never an
 /// emergency; its appetite floor `s0` 0.15 of its stomach; the patrol on with a 2 m least hop;
-/// a 1 m den radius.
+/// a 1 m den radius; the search line [`LINE`].
 fn config() -> FaunaConfig {
     let mut c = crate::rhythm::fixed_config();
     c.hunt.patrol = true;
@@ -88,8 +91,12 @@ fn config() -> FaunaConfig {
     let pk = phys.pack.as_mut().expect("the Veilhound's pack table");
     pk.den_radius_m = DEN_RADIUS_M;
     pk.rest_radius_m = 0.5 * DEN_RADIUS_M;
+    pk.tactics.search_reserve = LINE;
     c
 }
+
+/// The search line set for these cases (`pack.tactics.search_reserve`), a share of the cap.
+const LINE: f64 = 0.6;
 
 /// What a case holds a body at, each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +108,13 @@ struct Hold {
 }
 
 const FED: Hold = Hold { stomach_full: true, reserve: 1.0 };
-const HUNGRY: Hold = Hold { stomach_full: false, reserve: 1.0 };
+/// An empty stomach, the reserve half (under the line; hunger 0.5, no emergency).
+const HUNGRY: Hold = Hold { stomach_full: false, reserve: 0.5 };
+/// BONDS-GORGE: an empty stomach and a full reserve (over the line).
+const HUNGRY_STOCKED: Hold = Hold { stomach_full: false, reserve: 1.0 };
+/// BONDS-GORGE: an empty stomach, the reserve just over and just under the line.
+const HUNGRY_JUST_OVER: Hold = Hold { stomach_full: false, reserve: LINE + 0.02 };
+const HUNGRY_JUST_UNDER: Hold = Hold { stomach_full: false, reserve: LINE - 0.02 };
 /// A full stomach and a half-empty reserve (hunger 0.5, far under the emergency line).
 const HALF_RESERVE_FED: Hold = Hold { stomach_full: true, reserve: 0.5 };
 
@@ -186,8 +199,8 @@ fn watch(world: &World, f: &mut Fauna, flora: &mut Flora, s: f64, holds: &[(u64,
 // ------------------------------------------------------------------ 1, 2: in its hours
 
 /// **Requirement 1: a hungry hound leaves its den, past a fed packmate resting there.** A pair
-/// at their den at noon (inside their hours), no prey: A with an empty stomach and a full
-/// reserve, B fed. Within `WATCH_S` A goes beyond the den radius. Gated on the reserve (the old
+/// at their den at noon (inside their hours), no prey: A with an empty stomach and a half
+/// reserve (under the search line), B fed. Within `WATCH_S` A goes beyond the den radius. Gated on the reserve (the old
 /// emergency gate) it stood or lay at the den; gated on the packmate's rest it stayed with it.
 #[test]
 fn bonds_patrol_indep_a_hungry_hound_with_a_full_reserve_leaves_its_den() {
@@ -227,8 +240,8 @@ fn bonds_patrol_indep_a_full_stomach_with_a_half_reserve_rests_like_a_fed_hound(
 
 /// **Requirement 3, the rhythm: outside its hours a fed hound sleeps, a hungry one stays up.** A
 /// lone hound at its den at midnight. Fed: asleep within `SETTLE_S` and still asleep at the end
-/// of the watch. Hungry (empty stomach, full reserve, no emergency): never asleep over
-/// `SETTLE_S + WATCH_S`.
+/// of the watch. Hungry (empty stomach, reserve under the search line, no emergency): never
+/// asleep over `SETTLE_S + WATCH_S`.
 #[test]
 fn bonds_patrol_indep_outside_its_hours_a_fed_hound_sleeps_and_a_hungry_one_stays_up() {
     let (world, mut f, mut flora, ids) = group(MIDNIGHT, 1);
@@ -241,14 +254,14 @@ fn bonds_patrol_indep_outside_its_hours_a_fed_hound_sleeps_and_a_hungry_one_stay
     let (world, mut f, mut flora, ids) = group(MIDNIGHT, 1);
     let hungry = ids[0];
     let seen = watch(&world, &mut f, &mut flora, SETTLE_S + WATCH_S, &[(hungry, HUNGRY)]);
-    assert!(!seen[0].ever_emergency, "fixture: a full reserve, no emergency");
+    assert!(!seen[0].ever_emergency, "fixture: a half reserve, no emergency");
     assert!(!seen[0].ever_asleep, "the hungry hound never sleeps outside its hours");
 }
 
 /// **Requirement 3, the wake: a sleeper whose stomach is emptied wakes in seconds.** A lone fed
-/// hound at midnight falls asleep; its stomach is then emptied, its reserve held full. It is
-/// awake within `WAKE_S`, never in an emergency. Waking on the reserve (the old emergency) it
-/// would sleep on.
+/// hound at midnight falls asleep; its stomach is then emptied, its reserve held at half (under
+/// the search line). It is awake within `WAKE_S`, never in an emergency. Waking on the reserve's
+/// emergency (the old rule) it would sleep on.
 #[test]
 fn bonds_patrol_indep_a_sleeper_whose_stomach_is_emptied_wakes_soon() {
     let (world, mut f, mut flora, ids) = group(MIDNIGHT, 1);
@@ -271,13 +284,69 @@ fn bonds_patrol_indep_a_sleeper_whose_stomach_is_emptied_wakes_soon() {
         f.step_with(&world, &mut flora, 1);
         hold(&mut f, id, HUNGRY);
         let a = animal(&f, id);
-        assert!(!a.emergency, "fixture: no emergency while it sleeps on a full reserve");
+        assert!(!a.emergency, "fixture: no emergency while it sleeps on a half reserve");
         if a.state != State::Asleep {
             woke = Some(t as f64 * DT);
             break;
         }
     }
     assert!(woke.is_some(), "the emptied sleeper wakes within {WAKE_S} s");
+}
+
+// ------------------------------------------------------------------ BONDS-GORGE: the line
+
+/// **A well-stocked hungry hound rests at its den in its hours.** The pair at noon: A with an
+/// empty stomach and a full reserve (over the search line), B fed. A stays within the den
+/// radius over `WATCH_S`, as B does. A stomach-only gate (BONDS-PATROL as first built) sent it
+/// out.
+#[test]
+fn bonds_gorge_indep_a_hungry_hound_over_its_line_rests_at_its_den() {
+    let (world, mut f, mut flora, ids) = group(NOON, 2);
+    let seen = watch(&world, &mut f, &mut flora, WATCH_S, &[(ids[0], HUNGRY_STOCKED), (ids[1], FED)]);
+    assert!(!seen[0].ever_emergency, "fixture: no emergency");
+    assert!(seen[0].far_m <= DEN_RADIUS_M, "a hungry hound over its line stays within {DEN_RADIUS_M} m of its den (got {:.2} m out)", seen[0].far_m);
+}
+
+/// **The line splits a hound just over it from one just under it.** Two pairs at noon, each
+/// with a fed packmate: the hungry one with its reserve `LINE + 0.02` stays within the den
+/// radius over `WATCH_S`; the one with `LINE - 0.02` goes beyond it. Rejects a line read at a
+/// different reserve (or none).
+#[test]
+fn bonds_gorge_indep_just_over_the_line_rests_and_just_under_it_goes() {
+    let (world, mut f, mut flora, ids) = group(NOON, 2);
+    let over = watch(&world, &mut f, &mut flora, WATCH_S, &[(ids[0], HUNGRY_JUST_OVER), (ids[1], FED)]);
+    let (world2, mut f2, mut flora2, ids2) = group(NOON, 2);
+    let under = watch(&world2, &mut f2, &mut flora2, WATCH_S, &[(ids2[0], HUNGRY_JUST_UNDER), (ids2[1], FED)]);
+    assert!(!over[0].ever_emergency && !under[0].ever_emergency, "fixture: no emergency");
+    assert!(over[0].far_m <= DEN_RADIUS_M, "just over the line it rests within {DEN_RADIUS_M} m (got {:.2} m out)", over[0].far_m);
+    assert!(under[0].far_m > DEN_RADIUS_M, "just under the line it leaves the den radius (at most {:.2} m out)", under[0].far_m);
+}
+
+/// **Out of its hours a well-stocked hungry hound sleeps, and wakes when its reserve falls under
+/// the line.** A lone hound at midnight with an empty stomach and a full reserve: asleep within
+/// `SETTLE_S` and still asleep after `WATCH_S` more. Its reserve is then held at half (under
+/// the line, stomach still empty): awake within `WAKE_S`, never in an emergency.
+#[test]
+fn bonds_gorge_indep_outside_its_hours_a_well_stocked_hungry_hound_sleeps_until_its_reserve_drops() {
+    let (world, mut f, mut flora, ids) = group(MIDNIGHT, 1);
+    let id = ids[0];
+    let seen = watch(&world, &mut f, &mut flora, SETTLE_S, &[(id, HUNGRY_STOCKED)]);
+    assert!(seen[0].ever_asleep, "the well-stocked hungry hound falls asleep within {SETTLE_S} s");
+    let seen = watch(&world, &mut f, &mut flora, WATCH_S, &[(id, HUNGRY_STOCKED)]);
+    assert!(!seen[0].ever_emergency, "fixture: no emergency");
+    assert_eq!(animal(&f, id).state, State::Asleep, "it is asleep at the end, its stomach still empty");
+    let mut woke = false;
+    for _ in 0..ticks(WAKE_S) {
+        f.step_with(&world, &mut flora, 1);
+        hold(&mut f, id, HUNGRY);
+        let a = animal(&f, id);
+        assert!(!a.emergency, "fixture: no emergency on a half reserve");
+        if a.state != State::Asleep {
+            woke = true;
+            break;
+        }
+    }
+    assert!(woke, "with its reserve under the line it wakes within {WAKE_S} s");
 }
 
 // ------------------------------------------------------------------ 4: a pup
