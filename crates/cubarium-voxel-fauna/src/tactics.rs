@@ -343,8 +343,9 @@ pub struct Tactics {
     pub rival_factor: f64,
     /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
     /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
-    /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there as a wounded
-    /// packmate does, by the same paths, floors and ration, after the begging pups. Off: only
+    /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there by the paths,
+    /// floors and ration that feed a wounded packmate, after the begging pups and (BONDS-STAY,
+    /// Wrysk 2026-12-05, "1, pups then the mother then wounded") before the wounded. Off: only
     /// pups and the wounded are fed. A switch, read on the giver's lineage.
     pub feed_carrier: bool,
     /// **BONDS-GORGE, a well-stocked hound rests** (Wrysk 2026-12-05: "gorge then rest like

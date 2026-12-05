@@ -356,3 +356,72 @@ fn a_mother_whose_pup_travels_a_fatter_mother_and_the_switch_off_get_nothing() {
         assert_eq!(f.ledger.carrier_feeds, 0, "{case}: nothing booked");
     }
 }
+
+// ------------------------------------------------------------------ BONDS-STAY: the order at the den
+
+/// **The mother before the wounded** (BONDS-STAY, Wrysk 2026-12-05, "1, pups then the mother
+/// then wounded"): a pack of three at the den with a newborn not begging (latch off); a giver
+/// with a meal smaller than either receiver's empty stomach (the ration does not bind, so the
+/// first in the order takes it all); the pup's mother hungry by her empty stomach with a tenth
+/// of her reserve cap (leaner than the giver); a third hound lying up with its wound, begging,
+/// its reserve empty (leaner than the mother, so an order by leanness alone would feed it
+/// first). The mother takes the meal and the wounded none. With the mother not leaner than the
+/// giver (her reserve fraction at the giver's), or sated (her stomach at the full line, latch
+/// off; her reserve still a tenth), the wounded takes it and the mother none.
+#[test]
+fn a_giver_feeds_a_hungry_leaner_mother_before_the_wounded() {
+    for case in ["mother first", "not leaner", "sated"] {
+        let (w, mut f, grown, pups) = den_scene(3, 1);
+        let pup = pups[0];
+        let m = animal(&f, pup).mother.expect("fixture: the pup's mother");
+        let others: Vec<u64> = grown.iter().copied().filter(|&id| id != m).collect();
+        let (g, hurt) = (others[0], others[1]);
+        let meal = giver_with_meal(&mut f, g);
+        let tenth = 0.1 * cap(&f, m);
+        {
+            let mut a = animal_mut(&mut f, m);
+            a.reproduction.escrow = None;
+            a.reserve = tenth;
+            a.eating = false;
+        }
+        {
+            let lie_up = f.config.founder(CH).pack.unwrap().tactics.lie_up_wound;
+            let mut a = animal_mut(&mut f, hurt);
+            a.wound = lie_up;
+            a.reserve = 0.0;
+            a.eating = true;
+        }
+        f.side_mut(|s| {
+            s.lying_up.insert(hurt, crate::side::On);
+        });
+        match case {
+            "mother first" => {}
+            "not leaner" => {
+                let share = animal(&f, g).reserve / cap(&f, g);
+                let c = cap(&f, m);
+                animal_mut(&mut f, m).reserve = share * c;
+            }
+            _ => {
+                let full = f.config.founder(CH).gut.full_tolerance * capacity(&f, m);
+                meal_in(&mut f, m, full);
+                assert!(!crate::pack::hungry(&f.config, &animal(&f, m)), "{case}: fixture: sated");
+            }
+        }
+        assert!(nursing(&mut f, m), "{case}: fixture: she nurses a pup under the travel age");
+        assert!(!animal(&f, pup).eating, "{case}: fixture: the pup does not beg");
+        assert!(meal < capacity(&f, m) && meal < capacity(&f, hurt), "{case}: fixture: the meal fits either stomach");
+        assert!(animal(&f, hurt).reserve / cap(&f, hurt) < animal(&f, m).reserve / cap(&f, m), "{case}: fixture: the wounded is the leaner");
+        let ms = animal(&f, m).stomach.organic();
+        provision_once(&mut f, &w);
+        let (to_mother, to_hurt) = (animal(&f, m).stomach.organic() - ms, animal(&f, hurt).stomach.organic());
+        if case == "mother first" {
+            assert!(to_mother > 0.0, "{case}: the hungry leaner mother is fed");
+            assert_eq!(to_hurt, 0.0, "{case}: the wounded waits behind her");
+            assert_eq!(f.ledger.carrier_feeds, 1, "{case}: booked with the carriers'");
+        } else {
+            assert_eq!(to_mother, 0.0, "{case}: the mother takes nothing");
+            assert!(to_hurt > 0.0, "{case}: the wounded is fed");
+            assert_eq!(f.ledger.carrier_feeds, 0, "{case}: nothing booked with the carriers'");
+        }
+    }
+}
