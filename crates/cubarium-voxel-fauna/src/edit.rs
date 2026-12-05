@@ -103,7 +103,8 @@ pub enum Group {
 #[serde(rename_all = "snake_case")]
 pub enum ArrivalAge {
     /// A steady population's age ([`crate::draw_lifespan_ticks`] arriving): some arrive old,
-    /// a few die of old age early. Every placement's age unless told otherwise.
+    /// a few die of old age early. Every placement's age unless told otherwise. A lineage
+    /// with a founder age band (the Veilhound, BONDS-FOUNDERS) arrives in that band instead.
     #[default]
     Mixed,
     /// At the start of its adult life ([`crate::draw_young_lifespan_ticks`]): a newborn's

@@ -627,6 +627,8 @@ fn founder_rows() -> Vec<Row> {
         r("pack.litter_size_max", "young", nonneg, "a litter is 2 up to this").optional().prov("decision"),
         r("pack.litter_interval_s", "s", nonneg, "a pair's litters are at least this far apart (either partner's last litter)").optional().prov("decision"),
         r("pack.independence_age_s", "s", nonneg, "a pup cannot strike until this age").optional().prov("decision"),
+        r("pack.founder_age_min", "x independence age", nonneg, "BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05)").optional(),
+        r("pack.founder_age_max", "x independence age", nonneg, "BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age").optional(),
         r("pack.provision_reserve_fraction", "fraction of reserve cap", fraction, "an adult at the den provisions a pup while its reserve is above this").optional().prov("decision"),
         r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4)").optional().prov("derived"),
         r("pack.provision_efficiency", "fraction", fraction, "share of a transfer the pup receives; the rest is respired").optional().prov("decision"),

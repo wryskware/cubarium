@@ -861,6 +861,18 @@ pub struct Pack {
     /// A pup cannot strike until this age, seconds; then it joins the
     /// pack. 1 clock-day.
     pub independence_age_s: f64,
+    /// **BONDS-FOUNDERS** (Wrysk 2026-12-05: founders arrive as "young adults like a
+    /// dispersing pair"): a grown founder of the lineage (the world's stock and any later
+    /// arrival) is at least this many times `independence_age_s` old when it arrives, drawn
+    /// uniformly up to `founder_age_max` ([`crate::draw_banded_lifespan_ticks`]). 1.0: no
+    /// founder is younger than the age a pup joins its pack.
+    #[serde(default = "pack_founder_age_min")]
+    pub founder_age_min: f64,
+    /// **BONDS-FOUNDERS**: ...and at most this many times `independence_age_s`. 1.5: a narrow
+    /// band just past independence, the young of the season before; with the shipped clocks
+    /// 20 to 30 world days of a lifespan whose median is 120 (a placeholder).
+    #[serde(default = "pack_founder_age_max")]
+    pub founder_age_max: f64,
     /// An adult at the den passes reserve to the hungriest pup there while its reserve is
     /// above this fraction of its reserve cap. 0.6.
     pub provision_reserve_fraction: f64,
@@ -1070,7 +1082,21 @@ fn pack_pup_kill_m() -> f64 {
     Pack::CHORISTER.pup_kill_m
 }
 
+fn pack_founder_age_min() -> f64 {
+    Pack::CHORISTER.founder_age_min
+}
+
+fn pack_founder_age_max() -> f64 {
+    Pack::CHORISTER.founder_age_max
+}
+
 impl Pack {
+    /// **A grown founder's age band** at arrival, seconds (BONDS-FOUNDERS):
+    /// `[founder_age_min, founder_age_max] × independence_age_s`.
+    pub fn founder_age_band_s(&self) -> (f64, f64) {
+        (self.founder_age_min * self.independence_age_s, self.founder_age_max * self.independence_age_s)
+    }
+
     /// **A litter by condition** (LIFE-HISTORY, [`Pack::litter_by_condition`]): a breeder at
     /// reserve fraction `r` has `1 + floor(c × litter_size_max)` young, at most
     /// `litter_size_max`, with `c = (r − f) / (1 − f)` clamped to `[0, 1]` and `f` the
@@ -1104,6 +1130,8 @@ impl Pack {
         litter_size_max: 4,
         litter_interval_s: 0.10 * YEAR_S,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
+        founder_age_min: 1.0,
+        founder_age_max: 1.5,
         provision_reserve_fraction: 0.6,
         provision_rate_per_s: 1.5 * DAILY_CHORISTER / DAY_S,
         provision_efficiency: 0.7,

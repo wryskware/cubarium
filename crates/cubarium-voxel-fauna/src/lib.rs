@@ -206,6 +206,8 @@ pub(crate) use step::places;
 #[cfg(test)]
 mod testpass3_support;
 #[cfg(test)]
+mod bonds_founders_tests;
+#[cfg(test)]
 mod testpass3_state_tests;
 pub use step::shore_egg_site;
 
@@ -3342,7 +3344,8 @@ pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 ///   (the body's `age_ticks` starts at 0).
 ///
 /// A **young adult** arrival (a summon's **Young adults**, SUMMON-AGES) is drawn by
-/// [`draw_young_lifespan_ticks`] instead.
+/// [`draw_young_lifespan_ticks`] instead, and a grown founder of a lineage with a founder
+/// age band (the Veilhound's [`Pack::founder_age_band_s`]) by [`draw_banded_lifespan_ticks`].
 ///
 /// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
@@ -3392,6 +3395,27 @@ pub fn draw_young_lifespan_ticks(life: &LifeConfig, median_s: f64, id: u64, salt
     let m = life.arriving_age_min.max(0.0);
     let l = lifespan_multiple(life, lifespan_unit(id, salt, 1));
     cubarium_voxel::ticks_at_least_one(median_s * (l - m).max(0.0))
+}
+
+/// **A founder's remaining lifespan, its age drawn in a band** (BONDS-FOUNDERS, Wrysk
+/// 2026-12-05: Veilhound founders arrive as "young adults like a dispersing pair"). Its whole
+/// lifespan `L` is the newborn draw ([`lifespan_multiple`] at the quantile
+/// [`draw_lifespan_ticks`] gives a newborn of this `(id, salt)`), its age `a` uniform on
+/// `[age_lo_s, age_hi_s]` seconds (bounds taken in either order, negatives as 0), and the
+/// return is the remaining span `L · median − a`, at least one tick (the body's `age_ticks`
+/// starts at 0, as every arrival's does).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
+pub fn draw_banded_lifespan_ticks(life: &LifeConfig, median_s: f64, age_lo_s: f64, age_hi_s: f64, id: u64, salt: u64) -> u64 {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return 0;
+    }
+    let lo = if age_lo_s.is_finite() { age_lo_s.max(0.0) } else { 0.0 };
+    let hi = if age_hi_s.is_finite() { age_hi_s.max(0.0) } else { lo };
+    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    let whole_s = median_s * lifespan_multiple(life, lifespan_unit(id, salt, 1));
+    let age_s = lo + (hi - lo) * lifespan_unit(id, salt, 2);
+    cubarium_voxel::ticks_at_least_one((whole_s - age_s).max(0.0))
 }
 
 /// The lifespan draws' `k`th uniform for body `id` under `salt`, in `[0, 1)`.
@@ -9246,8 +9270,20 @@ impl live::Apply<'_> {
             heading_rad,
             ..Pose::at_site(site, view.config.voxel_m)
         };
+        // An introduced adult arrives at a steady population's age, so a founding cohort does
+        // not age out together; an introduced youngster (under its birth body: a placed calf or
+        // pup) draws a newborn's whole life. BONDS-FOUNDERS: a grown founder of a lineage with a
+        // founder age band (the Veilhound's pack table) arrives a young adult in that band.
+        let id = self.ledger.births;
+        let salt = lifespan_salt(site, self.tick);
+        let grown = body >= sc.birth_body;
+        let band = founder.and_then(|f| self.config.founder(f).pack).map(|p| p.founder_age_band_s());
+        let lifespan_ticks = match band {
+            Some((lo, hi)) if grown => draw_banded_lifespan_ticks(&self.config.life, sc.lifespan_median_s, lo, hi, id, salt),
+            _ => draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, salt, grown),
+        };
         let animal = Animal {
-            id: self.ledger.births,
+            id,
             species,
             site,
             pose,
@@ -9261,16 +9297,7 @@ impl live::Apply<'_> {
             mineral: sc.n_tissue * organic,
             energy: sc.energy_density * organic,
             age_ticks: 0,
-            // An introduced adult arrives at a steady population's age, so a founding
-            // cohort does not age out together; an introduced youngster (under its birth
-            // body: a placed calf or pup) draws a newborn's whole life.
-            lifespan_ticks: draw_lifespan_ticks(
-                &self.config.life,
-                sc.lifespan_median_s,
-                self.ledger.births,
-                lifespan_salt(site, self.tick),
-                body >= sc.birth_body,
-            ),
+            lifespan_ticks,
             gut: Taken::default(),
             n_pool: 0.0,
             bowel: Taken::default(),
