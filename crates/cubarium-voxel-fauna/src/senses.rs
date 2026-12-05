@@ -95,6 +95,18 @@ pub fn source_scan_ticks(cue: &CueConfig) -> u64 {
     steps * UPDATE_TICKS
 }
 
+/// DETRITUS-SPIKE: a cue field update walks the whole graph in node ranges on the pool
+/// ([`DetritusField::update_dense`]) when the nodes holding a value plus the held sources are
+/// at least one in `DENSE_SHARE` of the graph's nodes. Below it the sparse working-set update
+/// is cheaper. Either path gives the same values; only the cost differs.
+const DENSE_SHARE: usize = 8;
+/// No dense update on a graph smaller than this: the lists cost nothing there.
+const DENSE_MIN_NODES: usize = 1024;
+/// The smallest node range of a dense update's pool job.
+const DENSE_MIN_RANGE: usize = 1024;
+/// The smallest ground range of a source scan's pool job.
+const SCAN_MIN_ENTRIES: usize = 1024;
+
 fn decay_factor(cue: &CueConfig) -> f64 {
     (-(std::f64::consts::LN_2 * UPDATE_S / cue.half_life_s)).exp()
 }
@@ -445,6 +457,9 @@ pub(crate) struct DetritusField {
     /// The scan period `held` was read in; `None` when nothing is held or an update without
     /// a period ([`DetritusField::update`], settling) read it, so the next update rescans.
     held_period: Option<u64>,
+    /// Whether `emit` holds the held sources' emission on every node and zero elsewhere
+    /// (DETRITUS-SPIKE's dense update); a sparse update or a scan through the scratch clears it.
+    emit_dense: bool,
     /// The field's own numbers ([`CueConfig`]): half-life, diffusion, discard threshold
     /// and the emission reference.
     cue: CueConfig,
@@ -494,6 +509,15 @@ impl CueSource {
             (CueSource::Detritus, "held") => "cue.detritus.held",
             (CueSource::Fungal, "held") => "cue.fungal.held",
             (CueSource::Film, "held") => "cue.film.held",
+            (CueSource::Detritus, "graph") => "cue.detritus.graph",
+            (CueSource::Fungal, "graph") => "cue.fungal.graph",
+            (CueSource::Film, "graph") => "cue.film.graph",
+            (CueSource::Detritus, "sources") => "cue.detritus.sources",
+            (CueSource::Fungal, "sources") => "cue.fungal.sources",
+            (CueSource::Film, "sources") => "cue.film.sources",
+            (CueSource::Detritus, "diffuse") => "cue.detritus.diffuse",
+            (CueSource::Fungal, "diffuse") => "cue.fungal.diffuse",
+            (CueSource::Film, "diffuse") => "cue.film.diffuse",
             (CueSource::Detritus, _) => "cue.detritus.nodes_visited",
             (CueSource::Fungal, _) => "cue.fungal.nodes_visited",
             (CueSource::Film, _) => "cue.film.nodes_visited",
@@ -575,6 +599,7 @@ impl DetritusField {
         self.seen = vec![0; graph.len()];
         self.emit = vec![0.0; graph.len()];
         self.prime = vec![0.0; graph.len()];
+        self.emit_dense = false;
         self.epoch = 0;
         self.graph = std::sync::Arc::new(graph);
     }
@@ -688,7 +713,11 @@ impl DetritusField {
         threads: usize,
         period: Option<u64>,
     ) -> f64 {
+        #[cfg(feature = "profile")]
+        let mut _seq = cubarium_voxel::profile::spot::seq(self.source.counter("graph"));
         self.ensure_graph(view);
+        #[cfg(feature = "profile")]
+        _seq.next(self.source.counter("sources"));
         let graph = std::sync::Arc::clone(&self.graph);
         // A fresh epoch marks this update's working set; on wrapping, clear the marks.
         self.epoch = self.epoch.wrapping_add(1);
@@ -714,86 +743,32 @@ impl DetritusField {
             };
             cubarium_voxel::profile::spot::count(self.source.counter("sources_scanned"), scanned as u64);
         }
-        if !rescan {
-            for &(n, e) in &self.held {
-                self.emit[n as usize] = e;
-                self.seen[n as usize] = epoch;
-                self.work.push(n);
-            }
-        } else { match self.source {
-            CueSource::Detritus => {
-                for g in fv
-                    .ground
-                    .iter()
-                    .filter(|g| g.litter > 0.0 || g.carrion > 0.0)
-                {
-                    let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) else {
-                        continue;
-                    };
-                    let n = n as usize;
-                    // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * UPDATE_S;
-                    self.seen[n] = epoch;
-                    self.work.push(n as u32);
-                }
-            }
-            CueSource::Film => {
-                // A film face emits against the film's own capacity per face, not the
-                // detritus reference: glassfilm is far thinner per face than litter, and
-                // against `emit_reference` a full film emitted about 0.1 (roster R2b).
-                let voxel_m = view.config.voxel_m;
-                let capacity = fv.config.film_capacity_per_m2 * voxel_m * voxel_m;
-                // TASTE: by its edible film, above the grazing refuge; a face grazed to the
-                // refuge is no source.
-                for g in fv
-                    .ground
-                    .iter()
-                    .filter(|g| g.film > 0.0 && fv.edible_film(g) > 0.0)
-                {
-                    let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) else {
-                        continue;
-                    };
-                    let n = n as usize;
-                    // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] = film_strength(fv.edible_film(g), capacity) * UPDATE_S;
-                    self.seen[n] = epoch;
-                    self.work.push(n as u32);
-                }
-            }
-            CueSource::Fungal => {
-                // Edible caps emit first; a cropped fungus still advertises exposed
-                // mycelium when the species offers it to grazers.
-                for st in fv.stands.iter().filter(|st| {
-                    fv.config.species(st.species).trophic
-                        == cubarium_voxel_flora::Trophic::Saprotroph
-                }) {
-                    let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
-                    if !(edible > 0.0) {
-                        continue;
-                    }
-                    let Some(n) = graph.node(i64::from(st.site.x), st.site.y, st.site.z) else {
-                        continue;
-                    };
-                    let n = n as usize;
-                    let add = edible / self.cue.emit_reference * UPDATE_S;
-                    if self.seen[n] == epoch {
-                        // Two stands on one face emit as their summed stock would.
-                        self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
-                    } else {
-                        self.emit[n] = add.min(UPDATE_S);
-                        self.seen[n] = epoch;
-                        self.work.push(n as u32);
-                    }
-                }
-            }
-        }
-            self.held.clear();
-            self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
+        if rescan {
+            self.scan_sources(view, fv, &graph, threads, epoch);
             self.held_period = period;
         }
         // The sources it holds (what a save of the field carries for them).
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count(self.source.counter("held"), self.held.len() as u64);
+
+        // DETRITUS-SPIKE: a field whose values and sources cover a good share of the graph
+        // (the detritus field on a littered world: 233k sources on 273k nodes) is updated
+        // over the whole graph, in node ranges on the pool, with no working-set lists. A node
+        // outside the sparse working set holds nothing and emits nothing, so its emission
+        // plus decay is zero and it reads as the zero the sparse path gives an unseen
+        // neighbour: the values are the sparse path's.
+        if self.dense_due(graph.len()) {
+            #[cfg(feature = "profile")]
+            _seq.next(self.source.counter("diffuse"));
+            return self.update_dense(&graph, threads, rescan);
+        }
+        // The sparse path writes `emit` only on its working set.
+        self.emit_dense = false;
+        for &(n, e) in &self.held {
+            self.emit[n as usize] = e;
+            self.seen[n as usize] = epoch;
+            self.work.push(n);
+        }
         // Working set: active (nodes holding a value) + sources + exactly their
         // immediate same-height neighbours — not transitively. Every node that is not a
         // source emits nothing this update.
@@ -817,6 +792,8 @@ impl DetritusField {
         }
 
         // Order 1+2: emission then decay.
+        #[cfg(feature = "profile")]
+        _seq.next(self.source.counter("diffuse"));
         let decay = decay_factor(&self.cue);
         for &n in &self.work {
             let n = n as usize;
@@ -901,6 +878,204 @@ impl DetritusField {
             }
         }
         max_change
+    }
+
+    /// Whether this update takes the dense path ([`DetritusField::update_dense`]): the nodes
+    /// holding a value plus the held sources are at least [`DENSE_SHARE`] of the graph (the
+    /// sparse working set adds their neighbours, so it is larger still).
+    fn dense_due(&self, nodes: usize) -> bool {
+        nodes >= DENSE_MIN_NODES && (self.active.len() + self.held.len()) * DENSE_SHARE >= nodes
+    }
+
+    /// **Read the sources into `held`** (a scan, SIM3X-SMELL), in the scan's order: the
+    /// ground's detritus or film per face, in ground order, read in ground ranges on the pool
+    /// and joined in range order (one ground entry per site, so a face is a source once); the
+    /// fungal stands serially, two stands on one face summing in stand order through the
+    /// `seen`/`emit` scratch of `epoch`.
+    fn scan_sources(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, graph: &Connectivity, threads: usize, epoch: u32) {
+        self.held.clear();
+        let emit_reference = self.cue.emit_reference;
+        match self.source {
+            CueSource::Detritus | CueSource::Film => {
+                // A film face emits against the film's own capacity per face, not the
+                // detritus reference: glassfilm is far thinner per face than litter, and
+                // against `emit_reference` a full film emitted about 0.1 (roster R2b).
+                let voxel_m = view.config.voxel_m;
+                let capacity = fv.config.film_capacity_per_m2 * voxel_m * voxel_m;
+                let source = self.source;
+                // The emission per update of one ground entry, `None` where it is no source:
+                // detritus by its litter and carrion; film by its edible film (TASTE: above the
+                // grazing refuge; a face grazed to the refuge is no source).
+                let emission = move |g: &Ground| -> Option<f64> {
+                    match source {
+                        CueSource::Detritus => (g.litter > 0.0 || g.carrion > 0.0)
+                            .then(|| (detritus_of(g) / emit_reference).min(1.0) * UPDATE_S),
+                        _ => (g.film > 0.0 && fv.edible_film(g) > 0.0)
+                            .then(|| film_strength(fv.edible_film(g), capacity) * UPDATE_S),
+                    }
+                };
+                let read = move |part: &[Ground], out: &mut Vec<(u32, f64)>| {
+                    for g in part {
+                        let Some(e) = emission(g) else { continue };
+                        if let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) {
+                            out.push((n, e));
+                        }
+                    }
+                };
+                let ranges = crate::par::ranges(fv.ground.len(), threads, SCAN_MIN_ENTRIES);
+                if ranges.len() <= 1 {
+                    read(fv.ground, &mut self.held);
+                } else {
+                    let jobs: Vec<crate::par::Job<'_, Vec<(u32, f64)>>> = ranges
+                        .into_iter()
+                        .map(|r| -> crate::par::Job<'_, Vec<(u32, f64)>> {
+                            let part = &fv.ground[r];
+                            Box::new(move || {
+                                let mut out = Vec::with_capacity(part.len());
+                                read(part, &mut out);
+                                out
+                            })
+                        })
+                        .collect();
+                    for part in crate::par::run(threads, jobs) {
+                        self.held.extend_from_slice(&part);
+                    }
+                }
+            }
+            CueSource::Fungal => {
+                // Edible caps emit first; a cropped fungus still advertises exposed
+                // mycelium when the species offers it to grazers.
+                self.work.clear();
+                self.emit_dense = false;
+                for st in fv.stands.iter().filter(|st| {
+                    fv.config.species(st.species).trophic
+                        == cubarium_voxel_flora::Trophic::Saprotroph
+                }) {
+                    let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
+                    if !(edible > 0.0) {
+                        continue;
+                    }
+                    let Some(n) = graph.node(i64::from(st.site.x), st.site.y, st.site.z) else {
+                        continue;
+                    };
+                    let n = n as usize;
+                    let add = edible / emit_reference * UPDATE_S;
+                    if self.seen[n] == epoch {
+                        // Two stands on one face emit as their summed stock would.
+                        self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
+                    } else {
+                        self.emit[n] = add.min(UPDATE_S);
+                        self.seen[n] = epoch;
+                        self.work.push(n as u32);
+                    }
+                }
+                self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
+                self.work.clear();
+            }
+        }
+    }
+
+    /// **The dense update** (DETRITUS-SPIKE): emission, decay, diffusion and discard over
+    /// every node of the graph, in node ranges on the pool, with the arithmetic of
+    /// [`DetritusField::diffused`] node for node. `emit` holds the held sources' emission per
+    /// node and zero elsewhere, rebuilt only when the sources were read again (`rescan`) or a
+    /// sparse update used it as scratch. The nodes that keep a value become `active`, in node
+    /// order. Returns the largest per-node change.
+    fn update_dense(&mut self, graph: &Connectivity, threads: usize, rescan: bool) -> f64 {
+        let nodes = graph.len();
+        if rescan || !self.emit_dense {
+            self.emit.fill(0.0);
+            // In held order, so a face listed twice emits its last entry, as on the sparse path.
+            for &(n, e) in &self.held {
+                self.emit[n as usize] = e;
+            }
+            self.emit_dense = true;
+        }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count(self.source.counter("nodes_visited"), nodes as u64);
+        let ranges = crate::par::ranges(nodes, threads, DENSE_MIN_RANGE);
+        let per = ranges[0].len().max(1);
+        let cue = self.cue;
+        // Order 1+2: emission then decay, every node.
+        let decay = decay_factor(&cue);
+        {
+            let jobs: Vec<crate::par::Job<'_, ()>> = self
+                .prime
+                .chunks_mut(per)
+                .zip(self.value.chunks(per).zip(self.emit.chunks(per)))
+                .map(|(prime, (value, emit))| -> crate::par::Job<'_, ()> {
+                    Box::new(move || {
+                        for ((p, v), e) in prime.iter_mut().zip(value).zip(emit) {
+                            *p = (v + e) * decay;
+                        }
+                    })
+                })
+                .collect();
+            crate::par::run(threads, jobs);
+        }
+        // Order 3+4: diffusion over `prime` (frozen) and discard, written in place.
+        let prime = &self.prime;
+        let jobs: Vec<crate::par::Job<'_, (f64, Vec<u32>)>> = self
+            .value
+            .chunks_mut(per)
+            .enumerate()
+            .map(|(part, values)| -> crate::par::Job<'_, (f64, Vec<u32>)> {
+                Box::new(move || {
+                    let mut change = 0.0f64;
+                    let mut kept = Vec::with_capacity(values.len());
+                    for (offset, value) in values.iter_mut().enumerate() {
+                        let n = part * per + offset;
+                        let updated = Self::diffused_dense(graph, prime, cue.diffuse_fraction, n);
+                        change = change.max((updated - *value).abs());
+                        // A node the sparse path would not have visited holds zero here; it
+                        // stays out of the active list, which then holds what the sparse
+                        // path's does but for zero-valued nodes under a threshold of zero or
+                        // below (they emit and read as zero either way).
+                        if updated >= cue.threshold && (updated != 0.0 || *value != 0.0) {
+                            *value = updated;
+                            kept.push(n as u32);
+                        } else {
+                            *value = 0.0;
+                        }
+                    }
+                    (change, kept)
+                })
+            })
+            .collect();
+        let mut max_change = 0.0f64;
+        self.active.clear();
+        for (change, kept) in crate::par::run(threads, jobs) {
+            max_change = max_change.max(change);
+            self.active.extend_from_slice(&kept);
+        }
+        max_change
+    }
+
+    /// One node of the dense update: [`DetritusField::diffused`] with every connected
+    /// neighbour in the working set (one outside the sparse set has a zero `prime`).
+    fn diffused_dense(graph: &Connectivity, prime: &[f64], fraction: f64, n: usize) -> f64 {
+        let p = prime[n];
+        let z = (graph.cell[n] / graph.width as usize) % graph.depth as usize;
+        let mut total = 0.0;
+        for (k, (_, dz)) in DIRS.into_iter().enumerate() {
+            let nz = z as i64 + dz;
+            let wrap = cubarium_voxel::Wrap {
+                width: graph.width,
+                depth: graph.depth,
+                wrap_z: graph.wrap_z,
+            };
+            let nb_value = if wrap.z(nz).is_none() {
+                p // the world's non-wrapping z boundary reflects
+            } else {
+                match graph.neighbors[n][k] {
+                    NO_NODE => p, // blocked/missing support reflects the local value
+                    m => prime[m as usize],
+                }
+            };
+            total += nb_value;
+        }
+        let mean = total / 4.0;
+        (1.0 - fraction) * p + fraction * mean
     }
 
     /// One node, with the serial direction and floating-point operation order.
