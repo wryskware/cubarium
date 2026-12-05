@@ -9,7 +9,7 @@
 //! ```text
 //! cargo run --release -p cubarium --features rtx --example hosted_capture -- \
 //!     --gpu-target headless --gpu-capture OUT --save DIR [--config config/desktop/terrarium-wide.toml] \
-//!     [--tick T] [--light save|day|night] [--cameras near,far,low,cave] [--camera-file F.json] \
+//!     [--tick T] [--light save|day|night|midnight] [--night-sheet] [--cameras near,far,low,cave] [--camera-file F.json] \
 //!     [--width 1280] [--height 720] [--settle 90] [--orbit SECONDS --orbit-camera near] \
 //!     [--orbit-degrees 120] [--fps 30] [--events shower,plant,dig --event-camera near --event-seconds 10]
 //! cargo run ... --example hosted_capture -- --scenes --save DIR
@@ -24,7 +24,9 @@
 //! - **Paused tick.** The world installs paused at its saved tick; `--tick` steps it on to a
 //!   later one; `--light day|night` sets the wall clock of a `local` day clock to noon or
 //!   midnight, or steps a `cycle` clock on to its first tick with the sun 0.35 rad up (day) or
-//!   0.1 rad down (night) (both sides of a comparison step the same ticks).
+//!   0.1 rad down (night) (both sides of a comparison step the same ticks); `midnight` steps a
+//!   `cycle` clock on to the tick of the next day nearest midnight (deep night).
+//! - **Night previews** (`--night-sheet`, NIGHT-LIGHT): see [`night`].
 //! - **Stills.** `--settle` seconds of frames first (the GPU world's load and sky bake), then
 //!   per camera the settled picture: `OUT/<camera>/000000.png`.
 //! - **Orbit.** `--orbit S`: an S-second orbit of `--orbit-degrees` round `--orbit-camera`, in
@@ -55,6 +57,7 @@ use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
 mod vine_wall;
+mod night;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -70,7 +73,7 @@ struct Args {
     save: Option<PathBuf>,
     #[arg(long)]
     tick: Option<u64>,
-    #[arg(long, value_parser = ["save", "day", "night"], default_value = "save")]
+    #[arg(long, value_parser = ["save", "day", "night", "midnight"], default_value = "save")]
     light: String,
     #[arg(long, value_delimiter = ',', default_value = "near,far,low,cave")]
     cameras: Vec<String>,
@@ -148,6 +151,12 @@ struct Args {
     sampling: Vec<String>,
     #[arg(long)]
     scenes: bool,
+    /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
+    /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
+    /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
+    /// cameras' pass short.
+    #[arg(long)]
+    night_sheet: bool,
     #[arg(long)]
     found: bool,
     #[arg(long, value_delimiter = ',', default_value = "128,96,128")]
@@ -436,7 +445,12 @@ fn look_scenes(world: &World, flora: &Flora, root: &Path) -> serde_json::Value {
 /// Night (the sun 0.1 rad under the horizon) or day (0.35 rad over it): for a `local` day
 /// clock, the wall second of 2026-11-01 (UTC) nearest midnight or noon; for a `cycle` clock,
 /// the first tick from the world's at which it holds (at most a day on, in 1/2048 steps).
+/// `midnight` (NIGHT-LIGHT): deep night, the tick of the next day nearest phase 0.
 fn light_at(world: &World, night: bool) -> (Option<f64>, Option<u64>) {
+    light_at_mode(world, night, false)
+}
+
+fn light_at_mode(world: &World, night: bool, midnight: bool) -> (Option<f64>, Option<u64>) {
     use cubarium_voxel::weather::DayMode;
     let day = &world.config().day;
     let phase = if night { 0.0 } else { 0.5 };
@@ -451,6 +465,9 @@ fn light_at(world: &World, night: bool) -> (Option<f64>, Option<u64>) {
             let ticks = (day.day_s() * f64::from(cubarium_voxel::TICK_HZ)).ceil() as u64;
             let step = (ticks / 2048).max(1);
             let t0 = world.tick();
+            if midnight {
+                return (None, (0..=ticks / step).map(|i| t0 + i * step).min_by(|a, b| off(day.sun(*a, None).phase).total_cmp(&off(day.sun(*b, None).phase))));
+            }
             let holds = |t: u64| {
                 let e = day.sun(t, None).elevation;
                 if night { e < -0.1 } else { e > 0.35 }
@@ -598,7 +615,7 @@ fn main() -> Result<()> {
     }
     let mut tick = args.tick;
     if args.light != "save" {
-        let (wall, at) = light_at(&world, args.light == "night");
+        let (wall, at) = light_at_mode(&world, args.light != "day", args.light == "midnight");
         if let Some(w) = wall {
             world.set_wall_clock(Some(w));
         }
@@ -648,6 +665,8 @@ fn main() -> Result<()> {
     let frames = live.run_for(args.settle)?;
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
+    // The camera the world opens with, before any shot moves it (the night sheet's opening view).
+    let opening = live.host.free_shown_camera();
     let mut weather_mode = None;
     if args.shower_still {
         live.session.console("weather shower");
@@ -807,6 +826,10 @@ fn main() -> Result<()> {
             }
             shown.insert(label, json!({"arm": arm, "tick": f.tick, "generation": f.generation}));
         }
+    }
+    if args.night_sheet {
+        let (world, flora, fauna) = live.copy_world(Duration::from_secs(30))?;
+        night::sheet(&mut live, out, opening.context("no opening camera")?, &world, &flora, &fauna)?;
     }
     let mut clips = BTreeMap::new();
     if args.vine_fill > 0. {

@@ -1163,6 +1163,9 @@ pub struct VoxelParams {
     pub star_bloom: f32,
     /// The day sky and its clouds by day, times this (`[light] day_sky_brightness`).
     pub day_sky_brightness: f32,
+    /// The night's light from the sky (`[light] night_direct`, `night_direct_colour`,
+    /// `night_ambient`; [`crate::weather::NightLight`]): today's night by default.
+    pub night: crate::weather::NightLight,
     /// How the ground fog moves (`[light] fog_motion`, a trial).
     pub fog_motion: crate::weather::FogMotion,
     /// **Plants as models** (`[figures] plants = "models"`, [`crate::plants`]): the walk
@@ -1474,9 +1477,9 @@ impl VoxelParams {
             // The sun's share of a rung over the ambient level (1 and the smooth share at a
             // clear noon: exactly the walk's old constants).
             day_k: [
-                look.sun_strength / look.ambient_level.max(1e-3),
-                SMOOTH_SUN * look.sun_strength / look.ambient_level.max(1e-3),
-                look.ambient_level.max(1e-3),
+                look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
+                SMOOTH_SUN * look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
+                look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 look.band,
             ],
             day_l: [look.unlit, look.sun_strength, 0.0, 0.0],
@@ -2756,6 +2759,7 @@ pub(crate) mod tests {
             day_sky: crate::weather::DaySky::Warm,
             star_bloom: 0.0,
             day_sky_brightness: 1.0,
+            night: crate::weather::NightLight::default(),
             fog_motion: crate::weather::FogMotion::default(),
             plants: None,
             drape_cords: crate::cord::DrapeCords::OFF,
