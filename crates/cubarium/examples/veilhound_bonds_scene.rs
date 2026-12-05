@@ -149,7 +149,7 @@ fn dump(fauna: &Fauna, world: &World) {
             den_m.map_or("-".into(), |m| format!("{m:.1} m off")),
             kin,
             ties.join(" "),
-            meet.map_or("none".into(), |m| format!("{:?} with {:?} contest {}", m.phase, m.rival, m.contest)),
+            meet.map_or("none".into(), |m| format!("{:?} with {:?} chased {} fought {}", m.phase, m.rival, m.chased, m.fought)),
         );
     }
     // Den to den distances between distinct dens.

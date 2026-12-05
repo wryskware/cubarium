@@ -1,14 +1,21 @@
 //! **BONDS-T3: the independent pass over Veilhound meetings** (`/build/scratch/BONDS/plan-stage1.md`
 //! §2 "Meeting ladder"; the brief's eleven requirements, numbered in each test's note).
 //!
+//! BONDS-RESOLVE (Wrysk 2026-12-05, "follow the wolves") overruled three of the requirements
+//! as first written: own ground no longer counts (2), a hound needs no stake to chase or fight
+//! (8), and the winner chases anywhere up to `chase_max_m` and strikes a hound it catches (3,
+//! 5); a hunt in hand is never broken by a meeting, on any ground (4). Those cases now ask the
+//! new rule; what each was otherwise for is kept.
+//!
 //! Every expectation is worked by hand from the ladder's rules on knobs each case sets itself:
-//! a hound's resolve is the sum of `resolve_home` (own ground), `resolve_den` (its den within
-//! 2 × `den_radius_m`), `resolve_young` (its own dependent young sensed) and `resolve_ally` per
-//! packmate sensed, halved per `resolve_wound_half` of wound and moved by ±`rival_factor`
-//! against a rival it beat or lost to; it yields under `yield_ratio` × the other side, which it
-//! reads as `resolve_ally` per grown opponent sensed (here every hound has the same size). Every
-//! temperament is neutral. No shipped default is asserted; a knob a case depends on is set here.
-//! A child of `step`, sharing its predation fixture (a flat plain 12 m round in x, 3 m deep).
+//! a hound's resolve is the sum of `resolve_den` (its den within 2 × `den_radius_m`),
+//! `resolve_young` (its own dependent young sensed) and `resolve_ally` for itself and per
+//! packmate sensed (no age counts here: `resolve_old` 0), halved per `resolve_wound_half` of
+//! wound and moved by ±`rival_factor` against a rival it beat or lost to; it yields under
+//! `yield_ratio` × the other side, which it reads as `resolve_ally` per grown opponent sensed
+//! (here every hound has the same size). Every temperament is neutral. No shipped default is
+//! asserted; a knob a case depends on is set here. A child of `step`, sharing its predation
+//! fixture (a flat plain 12 m round in x, 3 m deep).
 
 use super::predation_fixture::{animal, animal_mut, clock_off, drive, introduce, place, EAST, SURFACE_Y, VOXEL_M, WEST};
 use crate::bonds::{BondKind, Rules};
@@ -28,8 +35,9 @@ const ABSENT: u64 = 9_999_999;
 
 /// The knobs every case starts from: the Veilhound awake always; meetings from 3 m; a 2 s
 /// display; a chase of at most 3 m; a den counts within 2 m (radius 1 m); touch within 2.5 m;
-/// the contributions are off (each case turns on what it needs); one grown opponent weighs 1
-/// (`resolve_ally`), and a side yields under 0.5 of it; a wound of 0.5 halves resolve; a rival
+/// the den and young are off (each case turns on what it needs) and age counts for nothing;
+/// each grown hound weighs 1 (`resolve_ally`: itself, a packmate, an opponent), and a side
+/// yields under 0.5 of the other; a wound of 0.5 halves resolve; a rival
 /// met before moves it by half. Ties: familiar at 0.25, packmate at 0.5, gone under 0.05, and
 /// slow to grow (5 world days) unless a case says otherwise.
 fn config(edit: impl FnOnce(&mut Tactics, &mut crate::Pack, &mut crate::Social)) -> FaunaConfig {
@@ -43,10 +51,10 @@ fn config(edit: impl FnOnce(&mut Tactics, &mut crate::Pack, &mut crate::Social))
     t.display_s = 2.0;
     t.chase_max_m = 3.0;
     t.yield_ratio = 0.5;
-    t.resolve_home = 0.0;
     t.resolve_den = 0.0;
     t.resolve_young = 0.0;
     t.resolve_ally = 1.0;
+    t.resolve_old = 0.0;
     t.resolve_wound_half = 0.5;
     t.rival_factor = 0.5;
     pk.den_radius_m = 1.0;
@@ -173,16 +181,15 @@ fn pup(f: &mut Fauna, w: &World, x: f64, mother: Option<u64>) -> u64 {
 // ------------------------------------------------------------------ 1. order
 
 /// **Requirement 1: display comes first; no strike before the display time.** A resident at its
-/// den on ground all its own (resolve home 1 + den 1 = 2) and a grown stranger 1.5 m off at its
-/// own den on the resident's ground (den 1); each weighs the other at 1 × 0.5, so neither
-/// yields and, in touch (2.5 m), they reach a fight. Each one's first meeting step is a display;
+/// den (den 1 + itself 1 = 2) and a grown stranger 1.5 m off at its own den (den 1 + itself 1);
+/// each weighs the other at 1 × 0.5, so neither yields and, in touch (2.5 m), they reach a
+/// fight. Each one's first meeting step is a display;
 /// it neither chases nor starts a strike before it has displayed; and no strike starts until
 /// `display_s` after its own meeting began. A fight is reached (not a vacuous case).
 #[test]
 fn display_comes_before_any_chase_or_strike_and_no_strike_before_the_display_time() {
     let w = clock_off(301);
     let mut f = fauna(config(|t, _, _| {
-        t.resolve_home = 1.0;
         t.resolve_den = 1.0;
     }));
     let res = f.found_group(&w, site_at(2.125), VH, FULL, EAST, 1)[0];
@@ -190,7 +197,6 @@ fn display_comes_before_any_chase_or_strike_and_no_strike_before_the_display_tim
     place(&mut f, res, 2.125, LANE_Z, EAST);
     let stranger = hound(&mut f, &w, 3.625, WEST);
     set_den(&mut f, stranger, Some(site_at(3.625)));
-    mark_span(&mut f, &w, res, 0.0, RING_M);
     let display_s = f.config().founder(VH).pack.unwrap().tactics.display_s;
     let mut flora = Flora::new(FloraConfig::default());
     let pair = [(res, stranger), (stranger, res)];
@@ -221,22 +227,20 @@ fn display_comes_before_any_chase_or_strike_and_no_strike_before_the_display_tim
 }
 
 /// **Requirement 1 (the display's form, plan §2: "stand, face, regroup howl"): a displaying
-/// hound stands facing the other.** A on its own ground (resolve 1) and B at its den on A's
-/// ground (resolve 1), each weighing the other at 1 and yielding under 0.8 of it, so both hold
-/// their display; they start 2 m apart, each facing the other. On every tick either is at its
+/// hound stands facing the other.** A with nothing (itself 1) and B at its den (den 1 +
+/// itself 1), each weighing the other at 1 and yielding under 0.8 of it, so both hold their
+/// display; they start 2 m apart, each facing the other. On every tick either is at its
 /// display (before 2 s pass, so nothing follows it), it stays within 0.25 m of where it stood
 /// and its heading within 45 degrees of the bearing to the other.
 #[test]
 fn a_displaying_hound_stands_facing_the_other() {
     let w = clock_off(305);
     let mut f = fauna(config(|t, _, _| {
-        t.resolve_home = 1.0;
         t.resolve_den = 1.0;
         t.yield_ratio = 0.8;
     }));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 7.125, WEST);
-    mark_span(&mut f, &w, a, 0.0, RING_M);
     set_den(&mut f, b, Some(site_at(7.125)));
     let start = [pos(&f, a), pos(&f, b)];
     let mut flora = Flora::new(FloraConfig::default());
@@ -262,33 +266,36 @@ fn a_displaying_hound_stands_facing_the_other() {
 
 #[derive(Clone, Copy, Debug)]
 enum Stake {
-    Home,
+    OwnGround,
     Den,
     DenFar,
     Young,
     Packmate,
     WeakTie,
-    HomeWounded,
+    DenWounded,
 }
 
-/// One meeting at display: hound A at 5.125 m facing east with only `stake` (its knob at
-/// `knob`; a young or a third hound stands ahead of it, to its side, in its sight), hound B 2 m
-/// east facing it with nothing. Stepped 1.5 s (under the 2 s display, so nothing past a
-/// display or a yield can happen). Returns whether A yielded, whether B yielded, the strikes.
+/// One meeting at display, yields under 1.5 × the other side: hound A at 5.125 m facing east
+/// with only `stake` (its knob at `knob`; a young or a third hound stands ahead of it, to its
+/// side, in its sight), hound B 2 m east facing it with nothing. Stepped 1.5 s (under the 2 s
+/// display, so nothing past a display or a yield can happen). Returns whether A yielded,
+/// whether B yielded, the strikes.
 fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
     let w = clock_off(seed);
-    let mut f = fauna(config(|t, _, _| match stake {
-        Stake::Home | Stake::HomeWounded => t.resolve_home = knob,
-        Stake::Den | Stake::DenFar => t.resolve_den = knob,
-        Stake::Young => t.resolve_young = knob,
-        Stake::Packmate | Stake::WeakTie => {}
+    let mut f = fauna(config(|t, _, _| {
+        t.yield_ratio = 1.5;
+        match stake {
+            Stake::Den | Stake::DenFar | Stake::DenWounded => t.resolve_den = knob,
+            Stake::Young => t.resolve_young = knob,
+            Stake::OwnGround | Stake::Packmate | Stake::WeakTie => {}
+        }
     }));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 7.125, WEST);
     match stake {
-        Stake::Home => mark_span(&mut f, &w, a, 0.0, RING_M),
-        Stake::HomeWounded => {
-            mark_span(&mut f, &w, a, 0.0, RING_M);
+        Stake::OwnGround => mark_span(&mut f, &w, a, 0.0, RING_M),
+        Stake::DenWounded => {
+            set_den(&mut f, a, Some(site_at(5.125)));
             animal_mut(&mut f, a).wound = 0.6;
         }
         Stake::Den => set_den(&mut f, a, Some(site_at(5.125))),
@@ -298,10 +305,6 @@ fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
             place(&mut f, y, 5.625, 2.5, EAST);
         }
         Stake::Packmate | Stake::WeakTie => {
-            // A stands on ground of its own marks, worth nothing here (`resolve_home` 0): a
-            // stake, so it stands at its display facing B rather than carrying on (a hound with
-            // no stake does not contest), and its packmate stays in its sight.
-            mark_span(&mut f, &w, a, 0.0, RING_M);
             // Ahead of A and to its side, facing back at it, standing still: in A's sight.
             let c = hound(&mut f, &w, 5.625, WEST);
             place(&mut f, c, 5.625, 2.5, WEST);
@@ -324,46 +327,43 @@ fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
     (ya, yb, strikes(&f))
 }
 
-/// **Requirement 2: each stake raises resolve, a wound lowers it, and the side with more
-/// resolve holds while the other yields without a fight.** Against one grown opponent (weighed
-/// 1; yield under 0.5) a hound with nothing (0) yields. Given only one stake worth 1 — own
-/// ground, its den where it stands, its own dependent young beside it, one packmate beside it
-/// (with the packmate, A stands on its own marks worth 0, so that it holds a display and keeps
-/// the packmate in sight) — it holds (1 ≥ 0.5) and the opponent, with nothing, yields; nobody strikes. Each is checked
-/// against its own control: the same stake with its knob at 0 (den, ground, young), a den 5 m
-/// off (beyond 2 × the 1 m radius), the third hound held at 0.3 (under the 0.5 packmate level:
-/// an opponent, not an ally), and own ground with a wound of 0.6 (1 × 0.5^1.2 ≈ 0.44 < 0.5).
+/// **Requirement 2: the den, the young and a packmate each raise resolve, own ground does not,
+/// a wound lowers it, and the side with more resolve holds while the other yields without a
+/// fight.** Against one grown opponent (weighed 1; yield under 1.5) a hound with nothing but
+/// itself (1) yields. Given one thing more worth 1 — its den where it stands, its own
+/// dependent young beside it, one packmate beside it — it holds (2 ≥ 1.5) and the opponent,
+/// with only itself, yields (1 < 1.5; against the packmate pair, 1 < 3); nobody strikes. Each
+/// is checked against its own control: the same den or young with its knob at 0, a den 5 m off
+/// (beyond 2 × the 1 m radius), the third hound held at 0.3 (under the 0.5 packmate level: an
+/// opponent, not an ally: 1 < 1.5 × 2), the den with a wound of 0.6 (2 × 0.5^1.2 ≈ 0.87 <
+/// 1.5), and ground all of its own marks (worth nothing: 1 < 1.5).
 #[test]
 fn each_stake_raises_resolve_a_wound_lowers_it_and_the_stronger_side_holds() {
-    let holds = [(Stake::Home, 1.0), (Stake::Den, 1.0), (Stake::Young, 1.0), (Stake::Packmate, 0.0)];
+    let holds = [(Stake::Den, 1.0), (Stake::Young, 1.0), (Stake::Packmate, 0.0)];
     for (k, &(stake, knob)) in holds.iter().enumerate() {
         let (ya, yb, s) = resolve_case(310 + k as u64, stake, knob);
         assert!(!ya, "{stake:?}: with this stake worth 1 the hound holds");
         assert!(yb, "{stake:?}: the opponent with no resolve yields");
         assert_eq!(s, 0, "{stake:?}: the weaker yields without a fight");
     }
-    let yields = [(Stake::Home, 0.0), (Stake::Den, 0.0), (Stake::DenFar, 1.0), (Stake::Young, 0.0), (Stake::WeakTie, 0.0), (Stake::HomeWounded, 1.0)];
+    let yields = [(Stake::OwnGround, 0.0), (Stake::Den, 0.0), (Stake::DenFar, 1.0), (Stake::Young, 0.0), (Stake::WeakTie, 0.0), (Stake::DenWounded, 1.0)];
     for (k, &(stake, knob)) in yields.iter().enumerate() {
         let (ya, _, _) = resolve_case(320 + k as u64, stake, knob);
         assert!(ya, "{stake:?} (knob {knob}): without that stake's resolve the hound yields");
     }
 }
 
-/// One meeting at display between A (own ground, no den: resolve 1) and B (its den where it
-/// stands, on A's ground: resolve 1), each weighing the other at 1 and yielding under 0.8 of
-/// it, so neither yields unless a memory or a wound moves it. `before` writes what each holds;
+/// One meeting at display between A and B, each with nothing but itself (resolve 1), each
+/// weighing the other at 1 and yielding under 0.8 of it, so neither yields unless a memory or
+/// a wound moves it. `before` writes what each holds;
 /// `b_wound` is B's wound. Stepped 1.5 s (within the 2 s display). Whether A and B yielded.
 fn rival_case(seed: u64, b_wound: f64, before: impl FnOnce(&mut Fauna, u64, u64)) -> (bool, bool) {
     let w = clock_off(seed);
     let mut f = fauna(config(|t, _, _| {
-        t.resolve_home = 1.0;
-        t.resolve_den = 1.0;
         t.yield_ratio = 0.8;
     }));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 7.125, WEST);
-    mark_span(&mut f, &w, a, 0.0, RING_M);
-    set_den(&mut f, b, Some(site_at(7.125)));
     animal_mut(&mut f, b).wound = b_wound;
     before(&mut f, a, b);
     let mut flora = Flora::new(FloraConfig::default());
@@ -395,16 +395,22 @@ fn a_hound_that_lost_yields_to_that_rival_sooner_and_the_winner_holds() {
 
 // ------------------------------------------------------------------ 3. the chase
 
-/// A resident at its den (resolve 1) and a lone stranger 2 m east (resolve 0, which yields at
-/// once and walks off), met from 4 m with a 0.5 s display (so the one breaking off is still in
-/// the meeting when the display ends); the ground is the resident's own (`own`) or another hound's (absent marker: foreign to both).
-/// Stepped 30 s; per tick the resident's phase, meeting start and position.
-fn chase_run(seed: u64, own: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64, bool) {
+/// A resident at its den (den 1 + itself 1 = 2) and a lone stranger 2 m east (itself 1); yields
+/// under 1.5 × the other side, so the stranger yields at once and walks off east, away from
+/// it, and the resident holds; met from 4 m with a 0.5 s display (so the one breaking off is
+/// still in the meeting when the display ends). The ground: `marks` lays the resident's marks
+/// on `[0, 6)` (its ground ends 0.875 m east of it) or, with `false`, an absent hound's over
+/// the whole ring (foreign to both). Stepped 30 s; per tick the resident's phase, meeting start
+/// and position.
+fn chase_run(seed: u64, marks: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64, bool) {
     let w = clock_off(seed);
-    let mut f = fauna(config(|t, _, _| {
+    let mut f = fauna(config(|t, _, so| {
         t.resolve_den = 1.0;
+        t.yield_ratio = 1.5;
         t.display_s = 0.5;
         t.meet_m = 4.0;
+        // Mark cells 2 m wide: the resident's marks on `[0, 6)` end at 6 m.
+        so.mark_cell_m = 2.0;
     }));
     let res = hound(&mut f, &w, 5.125, EAST);
     set_den(&mut f, res, Some(site_at(5.125)));
@@ -412,7 +418,11 @@ fn chase_run(seed: u64, own: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64, b
     // BONDS-PATROL: the resident sated, so it holds its den rather than patrolling (hungry)
     // off the marked lane onto ground it would mark its own.
     sate(&mut f, res);
-    mark_span(&mut f, &w, if own { res } else { ABSENT }, 0.0, RING_M);
+    if marks {
+        mark_span(&mut f, &w, res, 0.0, 6.0);
+    } else {
+        mark_span(&mut f, &w, ABSENT, 0.0, RING_M);
+    }
     let mut flora = Flora::new(FloraConfig::default());
     let mut trace = Vec::new();
     let mut yielded = false;
@@ -425,39 +435,42 @@ fn chase_run(seed: u64, own: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64, b
     (trace, f.ledger.meeting_chases, yielded)
 }
 
-/// **Requirement 3: the chase happens only on the chaser's own ground, once a meeting, and ends
-/// within `chase_max_m` of where it began.** The same resident and yielding stranger: on
-/// foreign ground the resident (staked by its den) never chases; on its own ground it does, it
-/// enters the chase at most once per meeting, and while chasing it is never farther from where
-/// the chase began than 3 m plus two ticks of its own largest step (the decision is taken
-/// before the tick's move, and the first chasing pose is seen one move after it began).
+/// **Requirement 3 (BONDS-RESOLVE: "chase anywhere up to the limit"): the chase happens on any
+/// ground, once a meeting, and ends within `chase_max_m` of where it began.** The same resident
+/// and yielding stranger: on ground foreign to both the resident chases; with its own marks
+/// only up to 6 m it chases off them (a chasing pose east of 6.25 m); each time it enters the
+/// chase at most once per meeting, and while chasing it is never farther from where the chase
+/// began than 3 m plus two ticks of its own largest step (the decision is taken before the
+/// tick's move, and the first chasing pose is seen one move after it began).
 #[test]
-fn a_chase_runs_only_on_own_ground_once_and_within_the_chase_distance() {
-    let (trace, chases, yielded) = chase_run(340, false);
-    assert!(yielded, "fixture (foreign ground): the stranger yields");
-    assert!(trace.iter().all(|t| t.0 != MeetPhase::Chase) && chases == 0, "on foreign ground the resident never chases ({chases} chases)");
-
-    let (trace, chases, yielded) = chase_run(341, true);
-    assert!(yielded, "fixture (own ground): the stranger yields");
-    assert!(trace.iter().any(|t| t.0 == MeetPhase::Chase) && chases > 0, "on its own ground the resident chases the one that yields");
-    let step = trace.windows(2).map(|p| dist(p[0].2, p[1].2)).fold(0.0, f64::max);
-    let max_m = 3.0;
-    let mut entries: Vec<u64> = Vec::new();
-    let mut start = None;
-    for (k, &(phase, since, at)) in trace.iter().enumerate() {
-        let was = k > 0 && trace[k - 1].0 == MeetPhase::Chase && trace[k - 1].1 == since;
-        if phase == MeetPhase::Chase {
-            if !was {
-                if entries.contains(&since) {
+fn a_chase_runs_on_any_ground_once_and_within_the_chase_distance() {
+    for (seed, marks) in [(340, false), (341, true)] {
+        let (trace, chases, yielded) = chase_run(seed, marks);
+        assert!(yielded, "fixture (marks {marks}): the stranger yields");
+        assert!(trace.iter().any(|t| t.0 == MeetPhase::Chase) && chases > 0, "marks {marks}: the resident chases the one that yields");
+        if marks {
+            let off = trace.iter().filter(|t| t.0 == MeetPhase::Chase).map(|t| (t.2).0).fold(f64::NEG_INFINITY, f64::max);
+            assert!(off > 6.25, "the chase runs off the resident's own ground (east of 6 m): its farthest chasing pose is at x {off}");
+        }
+        let step = trace.windows(2).map(|p| dist(p[0].2, p[1].2)).fold(0.0, f64::max);
+        let max_m = 3.0;
+        let mut entries: Vec<u64> = Vec::new();
+        let mut start = None;
+        for (k, &(phase, since, at)) in trace.iter().enumerate() {
+            // A chase goes on through a fight (a catch) and back: one chase.
+            let went_on = k > 0 && matches!(trace[k - 1].0, MeetPhase::Chase | MeetPhase::Fight) && trace[k - 1].1 == since;
+            if phase == MeetPhase::Chase {
+                if !entries.contains(&since) {
+                    entries.push(since);
+                    start = Some(at);
+                } else if !went_on {
                     let s0 = start.expect("the first chase's start");
                     let gap: Vec<String> = trace[..k].iter().rev().take_while(|t| t.0 != MeetPhase::Chase).map(|t| format!("{:?}", t.0)).collect();
-                    panic!("tick {k}: a second chase in the meeting begun at tick {since}, {} m from where the first began, after {} ticks of {:?}", dist(s0, at), gap.len(), gap.last());
+                    panic!("marks {marks}, tick {k}: a second chase in the meeting begun at tick {since}, {} m from where the first began, after {} ticks of {:?}", dist(s0, at), gap.len(), gap.last());
                 }
-                entries.push(since);
-                start = Some(at);
+                let d = dist(start.expect("a chase start"), at);
+                assert!(d <= max_m + 2.0 * step, "marks {marks}, tick {k}: {d} m from where the chase began (at most {max_m} m + {} m)", 2.0 * step);
             }
-            let d = dist(start.expect("a chase start"), at);
-            assert!(d <= max_m + 2.0 * step, "tick {k}: {d} m from where the chase began (at most {max_m} m + {} m)", 2.0 * step);
         }
     }
 }
@@ -506,14 +519,15 @@ fn decide(f: &mut Fauna, w: &World, flora: &Flora, me: u64) -> crate::controller
     f.lane(|cx| crate::pack::tactics::tactic(cx, i, &w.view(), &flora.view(), false, 1.0, crate::controller::Actions::REST, None)).expect("a pack body samples")
 }
 
-/// **Requirement 4: a hound committed to a prey chase on its own ground keeps to the hunt's
-/// rules; a stranger appearing starts no meeting for it.** A hungry hound commits to a lone
-/// standing loftstrider calf. Then a grown stranger appears 1.5 m off (inside `meet_m`): on its
-/// own ground the hound decides exactly as its twin that does not see the stranger (the same
-/// action and the same memory, no meeting); on unmarked ground the same sight starts a meeting
-/// with the stranger and drops the hunt (the control: the stranger is one it would meet).
+/// **Requirement 4 (BONDS-RESOLVE: where it stands no longer counts in a meeting): a hound
+/// committed to a prey chase, on its own ground or not, keeps to the hunt's rules; a stranger
+/// appearing starts no meeting for it.** A hungry hound commits to a lone standing loftstrider
+/// calf. Then a grown stranger appears 1.5 m off (inside `meet_m`): on its own ground and on
+/// unmarked ground the hound decides exactly as its twin that does not see the stranger (the
+/// same action and the same memory, no meeting). The control: the same hound with its hunt
+/// cleared from its memory meets the stranger (the stranger is one it would meet).
 #[test]
-fn a_committed_chase_on_own_ground_is_not_broken_by_a_stranger() {
+fn a_committed_chase_is_not_broken_by_a_stranger_on_any_ground() {
     let w = clock_off(350);
     let flora = Flora::new(FloraConfig::default());
     let mut c = config(|_, _, _| {});
@@ -547,38 +561,40 @@ fn a_committed_chase_on_own_ground_is_not_broken_by_a_stranger() {
     }
     assert!(committed, "fixture: the hound commits to the calf: {:?}", f.side().hounds.get(&h));
     f.tick += period;
-    let mut twin = f.clone();
-    let mut foreign = f.clone();
-    sees(&mut f, h, &[(calf, class::PREY), (stranger, class::KIN)], true);
-    sees(&mut twin, h, &[(calf, class::PREY)], true);
-    let (act, act_twin) = (decide(&mut f, &w, &flora, h), decide(&mut twin, &w, &flora, h));
-    assert_eq!(meet(&f, h), Meeting::default(), "on its own ground the stranger starts no meeting");
-    assert_eq!(f.ledger.meetings, 0, "no meeting counted");
-    assert_eq!(
-        format!("{act:?} {:?}", f.side().hounds.get(&h)),
-        format!("{act_twin:?} {:?}", twin.side().hounds.get(&h)),
-        "the hunt goes on as if the stranger were not there"
-    );
-    sees(&mut foreign, h, &[(calf, class::PREY), (stranger, class::KIN)], false);
-    decide(&mut foreign, &w, &flora, h);
-    assert_eq!(meet(&foreign, h).rival, Some(stranger), "control: off its own ground the stranger starts a meeting");
-    assert_eq!(foreign.side().hounds[&h].target, None, "control: and the hunt is dropped");
+    let mut free = f.clone();
+    for own in [true, false] {
+        let mut g = f.clone();
+        let mut twin = f.clone();
+        sees(&mut g, h, &[(calf, class::PREY), (stranger, class::KIN)], own);
+        sees(&mut twin, h, &[(calf, class::PREY)], own);
+        let (act, act_twin) = (decide(&mut g, &w, &flora, h), decide(&mut twin, &w, &flora, h));
+        assert_eq!(meet(&g, h), Meeting::default(), "own ground {own}: the stranger starts no meeting");
+        assert_eq!(g.ledger.meetings, 0, "own ground {own}: no meeting counted");
+        assert_eq!(
+            format!("{act:?} {:?}", g.side().hounds.get(&h)),
+            format!("{act_twin:?} {:?}", twin.side().hounds.get(&h)),
+            "own ground {own}: the hunt goes on as if the stranger were not there"
+        );
+    }
+    free.side_mut(|s| {
+        let m = s.hounds.get_mut(&h).expect("its memory");
+        m.committed = false;
+        m.target = None;
+    });
+    sees(&mut free, h, &[(calf, class::PREY), (stranger, class::KIN)], false);
+    decide(&mut free, &w, &flora, h);
+    assert_eq!(meet(&free, h).rival, Some(stranger), "control: with no hunt in hand the stranger starts a meeting");
 }
 
 // ------------------------------------------------------------------ 5. who is never struck
 
-/// Two hounds 2 m apart, each on ground of its own marks (resolve home 1 each against 1 × 0.5),
-/// in touch: they reach a fight.
+/// Two hounds 2 m apart with nothing but themselves (resolve 1 each against 1 × 0.5), in
+/// touch: they reach a fight.
 fn standoff(seed: u64, edit: impl FnOnce(&mut Tactics, &mut crate::Pack, &mut crate::Social)) -> (World, Fauna, u64, u64) {
     let w = clock_off(seed);
-    let mut f = fauna(config(|t, p, s| {
-        t.resolve_home = 1.0;
-        edit(t, p, s);
-    }));
+    let mut f = fauna(config(edit));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 7.125, WEST);
-    mark_span(&mut f, &w, a, 0.0, 6.0);
-    mark_span(&mut f, &w, b, 6.0, RING_M);
     (w, f, a, b)
 }
 
@@ -602,18 +618,16 @@ fn a_dependent_young_between_two_fighting_adults_is_never_struck() {
     assert_eq!(f.harm_tally().young_wounds[VH.index()][VH.index()], 0, "no young wound booked");
 }
 
-/// A resident at its den on its own ground (resolve 2) with hound `other` standing still 1.5 m
-/// east of it in touch, facing `heading`; `other` has broken off (its meeting a yield to the
+/// A resident at its den (den 1 + itself 1 = 2) with hound `other` standing still 1.5 m east
+/// of it in touch, facing `heading`; `other` has broken off (its meeting a yield to the
 /// resident) when `yielded`. Stepped 15 s; whether `other` was struck (wounded or a strike booked).
 fn turned_away_case(seed: u64, heading: f64, yielded: bool) -> bool {
     let w = clock_off(seed);
     let mut f = fauna(config(|t, _, _| {
-        t.resolve_home = 1.0;
         t.resolve_den = 1.0;
     }));
     let res = hound(&mut f, &w, 5.125, EAST);
     set_den(&mut f, res, Some(site_at(5.125)));
-    mark_span(&mut f, &w, res, 0.0, RING_M);
     let other = hound(&mut f, &w, 6.625, heading);
     drive(&mut f, other, 0.0, false);
     if yielded {
@@ -628,14 +642,14 @@ fn turned_away_case(seed: u64, heading: f64, yielded: bool) -> bool {
     wound(&f, other) > 0.0 || strikes(&f) > 0
 }
 
-/// **Requirement 5: a hound that has yielded and turned away is not struck.** The resident holds
-/// and, past its display, stands in touch with a hound that broke off and stands turned away
-/// (heading straight away from it): no strike. The control: the same hound facing the resident
-/// is struck.
+/// **Requirement 5 (BONDS-RESOLVE: the winner "strikes a hound it catches"): a hound in touch
+/// past the display is struck, broken off and turned away or facing.** The resident holds and,
+/// past its display, stands in touch with a hound that broke off and stands turned away
+/// (heading straight away from it): it is struck; so is the same hound facing the resident.
 #[test]
-fn a_hound_that_yielded_and_turned_away_is_not_struck() {
-    assert!(!turned_away_case(361, EAST, true), "the yielded hound turned away is not struck");
-    assert!(turned_away_case(362, WEST, false), "control: one that faces the resident in touch is struck");
+fn a_hound_in_touch_past_the_display_is_struck_turned_away_or_not() {
+    assert!(turned_away_case(361, EAST, true), "the yielded hound turned away, caught in touch, is struck");
+    assert!(turned_away_case(362, WEST, false), "one that faces the resident in touch is struck");
 }
 
 // ------------------------------------------------------------------ 6, 7. a fight to the death
@@ -724,50 +738,54 @@ fn a_hound_killed_in_a_contest_is_left() {
 
 // ------------------------------------------------------------------ 8, 9. who never contests
 
-/// **Requirement 8: two hounds with no stake do not contest.** Two loners (no den, no young, on
-/// unmarked ground), 1.5 m apart (in touch, inside `meet_m`), stepped 20 s — ten times the
-/// display: neither chases nor fights, nobody strikes, nobody is wounded.
+/// **Requirement 8 (BONDS-RESOLVE, Wrysk 2026-12-05: "no stake needed, follow the wolves"):
+/// two hounds away from any den or young still escalate.** Two loners (no den, no young, on
+/// unmarked ground; the den and young knobs on, worth 1 each, to show they are not what moves
+/// them), 1.5 m apart (in touch, inside `meet_m`), each weighing itself 1 against the other's
+/// 1 × 0.5, stepped 20 s — ten times the display: each displays first, then they fight (a fight
+/// counted, strikes started, a hound wounded).
 #[test]
-fn hounds_with_no_stake_do_not_contest() {
+fn hounds_away_from_any_den_or_young_still_escalate() {
     let w = clock_off(380);
     let mut f = fauna(config(|t, _, _| {
-        t.resolve_home = 1.0;
         t.resolve_den = 1.0;
         t.resolve_young = 1.0;
     }));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 6.625, WEST);
     let mut flora = Flora::new(FloraConfig::default());
+    let mut displayed = [false; 2];
     for _ in 0..400 {
         f.step_with(&w, &mut flora, 1);
-        for id in [a, b] {
+        for (j, id) in [a, b].into_iter().enumerate() {
             let p = meet(&f, id).phase;
-            assert!(!matches!(p, MeetPhase::Chase | MeetPhase::Fight), "tick {}: {id} with no stake is at {p:?}", f.tick());
+            displayed[j] |= p == MeetPhase::Display;
+            if matches!(p, MeetPhase::Chase | MeetPhase::Fight) {
+                assert!(displayed[j], "tick {}: {id} at {p:?} before it displayed", f.tick());
+            }
         }
     }
-    assert!(f.ledger.meetings > 0, "fixture: the two met (the ladder ran)");
-    assert_eq!((strikes(&f), f.ledger.meeting_chases, f.ledger.meeting_fights), (0, 0, 0), "no strike, chase or fight");
-    assert_eq!((wound(&f, a), wound(&f, b)), (0.0, 0.0), "nobody wounded");
+    assert!(f.ledger.meetings > 0 && displayed == [true; 2], "the two met and each displayed");
+    assert!(f.ledger.meeting_fights > 0 && strikes(&f) > 0, "they escalate to a fight ({} fights, {} strikes)", f.ledger.meeting_fights, strikes(&f));
+    assert!(wound(&f, a) > 0.0 || wound(&f, b) > 0.0, "a hound is wounded");
 }
 
 /// **Requirement 9: packmates never start a meeting with each other, whatever their resolve.**
-/// Two hounds tied as packmates (full strength both ways), 1.5 m apart: once one on its own
-/// ground at its den (resolve 2) and the other wounded 0.8 (resolve 0 under any weighing), once
-/// both on their own ground at their den (the standoff that makes strangers fight). Stepped 20
-/// s: neither ever names the other in a meeting, none is counted, nobody strikes.
+/// Two hounds tied as packmates (full strength both ways), 1.5 m apart: once one at its den
+/// (resolve 2) and the other wounded 0.8 (resolve 1 × 0.5^1.6 ≈ 0.33, under any weighing),
+/// once both at their den (the standoff that makes strangers fight). Stepped 20 s: neither
+/// ever names the other in a meeting, none is counted, nobody strikes.
 #[test]
 fn packmates_never_start_a_meeting_with_each_other() {
     for (k, weak) in [true, false].into_iter().enumerate() {
         let w = clock_off(390 + k as u64);
         let mut f = fauna(config(|t, _, _| {
-            t.resolve_home = 1.0;
             t.resolve_den = 1.0;
         }));
         let a = hound(&mut f, &w, 5.125, EAST);
         let c = hound(&mut f, &w, 6.625, WEST);
         tie(&mut f, a, c, BondKind::Companion);
         set_den(&mut f, a, Some(site_at(5.125)));
-        mark_span(&mut f, &w, a, 0.0, RING_M);
         if weak {
             animal_mut(&mut f, c).wound = 0.8;
         } else {
@@ -822,10 +840,10 @@ fn ties_do_not_grow_between_two_hounds_in_their_contest() {
 }
 
 /// **Requirement 10: rival ties are written on both sides, each on its own table.** The
-/// [`standoff`] tilted towards A: A's marks over the whole ring (its own ground wherever the
-/// fight goes) and its den where it stands, worth 3 within 4 m (radius 2 m): A reads 4 against
-/// B's 1, so any one wound that does not kill leaves A holding while B yields once its wound
-/// passes 0.5 (1 × 0.5^(w/0.5) < 0.5). They fight until one yields and both have left the
+/// [`standoff`] tilted towards A: its den where it stands, worth 3 within 6 m (radius 3 m: on
+/// the 12 m ring, wherever the fight or a chase goes): A reads 3 + 1 = 4 against B's 1, so
+/// any one wound that does not kill leaves A holding while B yields once its wound passes 0.5
+/// (1 × 0.5^(w/0.5) < 0.5). They fight until one yields and both have left the
 /// meeting. Each hound that yielded holds the other as a rival it lost to; one
 /// that never yielded holds the other as a rival it beat. (The rules let a badly wounded
 /// winner yield too; the fixture asks that one did not, so the check is not vacuous.)
@@ -833,10 +851,9 @@ fn ties_do_not_grow_between_two_hounds_in_their_contest() {
 fn a_fight_ends_with_rival_ties_on_both_sides() {
     let (w, mut f, a, b) = standoff(401, |t, p, _| {
         t.resolve_den = 3.0;
-        p.den_radius_m = 2.0;
+        p.den_radius_m = 3.0;
     });
     set_den(&mut f, a, Some(site_at(5.125)));
-    mark_span(&mut f, &w, a, 0.0, RING_M);
     let mut ever = [false; 2];
     let mut flora = Flora::new(FloraConfig::default());
     let mut loser = None;
