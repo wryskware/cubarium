@@ -1263,7 +1263,16 @@ impl Cover {
         if rt.lookup.get().is_none() {
             rt.lookup = live.rt.index.clone().into();
         }
-        rt.flower_slots = live.rt.flower_slots.clone();
+        // Every other index a reader builds on first read (wall columns and cells, the flower
+        // phase) starts afresh, as on a whole copy: the earlier picture's would be stale.
+        let kept = std::mem::take(rt);
+        *rt = Runtime {
+            render_paths: kept.render_paths,
+            render_raw: kept.render_raw,
+            lookup: kept.lookup,
+            flower_slots: live.rt.flower_slots.clone(),
+            ..Default::default()
+        };
         listed.sort_unstable();
         listed.dedup();
         listed

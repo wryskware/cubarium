@@ -98,6 +98,18 @@ fn same_as_whole(pic: &Cover, live: &Cover, what: &str) {
     assert_eq!(pic.rt.render_raw, whole.rt.render_raw, "{what}: raw paths");
     assert_eq!(pic.rt.lookup.get(), whole.rt.lookup.get(), "{what}: face lookup");
     assert_eq!(pic.rt.flower_slots.get(), whole.rt.flower_slots.get(), "{what}: flower slots");
+    // The indexes a reader builds on first read answer as on the whole copy (they are built
+    // here on every picture, so a picture patched later from this one would show them stale).
+    let flowers = |c: &Cover| dbg(&c.flower_phase_in_slots().collect::<Vec<_>>());
+    assert_eq!(flowers(pic), flowers(&whole), "{what}: flower phase");
+    let columns = |c: &Cover| dbg(&c.wall_covered_in_columns(|x| x % 2 == 0).collect::<Vec<_>>());
+    assert_eq!(columns(pic), columns(&whole), "{what}: wall columns");
+    for cx in 0..W.div_ceil(WALL_CELL) {
+        for cz in 0..D.div_ceil(WALL_CELL) {
+            let cell = |c: &Cover| dbg(&c.wall_covered_in_cell(cx, cz).collect::<Vec<_>>());
+            assert_eq!(cell(pic), cell(&whole), "{what}: wall cell {cx}, {cz}");
+        }
+    }
 }
 
 /// **Stepped, cleared, painted, cropped, dormant: every picture is the whole copy, and its
