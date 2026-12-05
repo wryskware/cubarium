@@ -8525,6 +8525,7 @@ flora.bloomcrown.energy_density	2.0
 flora.bloomcrown.establish_light_margin	1.0
 flora.bloomcrown.establish_light_min	0.6
 flora.bloomcrown.establish_saturated_max	0.25
+flora.bloomcrown.establish_soil_share_max	1.0
 flora.bloomcrown.establish_substrate_min	0.0
 flora.bloomcrown.establish_water_min	0.1
 flora.bloomcrown.fellable	true
@@ -8689,6 +8690,7 @@ flora.glowcap.energy_density	2.0
 flora.glowcap.establish_light_margin	1.0
 flora.glowcap.establish_light_min	0.0
 flora.glowcap.establish_saturated_max	0.5
+flora.glowcap.establish_soil_share_max	1.0
 flora.glowcap.establish_substrate_min	0.000312
 flora.glowcap.establish_water_min	0.2
 flora.glowcap.fellable	false
@@ -8824,6 +8826,7 @@ flora.lanternberry.energy_density	2.0
 flora.lanternberry.establish_light_margin	1.0
 flora.lanternberry.establish_light_min	0.35
 flora.lanternberry.establish_saturated_max	0.5
+flora.lanternberry.establish_soil_share_max	1.0
 flora.lanternberry.establish_substrate_min	0.0
 flora.lanternberry.establish_water_min	0.4
 flora.lanternberry.fellable	true
@@ -9017,6 +9020,7 @@ flora.siphonreed.energy_density	2.0
 flora.siphonreed.establish_light_margin	1.0
 flora.siphonreed.establish_light_min	0.6
 flora.siphonreed.establish_saturated_max	1.0
+flora.siphonreed.establish_soil_share_max	1.0
 flora.siphonreed.establish_substrate_min	0.0
 flora.siphonreed.establish_water_min	1.2
 flora.siphonreed.fellable	false
@@ -9148,6 +9152,7 @@ flora.springturf.energy_density	2.0
 flora.springturf.establish_light_margin	1.0
 flora.springturf.establish_light_min	0.75
 flora.springturf.establish_saturated_max	0.05
+flora.springturf.establish_soil_share_max	1.0
 flora.springturf.establish_substrate_min	0.0
 flora.springturf.establish_water_min	0.3
 flora.springturf.fellable	false
@@ -9276,11 +9281,12 @@ flora.stonecushion.dieback	1.0
 flora.stonecushion.dispersal	"Wind"
 flora.stonecushion.donor_min	0.0052
 flora.stonecushion.donor_reserve_floor	0.5
-flora.stonecushion.drown_depth_m	0.02
+flora.stonecushion.drown_depth_m	0.05
 flora.stonecushion.energy_density	2.0
 flora.stonecushion.establish_light_margin	1.0
 flora.stonecushion.establish_light_min	0.6
 flora.stonecushion.establish_saturated_max	0.4
+flora.stonecushion.establish_soil_share_max	0.3
 flora.stonecushion.establish_substrate_min	0.0
 flora.stonecushion.establish_water_min	0.05
 flora.stonecushion.fellable	false
@@ -9413,6 +9419,7 @@ flora.umbrellafrond.energy_density	2.0
 flora.umbrellafrond.establish_light_margin	1.0
 flora.umbrellafrond.establish_light_min	0.1
 flora.umbrellafrond.establish_saturated_max	1.0
+flora.umbrellafrond.establish_soil_share_max	1.0
 flora.umbrellafrond.establish_substrate_min	0.0
 flora.umbrellafrond.establish_water_min	1.2
 flora.umbrellafrond.fellable	true
@@ -9544,6 +9551,7 @@ flora.vaulttree.energy_density	2.0
 flora.vaulttree.establish_light_margin	1.0
 flora.vaulttree.establish_light_min	0.9
 flora.vaulttree.establish_saturated_max	0.2
+flora.vaulttree.establish_soil_share_max	1.0
 flora.vaulttree.establish_substrate_min	0.0
 flora.vaulttree.establish_water_min	0.2
 flora.vaulttree.fellable	true
@@ -9674,6 +9682,7 @@ flora.velvetpad.energy_density	2.0
 flora.velvetpad.establish_light_margin	1.0
 flora.velvetpad.establish_light_min	0.05
 flora.velvetpad.establish_saturated_max	1.0
+flora.velvetpad.establish_soil_share_max	1.0
 flora.velvetpad.establish_substrate_min	0.0
 flora.velvetpad.establish_water_min	0.4
 flora.velvetpad.fellable	false

@@ -1086,6 +1086,11 @@ fn default_night_min_s() -> f64 {
     600.0
 }
 
+/// [`SpeciesConfig::establish_soil_share_max`]'s default: no thin-soil gate.
+fn default_establish_soil_share_max() -> f64 {
+    1.0
+}
+
 /// [`SpeciesConfig::establish_light_margin`]'s default: the break-even itself.
 fn default_establish_light_margin() -> f64 {
     1.0
@@ -1419,6 +1424,17 @@ pub struct SpeciesConfig {
     /// ceiling below the adult tolerance, and an adult response with an explicit subunit
     /// maximum or a funded cost of tolerance. Neither needs an oxygen solver.
     pub establish_saturated_max: f64,
+    /// **The thin-soil gate** (STONECUSHION-ROCK, 2026-12-05): a cohort may germinate (and
+    /// a founder be placed) only where the soil voxels are at most this share of the
+    /// cells of its root box — the whole `rooting_depth` × (2 · `rooting_radius` + 1)²
+    /// box, as [`crate::Gates::soil_share`] counts it. Rock, bedrock, the open air beside
+    /// a ledge and whatever lies past the floor or a wall make up the rest. A low share is skeletal
+    /// soil over rock, a crack or a ledge: ground that holds little water and drains and
+    /// dries first. **1.0, the default, is no gate**, so every species but the one that
+    /// sets it germinates as it did. Read only at germination: an adult is not judged on
+    /// it.
+    #[serde(default = "default_establish_soil_share_max")]
+    pub establish_soil_share_max: f64,
     /// Standing water over the support face deeper than this (metres) kills the stand.
     ///
     /// The threshold means a **pool**, not a rain film. What the core reports as water
@@ -2224,6 +2240,7 @@ impl SpeciesConfig {
             stress_rate_per_s: 0.05,
             relax_rate_per_s: 0.05,
             establish_saturated_max: 0.5,
+            establish_soil_share_max: default_establish_soil_share_max(),
             drown_depth_m: 0.0,
             water_depth_min_m: 0.0,
             falls: false,
@@ -2762,9 +2779,13 @@ impl SpeciesConfig {
     ///   water a root can draw at all — `full_water` 0.2 and `establish_water_min` 0.05 are
     ///   the lowest of every species, because the point of the role is that a little water
     ///   is *enough*: a pocket holding a twentieth of drained soil's water is enough to
-    ///   start on, and one holding a fifth is full moisture. `establish_saturated_max` 0.4
-    ///   and `drown_depth_m` 0.02: a rock face does not hold a pool, and a cushion under
-    ///   one is finished.
+    ///   start on, and one holding a fifth is full moisture. `establish_saturated_max` 0.4.
+    ///   `drown_depth_m` 0.05 (ROCK, below; was 0.02): rock does not drink rain, so a flat
+    ///   rock face holds a film after a shower, and a cushion rides it out.
+    /// - **Thin soil** (ROCK, 2026-12-05): `establish_soil_share_max` 0.3, a seed starts
+    ///   only where soil is at most three tenths of its root box: skeletal soil over rock, a
+    ///   crack, a ledge. On the terrarium that is the ground that dries; deep soil is the
+    ///   turf's.
     /// - **Roots.** `rooting_depth` 2 and `rooting_radius` 1: the 3 × 2 × 3 box around and
     ///   under the rock face, which is where a crack with soil in it is.
     /// - **Light.** `light_half` 1.0 and `establish_light_min` 0.6 (SUCCULENT, below; were
@@ -2817,7 +2838,17 @@ impl SpeciesConfig {
             stress_rate_per_s: 0.1,
             relax_rate_per_s: 0.02,
             establish_saturated_max: 0.4,
-            drown_depth_m: 0.02,
+            // ROCK (2026-12-05): a seed starts only where soil is at most 0.3 of its root
+            // box (the box is 5 x 5 x 4 cells at 0.125 m: soil one cell deep over rock, a
+            // crack, a ledge edge). On terrarium seed 1 at minute 100 the faces under 0.4
+            // soil held 250 of the 273 open faces whose root water was below 0.5: thin soil
+            // is where the ground dries. Was 1.0, no gate (the default for every species).
+            establish_soil_share_max: 0.3,
+            // ROCK: 0.05 m (was 0.02). Rock does not drink rain, so a flat rock face holds a
+            // film after a shower (0.016-0.022 m on the terrarium's one dry ledge at minute
+            // 100), and at 0.02 the cushion was the one cover that drowned there: turf
+            // (0.03) took its founder's face. A rosette rides out a rain pan; glowcap's 0.05.
+            drown_depth_m: 0.05,
             // **Curing** (SUCCULENT, 2026-12-05): a dry cushion goes dormant on its store
             // instead of drawing it down. Below available water 0.05 (its germination floor,
             // μ 0.25) for an hour — twice the turf's half hour, five world days, so a short

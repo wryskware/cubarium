@@ -334,12 +334,13 @@ fn a_cushion_seed_comes_up_at_establish_light_min_and_not_below_it() {
         sc.establish_light_min = gate;
         sc.establish_water_min = 0.0;
         sc.establish_saturated_max = 1.0;
+        sc.establish_soil_share_max = 1.0;
         sc.establish_light_margin = 0.0;
         let mut world = shaded_plot();
         let mut flora = Flora::new(c);
         let site = Site { x: X, y: 1, z: Z };
         let g = flora.view().establishment_gates(&world.view(), site, CUSHION);
-        assert!(g.pore_ok && g.aeration_ok && g.depth_ok && g.ground_ok, "fixture: every gate but light open: {g:?}");
+        assert!(g.pore_ok && g.aeration_ok && g.depth_ok && g.ground_ok && g.soil_ok, "fixture: every gate but light open: {g:?}");
         flora.place_plant(&world, CUSHION, site, PlantStage::Seed).expect("fixture: a seed on the face");
         let mut at = None;
         for k in 1..=TICKS {

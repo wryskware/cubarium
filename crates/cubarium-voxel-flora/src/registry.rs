@@ -187,6 +187,9 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
         r("relax_rate_per_s", "/s fraction of gap", nonneg, "aeration stress recovery").evolve().grade("B"),
         r("establish_saturated_max", "fraction of root box saturated", finite, "germination ceiling and adult stress onset")
             .evolve().grade("C"),
+        r("establish_soil_share_max", "fraction of root box cells that are soil (1 = no gate)", fraction,
+            "thin-soil germination gate: a seed starts only where soil is at most this share of its root box")
+            .grade("N").prov("decision"),
         r("drown_depth_m", "m of water", nonneg, "standing water over the support that kills the stand")
             .evolve().grade("D").prov("tuned"),
         r("water_depth_min_m", "m of settled standing water", nonneg, "needed on or beside the site").evolve().grade("B"),
@@ -411,6 +414,7 @@ fn vine_rows() -> Vec<Row> {
 /// SAVE-DEFAULTS (Wrysk 2026-11-30: "yes existing saves take new defaults"): a species'
 /// past defaults, so a save holding one loads at today's ([`Row::retired`]).
 /// - Stonecushion, SUCCULENT (2026-12-05): its water, store, light, defence and curing.
+/// - Stonecushion, STONECUSHION-ROCK (2026-12-05): its drowning depth.
 fn retire_species_defaults(species: Species, row: Row) -> Row {
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
@@ -420,6 +424,9 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         (Species::Stonecushion, "establish_light_min") => &[0.4],
         (Species::Stonecushion, "cure_water" | "cure_after_s" | "cure_shed" | "cure_resume_water" | "cure_cover") => &[0.0],
         (Species::Stonecushion, "cure_upkeep") => &[1.0],
+        // STONECUSHION-ROCK (2026-12-05): its drowning depth. Its thin-soil gate is a new
+        // knob (a save without it takes the default by serde), so it has no retired value.
+        (Species::Stonecushion, "drown_depth_m") => &[0.02],
         _ => return row,
     };
     row.retired(old)
