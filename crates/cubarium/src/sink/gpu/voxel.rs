@@ -1148,6 +1148,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
+        // the same world version) keeps the core's vine draws as they are: no scan, no table.
+        if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            return None;
+        }
         let scope = self.gpu.fault_scope();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
         let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
