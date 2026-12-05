@@ -3854,3 +3854,7 @@ mod vh_mend_tests;
 #[cfg(test)]
 #[path = "bonds_carrier_tests.rs"]
 mod bonds_carrier_tests;
+
+#[cfg(test)]
+#[path = "bonds_carrier_indep_tests.rs"]
+mod bonds_carrier_indep_tests;
