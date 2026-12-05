@@ -143,6 +143,9 @@ pub struct FineStats {
     /// PIC-FINE: the draw calls the camera's layers and the sun map record for them (a
     /// multi-draw one, a direct draw one a chunk of [`QUAD_CHUNK`] faces).
     pub calls: u32,
+    /// PIC-FINE: instances passed over with their ground tile (out of view), not tested one
+    /// by one.
+    pub passed: u32,
     /// Instances in view by the level they show, and how many were mid-fade.
     pub per_level: [u32; 8],
     pub fading: u32,
@@ -379,6 +382,65 @@ fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>
             Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
             _ => steps.push(Step::Multi { first: start, count: added }),
         }
+    }
+}
+
+/// **PIC-FINE: the layered meadow instances (the cover bricks) by tile of the ground**, each
+/// tile's box holding its instances' cull boxes (their model's sphere, [`CULL_MARGIN`] past it):
+/// a frame tests each tile once a lap, and an instance whose tile is out of view on every lap,
+/// and whose model stands as its own (no switch fading), is out of view as its own test would
+/// find it (a box inside one outside a plane is outside it too), so it is passed over at once.
+/// Made again when the instances or a model change.
+#[derive(Clone, Debug, Default)]
+struct MeadowGrid {
+    /// Each instance's tile ([`MeadowGrid::NONE`]: not a layered meadow instance in the
+    /// ring's first lap, tested on its own).
+    of: Vec<u32>,
+    boxes: Vec<([f32; 3], [f32; 3])>,
+}
+
+impl MeadowGrid {
+    const NONE: u32 = u32::MAX;
+    /// Columns a tile spans each way.
+    const TILE: f32 = 64.0;
+
+    /// `tile`: the columns a tile spans each way.
+    fn new(instances: &[FineInstance], models: &[Model], (w, d): (f32, f32), tile: f32) -> MeadowGrid {
+        let mut tiles: FxHashMap<(i32, i32), u32> = FxHashMap::default();
+        let mut grid = MeadowGrid::default();
+        for inst in instances {
+            let at = match (inst.place, models.get(inst.model)) {
+                (FinePlace::Meadow { pos, layered: true, .. }, Some(m))
+                    if (0.0..w).contains(&pos[0]) && (0.0..d).contains(&pos[2]) =>
+                {
+                    let c = [0, 1, 2].map(|k| pos[k] + m.centre[k]);
+                    // A hair wider than the instance's own box, so rounding never passes over
+                    // one its own test would keep.
+                    let r = m.radius + CULL_MARGIN + 0.01;
+                    let key = ((pos[0] / tile).floor() as i32, (pos[2] / tile).floor() as i32);
+                    let at = *tiles.entry(key).or_insert_with(|| {
+                        grid.boxes.push(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
+                        grid.boxes.len() as u32 - 1
+                    });
+                    let b = &mut grid.boxes[at as usize];
+                    for k in 0..3 {
+                        b.0[k] = b.0[k].min(c[k] - r);
+                        b.1[k] = b.1[k].max(c[k] + r);
+                    }
+                    at
+                }
+                _ => Self::NONE,
+            };
+            grid.of.push(at);
+        }
+        grid
+    }
+
+    /// Whether each tile is in view on some lap (`shifts`: the laps' x and z).
+    fn seen(&self, view_proj: &super::camera::Mat4, shifts: &[(f32, f32)]) -> Vec<bool> {
+        self.boxes.iter().map(|&(lo, hi)| shifts.iter().any(|&(x, z)| {
+            super::super::mesh_core::in_view(view_proj, [lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z])
+        })).collect()
     }
 }
 
@@ -661,6 +723,12 @@ pub(super) struct FinePass {
     /// PIC-FINE: each instance's laps in view and layers, kept between instances and frames.
     lap_buf: Vec<(usize, f32, f32)>,
     layer_buf: Vec<(usize, u8, bool, FineStyle)>,
+    /// PIC-FINE: the cover bricks by tile (`None`: made again on the next frame), and
+    /// whether a frame passes over the tiles out of view (on; off tests each one, a test's A/B).
+    meadow_grid: Option<MeadowGrid>,
+    pub(super) tiles: bool,
+    /// Columns a tile spans ([`MeadowGrid::TILE`]; a test's smaller world, smaller).
+    pub(super) tile: f32,
     appear_s: f32,
     /// The levels were forgotten: keys first seen on the next frame appear whole.
     forgot: bool,
@@ -1039,6 +1107,9 @@ impl FinePass {
             keys_changed: true,
             lap_buf: Vec::new(),
             layer_buf: Vec::new(),
+            meadow_grid: None,
+            tiles: true,
+            tile: MeadowGrid::TILE,
             appear_s: 0.0,
             forgot: false,
         })
@@ -1062,6 +1133,7 @@ impl FinePass {
         self.palette_slots = up.palette_slots;
         self.stats.model_bytes = up.bytes;
         self.scene.models = models;
+        self.meadow_grid = None;
         Ok(())
     }
 
@@ -1118,6 +1190,7 @@ impl FinePass {
             gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
         let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
+        self.meadow_grid = None;
         if index == self.models.len() {
             self.models.push(entry);
             self.scene.models.push(model);
@@ -1173,6 +1246,15 @@ impl FinePass {
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
         self.keys_changed |= !instances.iter().map(|i| i.key).eq(self.scene.instances.iter().map(|i| i.key));
+        // PIC-FINE: the tiles hold the layered meadow instances alone (by index); the
+        // animals moving every frame leave them be.
+        let meadow = |i: &FineInstance| match i.place {
+            FinePlace::Meadow { pos, layered: true, .. } => Some((i.model, pos)),
+            _ => None,
+        };
+        if !instances.iter().map(meadow).eq(self.scene.instances.iter().map(meadow)) {
+            self.meadow_grid = None;
+        }
         self.scene.instances = instances;
         self.scene.look = look;
         self.scene.level = level;
@@ -1355,9 +1437,24 @@ impl FinePass {
         };
         let period = [Some(wf), p.wrap_z.then_some(d as f32)];
         let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
+        let grid = self.meadow_grid.take().unwrap_or_else(|| MeadowGrid::new(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile));
+        let tile_seen = grid.seen(&view.view_proj, &lap_shifts);
         for &index in &order {
             let inst = &self.scene.instances[index];
             if self.scene.models.get(inst.model).is_none() {
+                continue;
+            }
+            // PIC-FINE: a cover brick on a tile out of view, its model its own: out of view
+            // (its swap already snapped to its model, so nothing of it changes).
+            if let Some(&tile) = grid.of.get(index).filter(|_| self.tiles)
+                && tile != MeadowGrid::NONE
+                && !tile_seen[tile as usize]
+                && self.swaps.get(&inst.key) == Some(&ModelSwap::new(inst.model))
+            {
+                if figs.len() >= room {
+                    stats.dropped += 1;
+                }
+                stats.passed += 1;
                 continue;
             }
             // MODELS-WORLD: the model it shows over time (a switch of model cross-fades).
@@ -1793,6 +1890,7 @@ impl FinePass {
         }
         self.lap_buf = lap_buf;
         self.layer_buf = layer_buf;
+        self.meadow_grid = Some(grid);
         keep_nearest(&mut keyed, MAX_ENTRIES, |k| k.2);
         keyed.sort_by_key(|(k, _, _)| *k);
         let mut draws: Vec<Draw> = Vec::new();

@@ -1932,6 +1932,50 @@ fn fine_multi_draws_draw_what_direct_draws_draw() {
     rig.no_errors();
 }
 
+/// PIC-FINE: layered meadow instances (the cover bricks) on ground tiles out of view are passed
+/// over without changing what a frame draws: the same instances, entries, draws and picks, and
+/// the same picture, as testing each one; some are passed over, and none in view.
+#[test]
+fn meadow_tiles_out_of_view_pass_over_only_what_is_out_of_view() {
+    use cover_put_indep::block;
+    use super::{FineInstance, FinePlace, FineScene};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let model = block(&[[0.2, 0.8, 0.3], [0.6, 0.9, 0.2]], 6);
+    let mut instances = Vec::new();
+    for x in (0..W).step_by(4) {
+        for z in (0..D).step_by(4) {
+            instances.push(FineInstance { key: 1000 + u64::from(x * 100 + z), model: 0,
+                place: FinePlace::Meadow { pos: [x as f32, 4.0, z as f32], layered: true, still: true } });
+        }
+    }
+    // A view of a corner of the world, so tiles fall out of it.
+    let view = CoreCamera::framing([6.0, 4.0, 5.0], 0.0, 80.0, 35.0, 8.0, PIC).view(PIC);
+    let run = |tiles: bool| {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model.clone()], ..Default::default() })).unwrap();
+        let f = core.fine.as_mut().unwrap();
+        f.tiles = tiles;
+        f.tile = 4.0;
+        core.set_fine_instances(instances.clone(), crate::fine::LodLook::default(), None);
+        // Two frames: the first makes every instance's swap; the second may pass them over.
+        rig.shot(&mut core, &view, CoreLook::default());
+        let pic = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+        let f = core.fine.as_ref().unwrap();
+        (pic, f.stats, f.picks.clone())
+    };
+    let (each_pic, each, each_picks) = run(false);
+    let (tile_pic, tiled, tile_picks) = run(true);
+    assert!(each.instances > 0 && each.instances < instances.len() as u32, "some in view, some not ({} of {})", each.instances, instances.len());
+    assert_eq!(each.passed, 0);
+    assert!(tiled.passed > 0, "tiles out of view passed over");
+    assert!(tiled.passed + tiled.instances <= instances.len() as u32);
+    assert_eq!(super::fine::FineStats { passed: 0, upload_bytes: 0, ..tiled }, super::fine::FineStats { upload_bytes: 0, ..each });
+    assert_eq!(tile_picks, each_picks);
+    assert!(tile_pic == each_pic, "the same picture");
+    rig.no_errors();
+}
+
 /// FINE-RIG Arm SKIN: a skinned model posed by its rest rows draws what it draws unposed (its
 /// rest model), and turning one bone changes the picture.
 #[test]
