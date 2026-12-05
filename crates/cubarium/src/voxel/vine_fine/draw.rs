@@ -56,6 +56,8 @@ pub struct Counts {
     /// and admission, uploads included) and setting them on the core (draws, rows, table).
     pub select_ms: f32,
     pub set_ms: f32,
+    /// PIC-VINES: of the choice, the scan (bricks tested, levels moved, sorted), ms.
+    pub scan_ms: f32,
 }
 #[derive(Default)]
 struct Queue {
@@ -220,6 +222,7 @@ impl Presenter {
             c.upload_writes = 0;
             c.upload_bytes = 0;
             c.table_bytes = 0;
+            (c.select_ms, c.set_ms, c.scan_ms) = (0., 0., 0.);
         }
         same
     }
@@ -288,6 +291,7 @@ impl Presenter {
         let c = &source.config;
         let dims = [c.width, c.height, c.depth].map(|v| v as f32);
         let laps = laps_2d(view, dims, c.topology.wraps_z(), 0.);
+        let scan_at = std::time::Instant::now();
         let mut old = std::mem::take(&mut self.book);
         let mut visible = Vec::new();
         for (lx, lz) in laps.in_view(view, dims, 0.) {
@@ -346,6 +350,7 @@ impl Presenter {
         }
         visible
             .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then_with(|| a.distance2.total_cmp(&b.distance2)).then(a.origin.cmp(&b.origin)));
+        self.counts.scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
         let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap), upload);
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);

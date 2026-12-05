@@ -387,6 +387,8 @@ impl Gpu {
                 | wgpu::Features::PIPELINE_CACHE
                 // PIC-FINE: the fine pass's multi-draws name each draw's entries by its first
                 // instance (without it every fine draw is recorded on its own, as before).
+                // PIC-VINES: so do the fine vine's (their meshes' places in one slab,
+                // `mesh_core/vines.rs`; drawn directly without it).
                 | wgpu::Features::INDIRECT_FIRST_INSTANCE
                 // PLANT-WHY: the counted frame's plant visibility statistics
                 // (`render_core::plant_why::VisStats`); a query only a counted frame begins.
