@@ -3156,7 +3156,10 @@ mod tests {
         let wraps = Wraps::of(p.width, p.depth, p.wrap_z);
         let focus = [32.0, 10.0, 32.0];
         let zoom = 28.0;
-        for pitch in [45.0, 5.0, 0.0, -5.0, -10.0] {
+        // At the opening's 28 voxels a 5-degree eye is 2.4 voxels over this ground, inside
+        // CAM-COLLIDE's clearance, which lifts it as it did before the horizon; at 80 voxels
+        // nothing but the orbit places it.
+        for (zoom, pitch) in [28.0, 80.0].into_iter().flat_map(|z| [45.0, 5.0, 0.0, -5.0, -10.0].map(|p| (z, p))) {
             let mut r = FreeRig::new(CoreCamera::perspective(focus, 0.0, 45.0, FOV_Y_DEG, zoom));
             r.advance_framed(1.0 / 60.0, wraps, COLLIDE, ground, Some(&terrain), size, &p);
             r.orbit(0.0, pitch - 45.0);
@@ -3167,12 +3170,14 @@ mod tests {
             assert_eq!(r.target.focus, focus, "the asked focus is kept at {pitch}");
             let eye = r.current.eye();
             // (the zoom as the torus's ceiling left it)
-            let rest = focus[1] + r.current.zoom * pitch.max(PITCH_MIN).to_radians().sin();
-            assert!(eye[1] >= 10.0 + clear::EYE_CLEARANCE - 1e-3, "{pitch}: the eye at {} is in the ground", eye[1]);
+            // Where the camera stood before the horizon: on its orbit, lifted clear of the ground.
+            let rest = (focus[1] + r.current.zoom * pitch.max(PITCH_MIN).to_radians().sin()).max(10.0 + clear::EYE_CLEARANCE);
+            assert!(eye[1] >= 10.0 + clear::EYE_CLEARANCE - 1e-3, "{zoom} {pitch}: the eye at {} is in the ground", eye[1]);
             if pitch >= PITCH_MIN {
-                assert!((eye[1] - rest).abs() < 0.01, "{pitch}: the eye orbits the focus as before ({} vs {rest})", eye[1]);
+                assert!((eye[1] - rest).abs() < 0.01, "{zoom} {pitch}: the eye orbits the focus as before ({} vs {rest})", eye[1]);
+                assert!(low_eye_floor(&r.current).is_none(), "{zoom} {pitch}: no horizon floor at today's tilts");
             } else {
-                assert!(eye[1] >= rest - 0.01, "{pitch}: the eye at {} dropped below its height at {PITCH_MIN} ({rest})", eye[1]);
+                assert!(eye[1] >= rest - 0.01, "{zoom} {pitch}: the eye at {} dropped below its height at {PITCH_MIN} ({rest})", eye[1]);
                 assert!((r.current.pitch_deg - pitch).abs() < 0.02, "{pitch}: the drawn view keeps the asked tilt");
             }
         }

@@ -43,85 +43,138 @@ fn floor() -> Scene {
     s
 }
 
-/// The pixels whose named top-face texel, drawn by `bend` on its nearest lap, covers the
-/// pixel (the pixel's centre lies within the texel's projected footprint: its centre's
-/// distance to the pixel at most its farthest corner's, plus `slack` px for the bend's curve
-/// across a face drawn by straight edges), and how many top-face pixels were checked; and how
-/// many of those land more than `far` px away unbent.
-fn landed(view: &CoreView, shot: &Shot, bend: Bend, slack: f32, far: f32) -> (usize, usize, usize) {
+/// The laps searched each way for a named texel's copy: every copy short of the view's far
+/// plane (the zoom plus [`camera::REACH_PAST_FOCUS`] from the eye), and one more.
+fn laps(zoom: f32) -> i32 {
+    use crate::wgpu_backend::render_core::camera::REACH_PAST_FOCUS;
+    ((zoom + REACH_PAST_FOCUS) / WORLD.0.min(WORLD.2) as f32).ceil() as i32 + 1
+}
+
+/// How far (voxels, up or down) the drawn floor may lie from the bend's law. The raster bends
+/// each vertex of a greedy face (at most one chunk, [`mesher::CHUNK`] voxels, a side; two
+/// triangles) and draws the flat triangle between, so a point inside is drawn at the
+/// interpolated drop, not its own. For a drop whose second derivative is at most `2k` in any
+/// direction (`k max(0, r - flat)^2`), the interpolant's error at a point of a triangle is at most
+/// `k (R^2 - |x - c|^2) <= k R^2`, R the triangle's circumradius: half the face's diagonal.
+fn facet(bend: Bend) -> f32 {
+    use crate::wgpu_backend::mesh_core::mesher::CHUNK;
+    if bend.is_flat() { 0.0 } else { bend.k * 0.5 * (CHUNK * CHUNK) as f32 }
+}
+
+/// Every checked top-face pixel: whether its named texel, drawn by `bend` on its nearest lap,
+/// covers it (the pixel's centre within the texel's projected footprint: the centre's miss at
+/// most its farthest corner's, plus `slack` px for raster rounding, plus how far the facet
+/// error of [`facet`] moves the texel on the picture there).
+struct Landed {
+    checked: usize,
+    /// (px, py) of each pixel whose named texel does not cover it.
+    misses: Vec<(u32, u32)>,
+}
+
+fn landed(view: &CoreView, zoom: f32, shot: &Shot, bend: Bend, slack: f32) -> Landed {
+    let laps = laps(zoom);
     let s = 4.0f32; // face texels a voxel side (`params().s`)
     let h = 0.5 / s;
-    let (mut ok, mut checked, mut moved) = (0, 0, 0);
+    let sag = facet(bend);
+    let mut out = Landed { checked: 0, misses: Vec::new() };
     for py in 0..SIZE.1 {
         for px in 0..SIZE.0 {
             let got = shot.surface[(py * SIZE.0 + px) as usize];
             if kind(got) != 1 || face(got) != 1 {
                 continue;
             }
-            checked += 1;
+            out.checked += 1;
             let c = got[0];
             let (cx, cy, cz) = ((c & 0xFFF) as f32, ((c >> 12) & 0x1FF) as f32, (c >> 21) as f32);
             let (du, dv) = texel(got);
             let local = [cx + (du as f32 + 0.5) / s, cy + 1.0, cz + 1.0 - (dv as f32 + 0.5) / s];
             let q = [px as f32 + 0.5, py as f32 + 0.5];
-            // The nearest lap's texel: its centre's miss, and its footprint's reach.
-            let miss = |b: Bend| {
-                let mut best = (f32::INFINITY, 0.0f32);
-                for kz in -3..=3 {
-                    for kx in -3..=3 {
-                        let p = [local[0] + kx as f32 * WORLD.0 as f32, local[1], local[2] + kz as f32 * WORLD.2 as f32];
-                        let Some(at) = view.project(b.bent(p), SIZE) else { continue };
-                        let d = (at[0] - q[0]).hypot(at[1] - q[1]);
-                        if d < best.0 {
-                            let reach = [[-h, -h], [-h, h], [h, -h], [h, h]].iter()
-                                .filter_map(|o| view.project(b.bent([p[0] + o[0], p[1], p[2] + o[1]]), SIZE))
-                                .map(|k| (k[0] - at[0]).hypot(k[1] - at[1]))
-                                .fold(0.0f32, f32::max);
-                            best = (d, reach);
-                        }
+            // The nearest lap's texel: its centre's miss less what it may miss by.
+            let mut best = f32::INFINITY;
+            for kz in -laps..=laps {
+                for kx in -laps..=laps {
+                    let p = [local[0] + kx as f32 * WORLD.0 as f32, local[1], local[2] + kz as f32 * WORLD.2 as f32];
+                    let b = bend.bent(p);
+                    let Some(at) = view.project(b, SIZE) else { continue };
+                    let d = (at[0] - q[0]).hypot(at[1] - q[1]);
+                    // (a texel's footprint and the facet error are a few px at most: another lap)
+                    if d > 40.0 {
+                        continue;
                     }
+                    let px_of = |w: [f32; 3]| view.project(w, SIZE).map_or(f32::INFINITY, |k| (k[0] - at[0]).hypot(k[1] - at[1]));
+                    let reach = [[-h, -h], [-h, h], [h, -h], [h, h]].iter()
+                        .map(|o| px_of(bend.bent([p[0] + o[0], p[1], p[2] + o[1]])))
+                        .fold(0.0f32, f32::max);
+                    let sag_px = if sag > 0.0 { px_of([b[0], b[1] - sag, b[2]]).max(px_of([b[0], b[1] + sag, b[2]])) } else { 0.0 };
+                    best = best.min(d - reach - sag_px);
                 }
-                best
-            };
-            let (d, reach) = miss(bend);
-            if d <= reach + slack {
-                ok += 1;
             }
-            if miss(Bend { k: 0.0, ..bend }).0 > far {
-                moved += 1;
+            if best > slack {
+                out.misses.push((px, py));
             }
         }
     }
-    (ok, checked, moved)
+    out
 }
 
+/// The floor's top row in each picture column (the limb: where the floor meets the sky).
+fn limb(shot: &Shot) -> Vec<Option<u32>> {
+    (0..SIZE.0).map(|px| (0..SIZE.1).find(|&py| kind(shot.surface[(py * SIZE.0 + px) as usize]) == 1)).collect()
+}
+
+/// Under every land's end, the cell the surface output names at a pixel is the one drawn there:
+/// `today` sets the bar with the flat projection, and the curve meets the same bar with the
+/// bent projection. The allowance: a pixel may miss only within [`LIMB_ROWS`] rows of the limb,
+/// where a texel is a tenth of a pixel and the ground is seen at under two degrees, plus
+/// [`STRAY`] pixels anywhere (raster rounding at a texel's edge). The check discriminates: the
+/// curve's surface, judged by the flat projection (what a picking surface the bend left out
+/// would name), misses at far more pixels.
 #[test]
 fn under_the_curve_the_surface_names_the_cell_drawn_at_each_pixel() {
+    const LIMB_ROWS: u32 = 3;
+    const STRAY: usize = 4;
     let Some(mut rig) = torus_rig() else { return };
     let scene = floor();
     rig.load(&scene);
     let mut core = rig.core();
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).expect("sync meshes");
-    // A low look across the floor: the ground runs from under the eye to the curved limb.
+    // A low look across the floor: the ground runs from under the eye to the limb.
     let mut cam = CoreCamera::perspective([32.0, 2.0, 32.0], 20.0, 12.0, 35.0, 24.0);
     cam.pitch_deg = 12.0;
     let view = cam.view(SIZE);
-    for (end, want_moved) in [(LandEnd::Today, false), (LandEnd::CurveDeep, true)] {
-        // A strong curve on this small map (radius 32 voxels) past 8 voxels round the focus,
-        // the draw distance well out.
-        let h = Horizon { end, distance_worlds: 3.0, deep_curve_worlds: 0.5, flat_worlds: 0.125, ..Horizon::default() };
+    // Curves on this small map past 8 voxels round the focus, the draw distance well out:
+    // radii of 4 and 2 worlds (256 and 128 voxels) drop the floor 30 to 60 voxels at 128 voxels
+    // out, while its facets stay within a quarter and a half voxel of the law.
+    for end in [LandEnd::Today, LandEnd::Curve, LandEnd::CurveDeep] {
+        let h = Horizon { end, distance_worlds: 3.0, curve_worlds: 4.0, deep_curve_worlds: 2.0, flat_worlds: 0.125, ..Horizon::default() };
         let look = CoreLook { primary: Primary::Mesh { samples: 1 }, aa: Antialias::None, life: false, water: false, horizon: h, ..CoreLook::default() };
         let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
         let shot = Shot { rgba, surface: core.read_surface(&rig.gpu).expect("surface") };
         let bend = core.bend(h, view.bend.at);
         assert_eq!(bend.at, [32.0, 32.0], "measured from the focus");
-        assert_eq!(!bend.is_flat(), want_moved, "{end:?}: bend {bend:?}");
-        let (ok, checked, moved) = landed(&view, &shot, bend, 0.75, 3.0);
-        eprintln!("{end:?}: {ok} of {checked} top-face pixels lie on their texel; {moved} would land over 3 px away unbent");
-        assert!(checked > 2000, "{end:?}: the floor must fill much of the view ({checked})");
-        assert!(ok as f32 >= 0.98 * checked as f32, "{end:?}: {ok} of {checked} pixels name the cell drawn there");
-        if want_moved {
-            assert!(moved as f32 > 0.3 * checked as f32, "the curve must move much of the floor ({moved} of {checked})");
+        assert_eq!(bend.is_flat(), end == LandEnd::Today, "{end:?}: bend {bend:?}");
+        let got = landed(&view, cam.zoom, &shot, bend, 0.75);
+        let top = limb(&shot);
+        let stray: Vec<_> = got.misses.iter().filter(|&&(px, py)| top[px as usize].is_none_or(|t| py >= t + LIMB_ROWS)).collect();
+        eprintln!(
+            "{end:?}: {} of {} top-face pixels miss their texel, {} of them off the limb {:?}",
+            got.misses.len(), got.checked, stray.len(), &stray[..stray.len().min(8)]
+        );
+        assert!(got.checked > 2000, "{end:?}: the floor must fill much of the view ({})", got.checked);
+        assert!(stray.len() <= STRAY, "{end:?}: {} pixels off the limb name a cell not drawn there: {stray:?}", stray.len());
+        let at_limb = got.misses.len() - stray.len();
+        let limb_px = top.iter().flatten().count() as u32 * LIMB_ROWS;
+        assert!(at_limb as f32 <= 0.1 * limb_px as f32, "{end:?}: {at_limb} of the limb's {limb_px} pixels miss");
+        if !bend.is_flat() {
+            // The same surface judged as if the bend were left out of picking: it must fail
+            // this test by far more than the allowance (a tenth of the floor, hundreds of times
+            // STRAY).
+            let flat = landed(&view, cam.zoom, &shot, Bend { k: 0.0, ..bend }, 0.75);
+            eprintln!("{end:?}: judged flat, {} of {} miss", flat.misses.len(), got.checked);
+            assert!(
+                flat.misses.len() as f32 > 0.1 * got.checked as f32,
+                "{end:?}: the curve must move much of the floor off its flat place ({} of {})", flat.misses.len(), got.checked
+            );
         }
     }
     rig.no_errors();
