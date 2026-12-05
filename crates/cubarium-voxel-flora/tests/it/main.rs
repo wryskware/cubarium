@@ -71,3 +71,4 @@ mod sight_pile_independent;
 mod vine_bunch_indep;
 mod vine_bunch_owners;
 mod stonecushion_succulent_indep;
+mod thin_soil_gate_indep;
