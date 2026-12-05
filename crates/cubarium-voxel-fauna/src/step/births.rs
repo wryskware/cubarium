@@ -396,10 +396,12 @@ pub(crate) fn born_social(fauna: &mut crate::live::Cx<'_>, den: Option<Site>, ca
     let c = fauna.animals[ci];
     let Some(r) = crate::bonds::Rules::of_body(&fauna.config, &c) else { return };
     let ckin = fauna.side.kin.get(&carrier).copied();
+    // The carrier's den keeps its age for the young born to it (BONDS-DENS).
+    let since = fauna.side.place_memory.get(&carrier).filter(|m| m.den.is_some() && m.den == den).map_or(now, |m| m.den_since);
     for &n in litter {
         let k = crate::kin::Kin::of_birth(n, (carrier, ckin.as_ref()), sire.as_ref().map(|(m, k)| (*m, Some(k))));
         fauna.side.kin.insert(n, k);
-        fauna.side.place_memory.entry(n).or_default().set_den(den, now);
+        fauna.side.place_memory.entry(n).or_default().adopt_den(den, since, now);
     }
     let mate = crate::bonded::living_mate(fauna, carrier).filter(|&m| sire.is_some_and(|s| s.0 == m));
     let others: Vec<u64> = match (den, c.founder, fauna.config.founder(c.founder.expect("a lineage")).pack) {

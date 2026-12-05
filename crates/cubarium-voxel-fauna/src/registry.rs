@@ -775,6 +775,7 @@ fn founder_rows() -> Vec<Row> {
         r("social.mate_recent_days", "world days", nonneg, "BONDS: a conception needs the mate met within this").optional(),
         r("social.orphan_days", "world days", nonneg, "BONDS: a dependent that met no carer this long follows any grown body of its lineage").optional(),
         r("social.den_forget_days", "world days", nonneg, "BONDS: a den not slept at this long is forgotten").optional(),
+        r("social.den_term_share", "share of a gestation", fraction, "BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too").optional(),
         r("social.mark_cell_m", "m", Range::positive(), "BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks").optional(),
         r("social.mark_half_life_days", "world days", Range::positive(), "BONDS: read-time half-life of a scent mark; marks never diffuse").optional(),
         r("social.mark_fresh", "fraction", fraction, "BONDS: a mark counts while its fade is above this").optional(),

@@ -11,10 +11,27 @@
 //!   choice ranks it first too (read from the tick's state before any pairing), the pairing
 //!   claim ([`crate::bonds::on_pair`]) writes both mate slots, in body order, so the first of
 //!   two conflicting pairings wins whatever the thread count.
-//! - **The den** ([`dens`], the serial upkeep): a body asleep within `rest_radius_m` of its
-//!   mate (or, unpaired or dependent, of its strongest tie) while within `den_radius_m` of that
-//!   partner's den adopts the partner's den. Sleeping within `rest_radius_m` of its own den
-//!   keeps it; a den not slept at for `den_forget_days` is forgotten.
+//! - **The den** ([`dens`], the serial upkeep, every tick, from the tick's state before any
+//!   write; BONDS-DENS, Wrysk 2026-12-05). A den is **active** while a body of its lineage
+//!   whose den it is is a dependent young or a carrier with at most `den_term_share` of its
+//!   gestation left. A hound knows the den each body it is tied to holds now (as conception
+//!   reads its mate's), and whether that den is active. A grown hound, in this order:
+//!   1. **The mate rule** ([`den_move`]): its living mate holds a different den and is the one
+//!      that stays: a mate with a den against none; else an active den against one that is
+//!      not; else the older den ([`Held::older_than`]: the lower age stamp, then the lower
+//!      site). It adopts the mate's den. Of two mates exactly one stays, so they never trade.
+//!   2. **The litter rule**: a hound whose pair has its own litter (it or its mate carries, or
+//!      it cares for a dependent young) keeps its den, and so does one whose den is active.
+//!      Otherwise it adopts the active den of the packmate (a tie at `group_level`) it is most
+//!      strongly tied to among those holding one (then the lower id); with none, the den of
+//!      the packmate it is most strongly tied to among those holding an **older** den than its
+//!      own. A move to an older den only, so no chain of followers cycles, and a pack whose
+//!      packmates all hold inactive dens ends on one den. Two carrying pairs keep two dens.
+//!   A move goes only to a den dry and on the walking component the hound stands on.
+//!   A dependent (or a grown body with no den) asleep within `rest_radius_m` of its partner
+//!   (mate, else strongest tie) while within `den_radius_m` of that partner's den adopts it.
+//!   Sleeping within `rest_radius_m` of its own den keeps it; a den not slept at for
+//!   `den_forget_days` is forgotten. An adopted den keeps its age stamp.
 //! - **Conception** ([`pair_ready`]): only a carrier with a living mate met within
 //!   `mate_recent_days`, sharing its den, the better fed of the two (the lower id on a tie),
 //!   whose den holds no other gestation and no dependent young ([`brood_at`]).
@@ -154,32 +171,168 @@ fn partner(fauna: &crate::live::See<'_>, a: &Animal, r: &Rules) -> Option<u64> {
         .map(|x| x.1)
 }
 
-/// **The dens** (module note): adoption beside a partner, keeping a den slept at, forgetting
+/// A den as a body holds it: the face and its age stamp ([`crate::places::Memory::den_since`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) site: Site,
+    pub(crate) since: u64,
+}
+
+impl Held {
+    /// The older of two dens: the lower age stamp, then the lower site.
+    fn older_than(self, o: Held) -> bool {
+        (self.since, self.site) < (o.since, o.site)
+    }
+}
+
+/// Body `id`'s den with its age stamp, as its place memory holds it.
+fn held(fauna: &crate::live::See<'_>, id: u64) -> Option<Held> {
+    let m = fauna.side.place_memory().get(&id)?;
+    m.den.map(|site| Held { site, since: m.den_since })
+}
+
+/// **Whether body `b` makes its den active** (module note): a dependent young, or a carrier
+/// with at most `den_term_share` of its gestation left.
+fn makes_active(fauna: &crate::live::See<'_>, b: &Animal) -> bool {
+    if crate::social::dependent(&fauna.config, b) {
+        return true;
+    }
+    let (Some(e), Some(r)) = (b.reproduction.escrow, Rules::of_body(&fauna.config, b)) else { return false };
+    let g = crate::body::effective_config(&fauna.config, b).reproduction.gestation_ticks();
+    g.saturating_sub(e.ticks) as f64 <= r.social.den_term_share * g as f64
+}
+
+/// **The active dens** at the tick as `fauna` sees it (module note): `(lineage index, den)` of
+/// every body of a pack lineage that makes its den active ([`makes_active`]).
+pub(crate) fn active_dens(fauna: &(impl crate::live::AsSee + ?Sized)) -> rustc_hash::FxHashSet<(usize, Site)> {
+    let fauna = &fauna.see();
+    fauna
+        .animals
+        .iter()
+        .filter(|b| crate::pack::hound(&fauna.config, b) && makes_active(fauna, b))
+        .filter_map(|b| Some((b.founder?.index(), crate::pack::den_of(fauna, b.id)?)))
+        .collect()
+}
+
+/// **Whether body `a`'s pair has a litter of its own** (module note): it or its living mate
+/// `mate` carries a gestation, or it holds a care tie to a dependent young still in the world.
+fn own_litter(fauna: &crate::live::See<'_>, a: &Animal, r: &Rules, mate: Option<u64>) -> bool {
+    let now = fauna.tick;
+    let carries = |id: u64| fauna.animal_by_id(id).is_some_and(|b| b.reproduction.escrow.is_some());
+    carries(a.id)
+        || mate.is_some_and(carries)
+        || fauna.side.bonds().get(&a.id).is_some_and(|t| {
+            t.live(now, r).any(|b| b.kind == BondKind::Young && b.dependent_care(now) && fauna.animal_by_id(b.peer).is_some_and(|y| crate::social::dependent(&fauna.config, y)))
+        })
+}
+
+/// **Whether the mate holding `theirs` stays** when body `a` holds `mine` (the mate rule's
+/// yield, module note): a mate with no den never stays against one with a den; an active den
+/// stays against one that is not; otherwise the older den stays ([`Held::older_than`]). Strict
+/// both ways, so of two mates with different dens exactly one stays.
+fn mate_stays(theirs: Held, theirs_active: bool, mine: Option<Held>, mine_active: bool) -> bool {
+    let Some(mine) = mine else { return true };
+    match (theirs_active, mine_active) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => theirs.older_than(mine),
+    }
+}
+
+/// **Body `a`'s den move** by the mate rule, then the litter rule (module note), read from the
+/// tick's state before any write: `Some(den)` to adopt, `None` to keep its own. `active` is
+/// [`active_dens`] of the same state. A dependent, or a body of a lineage with no pack and
+/// social tables, never moves by these rules.
+pub(crate) fn den_move(fauna: &crate::live::See<'_>, a: &Animal, active: &rustc_hash::FxHashSet<(usize, Site)>) -> Option<Held> {
+    if !crate::pack::grown_hound(&fauna.config, a) {
+        return None;
+    }
+    let r = Rules::of_body(&fauna.config, a)?;
+    let lineage = a.founder?.index();
+    let is_active = |h: Option<Held>| h.is_some_and(|h| active.contains(&(lineage, h.site)));
+    let now = fauna.tick;
+    let mine = held(fauna, a.id);
+    // The mate rule: a mate holding a different den that stays is followed.
+    let mate = living_mate(fauna, a.id);
+    if let Some(theirs) = mate.and_then(|m| held(fauna, m))
+        && mine.map(|h| h.site) != Some(theirs.site)
+        && mate_stays(theirs, is_active(Some(theirs)), mine, is_active(mine))
+    {
+        return Some(theirs);
+    }
+    // The litter rule: a pair with its own litter keeps its den; a body at an active den
+    // stays there.
+    if own_litter(fauna, a, &r, mate) || is_active(mine) {
+        return None;
+    }
+    let t = fauna.side.bonds().get(&a.id)?;
+    // (strength, id, den) of the best packmate: the strongest tie, then the lower id.
+    let mut best_active: Option<(f64, u64, Held)> = None;
+    let mut best_older: Option<(f64, u64, Held)> = None;
+    for b in t.live(now, &r) {
+        if crate::marks::class_of(&r, now, a.id, Some(t), b.peer) != crate::marks::MarkClass::Packmate {
+            continue;
+        }
+        let Some(o) = fauna.animal_by_id(b.peer) else { continue };
+        if o.founder != a.founder {
+            continue;
+        }
+        let Some(h) = held(fauna, o.id) else { continue };
+        if mine.is_some_and(|m| m.site == h.site) {
+            continue;
+        }
+        let s = b.read(now, &r);
+        let better = |cur: Option<(f64, u64, Held)>| cur.is_none_or(|(cs, cid, _)| s > cs || (s == cs && o.id < cid));
+        if active.contains(&(lineage, h.site)) {
+            if better(best_active) {
+                best_active = Some((s, o.id, h));
+            }
+        } else if mine.is_none_or(|m| h.older_than(m)) && better(best_older) {
+            best_older = Some((s, o.id, h));
+        }
+    }
+    best_active.or(best_older).map(|x| x.2)
+}
+
+/// **The dens** (module note): the mate rule and the litter rule, then adoption beside a
+/// partner (a dependent, or a grown body holding no den), keeping a den slept at, forgetting
 /// one not slept at. Run in the serial upkeep, in body order (each body writes only its own
 /// place memory).
 pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::VoxelView<'_>) {
     let now = fauna.tick;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
-    let mut writes: Vec<(u64, Option<Site>, bool)> = Vec::new();
+    // The walking graphs a move is checked against (an adopted den is never one the next
+    // [`crate::pack::renew_dens`] replaces as flooded or out of reach).
+    let mut lineages: Vec<crate::Founder> = fauna.animals.iter().filter(|a| crate::pack::grown_hound(&fauna.config, a)).filter_map(|a| a.founder).collect();
+    lineages.sort_unstable_by_key(|f| f.index());
+    lineages.dedup();
+    let graphs: Vec<(crate::Founder, std::sync::Arc<crate::encounter::RouteGraph>)> = lineages.into_iter().map(|f| (f, fauna.pack_routes(view, f))).collect();
+    let mut writes: Vec<(u64, Option<(Site, u64)>, bool)> = Vec::new();
     {
         let see = crate::live::AsSee::see(fauna);
-        // Body `a`'s adoption this pass, read from the state before any write: its partner and
-        // the partner's den, when it sleeps beside the partner near that den and holds another.
-        let adopts = |a: &Animal| -> Option<(u64, Site)> {
+        let active = active_dens(&see);
+        // Body `a`'s adoption beside its partner this pass, read from the state before any
+        // write: its partner and the partner's den, when it sleeps beside the partner near
+        // that den and holds another. Only a dependent, or a grown body holding no den: a
+        // grown body's den otherwise follows the mate and litter rules.
+        let adopts = |a: &Animal| -> Option<(u64, Held)> {
             if a.state != crate::State::Asleep {
+                return None;
+            }
+            let mine = crate::pack::den_of(&see, a.id);
+            if mine.is_some() && !crate::social::dependent(&see.config, a) {
                 return None;
             }
             let r = Rules::of_body(&see.config, a)?;
             let t = a.founder.and_then(|f| see.config.founder(f).pack)?;
             let p = partner(&see, a, &r)?;
             let o = see.animal_by_id(p)?;
-            let pd = crate::pack::den_of(&see, p)?;
+            let pd = held(&see, p)?;
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (o.pose.x, o.pose.z));
-            let (x, z) = crate::pack::centre(pd, v);
+            let (x, z) = crate::pack::centre(pd.site, v);
             let (ex, ez) = ring.delta((a.pose.x, a.pose.z), (x, z));
-            let mine = crate::pack::den_of(&see, a.id);
-            ((dx * dx + dz * dz).sqrt() <= t.rest_radius_m && (ex * ex + ez * ez).sqrt() <= t.den_radius_m && mine != Some(pd)).then_some((p, pd))
+            ((dx * dx + dz * dz).sqrt() <= t.rest_radius_m && (ex * ex + ez * ez).sqrt() <= t.den_radius_m && mine != Some(pd.site)).then_some((p, pd))
         };
         for a in see.animals.iter() {
             let Some(r) = Rules::of_body(&see.config, a) else { continue };
@@ -190,21 +343,26 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
                 let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
                 (dx * dx + dz * dz).sqrt() <= m
             };
+            // The mate rule and the litter rule, any state, to a den usable to it.
+            let usable = |d: Site| graphs.iter().find(|(f, _)| Some(*f) == a.founder).is_some_and(|(_, g)| crate::pack::den_usable(&see, view, g, a, d));
+            if let Some(h) = den_move(&see, a, &active).filter(|h| usable(h.site)) {
+                writes.push((a.id, Some((h.site, h.since)), true));
+                continue;
+            }
             if a.state == crate::State::Asleep {
                 // Adoption beside its partner, at the partner's den. Two partners that would
                 // each take the other's den in the same pass would only swap them: the lower
-                // id keeps its own and the other takes it (as a settling pair's mate follows
-                // its lower id).
+                // id keeps its own and the other takes it.
                 let adopt = adopts(a).filter(|&(p, _)| {
-                    let mutual = see.animal_by_id(p).and_then(|o| adopts(o)).is_some_and(|(q, d)| q == a.id && mem.den == Some(d));
+                    let mutual = see.animal_by_id(p).and_then(|o| adopts(o)).is_some_and(|(q, d)| q == a.id && mem.den == Some(d.site));
                     !(mutual && a.id < p)
                 });
                 if let Some((_, d)) = adopt {
-                    writes.push((a.id, Some(d), true));
+                    writes.push((a.id, Some((d.site, d.since)), true));
                     continue;
                 }
                 if let Some(d) = mem.den.filter(|&d| a.site.y == d.y && near(d, t.rest_radius_m.min(t.den_radius_m))) {
-                    writes.push((a.id, Some(d), false));
+                    writes.push((a.id, Some((d, mem.den_since)), false));
                     continue;
                 }
             }
@@ -217,7 +375,7 @@ pub(crate) fn dens(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Voxel
     for (id, den, adopted) in writes {
         let m = fauna.side.place_memory.entry(id).or_default();
         let forgot = den.is_none() && m.den.is_some();
-        m.set_den(den, now);
+        m.adopt_den(den.map(|d| d.0), den.map_or(0, |d| d.1), now);
         if adopted {
             fauna.ledger_mut().dens_taken += 1;
         }

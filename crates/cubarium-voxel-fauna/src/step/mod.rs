@@ -544,6 +544,10 @@ mod bonds_p2_tests;
 #[cfg(test)]
 #[path = "../bonds_p4_tests.rs"]
 mod bonds_p4_tests;
+// BONDS-DENS: the mate rule and the litter rule for dens.
+#[cfg(test)]
+#[path = "../bonds_dens_tests.rs"]
+mod bonds_dens_tests;
 // BONDS-T3: the independent pass over Veilhound meetings.
 #[cfg(test)]
 #[path = "../bonds_meet_indep_tests.rs"]
