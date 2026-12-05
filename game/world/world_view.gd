@@ -1341,18 +1341,22 @@ static func print_world_fps_asked() -> bool:
 ## apart: the world's camera pictures a second (`free_frames`: what the view really shows;
 ## Godot's own fps counts its loop, which runs whether a new picture came or not), world
 ## versions a second (`adoptions`: world states shown) and the device's VRAM (sampled every
-## few pictures, with its largest sample). Development output only, on stdout. Once a free
-## frame's allocations have failed (FREE-CAM-OOM), the line also names the fit's step:
-## full settings, halved plant job room (same picture), plants without supersampling,
-## smaller pictures stretched over the view, then nothing drawn.
+## few pictures, with its largest sample). Development output only, on stdout. While the
+## card is short (FREE-CAM-OOM) the line also names the fit's step: full settings, halved
+## plant job room (same picture), plants without supersampling, smaller pictures stretched
+## over the view, then nothing drawn. COVER-FAULTS: only while it is: a free frame faulted
+## within the line's span, or the fit stands below full settings. A fault the fit recovered
+## from at full settings is no shortage now (Wrysk 2026-12-05 saw "OUT OF VRAM: fit step 0
+## after 1 faults" on every line of a session after one fault, its picture whole).
 static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot_fps: float) -> String:
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var dt := maxf(seconds, 0.001)
 	var line := "world fps: %.1f camera pictures/s, %.2f world versions/s, VRAM %.0f MiB (peak %.0f), Godot loop %.0f fps" % [
 		d.call("free_frames") / dt, d.call("adoptions") / dt,
 		float(s1.get("vram_mib", 0.0)), float(s1.get("vram_peak_mib", 0.0)), godot_fps]
-	if int(s1.get("free_faults", 0)) > 0:
-		line += ", OUT OF VRAM: fit step %d after %d faults" % [int(s1.get("free_fit_step", 0)), int(s1.get("free_faults", 0))]
+	var step := int(s1.get("free_fit_step", 0))
+	if step > 0 or int(d.call("free_faults")) > 0:
+		line += ", OUT OF VRAM: fit step %d after %d faults" % [step, int(s1.get("free_faults", 0))]
 	return line
 
 

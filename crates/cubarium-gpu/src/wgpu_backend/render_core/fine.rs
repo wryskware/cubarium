@@ -46,7 +46,6 @@ use super::CoreView;
 use super::camera::transform;
 use super::life;
 use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, ModelSwap, StyleFade, appear, ideal_level};
-use crate::figures;
 use crate::frig::Rig;
 
 const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
@@ -180,6 +179,13 @@ const ENTRY_BYTES: u64 = 8 * 16;
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
 pub(super) const MAX_ENTRIES: usize = 16384;
+/// COVER-FAULTS: the fine instances one frame can draw, in figure slots of their own past the
+/// animals' (the life pass's figure buffer holds both, `life.rs`). They used to share
+/// [`crate::figures::MAX_FIGS`] with every animal of the frame, in view or not: World 5's ~1,230
+/// animals left 820, and a wide or low view's cover bricks past them were left out in list
+/// order, so whole rectangles of moss and grass drew as flat paint, near ones too. Every drawn
+/// instance takes at least one entry, so more slots than [`MAX_ENTRIES`] would never fill.
+pub(super) const FINE_FIGS: usize = MAX_ENTRIES;
 const MAX_FINE_BONES: usize = 32768;
 /// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
 const CULL_MARGIN: f32 = 4.0;
@@ -552,6 +558,43 @@ fn skin_spheres(
         let moved = [0, 1, 2].map(|k| row[k][0] * centre[0] + row[k][1] * centre[1] + row[k][2] * centre[2] + row[k][3]);
         let m = [0, 1, 2].map(|k| [row[k][0], row[k][1], row[k][2]]);
         each(world(moved), radius * super::layer_b::stretch(m) * along + corner);
+    }
+}
+
+/// COVER-FAULTS: the squared distance from `eye` to `p` the shortest way round the ring
+/// (`period`: x's, and z's when it wraps).
+fn ring_dist2(eye: [f32; 3], p: [f32; 3], period: [Option<f32>; 2]) -> f32 {
+    let round = |d: f32, n: Option<f32>| match n {
+        Some(n) if n > 0.0 => {
+            let d = d.rem_euclid(n);
+            d.min(n - d)
+        }
+        _ => d,
+    };
+    let (dx, dy, dz) = (round(p[0] - eye[0], period[0]), p[1] - eye[1], round(p[2] - eye[2], period[1]));
+    dx * dx + dy * dy + dz * dz
+}
+
+/// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
+/// all fit `room`; past it, nearest `eye` first (`anchors`, one an instance, round the ring), so
+/// what the room leaves out is the farthest, never what the list holds last.
+pub(super) fn draw_order(n: usize, anchors: &[[f32; 3]], eye: [f32; 3], period: [Option<f32>; 2], room: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    if n > room && anchors.len() == n {
+        let far: Vec<f32> = anchors.iter().map(|&a| ring_dist2(eye, a, period)).collect();
+        order.sort_by(|&a, &b| far[a].total_cmp(&far[b]));
+    }
+    order
+}
+
+/// COVER-FAULTS: keep the `max` items nearest the eye (`far`: an item's distance), when there
+/// are more; the order of those kept is not kept.
+pub(super) fn keep_nearest<T>(items: &mut Vec<T>, max: usize, far: impl Fn(&T) -> f32) {
+    if items.len() > max {
+        if max > 0 {
+            items.select_nth_unstable_by(max - 1, |a, b| far(a).total_cmp(&far(b)));
+        }
+        items.truncate(max);
     }
 }
 
@@ -948,9 +991,13 @@ impl FinePass {
         let now = self.now;
         let by_id: std::collections::HashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut hidden = vec![false; frame.figures.len()];
-        let room = figures::MAX_FIGS.saturating_sub(frame.figures.len());
+        let room = FINE_FIGS;
         let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
-        let mut keyed: Vec<((usize, u8, bool), EntryGpu)> = Vec::new();
+        // Each entry with its squared distance from the eye: past the entries' room the
+        // nearest are kept ([`keep_nearest`]).
+        let mut keyed: Vec<((usize, u8, bool), EntryGpu, f32)> = Vec::new();
+        let eye = [view.eye[0], view.eye[1], view.eye[2]];
+        let eye_dist2 = |q: [f32; 3]| (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>();
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
@@ -1009,7 +1056,25 @@ impl FinePass {
             }
         };
         let mut meadow_projection = None;
-        for inst in &self.scene.instances {
+        // COVER-FAULTS: past the room, nearest the eye first: what is left out is the
+        // farthest, never whatever the list holds last (the cover bricks).
+        let anchors: Vec<[f32; 3]> = if self.scene.instances.len() > room {
+            self.scene.instances.iter().map(|inst| match inst.place {
+                FinePlace::Figure { id, .. } => by_id.get(&id).map_or(eye, |&fi| frame.figures[fi].a.pos),
+                FinePlace::Plant { root, .. } => root,
+                FinePlace::Meadow { pos, .. } => {
+                    let c = self.scene.models.get(inst.model).map_or([0.0; 3], |m| m.centre);
+                    [pos[0] + c[0], pos[1] + c[1], pos[2] + c[2]]
+                }
+                FinePlace::Free { pos, .. } | FinePlace::Building { pos, .. } | FinePlace::Posed { pos, .. } => pos,
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let period = [Some(wf), p.wrap_z.then_some(d as f32)];
+        let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
+        for &index in &order {
+            let inst = &self.scene.instances[index];
             if self.scene.models.get(inst.model).is_none() {
                 continue;
             }
@@ -1402,7 +1467,7 @@ impl FinePass {
                         let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
                         let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
                             -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
-                        keyed.push(((inst.model, level, false), entry));
+                        keyed.push(((inst.model, level, false), entry, eye_dist2(p)));
                     }
                     continue;
                 }
@@ -1411,10 +1476,11 @@ impl FinePass {
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                     let lm = &self.scene.models[m];
                     let lv = &lm.levels[level as usize];
+                    let at = [pos[0] + dx, pos[1], pos[2] + dz];
                     keyed.push((
                         (m, level, layer_b),
                         EntryGpu {
-                            pos: v([pos[0] + dx, pos[1], pos[2] + dz], lv.size),
+                            pos: v(at, lv.size),
                             ax: v(axes[0], 0.0),
                             ay: v(axes[1], 0.0),
                             az: v(axes[2], 0.0),
@@ -1423,14 +1489,15 @@ impl FinePass {
                             k: [bone_base, local, self.models[m].palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: [0.0; 4],
                         },
+                        eye_dist2(at),
                     ));
                 }
             }
         }
-        keyed.truncate(MAX_ENTRIES);
-        keyed.sort_by_key(|(k, _)| *k);
+        keep_nearest(&mut keyed, MAX_ENTRIES, |k| k.2);
+        keyed.sort_by_key(|(k, _, _)| *k);
         let mut draws: Vec<Draw> = Vec::new();
-        for (i, ((m, level, b), _)) in keyed.iter().enumerate() {
+        for (i, ((m, level, b), _, _)) in keyed.iter().enumerate() {
             let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
             match draws.last_mut() {
                 Some(dr) if dr.b == *b && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
@@ -1438,7 +1505,7 @@ impl FinePass {
             }
         }
         draws.retain(|d| d.faces > 0);
-        let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
+        let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e, _)| *e).collect();
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
@@ -1572,6 +1639,37 @@ mod tests {
                 assert!(p.iter().zip(c).map(|(v, c)| (v - c).powi(2)).sum::<f32>().sqrt() <= r + 1e-5);
             }
         }
+    }
+
+    /// COVER-FAULTS: while every instance fits the room the scene's order stands; past it the
+    /// nearest come first, measured round the ring, so a cap leaves out the farthest. Eye at
+    /// x 2 on a ring 100 wide: x 98 is 4 away round the seam, nearer than x 10 (8 away).
+    #[test]
+    fn past_the_room_instances_are_taken_nearest_first_round_the_ring() {
+        let eye = [2.0, 0.0, 50.0];
+        let anchors = [[60.0, 0.0, 50.0], [10.0, 0.0, 50.0], [98.0, 0.0, 50.0], [2.0, 30.0, 50.0]];
+        let ring = [Some(100.0), None];
+        assert_eq!(draw_order(4, &anchors, eye, ring, 4), [0, 1, 2, 3], "all fit: the scene's order");
+        assert_eq!(draw_order(4, &anchors, eye, ring, 2), [2, 1, 3, 0], "past the room: nearest first");
+        assert_eq!(draw_order(4, &anchors, eye, [None, None], 2), [1, 3, 0, 2], "no wrap: x 98 is far");
+        // z wraps on a torus as x does.
+        let torus = [Some(100.0), Some(64.0)];
+        assert_eq!(draw_order(2, &[[2.0, 0.0, 20.0], [2.0, 0.0, 62.0]], [2.0, 0.0, 1.0], torus, 1), [1, 0]);
+    }
+
+    /// COVER-FAULTS: past the entries' room the nearest entries are kept, whatever order they
+    /// came in; at or under it nothing is cut.
+    #[test]
+    fn past_the_entries_room_the_nearest_are_kept() {
+        let mut v: Vec<(char, f32)> = vec![('a', 9.0), ('b', 1.0), ('c', 5.0), ('d', 3.0), ('e', 7.0)];
+        keep_nearest(&mut v, 5, |e| e.1);
+        assert_eq!(v.len(), 5, "at the room: all kept");
+        keep_nearest(&mut v, 3, |e| e.1);
+        let mut kept: Vec<char> = v.iter().map(|e| e.0).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ['b', 'c', 'd']);
+        keep_nearest(&mut v, 0, |e| e.1);
+        assert!(v.is_empty());
     }
 
     #[test]
