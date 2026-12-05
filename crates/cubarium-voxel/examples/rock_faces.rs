@@ -7,7 +7,12 @@
 //!
 //! `cargo run --release -p cubarium-voxel --example rock_faces -- <config.toml> <seed> [arm]...`
 //! An arm is `today` or `field=amount[,field=amount]` over `crests`, `ledges`, `scree` and
-//! `outcrops`; with none given, today and each field at 0.5 and 1.
+//! `outcrops`; with none given, today and each field at 0.5 and 1. The first arm is what
+//! the others' changed cells are counted against.
+//!
+//! `rock_faces --saves <save dir>...`: the same counts for saved worlds (a session save's
+//! newest `world-<tick>.voxel`), each against the first, and the `[world.exposed_rock]` its
+//! config carries.
 //!
 //! - **support**: `rock` is rock or bedrock, `soil` is soil.
 //! - **wet**: free water stands on the face (`water_depth_m > 0`) once the world is founded.
@@ -42,8 +47,33 @@ fn arm(spec: &str) -> ExposedRock {
     s
 }
 
+/// A session save's world: its newest `world-<tick>.voxel`, decompressed and loaded.
+fn saved(dir: &std::path::Path) -> World {
+    let newest = std::fs::read_dir(dir)
+        .expect("a save directory")
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|n| Some((n.strip_prefix("world-")?.strip_suffix(".voxel")?.parse::<u64>().ok()?, n)))
+        .max()
+        .expect("a world-<tick>.voxel")
+        .1;
+    let bytes = std::fs::read(dir.join(newest)).expect("the world file");
+    let bytes = cubarium_voxel::savefile::decompress(&bytes).expect("a readable world file").into_owned();
+    World::load(&bytes).expect("a world")
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("--saves") {
+        args.next();
+        let mut today: Option<Vec<Material>> = None;
+        header();
+        for dir in args {
+            let world = saved(std::path::Path::new(&dir));
+            println!("# {dir}: tick {} exposed_rock {:?}", world.tick(), world.config().exposed_rock);
+            count(&dir, &world, &mut today);
+        }
+        return;
+    }
     let path = args.next().expect("a config file");
     let seed: u64 = args.next().expect("a seed").parse().expect("a seed");
     let mut arms: Vec<String> = args.collect();
@@ -55,17 +85,30 @@ fn main() {
     let mut base = cubarium_voxel::world_config_from_file(std::path::Path::new(&path)).expect("the config's [world]");
     base.seed = seed;
     println!("config {path} seed {seed} size {}x{}x{} voxel {} m", base.width, base.height, base.depth, base.voxel_m);
-    println!(
-        "{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}",
-        "arm", "faces", "rock", "soil", "rock_wet", "soil_wet", "bare", "thin", "deep", "open", "dry_rock", "DRY_ROCK", "thin_box", "soil>rck", "raised"
-    );
-    println!("{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}", "", "", "", "", "", "", "", "", "", "", "(any sky)", "(open)", "", "cells", "cells");
+    header();
     let mut today: Option<Vec<Material>> = None;
     for spec in &arms {
         let mut c = base.clone();
         c.exposed_rock = arm(spec);
         let t0 = std::time::Instant::now();
         let world = World::new(c);
+        count(spec, &world, &mut today);
+        println!("{:<26} ({:.1} s)", "", t0.elapsed().as_secs_f64());
+    }
+}
+
+fn header() {
+    println!(
+        "{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}",
+        "arm", "faces", "rock", "soil", "rock_wet", "soil_wet", "bare", "thin", "deep", "open", "dry_rock", "DRY_ROCK", "thin_box", "soil>rck", "raised"
+    );
+    println!("{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}", "", "", "", "", "", "", "", "", "", "", "(any sky)", "(open)", "", "cells", "cells");
+}
+
+/// One world's row; `today` is the first world's cells, the ones the others are diffed
+/// against (set by the first call).
+fn count(spec: &str, world: &World, today: &mut Option<Vec<Material>>) {
+    {
         let v = world.view();
         let c = v.config;
         let thin_vox = (0.25 / c.voxel_m).round() as u32;
@@ -154,22 +197,21 @@ fn main() {
                     }
                 }
             }
-            let name = spec.replace([',', '='], "-").replace('.', "p");
+            let name = std::path::Path::new(spec).file_name().map_or(spec.to_string(), |n| n.to_string_lossy().into_owned()).replace([',', '='], "-").replace('.', "p");
             im.save_png(std::path::Path::new(&dir).join(format!("{name}.png"))).expect("the map");
         }
         let (mut to_rock, mut raised) = (0u32, 0u32);
-        if let Some(t) = &today {
+        if let Some(t) = today.as_ref() {
             for (a, b) in t.iter().zip(v.material.iter()) {
                 to_rock += u32::from(*a == Material::Soil && *b == Material::Rock);
                 raised += u32::from(!a.is_solid() && *b == Material::Rock);
             }
         } else {
-            today = Some(v.material.to_vec());
+            *today = Some(v.material.to_vec());
         }
         println!(
-            "{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}   ({:.1} s)",
+            "{:<26} {:>7} {:>6} {:>7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>7} {:>9} {:>8} {:>9} {:>8} {:>7}",
             spec, faces, rock, soil, rock_wet, soil_wet, bare, thin, deep, open, dry_rock, dry_rock_open, thin_box, to_rock, raised,
-            t0.elapsed().as_secs_f64()
         );
     }
 }
