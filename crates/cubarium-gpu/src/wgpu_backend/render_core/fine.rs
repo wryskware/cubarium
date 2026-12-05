@@ -1641,6 +1641,37 @@ mod tests {
         }
     }
 
+    /// COVER-FAULTS: while every instance fits the room the scene's order stands; past it the
+    /// nearest come first, measured round the ring, so a cap leaves out the farthest. Eye at
+    /// x 2 on a ring 100 wide: x 98 is 4 away round the seam, nearer than x 10 (8 away).
+    #[test]
+    fn past_the_room_instances_are_taken_nearest_first_round_the_ring() {
+        let eye = [2.0, 0.0, 50.0];
+        let anchors = [[60.0, 0.0, 50.0], [10.0, 0.0, 50.0], [98.0, 0.0, 50.0], [2.0, 30.0, 50.0]];
+        let ring = [Some(100.0), None];
+        assert_eq!(draw_order(4, &anchors, eye, ring, 4), [0, 1, 2, 3], "all fit: the scene's order");
+        assert_eq!(draw_order(4, &anchors, eye, ring, 2), [2, 1, 3, 0], "past the room: nearest first");
+        assert_eq!(draw_order(4, &anchors, eye, [None, None], 2), [1, 3, 0, 2], "no wrap: x 98 is far");
+        // z wraps on a torus as x does.
+        let torus = [Some(100.0), Some(64.0)];
+        assert_eq!(draw_order(2, &[[2.0, 0.0, 20.0], [2.0, 0.0, 62.0]], [2.0, 0.0, 1.0], torus, 1), [1, 0]);
+    }
+
+    /// COVER-FAULTS: past the entries' room the nearest entries are kept, whatever order they
+    /// came in; at or under it nothing is cut.
+    #[test]
+    fn past_the_entries_room_the_nearest_are_kept() {
+        let mut v: Vec<(char, f32)> = vec![('a', 9.0), ('b', 1.0), ('c', 5.0), ('d', 3.0), ('e', 7.0)];
+        keep_nearest(&mut v, 5, |e| e.1);
+        assert_eq!(v.len(), 5, "at the room: all kept");
+        keep_nearest(&mut v, 3, |e| e.1);
+        let mut kept: Vec<char> = v.iter().map(|e| e.0).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ['b', 'c', 'd']);
+        keep_nearest(&mut v, 0, |e| e.1);
+        assert!(v.is_empty());
+    }
+
     #[test]
     fn the_fine_shader_validates() {
         let source = fine_source().unwrap();

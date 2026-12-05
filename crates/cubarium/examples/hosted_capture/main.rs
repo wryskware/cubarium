@@ -135,7 +135,7 @@ struct Args {
     measure_frames: u32,
     /// COVER-FAULTS: during the orbit clip, also move the focus by this many voxels along x
     /// and z (a slow pan across the ground), `DX,DZ`.
-    #[arg(long, value_delimiter = ',', num_args = 2)]
+    #[arg(long, value_delimiter = ',')]
     pan: Vec<f32>,
     /// Advance the world during the orbit.
     #[arg(long)]
