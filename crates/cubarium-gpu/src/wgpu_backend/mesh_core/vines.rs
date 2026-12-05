@@ -273,7 +273,10 @@ impl MeshCore {
         v.built = copies.iter().map(BuiltCopy::of).collect();
         v.built_keys.clear();
         let mut held = HashMap::new();
-        let mut coverage = HashMap::new();
+        // PRESENTER-LEAN: built every picture a fade or a new set of copies comes (most
+        // pictures of a running world): FxHash, not SipHash; the rows are sorted below, so the
+        // map's order never shows.
+        let mut coverage: rustc_hash::FxHashMap<[i32; 3], i32> = Default::default();
         let mut rows = Vec::with_capacity(copies.len());
         v.copy_count = copies.len();
         v.draws.clear();
