@@ -9,6 +9,8 @@
 //! - `far`: the whole landscape, orthographic.
 //! - `dark`: close, on dry ground as far from any glowing stand as the world has.
 //! - `animals`: close, on the patch with the most animals (left out when there are none).
+//!
+//! `--night-views opening,far` draws only those (a sheet in parts).
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -138,8 +140,11 @@ pub fn views(world: &World, flora: &Flora, fauna: &Fauna, open: &CoreCamera, siz
 }
 
 /// Draw every view at every level into `out/frames`.
-pub fn sheet(live: &mut Live, out: &Path, open: CoreCamera, world: &World, flora: &Flora, fauna: &Fauna) -> Result<()> {
-    let (views, why) = views(world, flora, fauna, &open, live.size);
+pub fn sheet(live: &mut Live, out: &Path, open: CoreCamera, only: &[String], wait_s: f64, world: &World, flora: &Flora, fauna: &Fauna) -> Result<()> {
+    let (mut views, why) = views(world, flora, fauna, &open, live.size);
+    if !only.is_empty() {
+        views.retain(|(name, _)| only.contains(name));
+    }
     let frames = out.join("frames");
     std::fs::create_dir_all(&frames)?;
     let mut drawn = Vec::new();
@@ -148,7 +153,9 @@ pub fn sheet(live: &mut Live, out: &Path, open: CoreCamera, world: &World, flora
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
         for l in levels() {
             live.host.set_night_light(l.night)?;
-            let f = live.settled(Duration::from_millis(1500), Duration::from_millis(500), Duration::from_secs(8))?;
+            // The stars twinkle, so frames never stop coming: the newest after `wait_s`.
+            let wait = Duration::from_secs_f64(wait_s);
+            let f = live.settled(wait, Duration::from_millis(500), wait + Duration::from_millis(500))?;
             let file = format!("{name}-{}.png", l.name);
             cubarium_gpu::target::write_png(&frames.join(&file), f.width, f.height, &f.rgba)?;
             eprintln!("hosted_capture: night {file} tick {}", f.tick);

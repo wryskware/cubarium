@@ -157,6 +157,12 @@ struct Args {
     /// cameras' pass short.
     #[arg(long)]
     night_sheet: bool,
+    /// `--night-sheet`: only these views (`opening`, `far`, `dark`, `animals`); all by default.
+    #[arg(long, value_delimiter = ',')]
+    night_views: Vec<String>,
+    /// `--night-sheet`: seconds each still waits after its light is set.
+    #[arg(long, default_value_t = 1.5)]
+    night_wait: f64,
     #[arg(long)]
     found: bool,
     #[arg(long, value_delimiter = ',', default_value = "128,96,128")]
@@ -829,7 +835,7 @@ fn main() -> Result<()> {
     }
     if args.night_sheet {
         let (world, flora, fauna) = live.copy_world(Duration::from_secs(30))?;
-        night::sheet(&mut live, out, opening.context("no opening camera")?, &world, &flora, &fauna)?;
+        night::sheet(&mut live, out, opening.context("no opening camera")?, &args.night_views, args.night_wait, &world, &flora, &fauna)?;
     }
     let mut clips = BTreeMap::new();
     if args.vine_fill > 0. {
