@@ -10,9 +10,6 @@
 #[allow(dead_code)]
 mod fixture;
 
-#[path = "vh_drag_independent_tests.rs"]
-mod vh_drag_independent;
-
 #[path = "vh_idle_tests.rs"]
 mod vh_idle;
 

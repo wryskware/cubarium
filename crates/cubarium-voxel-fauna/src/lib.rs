@@ -4157,27 +4157,6 @@ pub struct FaunaLedger {
     pub hound_substitutions: u64,
     #[serde(default)]
     pub lunges_blocked: u64,
-    /// **VH-DRAG readouts** (read by no rule). Veilhound kills judged when the pack first
-    /// knows them: already within `Pack::drag_home_m` of the den; due a drag; or too big for
-    /// every grown packmate at it (`Pack::drag_max_body_ratio`) and left where they fell — the
-    /// last two with their carrion then, org-units. Then the drags that brought a kill home,
-    /// the metres carcasses were dragged (every drag) and the ticks from kill to home.
-    #[serde(default)]
-    pub hound_kills_home: u64,
-    #[serde(default)]
-    pub hound_kills_drag: u64,
-    #[serde(default)]
-    pub hound_kills_drag_organic: f64,
-    #[serde(default)]
-    pub hound_kills_left: u64,
-    #[serde(default)]
-    pub hound_kills_left_organic: f64,
-    #[serde(default)]
-    pub hound_drags_home: u64,
-    #[serde(default)]
-    pub hound_drag_m: f64,
-    #[serde(default)]
-    pub hound_drag_ticks: u64,
     /// **LS-DEFEND** readouts: controller samples that held a defence intent (by the
     /// loftstrider menu's index, [`intent::LOFTSTRIDER`]), kicks landed on a body by the
     /// kicker's lineage, and kick-backs a landed bite drew.
@@ -8409,7 +8388,7 @@ impl Fauna {
 
     /// BONDS-FEED's readout (the per-hound trace): the label Veilhound `id`'s tactic gave its
     /// last decision (its held intent's name), `None` when that decision set none (a meeting,
-    /// a drag, a chase step). Bookkeeping: no rule reads it.
+    /// a chase step). Bookkeeping: no rule reads it.
     pub fn hound_held(&self, id: u64) -> Option<&'static str> {
         self.side().hound_teach.get(&id).map(|t| t.held)
     }

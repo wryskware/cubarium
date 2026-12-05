@@ -5,12 +5,13 @@
 //! vh_meat found seed=N [config=FILE] [minutes=240] [threads=T] [every=10] [set=P=V ...]
 //! vh_meat load=DIR    [config=FILE] [minutes=20]  [threads=T] [every=10] [set=P=V ...]
 //! vh_meat scene       [config=FILE] [minutes=30]  [threads=T] [every=5] [size=4] [prey=6] [prey_m=13] [reserve=0.3]
-//!                     [pups=0] [pup_age=0] [pup_reserve=born]
+//!                     [pups=0] [pup_age=0] [pup_reserve=born] [width_m=40]
 //! ```
 //!
 //! `found` founds the config's world (as `hunter_study found` does) and runs it; `load`
 //! continues a save; `scene` (bonds only) founds one group on bare soil with `prey`
-//! frondgrazers `prey_m` from its den, the hounds at `reserve` of a full reserve; with `pups`,
+//! frondgrazers `prey_m` from its den (on a ring `width_m` round, so a point is at most half of
+//! it from the den), the hounds at `reserve` of a full reserve; with `pups`,
 //! the first grown hound that can pay whelps that many at the den (paid at a full reserve, then
 //! set back to `reserve`), aged `pup_age` of the lineage's independence age, each pup's reserve
 //! at `pup_reserve` of its cap when given.
@@ -18,7 +19,8 @@
 //! Every tick it follows each dead body a Veilhound killed in the window (its remains record,
 //! by the dead animal's id) and books what leaves it: rot (from the record's `rot`), bites
 //! (the record's loss less rot, split over the bodies near it whose stomach rose that tick,
-//! by how much it rose), drag (the record's moves), and what the record still held when it
+//! by how much it rose), any move of the record (`drag_m`: BONDS-EAT, none is expected), and
+//! what the record still held when it
 //! ended (shed to the ground's carrion) or at the window's end. Each bite share is classed by
 //! the eater: `killer`, `packmate` (a grown hound of the killer's group at the bite), `pup`
 //! (a dependent hound), `hound` (any other Veilhound), or the eater's lineage (a scavenger).
@@ -156,7 +158,6 @@ struct Hound {
     blind: u64,
     last_rise: u64,
     target: u64,
-    dragging: u64,
     fullness_sum: f64,
     min_fullness: f64,
     labels: BTreeMap<&'static str, u64>,
@@ -174,11 +175,6 @@ struct Ledger {
     received: f64,
     regurgitated: f64,
     carrier_fed: f64,
-    home: u64,
-    drag: u64,
-    left: u64,
-    drags_home: u64,
-    drag_m: f64,
 }
 
 fn ledger(f: &Fauna) -> Ledger {
@@ -195,11 +191,6 @@ fn ledger(f: &Fauna) -> Ledger {
         received: l.provision_received_organic,
         regurgitated: l.regurgitated.organic,
         carrier_fed: branch::carrier_fed(f),
-        home: l.hound_kills_home,
-        drag: l.hound_kills_drag,
-        left: l.hound_kills_left,
-        drags_home: l.hound_drags_home,
-        drag_m: l.hound_drag_m,
     }
 }
 
@@ -251,9 +242,10 @@ fn scene(args: &[String]) -> Sim {
     let pups: u32 = arg(args, "pups=").map_or(0, |s| s.parse().unwrap());
     let pup_age: f64 = arg(args, "pup_age=").map_or(0.0, |s| s.parse().unwrap());
     let pup_reserve: Option<f64> = arg(args, "pup_reserve=").map(|s| s.parse().unwrap());
+    let width_m: f64 = arg(args, "width_m=").map_or(40.0, |s| s.parse().unwrap());
     let base = params.world.clone();
     let v = base.voxel_m;
-    let (width, depth) = (((40.0 / v).ceil() as u32).max(64), ((20.0 / v).ceil() as u32).max(16));
+    let (width, depth) = (((width_m / v).ceil() as u32).max(64), ((20.0 / v).ceil() as u32).max(16));
     let c = Config { width, height: 28, depth, ..base };
     let mut world = World::empty(c);
     let ground = 4u32;
@@ -519,9 +511,6 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             if mem.is_some_and(|m| m.target.is_some()) {
                 h.target += 1;
             }
-            if mem.is_some_and(|m| m.dragging) {
-                h.dragging += 1;
-            }
             if a.state != State::Asleep {
                 *h.labels.entry(branch::held(fa, a.id)).or_default() += 1;
             }
@@ -538,7 +527,7 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
                     .collect::<Vec<_>>()
                     .join("/");
                 println!(
-                    "T,{minute:.2},{},{:?},eating={},emerg={},stomach/K={:.3},fullness={f:.3},escrow={},label={},target={:?},carcass={:?},drag={:?},den_m={den_m:.1},at=({:.1},{:.1}),hunt={:?}/{},kills={kn}",
+                    "T,{minute:.2},{},{:?},eating={},emerg={},stomach/K={:.3},fullness={f:.3},escrow={},label={},target={:?},carcass={:?},den_m={den_m:.1},at=({:.1},{:.1}),hunt={:?}/{},kills={kn}",
                     a.id,
                     a.state,
                     a.eating,
@@ -548,7 +537,6 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
                     branch::held(fa, a.id),
                     mem.and_then(|m| m.target),
                     mem.and_then(|m| m.carcass),
-                    mem.and_then(|m| m.drag),
                     pos.0,
                     pos.1,
                     a.hunt.mode,
@@ -635,13 +623,13 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             k.by.iter().map(|(id, v)| format!("{id}={v:.4}")).collect::<Vec<_>>().join(";"),
         );
     }
-    println!("H,id,pup,first_min,last_min,hours,asleep_share,moving_share,path_m,gross_stomach_rise,from_kills,hungry_share,emergency_share,hungry_away_share_of_hungry,hungry_away_mean_m,hungry_near_idle_share_of_hungry,blind_share_of_hungry,target_share,dragging_share,fullness_mean,min_fullness,awake_labels");
+    println!("H,id,pup,first_min,last_min,hours,asleep_share,moving_share,path_m,gross_stomach_rise,from_kills,hungry_share,emergency_share,hungry_away_share_of_hungry,hungry_away_mean_m,hungry_near_idle_share_of_hungry,blind_share_of_hungry,target_share,fullness_mean,min_fullness,awake_labels");
     for (id, h) in &hounds {
         let t = h.ticks.max(1) as f64;
         let awake = h.ticks.saturating_sub(h.asleep).max(1) as f64;
         let labels = h.labels.iter().map(|(k, n)| format!("{k}={:.3}", *n as f64 / awake)).collect::<Vec<_>>().join(";");
         println!(
-            "H,{id},{},{:.1},{:.1},{:.2},{:.3},{:.3},{:.0},{:.4},{:.4},{:.3},{:.3},{:.3},{:.1},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{labels}",
+            "H,{id},{},{:.1},{:.1},{:.2},{:.3},{:.3},{:.0},{:.4},{:.4},{:.3},{:.3},{:.3},{:.1},{:.3},{:.3},{:.3},{:.3},{:.3},{labels}",
             h.pup,
             h.born_min,
             h.last_min,
@@ -658,14 +646,13 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             h.hungry_near_idle as f64 / (h.hungry.max(1) as f64),
             h.blind as f64 / (h.hungry.max(1) as f64),
             h.target as f64 / t,
-            h.dragging as f64 / t,
             h.fullness_sum / t,
             h.min_fullness,
         );
     }
     let l = ledger(sim.fauna());
     println!(
-        "L,swallowed={:.4},carrion={:.4},upkeep={:.4},motor={:.4},strikes={},hits={},provision_given={:.4},provision_received={:.4},regurgitated={:.4},carrier_fed={:.4},kills_home={},kills_drag={},kills_left={},drags_home={},drag_m={:.1}",
+        "L,swallowed={:.4},carrion={:.4},upkeep={:.4},motor={:.4},strikes={},hits={},provision_given={:.4},provision_received={:.4},regurgitated={:.4},carrier_fed={:.4}",
         l.swallowed - l0.swallowed,
         l.carrion - l0.carrion,
         l.upkeep - l0.upkeep,
@@ -676,10 +663,5 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
         l.received - l0.received,
         l.regurgitated - l0.regurgitated,
         l.carrier_fed - l0.carrier_fed,
-        l.home - l0.home,
-        l.drag - l0.drag,
-        l.left - l0.left,
-        l.drags_home - l0.drags_home,
-        l.drag_m - l0.drag_m,
     );
 }

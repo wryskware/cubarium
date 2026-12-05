@@ -800,20 +800,20 @@ fn a_hound_marks_unmarked_or_own_ground_and_never_foreign_ground_or_without_a_de
 // ------------------------------------------------------------------ 8. the dead
 
 /// **Hounds do not eat hounds** (plan question 6): a hungry Veilhound on its own heuristic,
-/// a dead Veilhound under its mouth and nothing else, steps 300 ticks: nothing is eaten, the
-/// body is not dragged (its pose and site unchanged) and no hound holds it as a drag. The
+/// a dead Veilhound under its mouth and nothing else, steps 300 ticks: nothing is eaten and the
+/// body lies where it was laid (its pose and site unchanged). The
 /// same hound with a dead shredder there eats in that time (control); a hungry lanternjaw
 /// over the dead Veilhound eats it.
 #[test]
-fn a_hungry_veilhound_neither_eats_nor_drags_a_dead_veilhound_and_another_eater_does() {
+fn a_hungry_veilhound_does_not_eat_a_dead_veilhound_and_another_eater_does() {
     let w = clock_off(90);
     let mut c = config();
     c.hunt.meal_first = true;
     c.founders[VH.index()].hunter.as_mut().unwrap().leaves_own_dead = true;
     let lj = Founder::Lanternjaw;
     type Lies = Option<(Site, f64, f64)>;
-    // (carrion eaten by `eater`'s lineage, where the body lay when laid and after, any drag held).
-    let run = |eater: Founder, dead: Founder| -> (f64, Lies, Lies, bool) {
+    // (carrion eaten by `eater`'s lineage, where the body lay when laid and after).
+    let run = |eater: Founder, dead: Founder| -> (f64, Lies, Lies) {
         let mut flora = Flora::new(FloraConfig::default());
         let mut f = Fauna::new(c.clone());
         f.set_births_enabled(false);
@@ -840,14 +840,12 @@ fn a_hungry_veilhound_neither_eats_nor_drags_a_dead_veilhound_and_another_eater_
             f.step_with(&w, &mut flora, 1);
         }
         let ate = f.ledger.eaten_carrion_by_founder[eater.index()];
-        let drag = f.side().hounds.values().any(|m| m.drag == Some(body));
-        (ate, laid, lies(&f), drag)
+        (ate, laid, lies(&f))
     };
-    let (ate, laid, after, drag) = run(VH, VH);
+    let (ate, laid, after) = run(VH, VH);
     assert_eq!(ate, 0.0, "a Veilhound does not eat a dead Veilhound");
     assert!(after.is_some(), "the body still lies there");
-    assert_eq!(after, laid, "the body is not dragged");
-    assert!(!drag, "no hound holds it as a drag");
+    assert_eq!(after, laid, "the body lies where it was laid");
     let (control, ..) = run(VH, Founder::Blind);
     assert!(control > 0.0, "control: the same hound eats a dead shredder in that time");
     let (other, ..) = run(lj, VH);

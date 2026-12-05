@@ -218,12 +218,10 @@ def hunt_reading(census, hunter, prey, minutes):
                        if int(r[kills_col]) > int(first[kills_col])), None)
     eaten = float(last["carrion_eaten_" + key]) - float(first["carrion_eaten_" + key])
     left = float(last["carrion"])
-    left_at_kill = (float(last["hound_kills_left_organic"]) - float(first["hound_kills_left_organic"])
-                    if hunter == PACK else None)
     return dict(kills=count, kills_h=count * 60 / minutes, first_kill_min=first_kill,
                 strikes=int(last["strikes_" + key]) - int(first["strikes_" + key]),
                 hits=int(last["hits_" + key]) - int(first["hits_" + key]),
-                carrion_eaten_kg=eaten, carrion_left_kg=left, left_at_kill_kg=left_at_kill,
+                carrion_eaten_kg=eaten, carrion_left_kg=left,
                 eaten_per_kill_kg=eaten / count if count else None,
                 left_per_kill_kg=left / count if count else None)
 
@@ -349,12 +347,11 @@ def write_table(out, rows):
         if r["limit"]:
             print(f"{r['lineage']} {r['scene']}: {r['limit']}")
         if "kills" in r:
-            left = "" if r["left_at_kill_kg"] is None else f", {display(r['left_at_kill_kg'])} kg left at the kill site"
             first = f"first kill by minute {r['first_kill_min']}" if r["kills"] else f"no kill in {r['minutes']} min"
             print(f"{r['lineage']} {r['scene']}: {first}, {display(r['kills_h'])} kills/h, "
                   f"digested/spend {display(r['digested_ratio'])}, "
                   f"{r['hits']}/{r['strikes']} hits/strikes, hunting share {display(r['hunting'])}, "
-                  f"{display(r['carrion_eaten_kg'])} kg eaten, {display(r['carrion_left_kg'])} kg on ground at end{left}; "
+                  f"{display(r['carrion_eaten_kg'])} kg eaten, {display(r['carrion_left_kg'])} kg on ground at end; "
                   f"scene kg/kill eaten {display(r['eaten_per_kill_kg'])}, on ground {display(r['left_per_kill_kg'])}")
 
 
