@@ -34,8 +34,10 @@ device-loss lines. Faults stop tasks on the affected named device and hold that 
 running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
 5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
 free-VRAM watchdog that kills its unit below 1.5 GiB. A remote lane (an ssh host's own card,
-core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti) admits shared tasks against that host's free
-VRAM over ssh and only while its kernel journal is read (`remote_tick`); an Xid there holds that lane.
+core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti, eidolon's RX 5600 XT) admits shared tasks against
+that host's free VRAM over ssh and only while its kernel journal is read (`remote_tick`); a fault there holds
+that lane. Both probes follow the card's vendor (core.gpu_vendor): nvidia-smi and NVRM Xid for NVIDIA,
+amdgpu's sysfs VRAM files (`amd_free_vram`) and amdgpu kernel faults (`AMDGPU_FAULT`) for AMD.
 
 5080 fallback (`GpuGuard.fallback`, Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
 some bs from comfyui"; asked whether labd should move GPU tests there by itself: "yes, as long as the
@@ -58,10 +60,19 @@ import subprocess
 
 from dataclasses import replace
 
-from .core import GPU_DEVICES, Task, gpu_lane, remote_lane, validate_gpu
+from .core import (GPU_DEVICES, Task, gpu_device_id, gpu_lane, gpu_vendor, refuse_basic_timing, remote_lane,
+                   validate_gpu)
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
+# An amdgpu fault in the kernel log: a ring timeout ("[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0
+# timeout", or with the device prefix), a reset ("amdgpu 0000:03:00.0: amdgpu: GPU reset begin!"), a VM page
+# fault, a hang, or an amdgpu line saying something failed. Word bounds: "(default)" is no fault.
+AMDGPU_FAULT = re.compile(r"(?i)^(?=.*\bamdgpu).*?(?:\bring\s+\S+\s+timeout\b|\bgpu\s+reset\b|\bgpu\s+recover"
+                          r"|\bpage\s+fault\b|\bgpu\s+hang\b|\bfailed\b)")
+# The vendor's kernel fault line: what holds a lane on that vendor's card.
+FAULTS = {"nvidia": XID, "amd": AMDGPU_FAULT}
+PCI_DEVICE = re.compile(r"\b([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})\.[0-7]\b")
 DEVICE_LOST = re.compile(r"(?i:device\s+(?:is\s+)?lost)|VK_ERROR_DEVICE_LOST|DeviceLost")
 SOURCE_GPU = re.compile(r"\bcubarium_gpu\b|\bsink::gpu\b|\bwgpu\b")
 
@@ -397,6 +408,7 @@ def apply_spec(spec, ctx):
     """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
     Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
     validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"), spec.get("gpu_share", False))
+    refuse_basic_timing(spec)
     if remote_lane(gpu_lane(spec.get("gpu"))):
         spec["gpu_share"] = True
     if "_gpu" in spec:
@@ -423,6 +435,38 @@ def apply_spec(spec, ctx):
     validate_gpu(True, env=spec.get("env"))
     spec["_gpu"] = dict(source="inferred", signals=signals)
     return f"gpu = true set by labd (one GPU task at a time; set gpu = false to opt out): {', '.join(signals)}"
+
+
+# ----------------------------------------------------------------------------- amdgpu VRAM
+
+AMD_SYSFS_FILES = ("vendor", "device", "mem_info_vram_total", "mem_info_vram_used")
+
+
+def amd_sysfs(host, lane):
+    """The sysfs directory of `lane`'s card on `host`, from its hosts.toml gpu_pci_buses address."""
+    bus = host.gpu_pci_buses.get(lane)
+    if not bus:
+        raise ValueError(f"no gpu_pci_buses entry for the {lane} lane on {host.name}")
+    bus = bus.lower()
+    return f"/sys/bus/pci/devices/{bus if re.search(r'[.][0-7]$', bus) else bus + '.0'}"
+
+
+def amd_free_gib(text, lane, path):
+    """Free GiB from `cat vendor device mem_info_vram_total mem_info_vram_used` output."""
+    values = text.split()
+    if len(values) != 4:
+        raise ValueError(f"invalid amdgpu sysfs reading at {path}")
+    vendor, device = (v.lower().removeprefix("0x") for v in values[:2])
+    if (vendor, device) != gpu_device_id(lane):
+        raise ValueError(f"the card at {path} is {vendor}:{device}, not the {lane} lane's "
+                         + ":".join(gpu_device_id(lane)))
+    try:
+        total, used = int(values[2]), int(values[3])
+    except ValueError:
+        raise ValueError(f"invalid amdgpu VRAM reading at {path}") from None
+    if total <= 0 or not 0 <= used <= total:
+        raise ValueError(f"invalid amdgpu VRAM reading at {path}: {used} of {total} bytes used")
+    return (total - used) / 1024**3
 
 
 # ----------------------------------------------------------------------------- kernel log
@@ -804,8 +848,9 @@ class GpuGuard:
 
     def remote_tick(self):
         """Each up ssh host with its own card (core.REMOTE_GPU_LANES) has its kernel journal read over
-        ssh. An Xid naming a configured PCI bus (hosts.toml gpu_pci_buses) holds that lane; any other
-        holds all of the host's remote lanes."""
+        ssh. Each line is checked against each vendor's fault (FAULTS, the vendor of the host's lanes):
+        an Xid naming a configured PCI bus (hosts.toml gpu_pci_buses) holds that lane, any other holds
+        all of the host's NVIDIA lanes; an amdgpu fault see `amd_fault_lanes`."""
         for host in self.d.hosts():
             lanes = [lane for lane in host.gpu_names if remote_lane(lane)]
             if host.kind != "ssh" or not lanes or not host.up or not host.enabled:
@@ -817,13 +862,34 @@ class GpuGuard:
                 self.remote_kernels[host.name] = KernelWatch(sources=[lambda source=source: source])
             watch = self.remote_kernels[host.name]
             for line in watch.poll(self.d.clock()):
-                if XID.search(line):
-                    for lane in self.xid_lanes(host, line, lanes):
-                        self.trip(self.lane_key(host.name, lane), "ssh kernel", line)
+                for lane in self.fault_lanes(host, line, lanes):
+                    self.trip(self.lane_key(host.name, lane), "ssh kernel", line)
             source = self.remote_sources[host.name]
             if source.cursor:
                 self.d.store.kv_set(f"gpu-cursor:{host.name}", source.cursor)
             self.d.store.kv_set(f"{WATCH_KEY}:{host.name}", dict(watch.state(), at=self.d.clock()))
+
+    @classmethod
+    def fault_lanes(cls, host, line, lanes):
+        """The lanes among `lanes` a kernel `line` holds: per vendor, that vendor's fault rule."""
+        held = []
+        for vendor, pattern in FAULTS.items():
+            mine = [lane for lane in lanes if gpu_vendor(lane) == vendor]
+            if mine and pattern.search(line):
+                held += cls.xid_lanes(host, line, mine) if vendor == "nvidia" else cls.amd_fault_lanes(host, line, mine)
+        return held
+
+    @staticmethod
+    def amd_fault_lanes(host, line, lanes):
+        """The AMD lanes an amdgpu fault `line` holds: the lane whose PCI bus (host.gpu_pci_buses) the
+        line names; none when it names another device (eidolon's integrated Radeon, which drives the
+        desktop, is amdgpu too); all of them when it names no device (older drm lines do not)."""
+        named = PCI_DEVICE.search(line)
+        if not named:
+            return list(lanes)
+        bus = named.group(1).lower()
+        return [lane for lane in lanes
+                if host.gpu_pci_buses.get(lane, "").lower().removesuffix(".0") == bus]
 
     @staticmethod
     def xid_lanes(host, line, lanes):
@@ -870,6 +936,8 @@ class GpuGuard:
     def host_free_vram(self, host, lane):
         if host.kind == "local":
             return self.free_vram(lane)
+        if gpu_vendor(lane) == "amd":
+            return self.amd_free_vram(host, lane)
         done = self.d.transports[host.name].run(
             "nvidia-smi --query-gpu=memory.free -i 0 --format=csv,noheader,nounits\n", timeout=5)
         if done.returncode:
@@ -878,6 +946,17 @@ class GpuGuard:
         if not 0 <= free < float("inf"):
             raise ValueError("invalid remote free VRAM reading")
         return free
+
+    def amd_free_vram(self, host, lane):
+        """GiB free on a remote amdgpu card: its sysfs mem_info_vram_total minus mem_info_vram_used (bytes;
+        a desktop session's own use counts). The card at the lane's PCI address must still be the lane's
+        card (vendor and device ids): a card that left the host closes admission, never a wrong card."""
+        path = amd_sysfs(host, lane)
+        done = self.d.transports[host.name].run(
+            "cat " + " ".join(shlex.quote(f"{path}/{name}") for name in AMD_SYSFS_FILES) + "\n", timeout=5)
+        if done.returncode:
+            raise ValueError(done.stderr.strip() or f"remote amdgpu sysfs unreadable at {path}")
+        return amd_free_gib(done.stdout, lane, path)
 
     @staticmethod
     def game_running():

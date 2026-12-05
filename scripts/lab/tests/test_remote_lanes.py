@@ -240,11 +240,12 @@ class SimBenchLaneTests(guard.unittest.TestCase):
         import tomllib
         self.hosts = tomllib.loads(HOSTS_TOML.read_text())["hosts"]
 
-    def test_hosts_toml_gives_vesper_the_lane_and_eidolon_none(self):
+    def test_hosts_toml_gives_vesper_the_lane_and_eidolon_its_amd_lane(self):
         import submit
         self.assertEqual(submit.host_lane(self.hosts, "vesper"), "3080ti")
         self.assertEqual(submit.host_lane(self.hosts, "wardian"), "3070")
-        self.assertIsNone(submit.host_lane(self.hosts, "eidolon"))
+        # LABD-EIDOLON-GPU (2026-12-05): eidolon's RX 5600 XT, a basic-renders lane sim-bench refuses.
+        self.assertEqual(submit.host_lane(self.hosts, "eidolon"), "5600xt")
         self.assertIsNone(submit.host_lane(self.hosts, "desktop"))   # local lanes are never "remote"
         plan = submit.lane_plan("3080ti")
         self.assertEqual((plan["lane"], plan["select"]), ("3080ti", "10de:2420!"))

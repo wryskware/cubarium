@@ -31,6 +31,7 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
+from .core import gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
@@ -85,6 +86,16 @@ def running_phase_reason(task):
     if task.meta.get("prebuild"):
         return "GPU phase: running" + (f"; {moved}" if moved else "")
     return moved
+
+
+def gpu_watch_card(task, host):
+    """An AMD lane's card for the task-local VRAM watchdog (labkit/taskwrap.py): its sysfs path and
+    vendor:device id; None for NVIDIA lanes (nvidia-smi) and CPU tasks."""
+    lane = gpu_lane(task.gpu)
+    if not lane or gpu_vendor(lane) != "amd":
+        return None
+    from .gpuguard import amd_sysfs
+    return dict(path=amd_sysfs(host, lane), device=":".join(gpu_device_id(lane)))
 
 
 def timing_limit_reason(task):
@@ -2566,6 +2577,7 @@ class Daemon:
                     gpu_watch_lane=gpu_lane(task.gpu),
                     gpu_watch_launcher=(launcher.name
                                         if gpu_lane(task.gpu) == "5080" or task.gpu_share else None),
+                    gpu_watch_card=gpu_watch_card(task, host),
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")

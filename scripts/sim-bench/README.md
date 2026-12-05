@@ -67,6 +67,8 @@ shared lane task declaring `--vram-gb` (default 6) that labd admits while that p
 so it is not exclusive the way the 5090's timing phase is. The runner fails unless labd set the lane's
 `CUBARIUM_GPU` and selector and every arm reports that card. A host with no lane needs
 `--remote-gpu CARD:DEVICE` (outside labd's GPU guard); naming it for a host with a lane is refused.
+A basic-renders lane (eidolon's `"5600xt"`, labd's `BASIC_GPU_LANES`) is refused: `--water gpu --host
+eidolon` stops with an error, with or without `--remote-gpu`. `--water cpu` on eidolon is unchanged.
 
 ## What it runs
 

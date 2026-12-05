@@ -12,7 +12,8 @@ own probe lacks tick_ms), run-study.py and the fixture; writes spec.json beside 
 `lab submit`s it. Arms per condition: base, each tip, base again (the base twice shows the noise).
 The job runs on eidolon (named: labd has no CPU "quiet host" need; see README), owns all its threads.
 `--water gpu` times the 5090 lane's exclusive phase; with `--host H` it times H's own card: on H's labd
-lane when hosts.toml gives H one (vesper's "3080ti"), else named by `--remote-gpu` (no lane).
+lane when hosts.toml gives H one (vesper's "3080ti"), else named by `--remote-gpu` (no lane). A basic-renders
+lane (eidolon's "5600xt", labkit/core.py BASIC_GPU_LANES) is refused: it never times.
 """
 
 import argparse
@@ -35,7 +36,7 @@ GPU_SIM_THREADS = 10
 GPU_JOB_EXTRA_THREADS = 2
 TREE = HERE.parents[1]
 sys.path.insert(0, str(TREE / "scripts/lab"))
-from labkit.core import GPU_DEVICES, gpu_adapter, remote_lane  # noqa: E402
+from labkit.core import GPU_DEVICES, basic_lane, basic_lane_refusal, gpu_adapter, remote_lane  # noqa: E402
 # The GPU water's declared peak (World 5 water plus the probe's buffers): the 5090 job's vram_gb,
 # and a remote lane's default (--vram-gb).
 GPU_VRAM_GB = 6
@@ -64,6 +65,11 @@ def tip_assignment(text):
 def host_lane(hosts, name):
     """The labd remote lane hosts.toml gives host `name` (core.REMOTE_GPU_LANES), else None."""
     return next((lane for lane in (hosts.get(name) or {}).get("gpu_lanes", []) if remote_lane(lane)), None)
+
+
+def basic_lane_error(lane, host):
+    """Why a GPU bench may not run on `host`'s labd lane `lane` (a basic-renders lane), else None."""
+    return f"{host}: " + basic_lane_refusal(lane, "a GPU sim-bench") if lane and basic_lane(lane) else None
 
 
 def lane_plan(lane):
@@ -113,6 +119,8 @@ def main():
     import tomllib
     hosts = tomllib.loads((main_tree / "config/lab/hosts.toml").read_text())["hosts"]
     lane = host_lane(hosts, a.host) if gpu and a.host else None
+    if basic_lane_error(lane, a.host):   # eidolon's 5600xt: never a timing, --remote-gpu included
+        ap.error(basic_lane_error(lane, a.host))
     if lane and a.remote_gpu:
         ap.error(f"{a.host} has the labd lane {lane!r}: drop --remote-gpu (labd guards that card)")
     if gpu and a.host and not lane and not a.remote_gpu and hosts.get(a.host, {}).get("kind") != "local":
