@@ -90,7 +90,7 @@ tests: `tests/test_needs.py`.
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti) only when a spec names it; the 5080 when a spec names it, or for a shared 5090 task while ComfyUI holds the 5090 and the Godot app is closed (5080 fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
+| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti, eidolon's 5600 XT for basic renders) only when a spec names it; the 5080 when a spec names it, or for a shared 5090 task while ComfyUI holds the 5090 and the Godot app is closed (5080 fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -534,6 +534,24 @@ host holds all of its remote lanes. Vesper is a laptop: while it sleeps or is aw
 down) its tasks wait, they do not fail. `scripts/sim-bench/submit.py --water gpu --host vesper` times
 the GPU water on this lane (one shared, budgeted job that owns vesper's threads; not the 5090's
 exclusive timing phase); `--remote-gpu` stays for a host with no lane.
+
+**Eidolon's RX 5600 XT: basic renders only (2026-12-05).** Wrysk: "we could probably add eidolons amd gpu
+to labd and use it for like basic renders that dont need timing or realtime frame rates". Eidolon's AMD
+Radeon RX 5600 XT (Navi 10, 6 GB, no hardware ray tracing, PCI 03:00, beside an integrated Radeon 610M
+that drives its desktop) is `gpu = "5600xt"` (lane `eidolon-5600xt`): selector
+`MESA_VK_DEVICE_SELECT=1002:731f!`, `CUBARIUM_GPU=navi10` (RADV names it "AMD Radeon RX 5600 XT (RADV
+NAVI10)"), resume with `lab gpu resume eidolon-5600xt`. **What belongs there:** headless captures, stills
+and render tests that need no frame rate, no timing and no ray tracing, with a small `vram_gb` (a desktop
+session keeps ~0.6 GB, so with the 3 GiB reserve about 2.4 GiB is left to share). Never timings: a
+`timing` phase, an A/B arm and `scripts/sim-bench/submit.py --water gpu --host eidolon` refuse the lane
+(`labkit/core.py` `BASIC_GPU_LANES`). The probes are per vendor (`core.gpu_vendor`, from the selector's
+PCI vendor id): an AMD lane's free VRAM is `mem_info_vram_total - mem_info_vram_used` from its sysfs
+directory (hosts.toml `gpu_pci_buses`), read over ssh by labd and every 2 s by the task's own watchdog,
+and the card there must still be 1002:731f or admission closes; its fault watch reads the same ssh
+kernel journal for amdgpu faults (ring timeouts, GPU resets and recoveries, page faults, hangs, an
+amdgpu line saying "failed"). A fault naming 03:00 holds the lane; one naming another device (the 610M)
+does not; one naming no device holds every AMD lane on the host. Xid rules for the NVIDIA lanes are
+unchanged. Eidolon is also the CPU timing host: GPU work here still takes CPU threads like any task.
 
 After merging into the main checkout, run `systemctl --user restart labd.service`:
 the installed daemon runs from that checkout. Running task units survive and are reattached;

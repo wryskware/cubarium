@@ -29,7 +29,7 @@ import math
 from pathlib import Path
 import re
 
-from ..core import GPU_DEVICES, Kind, SpecError, Task, gpu_lane, needs_pin
+from ..core import GPU_DEVICES, Kind, SpecError, Task, basic_lane, basic_lane_refusal, gpu_lane, needs_pin
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
@@ -161,6 +161,8 @@ class Command(Kind):
                 raise SpecError(f"{phase} requires an explicit gpu lane (true or one of {', '.join(GPU_DEVICES)})")
             headless_check(command, spec.get("hidden", False))
         if "timing" in spec:
+            if basic_lane(gpu_lane(spec["gpu"])):
+                raise SpecError(basic_lane_refusal(gpu_lane(spec["gpu"]), "timing"))
             if gpu_lane(spec["gpu"]) != "5090":
                 raise SpecError("timing requires gpu = true or 5090 (the exclusive compute lane)")
             # The work phase always shares, even if the spec omitted gpu_share.

@@ -152,17 +152,35 @@ def sample_peak(root, peak, every=2.0):
         time.sleep(every)
 
 
-def watch_display_vram(unit, lab, stopped, lane="5080", launcher="systemd", child=None):
-    """Survives labd restarts; kills only this task's unit or its owned child session."""
+def amd_free_vram(card):
+    """GiB free on an amdgpu card from sysfs: card = {"path": "/sys/bus/pci/devices/...", "device":
+    "1002:731f"}. The card there must still be that device (labkit/gpuguard.py amd_free_gib)."""
+    path = Path(card["path"])
+    found = ":".join((path / name).read_text().strip().lower().removeprefix("0x") for name in ("vendor", "device"))
+    if found != card["device"]:
+        raise ValueError(f"the card at {path} is {found}, not {card['device']}")
+    total = int((path / "mem_info_vram_total").read_text())
+    used = int((path / "mem_info_vram_used").read_text())
+    if total <= 0 or not 0 <= used <= total:
+        raise ValueError("invalid free VRAM reading")
+    return (total - used) / 1024**3
+
+
+def watch_display_vram(unit, lab, stopped, lane="5080", launcher="systemd", child=None, card=None):
+    """Survives labd restarts; kills only this task's unit or its owned child session. `card` (an AMD
+    lane's sysfs path and device id) reads amdgpu's sysfs instead of nvidia-smi."""
     while not stopped.is_set():
         began = time.monotonic()
         reason = None
         try:
-            done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
-                                   "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=2)
-            if done.returncode:
-                raise ValueError(done.stderr.strip() or "nvidia-smi failed")
-            free = float(done.stdout.strip()) / 1024
+            if card:
+                free = amd_free_vram(card)
+            else:
+                done = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
+                                       "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=2)
+                if done.returncode:
+                    raise ValueError(done.stderr.strip() or "nvidia-smi failed")
+                free = float(done.stdout.strip()) / 1024
             if not 0 <= free < float("inf"):
                 raise ValueError("invalid free VRAM reading")
             if free < 1.5:
@@ -266,7 +284,8 @@ def main():
         if spec.get("gpu_watch_unit"):
             threading.Thread(target=watch_display_vram,
                              args=(spec["gpu_watch_unit"], lab, watchdog_stop, spec.get("gpu_watch_lane", "5080"),
-                                   spec.get("gpu_watch_launcher", "systemd"), child.pid), daemon=True).start()
+                                   spec.get("gpu_watch_launcher", "systemd"), child.pid,
+                                   spec.get("gpu_watch_card")), daemon=True).start()
         while True:
             try:
                 rc = child.wait()

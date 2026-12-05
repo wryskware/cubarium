@@ -97,9 +97,17 @@ idle_overcommit = true
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
 kind = "ssh"
-# No GPU lane: the RTX 3070 left eidolon around 2026-10-29 (an AMD Navi 10 since; the kernel logs
-# "NVRM: No NVIDIA GPU found"), so a spec naming gpu "3070" can never be placed and is rejected.
-gpu_lanes = []
+# The RTX 3070 left eidolon around 2026-10-29 (now wardian's). Its card since: an AMD Radeon RX 5600 XT
+# (Navi 10, 1002:731f rev CA, 6 GB, no ray tracing) at PCI 03:00, card1, beside the integrated Radeon 610M
+# (0e:00, card0); Mesa 26.2.5 RADV (probed 2026-12-05). Wrysk, 2026-12-05: "we could probably add eidolons
+# amd gpu to labd and use it for like basic renders that dont need timing or realtime frame rates". The
+# "5600xt" lane (`eidolon-5600xt`) is a remote lane for basic renders only (labkit/core.py
+# BASIC_GPU_LANES: no timing phase, A/B arm or sim-bench run): only a spec naming gpu = "5600xt" lands
+# here; always budget-shared, vram_gb required, combined peaks + 3 GiB reserve fit free VRAM read from
+# amdgpu's sysfs (a desktop session holds ~0.6 GB); amdgpu faults in the kernel journal hold the lane.
+gpu_lanes = ["5600xt"]
+gpu_pci_buses = { "5600xt" = "0000:03:00" }   # sysfs /sys/bus/pci/devices/0000:03:00.0 (amdgpu)
+gpu_share_max = 2
 address = "eidolon.local"   # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 24
