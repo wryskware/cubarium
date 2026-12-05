@@ -25,6 +25,9 @@ mod bonds_meat_indep;
 #[path = "bonds_eat_indep_tests.rs"]
 mod bonds_eat_indep;
 
+#[path = "bonds_pupflee_indep_tests.rs"]
+mod bonds_pupflee_indep;
+
 #[path = "bonds_pupflee_tests.rs"]
 mod bonds_pupflee;
 
