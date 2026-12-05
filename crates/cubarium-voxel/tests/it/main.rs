@@ -10,6 +10,7 @@ mod dirt_pile_water;
 mod door_open_view;
 mod edit_log;
 mod exposed_rock_indep;
+mod exposed_rock_shore_indep;
 mod fine_detail_contract;
 mod landform_composition;
 mod lend;
