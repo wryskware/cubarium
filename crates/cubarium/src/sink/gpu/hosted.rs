@@ -2803,7 +2803,8 @@ impl Shared {
                 // PRESENTER-LEAN: the vine bricks this picture scanned, and the vine lists built.
                 let vine_builds = st.sink.core.as_ref().map_or((0, 0), |(core, _)| core.vine_builds());
                 let fine = st.sink.core.as_ref().and_then(|(core, _)| core.fine_stats());
-                eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                let vine_meter = st.sink.core.as_ref().map(|(core, _)| core.vine_meter()).unwrap_or_default();
+                let mut meter = serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
                     "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
@@ -2814,7 +2815,20 @@ impl Shared {
                     "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
-                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds}));
+                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds});
+                // PIC-VINES: the vine part of prepare_fine (choice, set on the core), the draw
+                // calls the vine pass records, the vine buffers made so far and the set's work
+                // (a second object: one `json!` this long passes the macro's recursion limit).
+                let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
+                    "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
+                    "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                eprintln!("RENDER_METER {meter}");
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
