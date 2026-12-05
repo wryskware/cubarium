@@ -34,7 +34,9 @@
 //! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
@@ -642,15 +644,21 @@ pub(super) struct FinePass {
     /// lives; the style asked for, and each instance's style over time.
     live: Option<super::fine_live::LivePass>,
     style: FineStyle,
-    styles: HashMap<u64, StyleFade>,
+    styles: FxHashMap<u64, StyleFade>,
     /// LIVE-WARM-2: whether the pass waits for its LIVE arm to be handed
     /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
     /// the first frame asking for LIVE builds it itself, as before).
     live_handed: bool,
     /// MODELS-WORLD: each key's model over time (a switch of model cross-fades), when each key
     /// was first seen (a building eases in from then), and how long that ease takes.
-    swaps: HashMap<u64, ModelSwap>,
-    appeared: HashMap<u64, f64>,
+    swaps: FxHashMap<u64, ModelSwap>,
+    appeared: FxHashMap<u64, f64>,
+    /// PIC-FINE: the scene's keys changed since the books last dropped the keys gone (a
+    /// frame whose list holds the same keys has nothing to drop).
+    keys_changed: bool,
+    /// PIC-FINE: each instance's laps in view and layers, kept between instances and frames.
+    lap_buf: Vec<(usize, f32, f32)>,
+    layer_buf: Vec<(usize, u8, bool, FineStyle)>,
     appear_s: f32,
     /// The levels were forgotten: keys first seen on the next frame appear whole.
     forgot: bool,
@@ -1022,10 +1030,13 @@ impl FinePass {
             picks: Vec::new(),
             live: None,
             style: FineStyle::Skin,
-            styles: HashMap::new(),
+            styles: FxHashMap::default(),
             live_handed: false,
-            swaps: HashMap::new(),
-            appeared: HashMap::new(),
+            swaps: FxHashMap::default(),
+            appeared: FxHashMap::default(),
+            keys_changed: true,
+            lap_buf: Vec::new(),
+            layer_buf: Vec::new(),
             appear_s: 0.0,
             forgot: false,
         })
@@ -1159,6 +1170,7 @@ impl FinePass {
 
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
+        self.keys_changed |= !instances.iter().map(|i| i.key).eq(self.scene.instances.iter().map(|i| i.key));
         self.scene.instances = instances;
         self.scene.look = look;
         self.scene.level = level;
@@ -1252,7 +1264,7 @@ impl FinePass {
         let wf = w as f32;
         let look = self.scene.look;
         let now = self.now;
-        let by_id: std::collections::HashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        let by_id: FxHashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut hidden = vec![false; frame.figures.len()];
         let room = FINE_FIGS;
         let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
@@ -1285,12 +1297,17 @@ impl FinePass {
         let mut live_batch = self.live.as_ref().map(|l| l.batch());
         let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
         let mut live_rows_only = 0u32;
-        // Instances gone from the scene (an animal that died) leave the level and style books.
-        let keys: std::collections::HashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
-        self.styles.retain(|k, _| keys.contains(k));
-        self.book.retain(|k| keys.contains(&k));
-        self.swaps.retain(|k, _| keys.contains(k));
-        self.appeared.retain(|k, _| keys.contains(k));
+        // Instances gone from the scene (an animal that died) leave the level and style books
+        // (PIC-FINE: only when the keys changed; entries are made only for the scene's keys).
+        if std::mem::take(&mut self.keys_changed) {
+            let keys: FxHashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
+            self.styles.retain(|k, _| keys.contains(k));
+            self.book.retain(|k| keys.contains(&k));
+            self.swaps.retain(|k, _| keys.contains(k));
+            self.appeared.retain(|k, _| keys.contains(k));
+        }
+        let mut lap_buf = std::mem::take(&mut self.lap_buf);
+        let mut layer_buf = std::mem::take(&mut self.layer_buf);
         let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
         let project_vine_bounds = super::super::mesh_core::masked_vines() && !super::super::mesh_core::geometry_vine_bounds();
@@ -1419,9 +1436,14 @@ impl FinePass {
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
             let swap_fading = swap.fading(now, &look);
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
-            let anchor_px = px_per_voxel(view, lod_size, pos);
-            let ideal = ideal_level(anchor_px, model.finest, look.target_px);
+            // PIC-FINE: a layered instance takes no level (it draws every level its distance
+            // shows), so its pick is made only once it is in view (for `picks` alone).
             let layered = matches!(inst.place, FinePlace::Meadow { layered: true, .. });
+            let level_pick = |pos: [f32; 3]| {
+                let px = px_per_voxel(view, lod_size, pos);
+                (px, ideal_level(px, model.finest, look.target_px))
+            };
+            let (anchor_px, ideal) = if layered { (0.0, 0.0) } else { level_pick(pos) };
             let (a, b) = match self.scene.level {
                 _ if layered => (0, None),
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
@@ -1442,12 +1464,14 @@ impl FinePass {
             let shift0 = base_x - pos[0];
             let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
             // (lap index, shift x, shift z) of the laps in view.
-            let mut in_laps: Vec<(usize, f32, f32)> = laps.iter().enumerate()
+            let in_laps = &mut lap_buf;
+            in_laps.clear();
+            in_laps.extend(laps.iter().enumerate()
                 .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
                 .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
                     super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
-                }).collect();
+                }));
             let meadow_scale = |dx: f32, dz: f32| {
                 let px = px_per_voxel(view, lod_size, [centre[0] + dx, centre[1], centre[2] + dz]);
                 super::meadow::relief(px)
@@ -1501,14 +1525,19 @@ impl FinePass {
                         }
                     }
                 }
-                // Out of sight it takes the style and the model asked for at once.
+                // Out of sight it takes the style and the model asked for at once (PIC-FINE: the
+                // swap written only when it changes).
                 if let Some(mut s) = style {
                     s.snap(asked);
                     self.styles.insert(inst.key, s);
                 }
-                self.swaps.insert(inst.key, ModelSwap::new(inst.model));
+                let snapped = ModelSwap::new(inst.model);
+                if self.swaps.get(&inst.key) != Some(&snapped) {
+                    self.swaps.insert(inst.key, snapped);
+                }
                 continue;
             }
+            let (anchor_px, ideal) = if layered { level_pick(pos) } else { (anchor_px, ideal) };
             if let Some(s) = &mut style {
                 s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
@@ -1524,7 +1553,9 @@ impl FinePass {
             let (style_a, style_b) = style.map_or((FineStyle::Skin, None), |s| s.draw(now, &look));
             let (model_a, model_b) = swap.draw(now, &look);
             let clamp = |m: usize, l: u8| l.min((self.scene.models[m].levels.len().min(255) as u8).saturating_sub(1));
-            let mut layers: Vec<(usize, u8, bool, FineStyle)> = vec![(model_a, clamp(model_a, a), false, style_a)];
+            let layers = &mut layer_buf;
+            layers.clear();
+            layers.push((model_a, clamp(model_a, a), false, style_a));
             let weight_b = match (style_b, model_b, b) {
                 (Some((sb, w)), _, _) => {
                     layers.push((model_a, clamp(model_a, a), true, sb));
@@ -1541,7 +1572,7 @@ impl FinePass {
                 (None, None, None) => 0.0,
             };
             if live_batch.is_none() {
-                for l in &mut layers {
+                for l in layers.iter_mut() {
                     l.3 = FineStyle::Skin;
                 }
             }
@@ -1614,7 +1645,7 @@ impl FinePass {
                     }
                     let mask = in_laps.iter().filter(|l| l.0 < 31).fold(0u32, |m, l| m | 1 << l.0);
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
-                    for &(m, level, layer_b, st) in &layers {
+                    for &(m, level, layer_b, st) in layers.iter() {
                         if st == FineStyle::Live {
                             if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) {
                                 // The lattice bounds every face LIVE can emit, after posing
@@ -1650,7 +1681,7 @@ impl FinePass {
                 .map(|l| ma.levels[l.1 as usize].size).reduce(f32::max)
             {
                 let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
-                for &(_, dx, dz) in &in_laps {
+                for &(_, dx, dz) in in_laps.iter() {
                     let base = [pos[0] + dx, pos[1], pos[2] + dz];
                     if sway[2] > 0.5 {
                         a_spheres.push((base, f32::INFINITY));
@@ -1699,13 +1730,13 @@ impl FinePass {
                 } else {
                     for &(m, level, _, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                         let shape = self.models[m].bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
-                        for &(_, dx, dz) in &in_laps {
+                        for &(_, dx, dz) in in_laps.iter() {
                             mask.add(shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]));
                         }
                     }
                 }
             }
-            for (_, dx, dz) in in_laps {
+            for &(_, dx, dz) in in_laps.iter() {
                 if layered {
                     let p = [centre[0]+dx, centre[1], centre[2]+dz];
                     let depth = transform(&view.view_proj, p, 1.0)[3];
@@ -1757,6 +1788,8 @@ impl FinePass {
                 }
             }
         }
+        self.lap_buf = lap_buf;
+        self.layer_buf = layer_buf;
         keep_nearest(&mut keyed, MAX_ENTRIES, |k| k.2);
         keyed.sort_by_key(|(k, _, _)| *k);
         let mut draws: Vec<Draw> = Vec::new();
