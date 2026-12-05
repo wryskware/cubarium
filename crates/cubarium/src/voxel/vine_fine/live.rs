@@ -10,6 +10,9 @@ use std::{
 };
 
 pub const SIDE: i32 = 8;
+/// Cover records from which [`Publisher::update_on`] compares on its pool, in chunks of a
+/// quarter of this (small under test, so the tests reach the pooled walk).
+const PAR_ROWS: usize = if cfg!(test) { 8 } else { 16_384 };
 pub const CLUSTER_BRICKS: i32 = 8;
 type Bucket = BTreeMap<Face, (usize, Input)>;
 
@@ -128,6 +131,27 @@ impl Publisher {
         whole: bool,
         material: &[u32],
     ) {
+        self.update_on(view, flora, same_cover, whole, material, None, None);
+    }
+
+    /// [`Publisher::update`] reading only the cover slots `drawn` names, when it names every
+    /// slot whose draw input may differ from the cover this publisher read last (ascending;
+    /// a render picture's [`cubarium_voxel_flora::Cover::drawn_since`]); slots past those
+    /// held are read too. Without it, the cover's records are compared on `pool` in slot
+    /// chunks (PACK-MARKS: a live cover holds a few hundred thousand records and a version
+    /// moves a few hundred). The chunks only read; their changes are applied afterwards in
+    /// slot order, so the source is the same whatever the pool and its thread count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_on(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        same_cover: bool,
+        whole: bool,
+        material: &[u32],
+        pool: Option<&rayon::ThreadPool>,
+        drawn: Option<&[u32]>,
+    ) {
         if self.source.is_none() && flora.cover.face_count() == 0 {
             return;
         }
@@ -162,43 +186,78 @@ impl Publisher {
                 && cover
                     .runner_draws()
                     .all(|(_, p)| p.is_none_or(|(_, d)| d == u32::MAX));
-            let restored;
-            let rows: Box<dyn Iterator<Item = _>> = if cold {
-                restored = cover.restored_runner_draws(cfg, flora.config);
-                Box::new(restored.into_iter())
-            } else {
-                Box::new(cover.runner_draws().map(|(d, path)| {
-                    let (p, n) = path.unwrap_or((None, u32::MAX));
-                    (d, p, n)
-                }))
-            };
-            let mut len = 0;
-            let mut removed = FxHashMap::default();
-            let mut writes = Vec::new();
-            for (i, (draw, parent, distance)) in rows.enumerate() {
-                len = i + 1;
-                let mut draw = draw;
+            let input_of = |mut draw: cubarium_voxel_flora::FaceDraw, parent, distance| {
                 draw.leafiness = if draw.dormant {
                     0.
                 } else {
                     draw.leafiness.min(Look::default().full_at)
                 };
-                let input = Input {
+                Input {
                     draw,
                     parent,
                     distance,
                     lip_root: cover
                         .vine(draw.owner)
                         .is_some_and(|v| draw.face.y <= v.root.y),
-                };
-                let old = self.slots.get(i).copied();
-                if old == Some(input) {
-                    continue;
                 }
-                if let Some(old) = old {
+            };
+            // The slots whose input moved, ascending (every slot past the held ones moved).
+            let slots = &self.slots;
+            let (len, moved): (usize, Vec<(usize, Input)>) = if cold {
+                let restored = cover.restored_runner_draws(cfg, flora.config);
+                let moved = restored
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(d, p, n))| (i, input_of(d, p, n)))
+                    .filter(|&(i, input)| slots.get(i) != Some(&input))
+                    .collect();
+                (restored.len(), moved)
+            } else {
+                let n = cover.face_count();
+                let chunk = |r: std::ops::Range<usize>| -> Vec<(usize, Input)> {
+                    cover
+                        .runner_draws_in(r)
+                        .map(|(i, d, path)| {
+                            let (p, dist) = path.unwrap_or((None, u32::MAX));
+                            (i, input_of(d, p, dist))
+                        })
+                        .filter(|&(i, input)| slots.get(i) != Some(&input))
+                        .collect()
+                };
+                let moved = match (drawn, pool) {
+                    // PACK-MARKS: the listed slots and the new ones, ascending.
+                    (Some(drawn), _) if !first => {
+                        let held = slots.len().min(n);
+                        drawn
+                            .iter()
+                            .map(|&s| s as usize)
+                            .take_while(|&s| s < held)
+                            .chain(held..n)
+                            .flat_map(|s| chunk(s..s + 1))
+                            .collect()
+                    }
+                    (_, Some(pool)) if n >= PAR_ROWS => {
+                        use rayon::prelude::*;
+                        let parts: Vec<Vec<(usize, Input)>> = pool.install(|| {
+                            (0..n.div_ceil(PAR_ROWS / 4))
+                                .into_par_iter()
+                                .map(|k| chunk(k * (PAR_ROWS / 4)..((k + 1) * (PAR_ROWS / 4)).min(n)))
+                                .collect()
+                        });
+                        parts.concat()
+                    }
+                    _ => chunk(0..n),
+                };
+                (n, moved)
+            };
+            let mut removed = FxHashMap::default();
+            let mut writes = Vec::with_capacity(moved.len());
+            for (i, input) in moved {
+                if let Some(old) = self.slots.get(i).copied() {
                     removed.insert(old.draw.face, old);
                     self.slots[i] = input;
                 } else {
+                    debug_assert_eq!(i, self.slots.len(), "slots past the held ones arrive in order");
                     self.slots.push(input);
                 }
                 writes.push((i, input));
