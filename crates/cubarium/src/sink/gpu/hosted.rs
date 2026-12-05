@@ -1959,6 +1959,8 @@ impl Shared {
         let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         let t = clock.now();
         let tps = if clock.paused { 0.0 } else { clock.tps };
+        // WIND-PAUSE: the meadow wind runs while the world does, at real pace at every speed.
+        st.sink.set_world_running(!clock.paused);
         drop(clock);
         let pose = st.poses.time(Instant::now(), tps).unwrap_or(t);
         let before_figures = st.sink.set_clocks(t.floor() as u64, t.fract(), pose);
@@ -4487,6 +4489,8 @@ impl LoopHook for LiveHook {
             Ok((mut sink, proj)) => {
                 let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
                 sink.clock_s = now;
+                // WIND-PAUSE: the meadow wind from zero, held if the world opened paused.
+                sink.restart_meadow(!clock.paused);
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.

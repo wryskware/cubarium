@@ -329,6 +329,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_emission: bool,
     fine_voxel_m: f64,
     fine_started: Instant,
+    /// WIND-PAUSE: the meadow wind's clock. Running from the sink's start unless told the
+    /// world is paused ([`Self::set_world_running`], the hosted presenter's).
+    meadow: super::meadow_clock::MeadowClock,
     /// MODELS-SHADOW: whether the fine models cast into the core's sun map (a capture's A/B;
     /// on by default).
     fine_shadows: bool,
@@ -519,6 +522,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_emission: cfg.light.emission,
             fine_voxel_m: cfg.sim.world.voxel_m,
             fine_started: Instant::now(),
+            meadow: super::meadow_clock::MeadowClock::start(true, Instant::now()),
             fine_shadows: true,
             buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
@@ -1349,7 +1353,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             core.set_fine_live_arm(arm);
         }
-        let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        let now = at.saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
         let mut rows = Vec::new();
         let animals = if animals_on && self.fine_models.is_some() {
@@ -1399,7 +1404,29 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         core.set_fine_shadows(self.fine_shadows);
         core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
+        // WIND-PAUSE: the meadow's wind on its own clock, held while the world is paused; the
+        // animals and the fine pass's fades stay on the presenter's.
+        core.set_meadow_clock(self.meadow.at(at));
         Ok(())
+    }
+
+    /// WIND-PAUSE: the world runs or is paused, now (the presenter's clock): the meadow wind
+    /// holds while it is paused and goes on from there when it runs.
+    pub fn set_world_running(&mut self, running: bool) {
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        self.meadow.set_running(running, at);
+    }
+
+    /// WIND-PAUSE: a world just installed starts the meadow wind at zero, held if it opened
+    /// paused, so a paused world's grass is drawn the same however it got there.
+    pub fn restart_meadow(&mut self, running: bool) {
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        self.meadow = super::meadow_clock::MeadowClock::start(running, at);
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock (seconds) now.
+    pub fn meadow_seconds(&self) -> f64 {
+        self.meadow.at(self.presenter_now.unwrap_or_else(Instant::now))
     }
 
     /// The CPU-side cells the volume is uploaded from (the pack's master, the volume's
