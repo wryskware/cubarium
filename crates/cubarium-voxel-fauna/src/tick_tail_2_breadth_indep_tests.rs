@@ -1,7 +1,8 @@
 //! **TICK-TAIL-2, independent pass: the grown route field reads as the whole field** (mounted
 //! in `hunt`, beside [`Breadth`]).
 //!
-//! The law (the package brief): after `reach_all(nodes)`, every node of `nodes` holds the
+//! The law (the package brief): after `reach_all(nodes)` (SLOW-DECIDERS: `nearest`, whose
+//! answer is the pick the whole field gives), every node of `nodes` holds the
 //! distance the whole field out to `max_steps` gives it, or none when the whole field does not
 //! hold it; and whatever else the grown field holds is the whole field's too. The whole field
 //! is [`RouteGraph::distances_oracle`], the plain breadth-first search kept from before PATH-S7
@@ -23,7 +24,7 @@ const SURFACE_Y: u32 = 2;
 /// fixture: a soil plain with two rock walls to the ceiling across every row, at x 10 and
 /// x 30, so the ring splits in two components (x 11..30 and the rest round the seam), and a
 /// rock post at (20, 8) in the first to bend some routes.
-fn world() -> World {
+pub(super) fn world() -> World {
     let mut w = World::empty(VoxelConfig {
         width: W,
         height: H,
@@ -89,17 +90,24 @@ fn the_grown_field_reads_as_the_whole_field_for_every_node_asked() {
             (what("every edge node, then one past and the other component"), edge.iter().copied().chain(past.iter().take(2).copied()).chain([other]).collect()),
         ];
         sets.push((what("all three kinds twice over"), sets.iter().flat_map(|(_, s)| s.clone()).collect()));
+        // SLOW-DECIDERS: `reach_all` became `nearest`, which answers the pick itself (the least
+        // by `(d, distance, key)` the whole field holds) and finds no more than settles it; the
+        // law is now the pick's, asked by route alone (every `d` 0, the catch) and with each
+        // node's `d` the reverse of its order (the flower ambush's nearest to the flower).
+        let pick = |cands: &[(f64, usize)]| {
+            cands.iter().filter_map(|&(d, j)| whole.get(&j).map(|&fd| (d, fd, g.node_key(j), j))).min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2))).map(|c| c.3)
+        };
         let mut shared = Breadth::new(&g, from, steps);
         for (name, set) in &sets {
-            let mut fresh = Breadth::new(&g, from, steps);
-            fresh.reach_all(&g, set);
-            shared.reach_all(&g, set);
-            for &j in set {
-                assert_eq!(fresh.get(j), whole.get(&j).copied(), "{name}: node {j} ({:?}) on a fresh field", g.faces[j]);
-                assert_eq!(shared.get(j), whole.get(&j).copied(), "{name}: node {j} ({:?}) on the shared field", g.faces[j]);
+            let by_route: Vec<(f64, usize)> = set.iter().map(|&j| (0.0, j)).collect();
+            let by_d: Vec<(f64, usize)> = set.iter().enumerate().map(|(k, &j)| ((set.len() - k) as f64 * 0.5, j)).collect();
+            for (how, cands) in [("by route", &by_route), ("by d", &by_d)] {
+                let mut fresh = Breadth::new(&g, from, steps);
+                assert_eq!(fresh.nearest(&g, cands), pick(cands), "{name} {how}: the pick on a fresh field");
+                assert_eq!(shared.nearest(&g, cands), pick(cands), "{name} {how}: the pick on the shared field");
+                holds_only_whole(&fresh, &whole, n, name);
+                holds_only_whole(&shared, &whole, n, name);
             }
-            holds_only_whole(&fresh, &whole, n, name);
-            holds_only_whole(&shared, &whole, n, name);
         }
         // The fixture held each kind of case at the middle fields (at 30 the field runs dry first).
         if steps == 4 || steps == 9 {
@@ -121,7 +129,7 @@ fn asked_for_a_near_node_the_field_stops_short_of_the_whole() {
     let whole = g.distances_oracle(from, 30);
     let near = *whole.iter().find(|&(_, &d)| d == 1).expect("a neighbour").0;
     let mut b = Breadth::new(&g, from, 30);
-    b.reach_all(&g, &[near]);
+    assert_eq!(b.nearest(&g, &[(0.0, near)]), Some(near));
     let found = (0..g.faces.len()).filter(|&j| b.get(j).is_some()).count();
     assert_eq!(b.get(near), Some(1));
     assert!(found < whole.len(), "found {found} of the whole field's {}", whole.len());
