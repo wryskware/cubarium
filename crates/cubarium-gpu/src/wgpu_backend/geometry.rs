@@ -534,7 +534,18 @@ impl Figures {
         base: i32,
         view_x: i32,
         ring_width: u32,
+        walk: bool,
     ) -> Result<usize> {
+        // PIC-SHAPES: an upload-only frame (the free camera's) draws no walk: only the model
+        // cells the render core shares go up; the walk's atlas packing and per-slot lists wait
+        // for a frame that draws them.
+        if !walk {
+            if let Some(range) = self.model_dirty.take() {
+                self.model_recorded[slot] = Some(range.clone());
+                writer.bytes(encoder, &self.buffers[slot][0], (range.start * 16) as u64, bytemuck::cast_slice(&self.models[range]))?;
+            }
+            return Ok(0);
+        }
         let p = figures::pack(frame, s, rise, base, ring_width, view_x);
         self.stats = FigureAtlasStats {
             width: figures::ATLAS_W,
