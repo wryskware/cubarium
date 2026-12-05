@@ -1237,6 +1237,21 @@ ambient piece stays a mode.
   carries on from there when you unpause; no jump on paused edits", against wind on the world's clock or on
   real time): "yah option 1, wind stops when paused". Its pace while running stays real time at every
   game speed.
+- **The first play with the new ground cover: a list of renderer faults, and three rulings**
+  (Wrysk, 2026-12-05, playing at 2K on the 5080): "omg there is so much wrong with the rendering i dont
+  even know where to begin". Rulings in their words: seed marks go ("theres allso a million fucking
+  seeds on the wall like get rid of seeds"); the camera's cursor glyphs go ("get rid of the cursor
+  glyphs. they look stupid"); the temporal anti-aliasing does not ship ("the temporal aa is *absolute
+  shit*. we are not shipping that. everything flickers. it looks awful"; MSAA "does not appreciably
+  affect my frame rate in game"). Faults named: a hard border where the moss changes level of detail,
+  not following distance from the camera; grass and vines that do not draw at all from some angles, even
+  up close; frame rate far below what was measured (5 to 29 camera pictures a second) with the GPU near
+  30 % busy, so "nothing about rendering is the bottleneck"; vines that "dont look at all liek what i
+  approved ... the fine model just repeats like the same square everywhere"; no easing of plant changes
+  ("huge jumps in like a lantern coming on or a section of grass that changes color, or a section of
+  vines just disappears while watching it from a still viewpoint"); an "OUT OF VRAM" notice with 11 of
+  16 GB in use. Also noted: traced shadows look clearly better than the shadow map, and GPU use seemed
+  to go down with them on.
 - **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
   keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
   changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
