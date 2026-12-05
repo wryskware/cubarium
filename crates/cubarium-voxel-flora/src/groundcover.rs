@@ -205,6 +205,15 @@ impl FieldCell {
     pub fn stock(&self, species: Species) -> Option<&CoverStock> {
         self.stocks.iter().find(|s| s.species == species)
     }
+
+    /// **Whether ground cover grows on this cell's face** as the map draws it (SEED-MARKS,
+    /// [`crate::FloraView::ground_covered`]): a stock of a [`crate::SpeciesConfig::ground_cover`]
+    /// species with cover and base tissue. That is what every cover look draws something
+    /// for (a grazed stock still draws its stubble); a stock with no cover or no tissue
+    /// draws nothing.
+    pub fn grows_cover(&self, config: &FloraConfig) -> bool {
+        self.stocks.iter().any(|s| s.cover > 0.0 && s.wood > 0.0 && config.species(s.species).ground_cover)
+    }
 }
 
 /// The field: every cell and every seed entry, each in a **stable slot**, found through
