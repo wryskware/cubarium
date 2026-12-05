@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6534 rows)
+**`fauna.*`** (6545 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2514,6 +2514,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.littershredder.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.littershredder.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.littershredder.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -3071,6 +3072,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.frondgrazer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.frondgrazer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.frondgrazer.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -3628,6 +3630,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.lanternjaw.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.lanternjaw.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.lanternjaw.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4185,6 +4188,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.capgnawer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.capgnawer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.capgnawer.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4742,6 +4746,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.loftstrider.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.loftstrider.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.loftstrider.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5299,6 +5304,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.ripple-snail.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.ripple-snail.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.ripple-snail.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5856,6 +5862,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.bellwing.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.bellwing.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.bellwing.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6413,6 +6420,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.seedporter.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.seedporter.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.seedporter.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6970,6 +6978,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.chorister.pack.pup_travel_age_fraction` | 0.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.chorister.pack.pup_kill_m` | 30.0 | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.chorister.pack.pup_flee_hold_s` | 60.0 | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -7527,6 +7536,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.colony.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.colony.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.colony.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -8084,6 +8094,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.colonist.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
 | `fauna.founders.colonist.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.colonist.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
