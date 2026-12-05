@@ -876,12 +876,13 @@ impl AmbushMemo {
     }
 }
 
-/// Bitwise through the graph's address (the side state's agreement check reads `Debug`).
+/// The graph by its version and size, not its address (the side state's agreement check and
+/// the tests that set two runs side by side read `Debug`), nor its whole content.
 impl std::fmt::Debug for AmbushMemo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let k = &self.key;
         f.debug_struct("AmbushMemo")
-            .field("graph", &Arc::as_ptr(&k.graph))
+            .field("graph", &(k.graph.stamp.as_ref().map(|s| s.version), k.graph.faces.len()))
             .field("from", &k.from)
             .field("steps", &k.steps)
             .field("radius", &k.radius)
