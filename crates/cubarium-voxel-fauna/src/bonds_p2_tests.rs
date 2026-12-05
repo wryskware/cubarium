@@ -249,14 +249,15 @@ fn a_loner_never_marks_and_a_grouped_hound_does() {
 /// **Two mates asleep side by side end up on one den** (plan §2 "Home and den": a hound that
 /// sleeps within `rest_radius_m` of its mate, near the mate's den, adopts it; BONDS-SPLIT, the
 /// stage check's square world counted 2,678 dens taken in four hours). A founded pair, each
-/// holding its own den, the two dens 1 m apart; both asleep 0.25 m apart (inside the 0.5 m
+/// holding its own den, the two dens 1 m apart (both inside the 12-voxel-deep fixture world:
+/// a den off the world is not usable and is never adopted); both asleep 0.25 m apart (inside the 0.5 m
 /// `rest_radius_m`) beside them, so each is within `den_radius_m` (4 m) of the other's den.
 /// After the adoption pass both hold the same den, and a second pass takes no den: adoption
 /// joins the two, it does not swap them.
 #[test]
 fn mates_asleep_side_by_side_share_one_den_after_adoption() {
     let (w, mut f, a, b) = pair();
-    let (da, db) = (Site { x: 16, y: SURFACE_Y, z: 12 }, Site { x: 24, y: SURFACE_Y, z: 12 });
+    let (da, db) = (Site { x: 8, y: SURFACE_Y, z: 6 }, Site { x: 12, y: SURFACE_Y, z: 6 });
     set_den(&mut f, a, Some(da));
     set_den(&mut f, b, Some(db));
     place(&mut f, a, 2.5, 1.625, EAST);
