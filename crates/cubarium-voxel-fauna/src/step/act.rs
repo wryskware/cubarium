@@ -930,7 +930,8 @@ pub(super) fn founder_tail(
             // only while it wants food (repair 2 item 7).
             let pup = crate::pack::hound(&fauna.config, &fauna.animals[i]) && crate::social::dependent(&fauna.config, &fauna.animals[i]);
             // BONDS P4: a hound at a meeting's fight strikes its rival hungry or not.
-            let wants = fauna.animals[i].eating || crate::pack::tactics::contest_rival(fauna, i).is_some();
+            let rival = crate::pack::tactics::contest_rival(fauna, i);
+            let wants = fauna.animals[i].eating || rival.is_some();
             let target = match phys.active_hunter() {
                 Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
                     prey_in_capsule(fauna, i, view, &geometry, &h)
@@ -938,10 +939,12 @@ pub(super) fn founder_tail(
                 _ => None,
             };
             // HUNTER-MEAL: a hunter whose mouth is over a usable carcass eats it; it does not
-            // strike while that meal lies there.
+            // strike while that meal lies there. BONDS-RESOLVE: a meeting's fight is not a
+            // hunt: food underfoot does not hold back its strike at the rival.
             let target = match target {
-                Some(_)
-                    if fauna.config.hunt.meal_first
+                Some(prey)
+                    if rival != Some(prey)
+                        && fauna.config.hunt.meal_first
                         && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry, fauna.animals[i].founder.and_then(|f| phys.dead_left(f))) =>
                 {
                     fauna.ledger_mut().hunt_strikes_withheld += 1;

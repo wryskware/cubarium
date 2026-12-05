@@ -544,6 +544,11 @@ mod bonds_p2_tests;
 #[cfg(test)]
 #[path = "../bonds_p4_tests.rs"]
 mod bonds_p4_tests;
+// BONDS-RESOLVE: Veilhound meetings decided by numbers and old hounds; the chase anywhere; a
+// fight over food underfoot.
+#[cfg(test)]
+#[path = "../bonds_resolve_tests.rs"]
+mod bonds_resolve_tests;
 // BONDS-DENS: the mate rule and the litter rule for dens.
 #[cfg(test)]
 #[path = "../bonds_dens_tests.rs"]

@@ -582,8 +582,9 @@ struct MeetSeen {
 }
 
 /// The meeting tests' standoff: two sated grown hounds of different packs 2 m apart on the
-/// predation fixture's 12 m plain, each on ground of its own marks (resolve home 1 each against
-/// 1 × 0.5: both hold, and in touch after the display they fight). Hound A's own
+/// predation fixture's 12 m plain, each on ground of its own marks (BONDS-RESOLVE: the ground
+/// counts for nothing; each weighs itself 1 against the other's 1 × 0.5: both hold, and in
+/// touch after the display they fight). Hound A's own
 /// travelling-aged dependent pup stands still on a fresh kill at the lane's midpoint, `pup_dz`
 /// metres off the line between them. Watched a minute.
 fn meeting_at_kill(pup_dz: f64) -> MeetSeen {
@@ -600,10 +601,10 @@ fn meeting_at_kill(pup_dz: f64) -> MeetSeen {
         t.display_s = 2.0;
         t.chase_max_m = 3.0;
         t.yield_ratio = 0.5;
-        t.resolve_home = 1.0;
         t.resolve_den = 0.0;
         t.resolve_young = 0.0;
         t.resolve_ally = 1.0;
+        t.resolve_old = 0.0;
         t.resolve_wound_half = 0.5;
         t.rival_factor = 0.5;
         pk.den_radius_m = 1.0;
