@@ -9255,13 +9255,13 @@ flora.stonecushion.cap_flush_wet	0.0
 flora.stonecushion.clonal_share	0.0
 flora.stonecushion.crown_height_m.*	0.125, 0.1875
 flora.stonecushion.crown_radius_m.*	0.125, 0.15625
-flora.stonecushion.cure_after_s	0.0
-flora.stonecushion.cure_cover	0.0
+flora.stonecushion.cure_after_s	3600.0
+flora.stonecushion.cure_cover	1.0
 flora.stonecushion.cure_max_s	0.0
-flora.stonecushion.cure_resume_water	0.0
-flora.stonecushion.cure_shed	0.0
-flora.stonecushion.cure_upkeep	1.0
-flora.stonecushion.cure_water	0.0
+flora.stonecushion.cure_resume_water	0.1
+flora.stonecushion.cure_shed	0.2
+flora.stonecushion.cure_upkeep	0.1
+flora.stonecushion.cure_water	0.05
 flora.stonecushion.cured_srgb	0
 flora.stonecushion.dark_damp	0.0
 flora.stonecushion.dark_establish_min	0.0
@@ -9271,7 +9271,7 @@ flora.stonecushion.dark_sky_max	0.0
 flora.stonecushion.dark_spore_bias	0.0
 flora.stonecushion.dark_uptake_per_s	0.0
 flora.stonecushion.defence_half_life_s	1200.0
-flora.stonecushion.defence_per_bite	0.003
+flora.stonecushion.defence_per_bite	0.0045
 flora.stonecushion.dieback	1.0
 flora.stonecushion.dispersal	"Wind"
 flora.stonecushion.donor_min	0.0052
@@ -9279,7 +9279,7 @@ flora.stonecushion.donor_reserve_floor	0.5
 flora.stonecushion.drown_depth_m	0.02
 flora.stonecushion.energy_density	2.0
 flora.stonecushion.establish_light_margin	1.0
-flora.stonecushion.establish_light_min	0.4
+flora.stonecushion.establish_light_min	0.6
 flora.stonecushion.establish_saturated_max	0.4
 flora.stonecushion.establish_substrate_min	0.0
 flora.stonecushion.establish_water_min	0.05
@@ -9305,7 +9305,7 @@ flora.stonecushion.fruit_sight_m	0.0
 flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
-flora.stonecushion.light_half	0.3
+flora.stonecushion.light_half	1.0
 flora.stonecushion.maintenance	0.000032369626538411804
 flora.stonecushion.mycelium_graze_fraction	0.0
 flora.stonecushion.n_tissue	0.025
@@ -9334,7 +9334,7 @@ flora.stonecushion.propagule_rate	0.0000052
 flora.stonecushion.propagule_split.*	0.4, 0.4, 0.2
 flora.stonecushion.reflush_below	0.25
 flora.stonecushion.relax_rate_per_s	0.02
-flora.stonecushion.reserve_cap	0.5
+flora.stonecushion.reserve_cap	1.0
 flora.stonecushion.reserve_share	0.2
 flora.stonecushion.rooting_depth	2
 flora.stonecushion.rooting_radius	1
@@ -9364,7 +9364,7 @@ flora.stonecushion.sun_cap_wet_shelter	0.0
 flora.stonecushion.sun_dark_shelter	0.0
 flora.stonecushion.sun_mycelium_loss_per_s	0.0
 flora.stonecushion.sun_shade_max	0.0
-flora.stonecushion.transpiration_m_per_s	0.000006666666666666667
+flora.stonecushion.transpiration_m_per_s	0.0000016666666666666667
 flora.stonecushion.wald_mean_m	0.0
 flora.stonecushion.wald_shape_m	0.0
 flora.stonecushion.water_depth_min_m	0.0

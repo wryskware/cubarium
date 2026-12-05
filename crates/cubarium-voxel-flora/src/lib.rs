@@ -1749,7 +1749,7 @@ pub struct SpeciesConfig {
     /// available-water scale (0 at the wilting point, 1 at field capacity).
     pub cure_water: f64,
     /// Seconds below [`SpeciesConfig::cure_water`] before a stand cures. **0: never cures**
-    /// (every species but springturf).
+    /// (every species but springturf and stonecushion).
     pub cure_after_s: f64,
     /// The share of its foliage a curing stand drops to the litter at once (booked as
     /// shed foliage). The rest stands as straw: no photosynthesis, no senescence.
@@ -2767,9 +2767,8 @@ impl SpeciesConfig {
     ///   one is finished.
     /// - **Roots.** `rooting_depth` 2 and `rooting_radius` 1: the 3 × 2 × 3 box around and
     ///   under the rock face, which is where a crack with soil in it is.
-    /// - **Light.** `light_half` 0.3 and `establish_light_min` 0.4: an exposed rock face has
-    ///   open sky by definition, so the role needs little light *beyond* being in the open
-    ///   — a low gate, and a response efficient enough that the open sky it has is plenty.
+    /// - **Light.** `light_half` 1.0 and `establish_light_min` 0.6 (SUCCULENT, below; were
+    ///   0.3 and 0.4): open rock's plant, full income under open sky and slower in shade.
     /// - **Slow.** `wood_rate` 0.0002 and `foliage_rate` 0.0005 are a fifth and a quarter of
     ///   the base, so a newborn needs about 11,500 s to fill its `wood_max` 0.1;
     ///   `maintenance` 0.00005 is a quarter of the base, which is what lets something that
@@ -2781,12 +2780,28 @@ impl SpeciesConfig {
     ///  . `alive_min` 0.01 against `wood_max` 0.1 and `donor_min` 0.05.
     /// - **Shape.** `hop` 1; the crown is `[0.125, 0.1875]` m tall — a cushion has no stem
     ///   at any size — and `[0.125, 0.15625]` m in radius.
+    ///
+    /// **A succulent** (SUCCULENT, 2026-12-05, Wrysk 2026-12-03: "stonecushion is actually
+    /// more of a succulent"): a quarter of the base's water loss, twice its reserve, curing
+    /// into dormancy when its pocket runs dry, more light, and half again the induced
+    /// defence. Each number says why where it is set.
     pub fn stonecushion() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 1.0,
             founder_colony: 8,
             founder_cap: 350,
-            light_half: 0.3,
+            // SUCCULENT (2026-12-05): open rock's light. 1.0 (was 0.3), the open-ground
+            // turf's: full income in open sky, L_eff 0.57 at a sky of 0.4 (was 0.74).
+            light_half: 1.0,
+            // SUCCULENT: a store twice the base's (was 0.5): green with no income it lasts
+            // about 12 h of upkeep, cured about 120 h, against a dry season of 30-72 min.
+            reserve_cap: 1.0,
+            // SUCCULENT: a quarter of the closed-canopy base, 12 mm per 7,200 s (was 48 mm),
+            // the middle of a CAM plant's 3-6x water-use advantage: one soil voxel's 16 mm
+            // lasts a lone cushion about 2.2 h at full moisture instead of 32 min.
+            transpiration_m_per_s: 0.012 / 7200.0,
+            // SUCCULENT: tough leaves, half again the base's induced defence (was 0.003).
+            defence_per_bite: 0.0045,
             // ECO-C1 (1 org = 1 kg dry, per m² via Scale::Area): stonecushion: SLA 8; on a 0.25 m
             // reference face (0.0625 m²), α·W_max = 0.0208 kg dry (0.333 kg/m², tundra LAI 2.66).
             specific_leaf_area_m2_per_kg: 8.0,
@@ -2796,11 +2811,27 @@ impl SpeciesConfig {
             wilt_water: 0.0,
             full_water: 0.2,
             establish_water_min: 0.05,
-            establish_light_min: 0.4,
+            // SUCCULENT: a seed starts only where well over half the sky is open (was 0.4),
+            // below the turf's 0.75 so steep rock and ledges stay its own.
+            establish_light_min: 0.6,
             stress_rate_per_s: 0.1,
             relax_rate_per_s: 0.02,
             establish_saturated_max: 0.4,
             drown_depth_m: 0.02,
+            // **Curing** (SUCCULENT, 2026-12-05): a dry cushion goes dormant on its store
+            // instead of drawing it down. Below available water 0.05 (its germination floor,
+            // μ 0.25) for an hour — twice the turf's half hour, five world days, so a short
+            // dry spell does not stop it — it drops a fifth of its foliage (a succulent closes
+            // its rosette rather than shedding it) and lives on a tenth of its upkeep,
+            // transpiring nothing; it wakes at 0.1 (μ 0.5). The budget clock is the turf's
+            // (`cure_cover` 1). No cured colour: the look is Wrysk's call.
+            cure_water: 0.05,
+            cure_after_s: 3600.0,
+            cure_shed: 0.2,
+            cure_upkeep: 0.1,
+            cure_resume_water: 0.1,
+            cure_max_s: 0.0,
+            cure_cover: 1.0,
             // Seeds: **wind**, at a kernel scale of `hop` 1 — the cushion is
             // tiny and its seed is dust — so most stay within a metre and a few percent
             // cross the rock to the next crack. 12 h, the top of the range: a seed on

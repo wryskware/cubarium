@@ -408,12 +408,29 @@ fn vine_rows() -> Vec<Row> {
     ]
 }
 
+/// SAVE-DEFAULTS (Wrysk 2026-11-30: "yes existing saves take new defaults"): a species'
+/// past defaults, so a save holding one loads at today's ([`Row::retired`]).
+/// - Stonecushion, SUCCULENT (2026-12-05): its water, store, light, defence and curing.
+fn retire_species_defaults(species: Species, row: Row) -> Row {
+    let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
+        (Species::Stonecushion, "light_half") => &[0.3],
+        (Species::Stonecushion, "reserve_cap") => &[0.5],
+        (Species::Stonecushion, "transpiration_m_per_s") => &[0.048 / 7200.0],
+        (Species::Stonecushion, "defence_per_bite") => &[0.003],
+        (Species::Stonecushion, "establish_light_min") => &[0.4],
+        (Species::Stonecushion, "cure_water" | "cure_after_s" | "cure_shed" | "cure_resume_water" | "cure_cover") => &[0.0],
+        (Species::Stonecushion, "cure_upkeep") => &[1.0],
+        _ => return row,
+    };
+    row.retired(old)
+}
+
 fn rows() -> Vec<Row> {
     let mut rows = Vec::new();
     for s in Species::ALL {
         let at = format!("flora.{}", s.name());
         let gc = FloraConfig::default().species(s).ground_cover;
-        rows.extend(species_rows(gc).into_iter().map(|row| row.under(&at)));
+        rows.extend(species_rows(gc).into_iter().map(|row| retire_species_defaults(s, row.under(&at))));
     }
     rows.extend(vine_rows().into_iter().map(|row| row.under("flora.latticevine")));
     let nonneg = Range::nonneg();
