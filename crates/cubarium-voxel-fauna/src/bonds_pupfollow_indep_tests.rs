@@ -630,7 +630,7 @@ fn bonds_pupfollow_indep_a_pup_stops_following_when_its_carer_breaks_into_a_run(
 /// the rush ([`COMMIT_M`] short of it) comes inside the leash.
 const CALF_DX: f64 = 8.5;
 const CHASE_KILL_M: f64 = 7.0;
-const COMMIT_M: f64 = 2.5;
+const COMMIT_M: f64 = 3.0;
 
 /// What the real chase saw.
 #[derive(Debug, Default)]
