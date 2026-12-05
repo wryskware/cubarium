@@ -1804,6 +1804,117 @@ fn fine_models_put_in_place_draw_as_the_whole_list_would() {
     rig.no_errors();
 }
 
+/// COVER-WIRE-TESTS (independent): fine models of `n` cubes two voxels apart in rows of
+/// four, two levels, coloured from `rgb` (alternating when given two), and the pictures of a
+/// pass at every forced level.
+mod cover_put_indep {
+    use super::*;
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::super::{FineInstance, FinePlace, FineScene};
+
+    pub(super) fn block(rgb: &[[f32; 3]], n: i32) -> Model {
+        let k = rgb.len() as i32;
+        Model::build(&ModelSpec { name: "block".into(), finest: 1.0, anchor: [0.0; 3], levels: 2, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..n).map(|i| ([2 * (i % 4), 0, 2 * (i / 4)], (i % k) as u16, 0))),
+            rgb.iter().map(|&base| Colour { base, emit: None }).collect()).unwrap()
+    }
+
+    pub(super) fn at(i: usize) -> FineInstance {
+        FineInstance { key: 100 + i as u64, model: i, place: FinePlace::Free { pos: [6.0 + 3.0 * i as f32, 5.0, 4.0 + (i % 2) as f32 * 3.0], heading: 0.0 } }
+    }
+
+    fn view() -> CoreView {
+        CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC)
+    }
+
+    /// The pass's picture at each forced level, every model of `n` drawn once.
+    pub(super) fn shots(rig: &Rig, core: &mut RenderCore, n: usize) -> Vec<Vec<u8>> {
+        [Some(0), Some(1)].into_iter().map(|level| {
+            core.set_fine_instances((0..n).map(at).collect(), crate::fine::LodLook::default(), level);
+            rig.shot(core, &view(), CoreLook::default()).rgba
+        }).collect()
+    }
+
+    /// A fresh pass holding `models` uploaded whole, as from scratch.
+    pub(super) fn whole(rig: &Rig, models: &[Model]) -> Vec<Vec<u8>> {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.to_vec(), ..Default::default() })).unwrap();
+        shots(rig, &mut core, models.len())
+    }
+}
+
+/// COVER-WIRE-TESTS: a smaller model put over a larger one in its own slots draws exactly
+/// as a whole list holding the smaller would at both levels (no tail of the old model's
+/// faces or colours), and the larger put back into those slots draws as the first list.
+#[test]
+fn a_smaller_model_put_in_place_and_the_larger_put_back_draw_as_whole_lists_would() {
+    use cover_put_indep::{block, shots, whole};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let big = block(&[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 8);
+    let small = block(&[[0.0, 0.0, 1.0]], 2);
+    let other = block(&[[0.0, 1.0, 0.0]], 3);
+    let first = whole(&rig, &[big.clone(), other.clone()]);
+    let swapped = whole(&rig, &[small.clone(), other.clone()]);
+    assert_ne!(first, swapped, "the fixture's two lists draw differently");
+
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    core.set_fine_models_with_room(&rig.gpu, vec![big.clone(), other.clone()], 4096).unwrap();
+    assert!(shots(&rig, &mut core, 2) == first, "set with room: the whole list's picture");
+    assert!(core.put_fine_model(&rig.gpu, 0, small.clone()).unwrap(), "a smaller model fits its own slots");
+    assert!(shots(&rig, &mut core, 2) == swapped, "the smaller put in place draws as the whole list of it");
+    assert!(core.put_fine_model(&rig.gpu, 0, big.clone()).unwrap(), "the larger fits the slots it held");
+    assert!(shots(&rig, &mut core, 2) == first, "put back: the first list's picture");
+    assert_eq!(core.fine_models().unwrap(), &[big, other][..]);
+    rig.no_errors();
+}
+
+/// COVER-WIRE-TESTS: models added past the last are taken while the pass's room lasts and
+/// refused (changing nothing) once it is used up, never before; the whole list set again
+/// (the presenter's fallback) then draws exactly as the same list uploaded from scratch,
+/// with room to add again.
+#[test]
+fn when_the_room_runs_out_the_whole_list_set_again_draws_as_a_fresh_upload() {
+    use cover_put_indep::{block, shots, whole};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let colours = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]];
+    let models: Vec<_> = colours.iter().map(|&c| block(&[c], 16)).collect();
+    let each: usize = models[1].levels.iter().map(|l| l.bytes()).sum();
+    // Room for two added models' faces (and the palette's share of it for more colours).
+    let room = 2 * each as u64 + each as u64 / 2;
+
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    core.set_fine_models_with_room(&rig.gpu, vec![models[0].clone()], room).unwrap();
+    let mut held = vec![models[0].clone()];
+    let mut refused = None;
+    for (i, m) in models.iter().enumerate().skip(1) {
+        if core.put_fine_model(&rig.gpu, i, m.clone()).unwrap() {
+            held.push(m.clone());
+        } else {
+            refused = Some(i);
+            assert_eq!(core.fine_models().unwrap(), &held[..], "a refused put changes nothing");
+            break;
+        }
+    }
+    let refused = refused.expect("the room ran out");
+    assert_eq!(refused, 3, "two added models fit the room ({room} B, {each} B each), the third does not");
+    assert!(shots(&rig, &mut core, held.len()) == whole(&rig, &held), "the models taken draw as their whole list");
+
+    // The presenter's fallback: the whole list, the refused model with it, set again.
+    let list: Vec<_> = models[..=refused].to_vec();
+    core.set_fine_models_with_room(&rig.gpu, list.clone(), room).unwrap();
+    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "set again: the fresh upload's picture");
+    assert!(core.put_fine_model(&rig.gpu, list.len(), models[refused + 1].clone()).unwrap(), "room again after the whole list");
+    let list: Vec<_> = models[..=refused + 1].to_vec();
+    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "and the next put draws as a fresh upload");
+    rig.no_errors();
+}
+
 /// FINE-RIG Arm SKIN: a skinned model posed by its rest rows draws what it draws unposed (its
 /// rest model), and turning one bone changes the picture.
 #[test]

@@ -776,3 +776,7 @@ mod presenter_cpu;
 
 #[path = "present_plant_independent.rs"]
 pub(in crate::sink::gpu::voxel) mod present_plant_independent;
+
+/// COVER-WIRE-TESTS: the independent pass over the ground-cover feed (`cover_wire_indep.rs`).
+#[path = "cover_wire_indep.rs"]
+mod cover_wire_indep;
