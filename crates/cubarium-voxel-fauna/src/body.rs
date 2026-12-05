@@ -945,7 +945,9 @@ pub struct Pack {
     pub route_swing_voxels: f64,
     /// **PIT-2, the litter at the den**: the breeder carrying a litter goes home and stays
     /// within half the den radius until it gives birth (not in an emergency), so its pups are
-    /// born where they live. False: it gives birth wherever it is.
+    /// born where they live; BONDS-STAY: from `tactics.hold_term_share` of its gestation before
+    /// term, and while it nurses young under the travel age ([`crate::pack::holds_den`]). False:
+    /// it gives birth wherever it is, and no carrier or mother holds the den.
     #[serde(default = "pack_whelp_at_den")]
     pub whelp_at_den: bool,
     /// How often a litter away from its den is read for a den nearer it (VH-LITTER),

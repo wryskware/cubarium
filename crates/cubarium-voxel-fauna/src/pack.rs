@@ -92,6 +92,44 @@ fn reserve_fraction(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> f
     if cap > 0.0 { a.reserve / cap } else { 0.0 }
 }
 
+/// **Whether grown hound `a` is nursing** (BONDS-STAY, Wrysk 2026-12-05: "she stays and is fed
+/// like wolves do"): a mother with a young of her own — a dependent whose mother she is, found
+/// through her own care ties ([`crate::bonds::BondKind::Young`]) — still under the travel age
+/// ([`tactics::pup_travels`]). A young old enough to travel follows a carer out to a kill, and
+/// its mother no longer keeps to the den for it.
+pub(crate) fn nursing(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> bool {
+    let fauna = &fauna.see();
+    let Some(pk) = table(fauna, a).filter(|_| grown_hound(&fauna.config, a)) else {
+        return false;
+    };
+    let Some(ties) = fauna.side.bonds().get(&a.id) else { return false };
+    ties.slots().iter().filter(|b| b.kind == crate::bonds::BondKind::Young).any(|b| {
+        fauna
+            .animal_by_id(b.peer)
+            .is_some_and(|y| y.mother == Some(a.id) && crate::social::dependent(&fauna.config, y) && !tactics::pup_travels(&pk, y))
+    })
+}
+
+/// **Whether hound `a` holds its den** (BONDS-STAY, Wrysk 2026-12-05: "she stays and is fed
+/// like wolves do"; PIT-2's `Pack::whelp_at_den`): a grown hound of a lineage whose litters
+/// are born at the den, carrying a litter with `pack.tactics.hold_term_share` or less of its
+/// gestation left ([`crate::Escrow::ticks`] at or past `(1 − share) ×` its gestation ticks),
+/// or nursing ([`nursing`]). Hungry, it does not leave to hunt or patrol: it eats a carcass
+/// lying by the den and is fed there by its packmates ([`provision`]); only its emergency
+/// takes it out ([`tactics`]).
+pub(crate) fn holds_den(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> bool {
+    let fauna = &fauna.see();
+    let Some(pk) = table(fauna, a).filter(|pk| pk.whelp_at_den && grown_hound(&fauna.config, a)) else {
+        return false;
+    };
+    let near_term = a.reproduction.escrow.is_some_and(|e| {
+        let share = pk.tactics.hold_term_share.clamp(0.0, 1.0);
+        let n = crate::body::effective_config(&fauna.config, a).reproduction.gestation_ticks();
+        share > 0.0 && e.ticks as f64 >= (1.0 - share) * n as f64
+    });
+    near_term || nursing(fauna, a)
+}
+
 /// **The pack seam** (Brief R3; BONDS stage 1: packmates by its own bonds): the physical size
 /// a striker's window is measured against — its own, plus every hunt participant
 /// ([`participates`]) among its packmates ([`packmate`]) within `pack_radius_m` of it. A
@@ -221,6 +259,12 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
 /// nor one whose reserve fraction is not below the giver's.
 /// What it takes it pays its instalments from as from its own meals; the instalment rule is
 /// unchanged. Booked `carrier_feeds` and `carrier_fed_organic`.
+///
+/// BONDS-STAY, **the nursing mother fed like the carrier** (Wrysk 2026-12-05: "she stays and is
+/// fed like wolves do": near term and while nursing she holds the den and relies on
+/// packmates): a mother with young under the travel age ([`nursing`]) is a receiver by the
+/// same rule as a carrier (hungry, leaner than the giver, a packmate, at the den, after the
+/// begging pups), under the same switch, and her feedings are booked with the carriers'.
 fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
@@ -259,11 +303,12 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             for (k, p) in fauna.animals.iter().enumerate() {
                 let pup = p.id != giver.id && p.founder == giver.founder && crate::social::dependent(&fauna.config, p);
                 let laid_up = p.id != giver.id && p.eating && !pup && packmate(fauna, giver.id, p.id) && lying_up.get(&p.id).is_some();
-                // BONDS-CARRIER: a hungry grown packmate carrying a litter, ranked with the wounded.
+                // BONDS-CARRIER: a hungry grown packmate carrying a litter, ranked with the wounded;
+                // BONDS-STAY: and a nursing mother.
                 let carrier = t.tactics.feed_carrier
                     && p.id != giver.id
                     && !pup
-                    && p.reproduction.escrow.is_some()
+                    && (p.reproduction.escrow.is_some() || nursing(fauna, p))
                     && hungry(&fauna.config, p)
                     // Only a carrier leaner than the giver (Wrysk 2026-12-04): a hound never
                     // drains itself for a better-off carrier.
@@ -361,7 +406,7 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 if let Some(f) = giver {
                     l.provision_by_founder[f.index()] += moved.organic;
                 }
-                if carrying(&fauna.config, &fauna.animals[k]) {
+                if fed_as_carrier(fauna, k) {
                     let l = fauna.ledger_mut();
                     l.carrier_feeds += 1;
                     l.carrier_fed_organic += moved.organic;
@@ -408,7 +453,7 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 fauna.ledger_mut().provision_by_founder[f.index()] += given;
             }
             fauna.ledger_mut().provision_received_organic += received;
-            if carrying(&fauna.config, &fauna.animals[k]) {
+            if fed_as_carrier(fauna, k) {
                 let l = fauna.ledger_mut();
                 l.carrier_feeds += 1;
                 l.carrier_fed_organic += received;
@@ -423,6 +468,13 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
 /// **A carrier** (BONDS-CARRIER): a grown body with an open gestation (a litter it carries).
 fn carrying(config: &crate::FaunaConfig, a: &Animal) -> bool {
     a.reproduction.escrow.is_some() && !crate::social::dependent(config, a)
+}
+
+/// **A receiver booked with the carriers** (BONDS-CARRIER, BONDS-STAY): body `k` carrying a
+/// litter, or a nursing mother ([`nursing`]).
+fn fed_as_carrier(fauna: &crate::live::Cx<'_>, k: usize) -> bool {
+    let a = fauna.animals[k];
+    carrying(&fauna.config, &a) || nursing(fauna, &a)
 }
 
 /// **A tick of feeding** (BONDS stage 1, [`crate::bonds::on_feed`]): giver `g` fed dependent

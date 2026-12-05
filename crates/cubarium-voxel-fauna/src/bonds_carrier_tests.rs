@@ -281,3 +281,78 @@ fn a_fed_packmate_keeps_a_carriers_gestation_paid() {
     assert_eq!(e.ticks, n, "an instalment every tick");
     assert!(feeds > 0, "the packmate fed it: {feeds} feedings");
 }
+
+// ------------------------------------------------------------------ BONDS-STAY: the nursing mother
+
+/// The den scene with one newborn: the grown ids, the mother (the pup's own) and a packmate
+/// giver, the pup sated (latch off, so it does not beg) and the mother hungry by her empty
+/// stomach with her reserve emptied.
+fn nursing_scene() -> (World, Fauna, u64, u64, u64) {
+    let (w, mut f, grown, pups) = den_scene(2, 1);
+    let pup = pups[0];
+    let m = animal(&f, pup).mother.expect("fixture: the pup's mother");
+    let g = *grown.iter().find(|&&id| id != m).expect("fixture: a packmate");
+    let mut a = animal_mut(&mut f, m);
+    a.reserve = 0.0;
+    a.eating = false;
+    a.reproduction.escrow = None;
+    drop(a);
+    (w, f, m, g, pup)
+}
+
+fn nursing(f: &mut Fauna, id: u64) -> bool {
+    let a = animal(f, id);
+    f.lane(|cx| crate::pack::nursing(&*cx, &a))
+}
+
+/// **A nursing mother is fed like a carrier** (BONDS-STAY, Wrysk 2026-12-05: "she stays and is
+/// fed like wolves do": near term and while nursing she relies on her packmates): a mother with
+/// a newborn of her own at the den, hungry (empty stomach) and leaner than the giver, takes raw
+/// food from a packmate's meal; the giver's stomach falls by what hers rises, and one feeding is
+/// booked with the carriers'.
+#[test]
+fn a_nursing_mother_is_fed_like_a_carrier() {
+    let (w, mut f, m, g, _) = nursing_scene();
+    let meal = giver_with_meal(&mut f, g);
+    assert!(nursing(&mut f, m), "fixture: she nurses a pup under the travel age");
+    assert!(crate::pack::hungry(&f.config, &animal(&f, m)), "fixture: hungry by her stomach");
+    let (gs, ms) = (animal(&f, g).stomach.organic(), animal(&f, m).stomach.organic());
+    provision_once(&mut f, &w);
+    let got = animal(&f, m).stomach.organic() - ms;
+    let lost = gs - animal(&f, g).stomach.organic();
+    assert!(got > 0.0, "the mother is fed");
+    assert!(lost <= meal);
+    assert!((got - lost).abs() <= 1e-12 * meal, "what she gains the giver loses: {got} vs {lost}");
+    assert_eq!(f.ledger.carrier_feeds, 1, "one feeding booked with the carriers'");
+    assert!((f.ledger.carrier_fed_organic - got).abs() <= 1e-12 * meal);
+}
+
+/// **Not a nursing mother, not fed**: her pup aged to the travel age (she no longer nurses);
+/// or her reserve fraction at the giver's own (not leaner); or the giver's `feed_carrier` off:
+/// the giver keeps its meal and nothing is booked.
+#[test]
+fn a_mother_whose_pup_travels_a_fatter_mother_and_the_switch_off_get_nothing() {
+    let pk = Fauna::new(config()).config.founder(CH).pack.unwrap();
+    let travel_ticks = (pk.pup_travel_age_fraction * pk.independence_age_s / crate::DT).ceil() as u64;
+    assert!(travel_ticks as f64 * crate::DT < pk.independence_age_s, "fixture: the travel age inside dependence");
+    for case in ["travels", "fatter", "switch off"] {
+        let (w, mut f, m, g, pup) = nursing_scene();
+        let meal = giver_with_meal(&mut f, g);
+        match case {
+            "travels" => {
+                animal_mut(&mut f, pup).age_ticks = travel_ticks;
+                assert!(!nursing(&mut f, m), "fixture: her pup travels");
+            }
+            "fatter" => {
+                let share = animal(&f, g).reserve / cap(&f, g);
+                let c = cap(&f, m);
+                animal_mut(&mut f, m).reserve = share * c;
+            }
+            _ => f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.feed_carrier = false,
+        }
+        assert!(crate::pack::hungry(&f.config, &animal(&f, m)), "{case}: fixture: hungry");
+        provision_once(&mut f, &w);
+        assert_eq!(animal(&f, g).stomach.organic(), meal, "{case}: the giver keeps its meal");
+        assert_eq!(f.ledger.carrier_feeds, 0, "{case}: nothing booked");
+    }
+}
