@@ -1760,7 +1760,8 @@ fn switching_fine_off_draws_no_fine_instances() {
 }
 
 /// COVER-WIRE: models put in place (one replaced by a larger one, one added) draw exactly
-/// what a whole list holding them draws, and a put past the pass's room changes nothing.
+/// what a whole list holding them draws; PIC-FINE: a put past the pass's room grows the
+/// buffers on the device and still draws what the whole list draws.
 #[test]
 fn fine_models_put_in_place_draw_as_the_whole_list_would() {
     use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
@@ -1798,9 +1799,13 @@ fn fine_models_put_in_place_draw_as_the_whole_list_would() {
 
     let long = row([1.0, 1.0, 1.0], 120);
     assert!(long.levels[0].bytes() > 4096);
-    assert!(!put.put_fine_model(&rig.gpu, 1, long).unwrap(), "past the room: refused");
-    assert_eq!(put.fine_models().unwrap(), &[blue, green][..], "a refused put changes nothing");
-    assert!(rig.shot(&mut put, &view, CoreLook::default()).rgba == want);
+    assert!(put.put_fine_model(&rig.gpu, 1, long.clone()).unwrap(), "past the room: the buffers grow");
+    assert_eq!(put.fine_models().unwrap(), &[blue.clone(), long.clone()][..]);
+    let mut grown = rig.core();
+    grown.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![blue, long], ..Default::default() })).unwrap();
+    grown.set_fine_instances(vec![at(1, 0, 5.0), at(2, 1, 7.0)], look, Some(0));
+    let want = rig.shot(&mut grown, &view, CoreLook::default()).rgba;
+    assert!(rig.shot(&mut put, &view, CoreLook::default()).rgba == want, "grown: the whole list's picture");
     rig.no_errors();
 }
 
@@ -1871,12 +1876,12 @@ fn a_smaller_model_put_in_place_and_the_larger_put_back_draw_as_whole_lists_woul
     rig.no_errors();
 }
 
-/// COVER-WIRE-TESTS: models added past the last are taken while the pass's room lasts and
-/// refused (changing nothing) once it is used up, never before; the whole list set again
-/// (the presenter's fallback) then draws exactly as the same list uploaded from scratch,
-/// with room to add again.
+/// COVER-WIRE-TESTS, PIC-FINE: models added past the last are all taken, the room growing on
+/// the device once they pass it, and the list draws exactly as the same list uploaded from
+/// scratch; a model replaced by a larger one after that moves into freed or grown slots and
+/// the others keep their pictures.
 #[test]
-fn when_the_room_runs_out_the_whole_list_set_again_draws_as_a_fresh_upload() {
+fn past_the_room_the_buffers_grow_and_draw_as_a_fresh_upload() {
     use cover_put_indep::{block, shots, whole};
     use super::FineScene;
     let Some(mut rig) = rig() else { return };
@@ -1890,28 +1895,84 @@ fn when_the_room_runs_out_the_whole_list_set_again_draws_as_a_fresh_upload() {
     let mut core = rig.core();
     core.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
     core.set_fine_models_with_room(&rig.gpu, vec![models[0].clone()], room).unwrap();
-    let mut held = vec![models[0].clone()];
-    let mut refused = None;
     for (i, m) in models.iter().enumerate().skip(1) {
-        if core.put_fine_model(&rig.gpu, i, m.clone()).unwrap() {
-            held.push(m.clone());
-        } else {
-            refused = Some(i);
-            assert_eq!(core.fine_models().unwrap(), &held[..], "a refused put changes nothing");
-            break;
+        assert!(core.put_fine_model(&rig.gpu, i, m.clone()).unwrap(), "model {i} taken");
+    }
+    assert_eq!(core.fine_models().unwrap(), &models[..]);
+    assert!(shots(&rig, &mut core, models.len()) == whole(&rig, &models), "past the room: the fresh upload's picture");
+    // The first replaced by one twice its size: the rest keep their faces and colours.
+    let mut list = models.clone();
+    list[0] = block(&[[1.0, 1.0, 1.0], [0.5, 0.5, 0.5]], 32);
+    assert!(core.put_fine_model(&rig.gpu, 0, list[0].clone()).unwrap(), "the larger model taken");
+    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "replaced: the fresh upload's picture");
+    rig.no_errors();
+}
+
+/// PIC-FINE: the fine pass's multi-draws (a run of unskinned draws one indirect draw, its
+/// entries named by its first instance, its faces by its base vertex) draw exactly what a
+/// direct draw each draws, at both levels, in fewer calls.
+#[test]
+fn fine_multi_draws_draw_what_direct_draws_draw() {
+    use cover_put_indep::{block, shots};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let models: Vec<_> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter()
+        .map(|&c| block(&[c, [1.0, 1.0, 1.0]], 12)).collect();
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.clone(), ..Default::default() })).unwrap();
+    assert!(core.fine.as_ref().unwrap().indirect, "the device takes an indirect first instance");
+    let multi = shots(&rig, &mut core, models.len());
+    let s = core.fine_stats().unwrap();
+    assert!(s.draws >= 3 && s.calls < s.draws, "three models' draws in fewer calls ({} draws, {} calls)", s.draws, s.calls);
+    core.fine.as_mut().unwrap().indirect = false;
+    let direct = shots(&rig, &mut core, models.len());
+    assert!(core.fine_stats().unwrap().calls >= s.draws, "direct: a call a draw at least");
+    assert!(multi == direct, "the multi-draws' pictures are the direct draws'");
+    rig.no_errors();
+}
+
+/// PIC-FINE: layered meadow instances (the cover bricks) on ground tiles out of view are passed
+/// over without changing what a frame draws: the same instances, entries, draws and picks, and
+/// the same picture, as testing each one; some are passed over, and none in view.
+#[test]
+fn meadow_tiles_out_of_view_pass_over_only_what_is_out_of_view() {
+    use cover_put_indep::block;
+    use super::{FineInstance, FinePlace, FineScene};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let model = block(&[[0.2, 0.8, 0.3], [0.6, 0.9, 0.2]], 6);
+    let mut instances = Vec::new();
+    for x in (0..W).step_by(4) {
+        for z in (0..D).step_by(4) {
+            instances.push(FineInstance { key: 1000 + u64::from(x * 100 + z), model: 0,
+                place: FinePlace::Meadow { pos: [x as f32, 4.0, z as f32], layered: true, still: true } });
         }
     }
-    let refused = refused.expect("the room ran out");
-    assert_eq!(refused, 3, "two added models fit the room ({room} B, {each} B each), the third does not");
-    assert!(shots(&rig, &mut core, held.len()) == whole(&rig, &held), "the models taken draw as their whole list");
-
-    // The presenter's fallback: the whole list, the refused model with it, set again.
-    let list: Vec<_> = models[..=refused].to_vec();
-    core.set_fine_models_with_room(&rig.gpu, list.clone(), room).unwrap();
-    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "set again: the fresh upload's picture");
-    assert!(core.put_fine_model(&rig.gpu, list.len(), models[refused + 1].clone()).unwrap(), "room again after the whole list");
-    let list: Vec<_> = models[..=refused + 1].to_vec();
-    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "and the next put draws as a fresh upload");
+    // A view of a corner of the world, so tiles fall out of it.
+    let view = CoreCamera::framing([6.0, 4.0, 5.0], 0.0, 80.0, 35.0, 8.0, PIC).view(PIC);
+    let run = |tiles: bool| {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model.clone()], ..Default::default() })).unwrap();
+        let f = core.fine.as_mut().unwrap();
+        f.tiles = tiles;
+        f.tile = 4.0;
+        core.set_fine_instances(instances.clone(), crate::fine::LodLook::default(), None);
+        // Two frames: the first makes every instance's swap; the second may pass them over.
+        rig.shot(&mut core, &view, CoreLook::default());
+        let pic = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+        let f = core.fine.as_ref().unwrap();
+        (pic, f.stats, f.picks.clone())
+    };
+    let (each_pic, each, each_picks) = run(false);
+    let (tile_pic, tiled, tile_picks) = run(true);
+    assert!(each.instances > 0 && each.instances < instances.len() as u32, "some in view, some not ({} of {})", each.instances, instances.len());
+    assert_eq!(each.passed, 0);
+    assert!(tiled.passed > 0, "tiles out of view passed over");
+    assert!(tiled.passed + tiled.instances <= instances.len() as u32);
+    assert_eq!(super::fine::FineStats { passed: 0, upload_bytes: 0, ..tiled }, super::fine::FineStats { upload_bytes: 0, ..each });
+    assert_eq!(tile_picks, each_picks);
+    assert!(tile_pic == each_pic, "the same picture");
     rig.no_errors();
 }
 
