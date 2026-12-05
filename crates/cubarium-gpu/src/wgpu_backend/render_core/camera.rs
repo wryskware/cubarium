@@ -8,6 +8,8 @@
 //! centre.
 #![forbid(unsafe_code)]
 
+use super::horizon::Bend;
+
 /// The lowest and highest tilt, degrees below the horizon. 90 looks straight down.
 /// HORIZON: [`CoreCamera::orbit_within`] takes a lower one, down to [`PITCH_FLOOR`] (the app's
 /// `[light] camera_pitch_min_deg`); [`PITCH_MIN`] is the limit everywhere else, as before.
@@ -434,7 +436,7 @@ impl CoreCamera {
                     slice: self.slice,
                     haze_full: 0.0,
                     camera_focus_depth: None,
-                    bend: 0.0,
+                    bend: Bend::default(),
                 }
             }
             Projection::Orthographic => {
@@ -454,6 +456,8 @@ impl CoreCamera {
             }
         };
         view.camera_focus_depth = Some(super::sky::focus_depth(self));
+        // HORIZON: a bend is measured from the ground point the camera orbits.
+        view.bend.at = [self.focus[0], self.focus[2]];
         view
     }
 }
@@ -506,22 +510,24 @@ pub struct CoreView {
     /// The free camera's eye-to-focus view depth, voxels; used by sky/weather framing.
     /// Parallel views without a camera leave this absent for the strip-based fallback.
     pub camera_focus_depth: Option<f32>,
-    /// HORIZON's bend (`render_core::horizon`): every rastered point is drawn `bend d^2`
-    /// voxels lower, `d` its ground distance from [`Self::eye`]. Zero (the default) is flat.
-    pub bend: f32,
+    /// HORIZON's bend ([`Bend`]): every rastered point is drawn lower by its law, measured
+    /// from the camera's focus (a view without a camera: its eye). Flat by default; the render
+    /// core sets its strength from `CoreLook::horizon`.
+    pub bend: Bend,
 }
 
 impl CoreView {
     /// HORIZON: the box `lo..hi` widened down by the most the bend can lower any point of it
-    /// (the drop is largest at a corner of its ground rectangle): what a cull of bent
-    /// geometry must test. Unchanged when flat.
+    /// (the drop grows with ground distance from the focus: largest at a corner of its ground
+    /// rectangle): what a cull of bent geometry must test. Unchanged when flat.
     pub fn bent_box(&self, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
-        if self.bend <= 0.0 {
+        if self.bend.is_flat() {
             return (lo, hi);
         }
-        let dx = (lo[0] - self.eye[0]).abs().max((hi[0] - self.eye[0]).abs());
-        let dz = (lo[2] - self.eye[2]).abs().max((hi[2] - self.eye[2]).abs());
-        ([lo[0], lo[1] - self.bend * (dx * dx + dz * dz), lo[2]], hi)
+        let [ax, az] = self.bend.at;
+        let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
+        let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
+        ([lo[0], lo[1] - self.bend.drop(dx.hypot(dz)), lo[2]], hi)
     }
 }
 
@@ -546,15 +552,16 @@ impl CoreView {
             -dot(inv[2], o) / rays.reach,
             1.0,
         ];
+        let eye = add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h));
         Self {
             rays,
-            eye: add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h)),
+            eye,
             forward: d,
             view_proj: from_rows(rows, consts),
             slice,
             haze_full: 0.0,
             camera_focus_depth: None,
-            bend: 0.0,
+            bend: Bend { at: [eye[0], eye[2]], ..Bend::default() },
         }
     }
 

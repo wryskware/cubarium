@@ -1272,6 +1272,9 @@ pub struct HorizonConfig {
     pub horizon_curve_worlds: f32,
     /// `curve-deep`: the smaller world's radius.
     pub horizon_deep_curve_worlds: f32,
+    /// The curves: the play area round the camera's focus that is never bent (the drop is
+    /// measured from the focus, beyond this radius).
+    pub horizon_flat_worlds: f32,
     /// The free camera's lowest tilt, degrees below the horizon (negative: above it; 5 before).
     pub camera_pitch_min_deg: f32,
 }
@@ -1285,6 +1288,7 @@ impl Default for HorizonConfig {
             horizon_limb_worlds: 0.15,
             horizon_curve_worlds: 2.0,
             horizon_deep_curve_worlds: 0.75,
+            horizon_flat_worlds: 0.25,
             camera_pitch_min_deg: -10.0,
         }
     }
@@ -1306,6 +1310,8 @@ pub fn horizon() -> &'static Registry {
             "curve, curve-haze: radius of the small world the ground bends round"),
         Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),
             "curve-deep: radius of the smaller world"),
+        Row::new("light.horizon_flat_worlds", "larger world-widths", Range::nonneg(),
+            "curves: radius round the camera's focus left unbent; the drop grows past it"),
         Row::new("light.camera_pitch_min_deg", "degrees", Range::closed(-30.0, 90.0).open_hi(),
             "free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON)"),
     ], Vec::new(), Vec::new()))

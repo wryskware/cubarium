@@ -13,7 +13,7 @@ struct LifeCam {
                             // y, z), z times the reach (w) where x is 0
     lod: vec4<f32>,         // RC-LOD: x, plant cells whose texels span fewer pixels are shaded
                             // as one box (0 off)
-    bend: vec4<f32>,        // HORIZON: the eye's x and z, the bend k (drawn k d^2 lower; 0 flat); -
+    bend: vec4<f32>,        // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(2) @binding(3) var<uniform> life: LifeCam;
 
@@ -28,8 +28,8 @@ fn lifeDepth(p: vec3<f32>) -> f32 { return dot(life.depthRow.xyz, p) + life.dept
 // HORIZON: world point `p`'s clip position from the camera, lowered by the bend as the
 // terrain is (`mesh_raster.wgsl`'s `msBent`); the sun's casters are never bent.
 fn lifeCamClip(p: vec3<f32>) -> vec4<f32> {
-    let e = p.xz - life.bend.xy;
-    return life.viewProj * vec4(p, 1.0) - (life.bend.z * dot(e, e)) * life.viewProj[1];
+    let e = max(length(p.xz - life.bend.xy) - life.bend.w, 0.0);
+    return life.viewProj * vec4(p, 1.0) - (life.bend.z * e * e) * life.viewProj[1];
 }
 
 override SUN_CASTER: u32 = 0u;

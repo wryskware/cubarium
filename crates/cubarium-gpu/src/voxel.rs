@@ -1259,7 +1259,7 @@ impl VoxelParams {
     pub(crate) fn validate(&self) -> Result<()> {
         use crate::wgpu_backend::render_core::camera::{PITCH_FLOOR, PITCH_MAX};
         let h = &self.horizon;
-        if ![h.distance_worlds, h.band_worlds, h.limb_worlds, h.curve_worlds, h.deep_curve_worlds]
+        if ![h.distance_worlds, h.band_worlds, h.limb_worlds, h.curve_worlds, h.deep_curve_worlds, h.flat_worlds]
             .iter().all(|v| v.is_finite() && *v >= 0.0) || h.distance_worlds <= 0.0 {
             bail!("the horizon's distances must be finite and nonnegative, its draw distance positive");
         }

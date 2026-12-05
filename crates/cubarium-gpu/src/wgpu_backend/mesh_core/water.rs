@@ -1293,7 +1293,7 @@ impl WaterLayer {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         // HORIZON: the bend, as the terrain's raster takes it.
-        for x in [f.view.eye[0], f.view.eye[2], f.view.bend, 0.0] {
+        for x in f.view.bend.row() {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);

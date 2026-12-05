@@ -43,15 +43,17 @@ struct CullParams {
     farPx: f32,
     farBand: f32,
     farHeight: f32,
-    // HORIZON: the eye's x and z, the bend k (cells drawn k d^2 lower; 0 flat); -
+    // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`; k 0 flat)
     bend: vec4<f32>,
 }
 
-// HORIZON: the box's floor as low as the bend draws any of it (largest at a ground corner).
+// HORIZON: the box's floor as low as the bend draws any of it (the drop grows with ground
+// distance from the focus: largest at the farthest ground corner).
 fn bentLo(lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     let dx = max(abs(lo.x - cp.bend.x), abs(hi.x - cp.bend.x));
     let dz = max(abs(lo.z - cp.bend.y), abs(hi.z - cp.bend.y));
-    return vec3(lo.x, lo.y - cp.bend.z * (dx * dx + dz * dz), lo.z);
+    let e = max(sqrt(dx * dx + dz * dz) - cp.bend.w, 0.0);
+    return vec3(lo.x, lo.y - cp.bend.z * e * e, lo.z);
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;

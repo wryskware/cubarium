@@ -8,11 +8,14 @@
 //!   dropped (`mesh_core::haze_reach`) and every drawn pixel (terrain, plants, animals,
 //!   water, particles, their bloom light) has become the sky behind it (`rcore_sky.wgsl`'s
 //!   `atmos`). [`Horizon::haze_depths`] moves that distance and its fade.
-//! - The curve is a view-space bend: every rastered vertex drops by `k d^2` (d its ground
-//!   distance from the eye, `k = 1 / (2 R)`, R the small world's radius), as on a world R
-//!   voxels round, so far copies sink under a curved horizon. Only where things are drawn
-//!   moves: the sim, the cells, their light and shadows are untouched, and the surface
-//!   output still names the cell drawn (picking).
+//! - The curve is a view-space bend ([`Bend`]): every rastered vertex drops by
+//!   `k max(0, d - flat)^2`, `d` its ground distance from the camera's FOCUS (the ground point
+//!   it orbits, never the eye: the eye is far above and behind it, 600 voxels back when
+//!   orthographic), `flat` the play area round the focus that stays exactly as today, `k = 1
+//!   / (2 R)`, R the small world's radius. So the land the player looks at is never moved and
+//!   far copies sink under a curved horizon. Only where things are drawn moves: the sim, the
+//!   cells, their light and shadows are untouched, and the surface output still names the
+//!   cell drawn (picking).
 //!
 //! Rings are never touched: their back wall ends the land.
 #![forbid(unsafe_code)]
@@ -51,6 +54,8 @@ pub struct Horizon {
     pub curve_worlds: f32,
     /// [`LandEnd::CurveDeep`]: the smaller world's radius.
     pub deep_curve_worlds: f32,
+    /// The curves: the radius round the focus that is never bent (the play area).
+    pub flat_worlds: f32,
 }
 
 impl Default for Horizon {
@@ -68,6 +73,7 @@ impl Horizon {
         limb_worlds: 0.15,
         curve_worlds: 2.0,
         deep_curve_worlds: 0.75,
+        flat_worlds: 0.25,
     };
 
     /// The torus fade's start and full ground distances (voxels from the eye) on a torus
@@ -85,28 +91,65 @@ impl Horizon {
         }
     }
 
-    /// The bend's `k` (voxels^-1) on a torus `side` voxels across: a vertex `d` voxels from
-    /// the eye over the ground is drawn `k d^2` lower. Zero: flat.
-    pub fn bend(&self, side: f32) -> f32 {
+    /// The bend on a torus `side` voxels across, centred on the ground point `at` (x, z: the
+    /// camera's focus). Flat (`k` 0) for `Today` and `Haze`, or without a radius.
+    pub fn bend(&self, side: f32, at: [f32; 2]) -> Bend {
         let worlds = match self.end {
             LandEnd::Curve | LandEnd::CurveHaze => self.curve_worlds,
             LandEnd::CurveDeep => self.deep_curve_worlds,
-            LandEnd::Today | LandEnd::Haze => return 0.0,
+            LandEnd::Today | LandEnd::Haze => 0.0,
         };
         let radius = worlds * side;
-        if radius.is_finite() && radius > 0.0 { 0.5 / radius } else { 0.0 }
+        let k = if radius.is_finite() && radius > 0.0 { 0.5 / radius } else { 0.0 };
+        let flat = (self.flat_worlds * side).max(0.0);
+        Bend { at, k, flat: if flat.is_finite() { flat } else { 0.0 } }
     }
 }
 
-/// How far `k` drops a point `d` voxels from the eye over the ground, voxels.
-pub fn drop(k: f32, d: f32) -> f32 {
-    k * d * d
+/// **The curve's law**: a point whose ground distance from `at` (the camera's focus) is `d`
+/// is drawn `k max(0, d - flat)^2` voxels lower; only its height changes. `k` 0 is flat.
+/// On a sphere of radius `R = 1 / (2 k)` the ground `e` past the tangent point lies `e^2 /
+/// (2R)` below the tangent plane (small `e`): the land is a small world whose top is the play
+/// area round the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bend {
+    /// The ground point the drop is measured from (x, z), voxels.
+    pub at: [f32; 2],
+    /// `1 / (2 R)`, voxels^-1; zero: flat.
+    pub k: f32,
+    /// The radius round `at` that is never lowered, voxels.
+    pub flat: f32,
 }
 
-/// Where a point is drawn under the bend `k` seen from `eye`: `p` lowered by [`drop`].
-pub fn bent(p: [f32; 3], eye: [f32; 3], k: f32) -> [f32; 3] {
-    let d2 = (p[0] - eye[0]).powi(2) + (p[2] - eye[2]).powi(2);
-    [p[0], p[1] - k * d2, p[2]]
+impl Bend {
+    /// Whether nothing is lowered.
+    pub fn is_flat(&self) -> bool {
+        !(self.k > 0.0)
+    }
+
+    /// How far a point `d` voxels from [`Self::at`] over the ground is drawn lower, voxels.
+    pub fn drop(&self, d: f32) -> f32 {
+        if self.is_flat() {
+            return 0.0;
+        }
+        let e = (d - self.flat).max(0.0);
+        self.k * e * e
+    }
+
+    /// How far point `p` is drawn lower, voxels.
+    pub fn drop_at(&self, p: [f32; 3]) -> f32 {
+        self.drop((p[0] - self.at[0]).hypot(p[2] - self.at[1]))
+    }
+
+    /// Where `p` is drawn: lowered by [`Self::drop_at`].
+    pub fn bent(&self, p: [f32; 3]) -> [f32; 3] {
+        [p[0], p[1] - self.drop_at(p), p[2]]
+    }
+
+    /// The shaders' `vec4` (`bend`: at x, at z, k, flat).
+    pub fn row(&self) -> [f32; 4] {
+        [self.at[0], self.at[1], self.k.max(0.0), self.flat.max(0.0)]
+    }
 }
 
 #[cfg(test)]
@@ -122,7 +165,7 @@ mod tests {
         assert_eq!(h.end, LandEnd::Today);
         assert_eq!(h.haze_depths(SIDE, TODAY), TODAY);
         assert_eq!(h.haze_depths(SIDE, (0.0, 0.0)), (0.0, 0.0), "haze off stays off");
-        assert_eq!(h.bend(SIDE), 0.0);
+        assert!(h.bend(SIDE, [0.0; 2]).is_flat());
     }
 
     #[test]
@@ -145,21 +188,30 @@ mod tests {
     }
 
     #[test]
-    fn the_bend_is_a_small_world_of_the_set_radius() {
-        // On a sphere of radius R the ground d away (small d) is d^2 / (2R) below the tangent.
-        let h = Horizon { end: LandEnd::Curve, curve_worlds: 2.0, ..Horizon::default() };
-        let k = h.bend(SIDE);
-        assert!((drop(k, 100.0) - 100.0 * 100.0 / (2.0 * 1024.0)).abs() < 1e-3);
-        let deep = Horizon { end: LandEnd::CurveDeep, ..h };
-        assert!(deep.bend(SIDE) > k, "the deep curve bends harder");
-        assert_eq!(Horizon { end: LandEnd::Haze, ..h }.bend(SIDE), 0.0);
-        assert_eq!(Horizon { curve_worlds: 0.0, ..h }.bend(SIDE), 0.0, "no radius: flat");
-        // Only height changes, and only with ground distance.
-        let eye = [10.0, 50.0, 20.0];
-        assert_eq!(bent([10.0, 7.0, 20.0], eye, k), [10.0, 7.0, 20.0]);
-        let p = bent([110.0, 7.0, 20.0], eye, k);
-        assert_eq!((p[0], p[2]), (110.0, 20.0));
-        assert!((p[1] - (7.0 - drop(k, 100.0))).abs() < 1e-4);
+    fn the_bend_is_a_small_world_round_the_focus_beyond_the_play_area() {
+        // Radius R = 2 widths = 1024, play area 0.25 widths = 128 round the focus.
+        let focus = [300.0, 40.0];
+        let h = Horizon { end: LandEnd::Curve, curve_worlds: 2.0, flat_worlds: 0.25, ..Horizon::default() };
+        let b = h.bend(SIDE, focus);
+        assert_eq!(b.at, focus, "measured from the focus, never the eye");
+        // Nothing within the play area moves; past it, e^2 / (2R) with e the distance past it.
+        for d in [0.0, 64.0, 128.0] {
+            assert_eq!(b.drop(d), 0.0, "{d} voxels from the focus");
+        }
+        assert!((b.drop(228.0) - 100.0 * 100.0 / (2.0 * 1024.0)).abs() < 1e-3);
+        assert!(b.drop(512.0) < b.drop(768.0), "grows with distance");
+        let deep = Horizon { end: LandEnd::CurveDeep, ..h }.bend(SIDE, focus);
+        assert!(deep.drop(512.0) > b.drop(512.0), "the deep curve bends harder");
+        assert!(Horizon { end: LandEnd::Haze, ..h }.bend(SIDE, focus).is_flat());
+        assert!(Horizon { curve_worlds: 0.0, ..h }.bend(SIDE, focus).is_flat(), "no radius: flat");
+        // Only height changes, and only with ground distance from the focus.
+        let near = [focus[0] + 50.0, 7.0, focus[1] - 60.0];
+        assert_eq!(b.bent(near), near, "inside the play area");
+        let p = b.bent([focus[0] + 228.0, 7.0, focus[1]]);
+        assert_eq!((p[0], p[2]), (focus[0] + 228.0, focus[1]));
+        assert!((p[1] - (7.0 - b.drop(228.0))).abs() < 1e-4);
+        let up = b.bent([focus[0], 90.0, focus[1] + 228.0]);
+        assert!((up[1] - (90.0 - b.drop(228.0))).abs() < 1e-4, "the same at any height");
     }
 
     /// The counts the cost is judged by (the report's): a level look over a 512 x 256 x 512
@@ -177,7 +229,7 @@ mod tests {
             cam.pitch_deg = pitch;
             let mut view = cam.view(size);
             view.haze_full = h.haze_depths(512.0, TODAY).1;
-            view.bend = h.bend(512.0);
+            view.bend = h.bend(512.0, view.bend.at);
             let laps = laps_2d(&view, dims, true, 0.0);
             let kept: Vec<_> = laps.in_view(&view, dims, 0.0).collect();
             for &(kx, kz) in &kept {
@@ -185,7 +237,7 @@ mod tests {
                 assert!(haze_reach(&view, [x0, 0.0, z0], [x0 + 512.0, 256.0, z0 + 512.0]), "{end:?}: lap {kx},{kz} past the distance");
             }
             // Every lap with ground inside the distance and in the frustum is kept.
-            let bare = crate::wgpu_backend::render_core::CoreView { haze_full: 0.0, bend: 0.0, ..view };
+            let bare = crate::wgpu_backend::render_core::CoreView { haze_full: 0.0, bend: Bend::default(), ..view };
             for (kx, kz) in laps_2d(&bare, dims, true, 0.0).in_view(&bare, dims, 0.0) {
                 let (x0, z0) = (kx as f32 * 512.0, kz as f32 * 512.0);
                 if haze_reach(&view, [x0, 0.0, z0], [x0 + 512.0, 256.0, z0 + 512.0]) {

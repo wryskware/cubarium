@@ -7052,5 +7052,6 @@ pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backe
         limb_worlds: light.horizon_limb_worlds,
         curve_worlds: light.horizon_curve_worlds,
         deep_curve_worlds: light.horizon_deep_curve_worlds,
+        flat_worlds: light.horizon_flat_worlds,
     }
 }

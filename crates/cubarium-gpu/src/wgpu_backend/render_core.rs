@@ -859,8 +859,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
-    /// HORIZON: last frame's eye and bend, in this frame's coordinates (the motion's).
-    prev_bend: Option<([f32; 3], f32)>,
+    /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
+    prev_bend: Option<horizon::Bend>,
     temporal_pipes: temporal::Pipelines,
     fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
@@ -2198,9 +2198,14 @@ impl RenderCore {
         horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
     }
 
-    /// HORIZON's bend under `horizon` (`k`, voxels^-1; zero flat): a torus only.
-    pub fn bend(&self, horizon: horizon::Horizon) -> f32 {
-        if self.wrap_z { horizon.bend(self.world_size.0.max(self.world_size.2) as f32) } else { 0.0 }
+    /// HORIZON's bend under `horizon`, measured from the ground point `at` (x, z: the
+    /// camera's focus, `CoreView::bend`'s): a torus only (flat on a ring).
+    pub fn bend(&self, horizon: horizon::Horizon, at: [f32; 2]) -> horizon::Bend {
+        if self.wrap_z {
+            horizon.bend(self.world_size.0.max(self.world_size.2) as f32, at)
+        } else {
+            horizon::Bend { at, ..horizon::Bend::default() }
+        }
     }
 
     fn haze_full(&self, look: &CoreLook) -> f32 {
@@ -2990,8 +2995,8 @@ impl RenderCore {
         if let Some(m) = &mut self.prev_view_proj {
             *m = camera::shifted_x(m, shift);
         }
-        if let Some((eye, _)) = &mut self.prev_bend {
-            eye[0] -= shift;
+        if let Some(b) = &mut self.prev_bend {
+            b.at[0] -= shift;
         }
     }
 
@@ -3245,7 +3250,7 @@ impl RenderCore {
         };
         let haze_view = CoreView {
             haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
-            bend: self.bend(look.horizon),
+            bend: self.bend(look.horizon, view.bend.at),
             ..*view
         };
         let view = &haze_view;
@@ -3338,8 +3343,8 @@ impl RenderCore {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // HORIZON: this frame's bend and last frame's, for the motion (`CoreCam::bend`).
-        let (prev_eye, prev_bend) = self.prev_bend.unwrap_or((view.eye, view.bend));
-        for x in [view.eye[0], view.eye[2], view.bend, 0.0, prev_eye[0], prev_eye[2], prev_bend, 0.0] {
+        let prev_bend = self.prev_bend.unwrap_or(view.bend);
+        for x in view.bend.row().into_iter().chain(prev_bend.row()) {
             block.extend_from_slice(&x.to_le_bytes());
         }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
@@ -3374,7 +3379,7 @@ impl RenderCore {
             gpu.queue.write_buffer(&ray.list, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
         }
         self.prev_view_proj = Some(view.view_proj);
-        self.prev_bend = Some((view.eye, view.bend));
+        self.prev_bend = Some(view.bend);
 
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(f) = timing {

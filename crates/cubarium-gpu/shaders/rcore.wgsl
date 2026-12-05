@@ -67,8 +67,8 @@ struct CoreCam {
                          // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds, y the fade exponent,
                          // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
-    bend: vec4<f32>,     // HORIZON: the eye's x and z, the bend k (a point d voxels from the eye over
-                         // the ground is drawn k d^2 lower; 0 flat); -
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (a point d voxels from the
+                         // focus over the ground is drawn k max(0, d - flat)^2 lower; k 0 flat)
     bendPrev: vec4<f32>, // the same, last frame (in this frame's coordinates)
 }
 
@@ -344,8 +344,8 @@ fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, radius: f32) -> f32 
 }
 // HORIZON: how far bend `b` (`CoreCam::bend`'s layout) draws world point `p` below itself.
 fn rcBendDrop(b: vec4<f32>, p: vec3<f32>) -> f32 {
-    let e = p.xz - b.xy;
-    return b.z * dot(e, e);
+    let e = max(length(p.xz - b.xy) - b.w, 0.0);
+    return b.z * e * e;
 }
 fn rcFullHaze(distance: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }

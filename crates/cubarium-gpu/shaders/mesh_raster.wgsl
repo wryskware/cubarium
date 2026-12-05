@@ -24,15 +24,16 @@ struct RasterCam {
     vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
     info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
     opts: vec4<u32>,     // x: the plant pass draws the dry plant cells (bit 0)
-    bend: vec4<f32>,     // HORIZON: the eye's x and z, the bend k (drawn k d^2 lower; 0 flat); -
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(0) @binding(0) var<uniform> rc: RasterCam;
 
 // HORIZON: world point `p`'s clip position `c` (`rc.vp` of it) as the bend draws it: the point
-// lowered by k d^2, d its ground distance from the eye (a view-space bend; the cell is unmoved).
+// lowered by k max(0, d - flat)^2, d its ground distance from the focus (`horizon::Bend`; a
+// view-space bend, the cell is unmoved).
 fn msBent(c: vec4<f32>, p: vec3<f32>) -> vec4<f32> {
-    let e = p.xz - rc.bend.xy;
-    return c - (rc.bend.z * dot(e, e)) * rc.vp[1];
+    let e = max(length(p.xz - rc.bend.xy) - rc.bend.w, 0.0);
+    return c - (rc.bend.z * e * e) * rc.vp[1];
 }
 
 struct Lap {

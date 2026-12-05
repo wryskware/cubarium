@@ -152,11 +152,16 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     sampling: Vec<String>,
     /// HORIZON: after the cameras, each land's end in turn (`today`, `haze`, `curve`,
-    /// `curve-deep`, `curve-haze`): the app's opening camera (`--start` needed) as
-    /// `OUT/start-<end>/`, it tilted up to `--horizon-tilt` (today: no lower than today's
-    /// limit) as `OUT/tilt-<end>/`, and each camera as `OUT/<camera>-<end>/`.
+    /// `curve-deep`, `curve-haze`): the app's opening camera (the one `--start` pictured,
+    /// needed) as `OUT/start-<end>/`, it tilted to level as `OUT/level-<end>/` and up to
+    /// `--horizon-tilt` as `OUT/tilt-<end>/`.
     #[arg(long, value_delimiter = ',')]
     horizons: Vec<String>,
+    /// HORIZON: per land's end, also the tilted view at night (`OUT/night-<end>/`): the save's
+    /// world as it is, drawn under the night sky the capture's `--light night` would reach
+    /// (the sky's day phase set for the picture, `capture_day`; no tick is run).
+    #[arg(long)]
+    horizon_night: bool,
     #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
     horizon_tilt: f32,
     /// HORIZON: the opening camera zoomed out to this eye distance (voxels), `OUT/far-<end>/`
@@ -586,32 +591,42 @@ fn found(args: &Args, root: &Path) -> Result<()> {
 }
 
 /// HORIZON's stills and clips (`--horizons`).
-fn horizons(args: &Args, live: &mut Live, out: &Path, chosen: &BTreeMap<String, Shot>, size: (u32, u32),
+fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
     shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
-    use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
-    use cubarium_gpu::wgpu_backend::render_core::horizon::LandEnd;
-    let start = live.host.free_camera().context("--horizons needs the opening camera (--start)")?;
+    // The opening camera as `--start` pictured it, before any `--cameras` was aimed.
+    let start = start.context("--horizons needs the opening camera (--start)")?;
     let mut light = cubarium::voxel::LightConfig::default();
+    // Every end at the same tilts: the camera's limit is its own setting, the same under each.
+    let tilt = args.horizon_tilt;
     for name in &args.horizons {
         light.horizon = cubarium_voxel::registry::Horizon::from_name(name).with_context(|| format!("unknown horizon {name:?}"))?;
         let horizon = cubarium::sink::gpu::voxel::horizon_of(&light);
         live.host.free_edit_look(|look| look.horizon = horizon);
-        let lowest = if horizon.end == LandEnd::Today { PITCH_MIN } else { args.horizon_tilt };
-        let tilt = args.horizon_tilt.max(lowest);
         let tilted = CoreCamera { pitch_deg: tilt, ..start };
-        let mut shots = vec![(format!("start-{name}"), start), (format!("tilt-{name}"), tilted)];
+        let mut shots = vec![(format!("start-{name}"), start, None), (format!("level-{name}"), CoreCamera { pitch_deg: 0.0, ..start }, None),
+            (format!("tilt-{name}"), tilted, None)];
         if args.horizon_far > 0.0 {
-            shots.push((format!("far-{name}"), CoreCamera { zoom: args.horizon_far, ..start }));
+            shots.push((format!("far-{name}"), CoreCamera { zoom: args.horizon_far, ..start }, None));
         }
-        shots.extend(args.cameras.iter().map(|c| (format!("{c}-{name}"), chosen[c].camera(size))));
-        for (label, cam) in shots {
+        if night.is_some() {
+            shots.push((format!("night-{name}"), tilted, night));
+        }
+        for (label, cam, day) in shots {
+            live.host.free_edit_look(|look| look.capture_day = day);
             live.aim(&cam)?;
-            let f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            let mut f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            // A night still is a frame drawn under the asked sky (its sun bound), not before.
+            for _ in 0..20 {
+                if f.capture_day == day { break; }
+                f = live.settled(Duration::from_millis(500), Duration::from_millis(500), Duration::from_secs(8))?;
+            }
+            ensure!(f.capture_day == day, "{label}: no frame drawn under the asked sky {day:?}");
             let dir = out.join(&label);
             std::fs::create_dir_all(&dir)?;
             png(&dir.join("000000.png"), &f)?;
-            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick}));
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "capture_day": day}));
         }
+        live.host.free_edit_look(|look| look.capture_day = None);
         if args.horizon_move > 0.0 {
             live.aim(&start)?;
             live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
@@ -701,6 +716,12 @@ fn main() -> Result<()> {
         }
         cells
     };
+    // HORIZON: the night sky `--light night` would reach, for `--horizon-night`'s stills.
+    let night_sky = args.horizon_night.then(|| {
+        let (wall, at) = light_at(&world, true);
+        let sun = world.config().day.sun(at.unwrap_or(world.tick()), wall);
+        [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
+    });
     let config = root.join(&args.config);
     let size = (args.width, args.height);
     std::fs::create_dir_all(out)?;
@@ -735,8 +756,10 @@ fn main() -> Result<()> {
         weather_mode = Some(format!("{mode:?}"));
     }
     let mut shown = BTreeMap::new();
+    let mut opening = None;
     if args.start {
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        opening = live.host.free_camera();
         let dir = out.join("start");
         std::fs::create_dir_all(&dir)?;
         png(&dir.join("000000.png"), &f)?;
@@ -887,7 +910,7 @@ fn main() -> Result<()> {
     }
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
-        horizons(&args, &mut live, out, &chosen, size, &mut shown, &mut clips)?;
+        horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
     }
     if args.vine_fill > 0. {
         let cam = chosen[&args.orbit_camera].camera(size);

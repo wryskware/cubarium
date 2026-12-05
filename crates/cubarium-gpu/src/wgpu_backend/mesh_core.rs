@@ -1227,8 +1227,11 @@ pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) 
     }
     // HORIZON: a bent copy is drawn as much as the bend's drop at the view's reach lower: room
     // for it below the slab (and, conservatively, round it), then `Laps::in_view` keeps those seen.
+    // The farthest ground drawn from the focus: the reach from the eye plus the eye's own
+    // ground distance from the focus.
     let reach = if view.haze_full > 0.0 { view.haze_full } else { view.rays.reach };
-    let sink = super::render_core::horizon::drop(view.bend.max(0.0), reach).min(1.0e5);
+    let off = (view.eye[0] - view.bend.at[0]).hypot(view.eye[2] - view.bend.at[1]);
+    let sink = view.bend.drop(reach + off).min(1.0e5);
     let Some((xs, zs)) = extents(view, h, None, margin + sink) else { return Laps { x: 0..0, z: 0..0 } };
     let m = f64::from(margin);
     let axis = |[lo, hi]: [f64; 2], size: f32| -> std::ops::Range<i32> {
@@ -3155,7 +3158,7 @@ impl MeshCore {
         for x in [u32::from(glyphs == Some(true)), self.vines.copy_count as u32, self.vines.rows.len() as u32, 0] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [view.eye[0], view.eye[2], view.bend, 0.0] {
+        for x in view.bend.row() {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);

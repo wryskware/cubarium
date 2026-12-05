@@ -137,6 +137,19 @@ pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i3
     hi
 }
 
+/// HORIZON: the lowest the drawn eye of perspective camera `cam` may be. Down to today's lowest
+/// tilt ([`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)) the camera
+/// orbits its focus as before: `None`, no rule. Tilted further up, the eye stays as high over
+/// the focus as it was at that tilt, `zoom sin(PITCH_MIN)`: the
+/// view lifts its head instead of swinging the eye down behind and under the ground it orbits
+/// (at -10 degrees and the opening's distance of 28 voxels, 4.8 voxels under the focus). The
+/// whole camera rises straight up to it, as CAM-COLLIDE's clearance lifts it; the asked camera
+/// is kept.
+pub fn low_eye_floor(cam: &CoreCamera) -> Option<f32> {
+    use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+    (cam.pitch_deg < PITCH_MIN).then(|| cam.focus[1] + cam.zoom * PITCH_MIN.to_radians().sin())
+}
+
 /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25: "fixed camera would be fine on square worlds tbh
 /// just have to choose one of four cardinals to view from (or above)", "the point isnt just
 /// that its fixed, its that its orthographic too"): the app's default camera. Orthographic,
@@ -360,7 +373,20 @@ impl FreeRig {
     /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         if self.lock.is_none() {
-            self.target.orbit_within(dyaw, dpitch, self.pitch_min);
+            let lowest = self.lowest();
+            self.target.orbit_within(dyaw, dpitch, lowest);
+        }
+    }
+
+    /// HORIZON: the lowest tilt an orbit may ask now: [`Self::pitch_min`] in perspective; an
+    /// orthographic view keeps today's [`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)
+    /// (parallel rays have no horizon: tilted level they see the land side on, from under it
+    /// past level).
+    pub fn lowest(&self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        match self.target.projection {
+            Projection::Perspective { .. } => self.pitch_min,
+            Projection::Orthographic => self.pitch_min.max(PITCH_MIN),
         }
     }
 
@@ -402,9 +428,10 @@ impl FreeRig {
         if self.lock.is_some() {
             return;
         }
+        let lowest = self.lowest();
         match self.pivot() {
-            Some(p) => self.target.orbit_about_within(p, dyaw, dpitch, self.pitch_min),
-            None => self.target.orbit_within(dyaw, dpitch, self.pitch_min),
+            Some(p) => self.target.orbit_about_within(p, dyaw, dpitch, lowest),
+            None => self.target.orbit_within(dyaw, dpitch, lowest),
         }
     }
 
@@ -804,6 +831,7 @@ impl FreeRig {
             None => need,
         };
         self.held = (height > base[1] + 1e-4).then_some(height);
+        let height = low_eye_floor(&eased).map_or(height, |floor| height.max(floor));
         let want = [offset[0] * (1.0 - k), offset[1] + (height - base[1] - offset[1]) * k, offset[2] * (1.0 - k)];
         let to = std::array::from_fn(|i| base[i] + want[i]);
         let at = rule.sweep(before.eye(), to);
@@ -827,6 +855,8 @@ impl FreeRig {
                 (Projection::Perspective { .. }, false) => {
                     c.projection = Projection::Orthographic;
                     c.zoom = h;
+                    // HORIZON: no orthographic view looks above today's lowest tilt.
+                    c.pitch_deg = c.pitch_deg.max(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN);
                 }
                 _ => {}
             }
@@ -3109,6 +3139,52 @@ mod tests {
         let mut bare = FreeRig::new(CoreCamera::perspective([0.0; 3], 0.0, 45.0, FOV_Y_DEG, 40.0));
         bare.orbit(0.0, -200.0);
         assert_eq!(bare.target.pitch_deg, PITCH_MIN);
+    }
+
+    /// HORIZON: across the tilts from today's lowest (5 degrees down) to the limit (10 up), over
+    /// flat ground with CAM-COLLIDE on, the drawn eye never goes into the ground or below the
+    /// height it had at 5 degrees over the focus; at and above 5 degrees nothing is lifted (the
+    /// camera orbits its focus as before); the asked camera keeps its tilt and focus. An
+    /// orthographic view stops at today's 5 degrees.
+    #[test]
+    fn a_low_tilt_lifts_its_head_instead_of_putting_the_eye_under_the_ground() {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        let size = (1920, 1080);
+        let p = world_params(64, 32, 64, true);
+        let ground = |_: i32, _: i32| Some(10.0f32);
+        let terrain = clear::Columns(ground);
+        let wraps = Wraps::of(p.width, p.depth, p.wrap_z);
+        let focus = [32.0, 10.0, 32.0];
+        let zoom = 28.0;
+        for pitch in [45.0, 5.0, 0.0, -5.0, -10.0] {
+            let mut r = FreeRig::new(CoreCamera::perspective(focus, 0.0, 45.0, FOV_Y_DEG, zoom));
+            r.advance_framed(1.0 / 60.0, wraps, COLLIDE, ground, Some(&terrain), size, &p);
+            r.orbit(0.0, pitch - 45.0);
+            for _ in 0..600 {
+                r.advance_framed(1.0 / 60.0, wraps, COLLIDE, ground, Some(&terrain), size, &p);
+            }
+            assert!((r.target.pitch_deg - pitch).abs() < 1e-4, "asked {pitch}: {}", r.target.pitch_deg);
+            assert_eq!(r.target.focus, focus, "the asked focus is kept at {pitch}");
+            let eye = r.current.eye();
+            // (the zoom as the torus's ceiling left it)
+            let rest = focus[1] + r.current.zoom * pitch.max(PITCH_MIN).to_radians().sin();
+            assert!(eye[1] >= 10.0 + clear::EYE_CLEARANCE - 1e-3, "{pitch}: the eye at {} is in the ground", eye[1]);
+            if pitch >= PITCH_MIN {
+                assert!((eye[1] - rest).abs() < 0.01, "{pitch}: the eye orbits the focus as before ({} vs {rest})", eye[1]);
+            } else {
+                assert!(eye[1] >= rest - 0.01, "{pitch}: the eye at {} dropped below its height at {PITCH_MIN} ({rest})", eye[1]);
+                assert!((r.current.pitch_deg - pitch).abs() < 0.02, "{pitch}: the drawn view keeps the asked tilt");
+            }
+        }
+        let mut ortho = FreeRig::new(CoreCamera::orthographic(focus, 0.0, 45.0, 60.0));
+        step(&mut ortho, &p, size, 1);
+        ortho.orbit(0.0, -60.0);
+        assert_eq!(ortho.target.pitch_deg, PITCH_MIN, "orthographic has no horizon to look at");
+        let mut flip = FreeRig::new(CoreCamera::perspective(focus, 0.0, 45.0, FOV_Y_DEG, zoom));
+        step(&mut flip, &p, size, 1);
+        flip.orbit(0.0, -55.0);
+        flip.set_perspective(false);
+        assert_eq!(flip.target.pitch_deg, PITCH_MIN, "turned orthographic, it comes back to today's lowest tilt");
     }
 
     /// A locked rig framed afresh on `p` at `size` as the app frames one.

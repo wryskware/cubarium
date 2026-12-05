@@ -54,7 +54,7 @@ impl RenderCore {
                 self.cull_haze_laps && self.sky_look.on,
                 self.haze_full(&look),
             ),
-            bend: self.bend(look.horizon),
+            bend: self.bend(look.horizon, view.bend.at),
             ..*view
         }
     }

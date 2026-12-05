@@ -848,6 +848,8 @@ pub struct LightConfig {
     pub horizon_curve_worlds: f32,
     /// HORIZON `curve-deep`: the smaller world's radius, map widths.
     pub horizon_deep_curve_worlds: f32,
+    /// HORIZON curves: the play area round the camera's focus left unbent, map widths.
+    pub horizon_flat_worlds: f32,
     /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
     /// it; 5 before).
     pub camera_pitch_min_deg: f32,
@@ -1184,6 +1186,7 @@ impl Default for LightConfig {
             horizon_limb_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_worlds,
             horizon_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_worlds,
             horizon_deep_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_worlds,
+            horizon_flat_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_worlds,
             camera_pitch_min_deg: cubarium_voxel::registry::HorizonConfig::default().camera_pitch_min_deg,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,

@@ -2056,7 +2056,7 @@ impl Life {
         let mask = if self.test_all_glyphs { 0 } else { renderer.solid_plant_glyphs };
         let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, u8::from(self.cover_faces) as f32].iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 32, &lod);
-        let bend: Vec<u8> = [view.eye[0], view.eye[2], view.bend, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bend: Vec<u8> = view.bend.row().iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &bend);
         let (_, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.
@@ -2091,7 +2091,7 @@ impl Life {
                     cull.set_far(far.as_ref().map(|(_, input)| input.clone()));
                     // RF-SWITCH 4a: a plant the fine pass draws is drawn once, by it.
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
-                    cull.set_bend([view.eye[0], view.eye[2]], view.bend);
+                    cull.set_bend(view.bend.row());
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                     far_frame = far.filter(|_| culled.is_some()).map(|(frame, _)| (frame, far_cover.is_some_and(|s| s.fill)));
                 }

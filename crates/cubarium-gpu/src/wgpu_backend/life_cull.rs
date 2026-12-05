@@ -67,7 +67,7 @@ struct CullParams {
     far_px: f32,
     far_band: f32,
     far_height: f32,
-    /// HORIZON: the eye's x and z, the bend's k, 0 ([`LifeCull::set_bend`]).
+    /// HORIZON: the bend's focus x and z, k, flat radius ([`LifeCull::set_bend`]).
     bend: [f32; 4],
 }
 
@@ -199,10 +199,10 @@ impl CullPipelines {
 }
 
 impl LifeCull {
-    /// HORIZON: the next culls keep the cells the bend draws into view (the eye's x and z,
-    /// the bend's k; zero flat, as before).
-    pub fn set_bend(&mut self, eye_xz: [f32; 2], k: f32) {
-        self.bend = [eye_xz[0], eye_xz[1], k.max(0.0), 0.0];
+    /// HORIZON: the next culls keep the cells the bend draws into view (`Bend::row`: the
+    /// focus's x and z, k, the flat radius; k zero is flat, as before).
+    pub fn set_bend(&mut self, row: [f32; 4]) {
+        self.bend = row;
     }
 
     pub fn new(gpu: &Gpu) -> Self {
