@@ -941,6 +941,36 @@ pub(crate) fn sense_pass_on(fauna: &mut crate::Fauna, view: &VoxelView<'_>, cloc
     fauna.lane(|cx| sense_pass(cx, view, clock_on, daylight, threads));
 }
 
+/// **The carcass scan** of body `a` where it stands now: the edible dead bodies within
+/// `hunt.carcass_scan_m` (a juvenile lanternjaw's shortened), not its own lineage's dead it
+/// leaves, the nearest [`MAX_CARCASSES`], in id order (the meal step chooses by route or by
+/// distance with its own tie-break). [`refresh`] writes it into the record; BONDS-GORGE-INDEP:
+/// [`crate::pack::tactics::meal_known`] reads it for an awake hound deciding whether to sleep
+/// (it looks before it sleeps).
+pub(crate) fn carcass_scan(config: &FaunaConfig, remains: &[crate::remains::Remains], a: &Animal, view: &VoxelView<'_>) -> Vec<u64> {
+    let Some(founder) = a.founder else { return Vec::new() };
+    let v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
+    let scan = config.hunt.carcass_scan_m.max(0.0) * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
+    // BONDS stage 1: its own lineage's dead, where it leaves them, are no carcass it knows.
+    let left = config.founder(founder).dead_left(founder);
+    let mut near: Vec<(f64, u64)> = remains
+        .iter()
+        .filter(|r| r.edible() && !r.left_by(left))
+        .filter_map(|r| {
+            let s = r.site;
+            let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
+            let d = (dx * dx + dz * dz).sqrt();
+            (d <= scan).then_some((d, r.id))
+        })
+        .collect();
+    near.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    near.truncate(MAX_CARCASSES);
+    near.sort_by_key(|p| p.1);
+    near.into_iter().map(|(_, id)| id).collect()
+}
+
 /// What a reflex is about to read of its record ([`refresh`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Want {
@@ -965,36 +995,11 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
     let a = fauna.animal(i);
     let Some(founder) = a.founder else { return };
     let table = fauna.layer().core().config.founder(founder).senses;
-    let v = view.config.voxel_m;
-    let ring = view.config.wrap_m();
     if want.carcasses {
-        let config = &fauna.layer().core().config;
-        let scan = config.hunt.carcass_scan_m.max(0.0)
-            * config.lanternjaw_juvenile_factor(founder, a.body, config.hatchling_carcass_range_fraction);
-        // BONDS stage 1: its own lineage's dead, where it leaves them, are no carcass it knows.
-        let left = config.founder(founder).dead_left(founder);
-        let mut near: Vec<(f64, u64)> = fauna
-            .layer()
-            .core()
-            .remains
-            .iter()
-            .filter(|r| r.edible() && !r.left_by(left))
-            .filter_map(|r| {
-                let s = r.site;
-                let (x, z) = ((f64::from(s.x) + 0.5) * v, (f64::from(s.z) + 0.5) * v);
-                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
-                let d = (dx * dx + dz * dz).sqrt();
-                (d <= scan).then_some((d, r.id))
-            })
-            .collect();
-        near.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
-        near.truncate(MAX_CARCASSES);
-        // The carcass list's order is the bodies' id order (the meal step chooses by route or
-        // by distance with its own tie-break).
-        near.sort_by_key(|p| p.1);
+        let near = carcass_scan(&fauna.layer().core().config, &fauna.layer().core().remains, &a, view);
         let p = fauna.percept_mut(a.id);
         p.n_carcasses = near.len() as u8;
-        for (k, (_, id)) in near.into_iter().enumerate() {
+        for (k, id) in near.into_iter().enumerate() {
             p.carcasses[k] = id;
         }
     }
