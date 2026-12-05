@@ -54,7 +54,6 @@ fn resolved(s: &Stands, (x, y, z): Pos) -> Resolved {
         Part::None => Part::None,
         Part::Trunk(_) => Part::Trunk(0),
         Part::Crown { heart, .. } => Part::Crown { style: 0, heart },
-        Part::Sprout(_) => Part::Sprout(0),
         Part::Log(_) => Part::Log(0),
         Part::Litter(_) => Part::Litter(0),
         Part::Carrion(_) => Part::Carrion(0),

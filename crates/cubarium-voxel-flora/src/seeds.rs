@@ -268,7 +268,7 @@ pub(crate) fn add_cohort(
     if organic <= 0.0 && mineral <= 0.0 {
         return;
     }
-    // Package SM: the D5 mark shows a recent landing.
+    // The latest landing, kept as state (nothing draws it since seed marks went).
     g.last_landing = Some((species, tick));
     let start = bin_start(tick, sc);
     match g
@@ -3097,7 +3097,7 @@ mod tests {
     fn a_lone_seed_waits_hours_and_germinates_at_the_first_check_after_the_gate_opens() {
         let mut config = FloraConfig::default();
         // This test is about waiting, not about attrition — nor about package SM's arming
-        // check (`seed_marks_tests`), so a passing check sprouts.
+        // check (`sprout_arming_tests`), so a passing check sprouts.
         config.bloomcrown.seed_attrition_per_s = 0.0;
         config.sprout_after_arming = false;
         assert!(
@@ -3414,7 +3414,7 @@ mod tests {
     fn a_site_is_not_tested_between_checks_except_on_a_shower_flush() {
         let mut config = FloraConfig::default();
         config.bloomcrown.seed_attrition_per_s = 0.0;
-        // When a site is tested, not package SM's arming (`seed_marks_tests`).
+        // When a site is tested, not package SM's arming (`sprout_arming_tests`).
         config.sprout_after_arming = false;
         let mut world = slab(4, 1, 0.6); // open: a bloomcrown passes everywhere
         let mut flora = Flora::new(config);

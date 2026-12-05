@@ -92,22 +92,6 @@ pub const ORDER_SHIFT: u32 = 16;
 /// life_feed.rs `pack_order`: a stand's order bits, `Stands::place`'s stand order (by site,
 /// then `Stand::place`), so the GPU's claim gives a tie between two stands' cells of one rank
 /// to the later stand, as the stamp does.
-/// **The ground sites whose marks a change list can move**: those a take or deposit moved,
-/// and the faces of the stands it lists, since a seed mark hides on a face ground cover
-/// holds ([`FloraView::seed_mark_shown`]). A stand that left the list leaves no face to
-/// read, so a list with removals reads every site (`None`), as a plant step does.
-fn mark_sites<'c>(c: &'c StandChanges, flora: FloraView<'_>) -> Option<std::borrow::Cow<'c, [Site]>> {
-    if !c.removed.is_empty() {
-        return None;
-    }
-    if c.stands.is_empty() {
-        return Some(std::borrow::Cow::Borrowed(&c.ground));
-    }
-    let mut sites = c.ground.clone();
-    sites.extend(c.stands.iter().filter_map(|&i| flora.stands.get(i as usize)).map(|s| s.site));
-    Some(std::borrow::Cow::Owned(sites))
-}
-
 pub fn pack_order(stand: &Stand) -> u32 {
     ((stand.site.y & 4095) | (stand.place.index() as u32 & 3) << 12) << ORDER_SHIFT
 }
@@ -1354,7 +1338,6 @@ impl Encoder {
         };
         let tag = d.map(|d| FloraTag { generation: d.generation, base: d.base, end: d.end });
         let (view, flora, fauna) = snap.scene_views();
-        self.stands.set_covered_faces(snap.covered_faces());
         let same;
         let changes = match since {
             FloraSince::Whole => None,
@@ -1442,8 +1425,7 @@ impl Encoder {
             self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, self.pool.as_deref());
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
-        let mark_sites = since.filter(|c| self.sparse && !c.ground_all).and_then(|c| mark_sites(c, flora));
-        self.encode_marks(view, flora, fauna, &out.material, now, mark_sites.as_deref(), &mut out.marks);
+        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
@@ -2825,38 +2807,3 @@ mod changes_tests;
 #[path = "tests/cover_wire_stands.rs"]
 mod cover_wire_stands;
 
-/// SEED-MARKS: no seed mark on field or stand cover, through the copier into the encoder.
-#[cfg(test)]
-#[path = "tests/seed_marks_field.rs"]
-mod seed_marks_field;
-
-/// SEED-MARKS: the change-only mark pass revisits the faces of listed stands.
-#[cfg(test)]
-mod mark_sites_tests {
-    use super::*;
-    use cubarium_voxel_flora::{Flora, FloraConfig, groundcover::drawn_stand, CoverStock, FieldCell};
-
-    fn stand_on(cfg: &FloraConfig, site: Site) -> Stand {
-        let stock = CoverStock {
-            species: Species::Springturf, cover: 1.0, wood: 0.5, foliage: 0.5, reserve: 0.0, mineral: 0.0,
-            aeration_stress: 0.0, cured: false, dry_s: 0.0, defence: 0.0, light: 0.0, moisture: 1.0,
-            water_m3: 0.0, parcel: 0.0,
-        };
-        drawn_stand(cfg, &FieldCell { site, faces: 1, stocks: vec![stock] }, &stock)
-    }
-
-    #[test]
-    fn listed_stands_add_their_faces_and_a_removal_reads_every_site() {
-        let cfg = FloraConfig::default();
-        let flora = Flora::new(cfg.clone());
-        let (a, b, g) = (Site { x: 1, y: 2, z: 0 }, Site { x: 4, y: 2, z: 0 }, Site { x: 9, y: 2, z: 0 });
-        let stands = [stand_on(&cfg, a), stand_on(&cfg, b)];
-        let fv = FloraView { stands: &stands, config: &cfg, ..flora.view() };
-        let only_ground = StandChanges { old_len: 2, new_len: 2, ground: vec![g], ..StandChanges::default() };
-        assert_eq!(mark_sites(&only_ground, fv).as_deref(), Some(&[g][..]));
-        let one_stand = StandChanges { stands: vec![1], ..only_ground.clone() };
-        assert_eq!(mark_sites(&one_stand, fv).as_deref(), Some(&[g, b][..]), "the listed stand's face, not the other's");
-        let removal = StandChanges { removed: vec![99], ..one_stand };
-        assert_eq!(mark_sites(&removal, fv), None, "a stand gone leaves no face to read: every site");
-    }
-}

@@ -80,13 +80,13 @@ pub struct GroundMark {
     pub kind: u8,
     /// Plant species, or -1 for unspecialised detritus.
     pub species: i32,
-    /// Organic stock; for seeds, the named species' total bank stock.
+    /// Organic stock.
     pub stock: f32,
     /// Glassfilm coverage strength, otherwise 1.
     pub strength: f32,
 }
 
-pub const MARK_KINDS: [&str; 5] = ["log", "litter", "carrion", "glassfilm", "seed_bank"];
+pub const MARK_KINDS: [&str; 4] = ["log", "litter", "carrion", "glassfilm"];
 pub const VINE_ROOTED: u8 = 1;
 pub const VINE_HANGING: u8 = 2;
 pub const VINE_EMISSIVE: u8 = 4;
@@ -452,7 +452,7 @@ impl Tracker {
         let fv = flora.view();
         let mut marks = vec![Vec::new(); self.marks.len()];
         for g in fv.ground {
-            let bits = view_state::ground_marks(g, &fv);
+            let bits = view_state::ground_marks(g);
             let mut add = |kind: u8, species: i32, stock: f32, strength: f32| {
                 let c = self.chunk_of_site(g.site);
                 marks[c].push(GroundMark {
@@ -467,9 +467,6 @@ impl Tracker {
                 if bits[kind] != 0 {
                     add(kind as u8, -1, stock as f32, 1.0);
                 }
-            }
-            if let Some(sp) = bits[3].checked_sub(1).and_then(|i| cubarium_voxel_flora::Species::ALL.get(i as usize)) {
-                add(4, sp.index() as i32, g.seed_organic(*sp) as f32, 1.0);
             }
         }
         for film in view_state::film_marks(fv) {

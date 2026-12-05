@@ -133,6 +133,10 @@ struct Args {
     /// `OUT/<camera>-gpu.json`.
     #[arg(long, default_value_t = 0)]
     measure_frames: u32,
+    /// COVER-FAULTS: during the orbit clip, also move the focus by this many voxels along x
+    /// and z (a slow pan across the ground), `DX,DZ`.
+    #[arg(long, value_delimiter = ',')]
+    pan: Vec<f32>,
     /// Advance the world during the orbit.
     #[arg(long)]
     orbit_live: bool,
@@ -733,8 +737,8 @@ fn main() -> Result<()> {
         std::fs::create_dir_all(&dir)?;
         if args.fine {
             live.host.with_frozen_free_frame(|_, _, core, _| {
-                let count = core.fine_stats().map_or(0, |stats| stats.instances);
-                eprintln!("hosted_capture: {name} drew {count} fine instances");
+                let (count, dropped, entries) = core.fine_stats().map_or((0, 0, 0), |stats| (stats.instances, stats.dropped, stats.entries));
+                eprintln!("hosted_capture: {name} drew {count} fine instances ({dropped} left out, {entries} entries)");
                 Ok(())
             })?;
         }
@@ -839,7 +843,12 @@ fn main() -> Result<()> {
         } else { None };
         if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
         let tick_start = live.clock().map(|c| c.tick);
+        let (focus0, pan) = (cam.focus, [args.pan.first().copied().unwrap_or(0.0), args.pan.get(1).copied().unwrap_or(0.0)]);
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
+            if pan != [0.0; 2] {
+                let k = (e / secs) as f32;
+                l.host.free_set_focus([focus0[0] + pan[0] * k, focus0[1], focus0[2] + pan[1] * k]);
+            }
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
                 let d = (want - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;

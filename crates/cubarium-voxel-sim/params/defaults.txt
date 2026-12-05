@@ -6750,7 +6750,6 @@ flora.plant_slice_tile	16
 flora.plant_slices	40
 flora.seed_check_s	30.0
 flora.seed_eddy_ratio	0.1
-flora.seed_mark_recent_s	120.0
 flora.seed_wind_m_per_s	2.0
 flora.siphonreed.alive_min	0.02
 flora.siphonreed.alpha	2.0

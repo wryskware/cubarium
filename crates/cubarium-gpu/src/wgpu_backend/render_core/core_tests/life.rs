@@ -836,6 +836,32 @@ fn figures_past_the_buffers_are_left_out_and_draw_nothing() {
     rig.no_errors();
 }
 
+/// COVER-FAULTS: the fine pass's instances have figure slots of their own past the animals':
+/// with a frame of [`MAX_FIGS`] animal figures (every slot the animals have) all 64 fine
+/// instances in view still draw, and their records fit the figure buffer after the animals'
+/// (no validation error). The room used to be what the animals left: here none.
+#[test]
+fn fine_instances_draw_beside_a_frame_full_of_animal_figures() {
+    use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    let figures = (0..MAX_FIGS as u64).map(|id| figure(id, tile([18.5, 2.0, 12.5], 0), None, 0.0)).collect();
+    rig.r.set_figures(FigureFrame { figures, palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default() });
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let cube = super::cover_put_indep::block(&[[0.1, 0.8, 0.2]], 1);
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![cube], ..Default::default() })).unwrap();
+    let n = 64u32;
+    let at = |i: u32| [15.5 + (i % 8) as f32, 2.0, 9.5 + (i / 8) as f32];
+    core.set_fine_instances((0..n).map(|i| FineInstance { key: 1000 + u64::from(i), model: 0,
+        place: FinePlace::Free { pos: at(i), heading: 0.0 } }).collect(), crate::fine::LodLook::default(), Some(0));
+    let view = CoreCamera::orthographic([18.5, 3.0, 12.5], 0.0, 90.0, 16.0).view(PIC);
+    rig.shot(&mut core, &view, life());
+    let stats = core.fine_stats().expect("a fine pass");
+    assert_eq!((stats.instances, stats.dropped), (n, 0), "every fine instance in view drew");
+    rig.no_errors();
+}
+
 // --- LAYER-B-RECT: layer B over the cross-fading figures' rect only -------------------------------
 
 /// Layer B's bytes a pixel, from its formats: 4 samples of rgba16f colour, r32 figure, rgba16f
