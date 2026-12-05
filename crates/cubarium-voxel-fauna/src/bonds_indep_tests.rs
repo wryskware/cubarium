@@ -501,7 +501,7 @@ fn seats<'a>(t: &'a [(u64, bool, Bonds)], order: &[usize]) -> Vec<Seat<'a>> {
 }
 
 fn group(label: u64, pair: (u64, u64), grown: &[u64], dependants: &[u64]) -> Group {
-    Group { label, pair: Some(pair), grown: grown.to_vec(), dependants: dependants.to_vec() }
+    Group { label, pairs: vec![pair], grown: grown.to_vec(), dependants: dependants.to_vec() }
 }
 
 #[test]

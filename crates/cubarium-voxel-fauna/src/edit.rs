@@ -22,7 +22,7 @@
 //!   fewer than `parasite_max_per_host` riders, that bears the rider ([`crate::host_bears`]).
 //!
 //! **Social ties** (BONDS stage 1). No lineage keeps a group record: a pack lineage's groups
-//! are read out of its bonds ([`crate::social::groups`]), labelled by their pair's lower id;
+//! are read out of its bonds ([`crate::social::groups`]), labelled by their lowest paired id;
 //! the herds, troops and the loftstrider calf's family are kin each body senses.
 //! - `Group::Auto` on a pack lineage joins the nearest group of the lineage whose den is within
 //!   half its `social.found_den_spacing_m`; with none, an adult founds a new group (its den the
@@ -398,8 +398,8 @@ impl crate::live::Cx<'_> {
 
     /// **Body `id` placed into a group** (BONDS stage 1, [`Cx::resolve_group`]'s answer): a new
     /// group's founder gets its own den on `site` and a founder's pedigree. A body joining
-    /// group `label`: a juvenile is born to the group's carrier (its pair's lower id, else its
-    /// label) and that carrier's mate ([`crate::step::born_social`]: pedigree, den, care
+    /// group `label`: a juvenile is born to the group's carrier (the body `label`: the lowest id
+    /// among its paired members, else its lowest id) and that carrier's mate ([`crate::step::born_social`]: pedigree, den, care
     /// ties), its recorded mother the carrier, so it is a dependent; a grown body is an
     /// unrelated newcomer tied at full strength both ways to every grown member and given the
     /// carrier's den. Returns the group's label.
@@ -418,7 +418,7 @@ impl crate::live::Cx<'_> {
             let see = crate::live::AsSee::see(self);
             let ro = crate::pack::read_out_of(&see);
             match ro.groups.iter().find(|g| g.label == label) {
-                Some(g) => (g.pair.map_or(label, |p| p.0), g.grown.clone()),
+                Some(g) => (label, g.grown.clone()),
                 None => {
                     see.animal_by_id(label)?;
                     let grown = ro.group_of(label).and_then(|l| ro.groups.iter().find(|g| g.label == l)).map_or_else(|| vec![label], |g| g.grown.clone());

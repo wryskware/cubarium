@@ -3,18 +3,29 @@
 //! it: the packs are built on demand from a frozen snapshot of the bodies and their bond
 //! tables, for the census and the inspector.
 //!
-//! **The read-out** ([`groups`]), over the bodies of lineages with a social table:
-//! 1. Each pack starts from a mated pair whose two-sided tie (the weaker of the two sides) is
-//!    at `group_level` or above. Its label is the pair's lower id.
-//! 2. Every other grown body joins the pair holding its strongest two-sided tie at that level
-//!    (the tie to either partner), the lower label winning a tie. So one helper with friends in
-//!    two packs joins one and cannot fuse them.
-//! 3. The grown left over group one hop from the best connected: the one with the most
-//!    two-sided ties at `group_level` among them (the lower id on a tie) and those it is tied
-//!    to make a group, labelled by its lowest id, and so on while any such tie is left.
-//! 4. A dependent joins its carer's group: the strongest of its care ties whose holder is in
-//!    a group, else its mother's group.
-//! 5. The grown in no group are loners; a dependent whose carers are in none is a stray.
+//! **The read-out** ([`groups`]), over the bodies of lineages with a social table. Two bodies
+//! are *tied* when the weaker side of their two-sided tie is at `group_level` or above (the
+//! higher of their two lineages' levels). A pack is everyone tied together as packmates,
+//! however many pairs it holds (Wrysk, 2026-12-05); a mated pair founds no pack by itself:
+//! 1. **The mated pairs**: two grown bodies that each name the other as mate and are tied.
+//! 2. **The pairs join up**: two sets of pairs are one pack when the ties between them are not
+//!    all held by one body (put otherwise: two of those ties share no body). Merged to a fixed
+//!    point, which is the same whatever order the merging takes (the test only gains ties as
+//!    sets grow). So a family whose grown young have paired at home stays one pack, while one
+//!    body tied across (a disperser settled with a new mate it brought, still tied to its
+//!    parents; one hound tied into two packs) fuses nothing.
+//! 3. **Every other grown body** joins the pack holding its strongest tie to a paired member,
+//!    the lower label winning a tie. So one helper with friends in two packs joins one and
+//!    cannot fuse them.
+//! 4. **The grown left over** group one hop from the best connected: the one with the most
+//!    ties among them (the lower id on a tie) and those it is tied to make a pairless pack,
+//!    and so on while any such tie is left.
+//! 5. **A dependent** joins its carer's pack: the strongest of its care ties whose holder is
+//!    in a pack, else its mother's pack.
+//! 6. The grown in no pack are loners; a dependent whose carers are in none is a stray.
+//!
+//! A pack's label is the lowest id among its paired members, or for a pairless pack its
+//! lowest id.
 
 use rustc_hash::FxHashMap;
 
@@ -43,10 +54,10 @@ pub fn care_until(config: &FaunaConfig, a: &Animal, now: u64) -> u64 {
 /// **One pack as the read-out finds it** (module note).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Group {
-    /// The pair's lower id, or for a pairless group its lowest id.
+    /// The lowest id among its paired members, or for a pairless group its lowest id.
     pub label: u64,
-    /// The mated pair it formed round, lower id first.
-    pub pair: Option<(u64, u64)>,
+    /// Its mated pairs, each lower id first, in order; empty for a pairless group.
+    pub pairs: Vec<(u64, u64)>,
     /// Its grown members in id order, the pair included.
     pub grown: Vec<u64>,
     /// Its dependent young in id order.
@@ -69,9 +80,9 @@ impl ReadOut {
         self.groups.iter().find(|g| g.grown.contains(&id) || g.dependants.contains(&id)).map(|g| g.label)
     }
 
-    /// The mated pairs among the groups.
+    /// The mated pairs in all the groups.
     pub fn pairs(&self) -> usize {
-        self.groups.iter().filter(|g| g.pair.is_some()).count()
+        self.groups.iter().map(|g| g.pairs.len()).sum()
     }
 }
 
@@ -119,43 +130,77 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
     let at: FxHashMap<u64, usize> = order.iter().map(|&i| (seats[i].id, i)).collect();
     let one = |holder: usize, peer: u64| seats[holder].bonds.map_or(0.0, |t| t.strength(peer, now, &seats[holder].rules));
     let tie = |a: usize, b: usize| one(a, seats[b].id).min(one(b, seats[a].id));
-    let level = |i: usize| seats[i].rules.social.group_level;
+    let level = |a: usize, b: usize| seats[a].rules.social.group_level.max(seats[b].rules.social.group_level);
+    let tied = |a: usize, b: usize| a != b && tie(a, b) >= level(a, b);
     let mut out = ReadOut::default();
     // Group index of each seat.
     let mut placed: Vec<Option<usize>> = vec![None; seats.len()];
 
-    // 1. The mated pairs.
+    // 1. The mated pairs, as seat indices lower id first, in id order.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut paired = vec![false; seats.len()];
     for &i in &order {
         let s = &seats[i];
-        if s.dependent || placed[i].is_some() {
+        if s.dependent || paired[i] {
             continue;
         }
         let Some(m) = s.bonds.and_then(|t| t.mate(now, &s.rules)) else { continue };
         let Some(&j) = at.get(&m) else { continue };
-        if j == i || seats[j].dependent || placed[j].is_some() {
+        if j == i || seats[j].dependent || paired[j] {
             continue;
         }
         let mutual = seats[j].bonds.and_then(|t| t.mate(now, &seats[j].rules)) == Some(s.id);
-        if mutual && tie(i, j) >= level(i) {
-            let (lo, hi) = (s.id.min(m), s.id.max(m));
-            placed[i] = Some(out.groups.len());
-            placed[j] = Some(out.groups.len());
-            out.groups.push(Group { label: lo, pair: Some((lo, hi)), grown: vec![lo, hi], dependants: Vec::new() });
+        if mutual && tied(i, j) {
+            paired[i] = true;
+            paired[j] = true;
+            pairs.push(if s.id < m { (i, j) } else { (j, i) });
         }
     }
 
-    // 2. The other grown join the pair they are most tied to.
-    let pairs = out.groups.len();
+    // 2. The pairs join up: sets of pairs merge while the ties between two of them are not all
+    // held by one body, to the fixed point.
+    let mut sets: Vec<Vec<usize>> = pairs.iter().map(|&(a, b)| vec![a, b]).collect();
+    let joined = |x: &[usize], y: &[usize]| {
+        let cross: Vec<(usize, usize)> = x.iter().flat_map(|&a| y.iter().map(move |&b| (a, b))).filter(|&(a, b)| tied(a, b)).collect();
+        let Some(&(a, b)) = cross.first() else { return false };
+        !cross.iter().all(|&(c, _)| c == a) && !cross.iter().all(|&(_, d)| d == b)
+    };
+    'merge: loop {
+        for x in 0..sets.len() {
+            for y in x + 1..sets.len() {
+                if joined(&sets[x], &sets[y]) {
+                    let moved = sets.swap_remove(y);
+                    sets[x].extend(moved);
+                    continue 'merge;
+                }
+            }
+        }
+        break;
+    }
+    for set in &mut sets {
+        set.sort_unstable_by_key(|&i| seats[i].id);
+        let g = out.groups.len();
+        let mut group = Group { label: seats[set[0]].id, ..Group::default() };
+        for &i in set.iter() {
+            placed[i] = Some(g);
+            group.grown.push(seats[i].id);
+        }
+        group.pairs = pairs.iter().filter(|(a, _)| placed[*a] == Some(g)).map(|&(a, b)| (seats[a].id, seats[b].id)).collect();
+        out.groups.push(group);
+    }
+
+    // 3. The other grown join the pack holding their strongest tie to a paired member.
+    let packs = out.groups.len();
+    let members: Vec<Vec<usize>> = (0..packs).map(|g| out.groups[g].grown.iter().map(|id| at[id]).collect()).collect();
     for &i in &order {
         if seats[i].dependent || placed[i].is_some() {
             continue;
         }
         let mut best: Option<(f64, u64, usize)> = None;
-        for g in 0..pairs {
-            let (a, b) = out.groups[g].pair.expect("a pair's group");
-            let t = tie(i, at[&a]).max(tie(i, at[&b]));
+        for (g, m) in members.iter().enumerate() {
+            let Some(t) = m.iter().filter(|&&j| tied(i, j)).map(|&j| tie(i, j)).max_by(f64::total_cmp) else { continue };
             let label = out.groups[g].label;
-            if t >= level(i) && best.is_none_or(|(bt, bl, _)| t > bt || (t == bt && label < bl)) {
+            if best.is_none_or(|(bt, bl, _)| t > bt || (t == bt && label < bl)) {
                 best = Some((t, label, g));
             }
         }
@@ -165,10 +210,10 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
         }
     }
 
-    // 3. The grown left over, one hop from the best connected.
+    // 4. The grown left over, one hop from the best connected.
     loop {
         let left: Vec<usize> = order.iter().copied().filter(|&i| !seats[i].dependent && placed[i].is_none()).collect();
-        let edges = |i: usize| left.iter().filter(|&&j| j != i && tie(i, j) >= level(i)).count();
+        let edges = |i: usize| left.iter().filter(|&&j| tied(i, j)).count();
         let Some(hub) = left.iter().copied().filter(|&i| edges(i) > 0).max_by(|&a, &b| edges(a).cmp(&edges(b)).then(seats[b].id.cmp(&seats[a].id)))
         else {
             break;
@@ -177,16 +222,16 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
         let mut grown: Vec<u64> = vec![seats[hub].id];
         placed[hub] = Some(g);
         for &j in &left {
-            if j != hub && tie(hub, j) >= level(hub) {
+            if tied(hub, j) {
                 placed[j] = Some(g);
                 grown.push(seats[j].id);
             }
         }
         grown.sort_unstable();
-        out.groups.push(Group { label: grown[0], pair: None, grown, dependants: Vec::new() });
+        out.groups.push(Group { label: grown[0], pairs: Vec::new(), grown, dependants: Vec::new() });
     }
 
-    // 4. The dependants join their carer's group.
+    // 5. The dependants join their carer's group.
     for &i in &order {
         let s = &seats[i];
         if !s.dependent {
@@ -209,7 +254,7 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
         }
     }
 
-    // 5. The loners.
+    // 6. The loners.
     out.loners = order.iter().copied().filter(|&i| !seats[i].dependent && placed[i].is_none()).map(|i| seats[i].id).collect();
     for g in &mut out.groups {
         g.grown.sort_unstable();
@@ -263,8 +308,8 @@ mod tests {
         );
         let out = read_out(&seats(&t, &[]), 0);
         assert_eq!(out.groups.len(), 2, "{out:?}");
-        assert_eq!(out.groups[0], Group { label: 1, pair: Some((1, 2)), grown: vec![1, 2, 3], dependants: vec![] });
-        assert_eq!(out.groups[1], Group { label: 5, pair: Some((5, 6)), grown: vec![5, 6], dependants: vec![] });
+        assert_eq!(out.groups[0], Group { label: 1, pairs: vec![(1, 2)], grown: vec![1, 2, 3], dependants: vec![] });
+        assert_eq!(out.groups[1], Group { label: 5, pairs: vec![(5, 6)], grown: vec![5, 6], dependants: vec![] });
         assert_eq!(out.loners, vec![4]);
         assert_eq!(out.pairs(), 2);
     }
@@ -298,7 +343,111 @@ mod tests {
             ],
         );
         let out = read_out(&seats(&t, &[]), 0);
-        assert_eq!(out.groups[0], Group { label: 10, pair: None, grown: vec![10, 11, 12, 13], dependants: vec![] });
+        assert_eq!(out.groups[0], Group { label: 10, pairs: vec![], grown: vec![10, 11, 12, 13], dependants: vec![] });
         assert_eq!(out.loners, vec![14]);
+    }
+
+    /// The read-out of `t` in id order and reversed, checked equal; the id-order one.
+    fn both_ways(t: &FxHashMap<u64, Bonds>, dependants: &[u64]) -> ReadOut {
+        let forward = seats(t, dependants);
+        let mut back = forward.clone();
+        back.reverse();
+        let out = read_out(&forward, 0);
+        assert_eq!(read_out(&back, 0), out, "the read-out does not depend on body order");
+        out
+    }
+
+    #[test]
+    fn a_family_whose_helpers_paired_at_home_is_one_pack_of_two_pairs() {
+        use BondKind::*;
+        // Parents 1-2; their grown young 3-4 have paired; all four tied; 9 is a pup of 1.
+        let t = tables(
+            &[1, 2, 3, 4, 9],
+            &[
+                (1, 2, Mate, Mate, 0.8),
+                (3, 4, Mate, Mate, 0.8),
+                (3, 1, Parent, Young, 0.8),
+                (3, 2, Parent, Young, 0.8),
+                (4, 1, Parent, Young, 0.8),
+                (4, 2, Parent, Young, 0.8),
+                (9, 1, Parent, Young, 0.9),
+            ],
+        );
+        let out = both_ways(&t, &[9]);
+        assert_eq!(out.groups, vec![Group { label: 1, pairs: vec![(1, 2), (3, 4)], grown: vec![1, 2, 3, 4], dependants: vec![9] }]);
+        assert_eq!(out.pairs(), 2);
+    }
+
+    #[test]
+    fn a_disperser_with_a_new_mate_still_tied_to_its_parents_is_its_own_pack() {
+        use BondKind::*;
+        // Parents 1-2 with helper 5 at home; their young 3 settled with 7, who knows none of
+        // them; 3 still holds both parents and, more weakly, its sibling.
+        let t = tables(
+            &[1, 2, 3, 5, 7],
+            &[
+                (1, 2, Mate, Mate, 0.8),
+                (3, 7, Mate, Mate, 0.8),
+                (3, 1, Parent, Young, 0.9),
+                (3, 2, Parent, Young, 0.9),
+                (3, 5, Companion, Companion, 0.6),
+                (5, 1, Parent, Young, 0.8),
+                (5, 2, Parent, Young, 0.8),
+            ],
+        );
+        let out = both_ways(&t, &[]);
+        assert_eq!(
+            out.groups,
+            vec![
+                Group { label: 1, pairs: vec![(1, 2)], grown: vec![1, 2, 5], dependants: vec![] },
+                Group { label: 3, pairs: vec![(3, 7)], grown: vec![3, 7], dependants: vec![] },
+            ]
+        );
+    }
+
+    #[test]
+    fn one_hound_tied_into_two_packs_fuses_neither_alone_or_paired() {
+        use BondKind::*;
+        // Packs 1-2 and 5-6, untied to each other; 3 is tied to all four.
+        let base = [
+            (1, 2, Mate, Mate, 0.8),
+            (5, 6, Mate, Mate, 0.8),
+            (3, 1, Companion, Companion, 0.7),
+            (3, 2, Companion, Companion, 0.7),
+            (3, 5, Companion, Companion, 0.9),
+            (3, 6, Companion, Companion, 0.9),
+        ];
+        let out = both_ways(&tables(&[1, 2, 3, 5, 6], &base), &[]);
+        assert_eq!(out.groups.len(), 2, "{out:?}");
+        assert_eq!(out.groups[0].grown, vec![1, 2]);
+        assert_eq!(out.groups[1].grown, vec![3, 5, 6], "it joins its stronger ties");
+        // 3 paired with 8, who knows nobody else: three packs.
+        let mut ties = base.to_vec();
+        ties.push((3, 8, Mate, Mate, 0.8));
+        let out = both_ways(&tables(&[1, 2, 3, 5, 6, 8], &ties), &[]);
+        let grown: Vec<Vec<u64>> = out.groups.iter().map(|g| g.grown.clone()).collect();
+        assert_eq!(grown, vec![vec![1, 2], vec![3, 8], vec![5, 6]]);
+    }
+
+    #[test]
+    fn pairs_tied_through_two_bodies_join_and_chain() {
+        use BondKind::*;
+        // Pairs 1-2, 3-4, 5-6: 3 tied to 1 and 4 to 2; 5 tied to 3 and 6 to 4. No tie between
+        // 1-2 and 5-6, yet each link is held by two bodies, so all three are one pack.
+        let t = tables(
+            &[1, 2, 3, 4, 5, 6],
+            &[
+                (1, 2, Mate, Mate, 0.8),
+                (3, 4, Mate, Mate, 0.8),
+                (5, 6, Mate, Mate, 0.8),
+                (3, 1, Companion, Companion, 0.7),
+                (4, 2, Companion, Companion, 0.7),
+                (5, 3, Companion, Companion, 0.7),
+                (6, 4, Companion, Companion, 0.7),
+            ],
+        );
+        let out = both_ways(&t, &[]);
+        assert_eq!(out.groups.len(), 1, "{out:?}");
+        assert_eq!(out.groups[0].pairs, vec![(1, 2), (3, 4), (5, 6)]);
     }
 }

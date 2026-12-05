@@ -84,7 +84,7 @@ fn the_read_out_finds_the_two_founded_groups() {
     let (fauna, g1, g2, _, _) = two_groups();
     let out = crate::social::groups(&fauna);
     assert_eq!(out.groups.len(), 2, "{out:?}");
-    assert_eq!(out.groups[0].pair, Some((g1[0], g1[1])));
+    assert_eq!(out.groups[0].pairs, vec![(g1[0], g1[1])]);
     assert_eq!(out.groups[0].grown, g1);
     assert_eq!(out.groups[1].grown, g2);
     assert!(out.loners.is_empty() && out.strays.is_empty());

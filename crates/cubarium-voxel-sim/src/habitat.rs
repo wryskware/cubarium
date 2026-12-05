@@ -5488,7 +5488,7 @@ mod tests {
             let d = from_den(world, a, den);
             assert!(d <= table.den_radius_m, "#{} is {d} m from its den", a.id);
         }
-        assert!(pack.pair.is_some());
+        assert_eq!(pack.pairs.len(), 1);
     }
 
     #[test]
