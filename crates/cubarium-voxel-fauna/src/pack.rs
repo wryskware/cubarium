@@ -1188,16 +1188,25 @@ fn head(a: &Animal, want: f64, forward: f64, feed: f64) -> Actions {
 /// turns onto the route's next leg, no faster than carries it `Pack::route_swing_voxels`
 /// across its line in a period (at the full pace with the turn [`head`] still allows, it
 /// swung a column wide).
-fn route_go(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: cubarium_voxel::WrapM, feed: f64) -> Actions {
+fn route_go(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, to: (f64, f64), ring: cubarium_voxel::WrapM, feed: f64) -> Actions {
+    route_run(fauna, view, a, founder, to, ring, 1.0, feed)
+}
+
+/// **BONDS-PUPFLEE, a run on a route**: [`route_go`] at `top` times its pace (its sprint,
+/// [`crate::gait::sprint_forward`]; 1 is the walk): the same landing on the route's point within
+/// a controller period and the same swing, measured over the run's travel.
+#[allow(clippy::too_many_arguments)]
+fn route_run(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, founder: crate::Founder, (x, z): (f64, f64), ring: cubarium_voxel::WrapM, top: f64, feed: f64) -> Actions {
     let fauna = &fauna.see();
     let m = fauna.config.manifest(founder);
-    let travel = (m.cruise_m_per_s * m.controller_period_s).max(1e-9);
+    let top = top.max(1.0);
+    let travel = (m.cruise_m_per_s * top * m.controller_period_s).max(1e-9);
     let (dx, dz, d) = delta(a, x, z, ring);
     let want = dx.atan2(dz);
     let across = angle_to(a.pose.heading_rad, want).sin().abs() * travel;
     let room = fauna.config.founder(founder).pack.map_or(0.0, |t| t.route_swing_voxels) * view.config.voxel_m;
     let swing = if across > 0.0 && room > 0.0 { room / across } else { 1.0 };
-    head(a, want, (d / travel).min(swing).min(1.0), feed)
+    head(a, want, top * (d / travel).min(swing).min(1.0), feed)
 }
 
 /// **PIT-2, the point on a route**: the node of `field`'s route a body at `a` on node `from`

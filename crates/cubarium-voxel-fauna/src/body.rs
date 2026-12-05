@@ -853,6 +853,13 @@ pub struct Pack {
     /// placeholder: past the 20-25 m a pack's kills lie from its den in the scenes).
     #[serde(default = "pack_pup_kill_m")]
     pub pup_kill_m: f64,
+    /// **BONDS-PUPFLEE** (Wrysk 2026-12-05: "pups run home when strangers show up"): a
+    /// dependent pup that senses a grown Veilhound it holds no packmate tie with runs to its
+    /// den and stays within `den_radius_m` while it senses one and for this long after it last
+    /// did, seconds ([`crate::pack::tactics`]). 60 (a placeholder: a stranger gone from sight for
+    /// a minute no longer keeps the litter in).
+    #[serde(default = "pack_pup_flee_hold_s")]
+    pub pup_flee_hold_s: f64,
     /// Young in one litter: 2 up to this. 4.
     pub litter_size_max: u32,
     /// The breeder's litters are at least this far apart, seconds. 3 clock-days (the
@@ -1070,6 +1077,10 @@ fn pack_pup_kill_m() -> f64 {
     Pack::CHORISTER.pup_kill_m
 }
 
+fn pack_pup_flee_hold_s() -> f64 {
+    Pack::CHORISTER.pup_flee_hold_s
+}
+
 impl Pack {
     /// **A litter by condition** (LIFE-HISTORY, [`Pack::litter_by_condition`]): a breeder at
     /// reserve fraction `r` has `1 + floor(c × litter_size_max)` young, at most
@@ -1101,6 +1112,7 @@ impl Pack {
         pup_feast_m: 10.0,
         pup_travel_age_fraction: 0.5,
         pup_kill_m: 30.0,
+        pup_flee_hold_s: 60.0,
         litter_size_max: 4,
         litter_interval_s: 0.10 * YEAR_S,
         independence_age_s: CHORISTER_INDEPENDENCE_S,

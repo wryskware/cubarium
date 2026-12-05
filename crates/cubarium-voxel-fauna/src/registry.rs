@@ -624,6 +624,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.pup_feast_m", "m", nonneg, "a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there").optional(),
         r("pack.pup_travel_age_fraction", "x independence age", nonneg, "BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m").optional(),
         r("pack.pup_kill_m", "m", nonneg, "BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from").optional(),
+        r("pack.pup_flee_hold_s", "s", nonneg, "BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound with no packmate tie to it runs home to its den and stays within den_radius_m while it senses one and this long after").optional(),
         r("pack.litter_size_max", "young", nonneg, "a litter is 2 up to this").optional().prov("decision"),
         r("pack.litter_interval_s", "s", nonneg, "a pair's litters are at least this far apart (either partner's last litter)").optional().prov("decision"),
         r("pack.independence_age_s", "s", nonneg, "a pup cannot strike until this age").optional().prov("decision"),
