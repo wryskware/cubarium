@@ -2802,11 +2802,16 @@ impl Shared {
                 let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
                 // PRESENTER-LEAN: the vine bricks this picture scanned, and the vine lists built.
                 let vine_builds = st.sink.core.as_ref().map_or((0, 0), |(core, _)| core.vine_builds());
+                let fine = st.sink.core.as_ref().and_then(|(core, _)| core.fine_stats());
                 eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
                     "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
                     "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    // PIC-FINE: the fine models' host share, the fine pass's prepare (inside
+                    // `record_ms`) and what it drew.
+                    "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),
+                    "fine_draws":fine.map(|f| f.draws),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
                     "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds}));

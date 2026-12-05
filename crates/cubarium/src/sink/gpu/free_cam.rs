@@ -1005,6 +1005,9 @@ pub struct FreeFrame {
 pub struct FreeCpu {
     pub uploads_ms: f64,
     pub prepare_fine_ms: f64,
+    /// PIC-FINE: the fine models' share of `prepare_fine_ms` (instances, poses, cover puts),
+    /// the vines' being the rest.
+    pub fine_models_ms: f64,
     pub record_ms: f64,
     pub submit_ms: f64,
     pub total_ms: f64,
@@ -2071,6 +2074,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
+        out.cpu.fine_models_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
         // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
         // next frame) and charges the fit like the fine models'.
