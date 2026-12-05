@@ -22,6 +22,9 @@ mod bonds_patrol;
 #[path = "bonds_patrol_indep_tests.rs"]
 mod bonds_patrol_indep;
 
+#[path = "bonds_meat_indep_tests.rs"]
+mod bonds_meat_indep;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
