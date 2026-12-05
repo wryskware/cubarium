@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (787 rows)
+**`world.*`** (791 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -145,6 +145,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.raised_lakes.*.at.*` | (absent) | voxel index | [0, inf) |  | - | structural | a raised lake's declared cell, x then y then z: a void cell inside its bowl, written by the generator |
 | `world.raised_lakes.*.level_y` | (absent) | row | [0, inf) |  | - | structural | a raised lake's level: its water stands in the rows below this one, never past its bowl's spill |
 | `world.raised_lakes.*.feed_m3_per_s` | (absent) | m3/s | [0, inf) |  | - | placeholder | a raised lake's own spring, out of the aquifer above the stream's floor; what tops the lake runs out over its lip (0: rain and the lakes above feed it) |
+| `world.exposed_rock.crests` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare crests and summits: ground nothing within 2 m stands more than 0 (a little) to 0.5 m (1) above, itself 1 m (a little) to 0.25 m (1) over the mean ground within 2 m, loses its soil; 0 none |
+| `world.exposed_rock.ledges` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare cliff-top ledges: ground within one voxel (a little) to 0.375 m (1) of a drop of 1.5 m (a little) to 0.75 m (1) loses its soil; 0 none |
+| `world.exposed_rock.scree` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare scree at cliff feet: ground within one voxel (a little) to 0.5 m (1) of a wall 1.5 m (a little) to 0.75 m (1) higher loses its soil; 0 none |
+| `world.exposed_rock.outcrops` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | rock outcrops: this times a quarter of the open ground, picked by a patchy field favouring rises, loses its soil, a third of it one voxel proud; 0 none |
 | `world.materials.rock.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] | 0.01–0.03 | - | placeholder ('provisional crevice number') | the share of a voxel that holds pore water |
 | `world.materials.rock.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.0001–0.01 log | - | placeholder ('provisional crevice number') | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.rock.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] | 0.3–0.7 | - | placeholder ('provisional crevice number') | the share of the pores the material holds against gravity |

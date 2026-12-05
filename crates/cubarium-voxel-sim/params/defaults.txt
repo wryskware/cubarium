@@ -7775,6 +7775,10 @@ world.day.temperature_peak_fraction	0.6666666666666666
 world.day.twilight_deg	6.0
 world.depth	24
 world.evaporation_m_per_s	0.0
+world.exposed_rock.crests	(absent)
+world.exposed_rock.ledges	(absent)
+world.exposed_rock.outcrops	(absent)
+world.exposed_rock.scree	(absent)
 world.film_hold_m	0.0005
 world.film_retention_rock_m	0.002
 world.film_retention_soil_m	0.004

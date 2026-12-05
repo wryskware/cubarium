@@ -398,6 +398,23 @@ pub(crate) fn rows() -> Vec<Row> {
             .optional()
             .prov("placeholder"),
     ]);
+    // ROCK-TERRAIN (Wrysk 2026-12-05: "yeah add exposed rock to the terrain"): options for
+    // where a new world's rock shows, each an amount, none by default and written as no key,
+    // so the rows are optional. Where and how much are Wrysk's to pick.
+    rows.extend([
+        p("exposed_rock.crests", "amount 0..1", Range::closed(0.0, 1.0), "bare crests and summits: ground nothing within 2 m stands more than 0 (a little) to 0.5 m (1) above, itself 1 m (a little) to 0.25 m (1) over the mean ground within 2 m, loses its soil; 0 none")
+            .optional()
+            .prov("placeholder"),
+        p("exposed_rock.ledges", "amount 0..1", Range::closed(0.0, 1.0), "bare cliff-top ledges: ground within one voxel (a little) to 0.375 m (1) of a drop of 1.5 m (a little) to 0.75 m (1) loses its soil; 0 none")
+            .optional()
+            .prov("placeholder"),
+        p("exposed_rock.scree", "amount 0..1", Range::closed(0.0, 1.0), "bare scree at cliff feet: ground within one voxel (a little) to 0.5 m (1) of a wall 1.5 m (a little) to 0.75 m (1) higher loses its soil; 0 none")
+            .optional()
+            .prov("placeholder"),
+        p("exposed_rock.outcrops", "amount 0..1", Range::closed(0.0, 1.0), "rock outcrops: this times a quarter of the open ground, picked by a patchy field favouring rises, loses its soil, a third of it one voxel proud; 0 none")
+            .optional()
+            .prov("placeholder"),
+    ]);
     for (mat, pore, perm, fc, wp, grade, prov) in [
         ("rock", 0.02, 0.001, 0.5, 0.2, "-", "placeholder ('provisional crevice number')"),
         ("soil", 0.35, 0.2, 0.65, 0.28, "-", "derived: a loam (voxel-plant-viability W)"),
