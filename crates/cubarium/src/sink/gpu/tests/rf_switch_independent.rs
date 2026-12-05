@@ -19,6 +19,11 @@ fn selected_lab_gpu() -> Option<(u32, u32)> {
         assert_eq!(selector.as_deref(), Ok("10de:2c02!"), "expected the 5080 lab slot");
         return Some((0x10de, 0x2c02));
     }
+    // Vesper's RTX 3080 Ti Laptop GPU: the labd lane "3080ti", named by the merge checks.
+    if std::env::var("CUBARIUM_TEST_GPU_LANE").as_deref() == Ok("3080ti") {
+        assert_eq!(selector.as_deref(), Ok("10de:2420!"), "expected the 3080ti lab lane");
+        return Some((0x10de, 0x2420));
+    }
     (selector.as_deref() == Ok("10de:2b85!")).then_some((0x10de, 0x2b85))
 }
 

@@ -83,10 +83,16 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="5090"):
     # The device jobs' lane. The RTX 5080 (Wrysk's display card) is for when ComfyUI fills the 5090:
     # labd admits a 5080 task only while the Godot app is closed and the card has the declared memory
     # plus 3 GiB free, one task at a time (no sharing on that lane).
+    # "3080ti" is vesper's card (Wrysk's laptop, an ssh host): for the cargo device jobs when the desktop
+    # is full. The godot job builds in one shared tree on the desktop, so it stays on the 5090.
+    remote = card == "3080ti"
     lane = {"gpu": "5090", "gpu_share": True} if card == "5090" else {"gpu": card}
-    select = {"5090": "10de:2b85!", "5080": "10de:2c02!"}[card]
+    if remote:
+        lane["hosts"] = ["vesper"]
+    godot_lane = {"gpu": "5090", "gpu_share": True} if remote else lane
+    select = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3080ti": "10de:2420!"}[card]
     # Hosted device fixtures refuse the display card unless the test lane is named as well.
-    lane_env = {"MESA_VK_DEVICE_SELECT": select, **({"CUBARIUM_TEST_GPU_LANE": card} if card == "5080" else {})}
+    lane_env = {"MESA_VK_DEVICE_SELECT": select, **({"CUBARIUM_TEST_GPU_LANE": card} if card != "5090" else {})}
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -104,10 +110,11 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="5090"):
         "cargo", "check", "--workspace", "--release", "--lib", "--bins", "--examples"])
     script = out / "godot-shell.sh"
     s["godot"] = {
-        "kind": "command", **lane, "vram_gb": 4,
+        "kind": "command", **godot_lane, "vram_gb": 4,
         "threads": 8, "mem_gb": 16, "l3": True, "local_only": True, "cwd": str(godot_tree),
         "timeout_h": 1, "est_h": 0.4, "priority": 10, "done_marker": "DONE", "fail_marker": "FAILED",
-        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", **lane_env},
+        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8",
+                **({"MESA_VK_DEVICE_SELECT": "10de:2b85!"} if remote else lane_env)},
         "prebuild": ["bash", str(script), "build", sha, "{out}"],
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
@@ -143,8 +150,8 @@ def main():
     ap.add_argument("--render", choices=["auto", "yes", "no"], default="auto",
                     help="the render and water jobs: by changed paths (auto), always, or never")
     ap.add_argument("--godot-tree", help="the Godot job's worktree (default <main>/.claude/worktrees/pm-shell)")
-    ap.add_argument("--gpu", choices=["5090", "5080"], default="5090",
-                    help="the card for the godot, render and water jobs (5080: when ComfyUI fills the 5090)")
+    ap.add_argument("--gpu", choices=["5090", "5080", "3080ti"], default="5090",
+                    help="the card for the godot, render and water jobs (5080: when ComfyUI fills the 5090; 3080ti: render and water on vesper, godot stays on the 5090)")
     ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS))
     ap.add_argument("--dry-run", action="store_true", help="write and print the specs, submit nothing")
     a = ap.parse_args()

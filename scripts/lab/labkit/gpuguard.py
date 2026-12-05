@@ -59,6 +59,7 @@ import shutil
 import subprocess
 
 from dataclasses import replace
+import time
 
 from .core import (GPU_DEVICES, Task, gpu_device_id, gpu_lane, gpu_vendor, refuse_basic_timing, remote_lane,
                    validate_gpu)
@@ -643,6 +644,7 @@ class KernelWatch:
 # ----------------------------------------------------------------------------- the guard
 
 HOLD_KEY = "gpu-hold"
+SAMPLE_MISS_S = 120  # how long a remote card may stay unreadable before its tasks are stopped
 WATCH_KEY = "gpu-watch"
 SCAN_KEY = "gpu-logscan"
 SCAN_CHUNK = 4 << 20
@@ -763,6 +765,7 @@ class GpuGuard:
         self.reported = None
         self.last_vram = None
         self.remote_kernels = {}
+        self.sample_misses = {}  # (host, lane) -> when its VRAM first went unreadable
         self.remote_sources = {}
         self.idle_samples = {}
         self.last_idle = None
@@ -1032,12 +1035,22 @@ class GpuGuard:
                 and getattr(self.d.host(r["host"]), "kind", None) in ("local", "ssh")]
         lanes = {(r["host"], gpu_lane(json.loads(r["spec"]).get("gpu"))) for r in rows}
         for host_name, lane in sorted(lanes):
+            key = (host_name, lane)
             try:
                 free = self.host_free_vram(self.d.host(host_name), lane)
+                self.sample_misses.pop(key, None)
                 if free >= 1.5:
                     continue
                 reason = f"{lane} VRAM watchdog: {free:.2f} GiB free, below 1.5 GiB safety floor"
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                # A remote card is sampled over ssh, and a host's `.local` name fails to resolve
+                # now and then (2026-12-05: one missed lookup killed a 40-minute render run on
+                # vesper). A missed sample is not a fault: only a card that stays unreadable for
+                # SAMPLE_MISS_S stops its tasks. The desktop's own cards keep the strict rule.
+                first = self.sample_misses.setdefault(key, time.time())
+                remote = getattr(self.d.host(host_name), "kind", None) == "ssh"
+                if remote and time.time() - first < SAMPLE_MISS_S:
+                    continue
                 reason = f"{lane} VRAM watchdog: cannot sample free VRAM: {error}"
             self.stop_gpu_tasks(self.lane_key(host_name, lane),
                                 dict(source="watchdog", line=reason), reason=reason)
