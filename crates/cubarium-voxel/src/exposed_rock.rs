@@ -537,6 +537,33 @@ mod tests {
         assert!(bare(&c, &m).iter().any(|&(_, z)| z == 11));
     }
 
+    #[test]
+    fn the_settings_are_set_by_name_written_only_when_asked_and_kept_by_a_save() {
+        // A config that asks for none writes no key: configs and saves read as before.
+        let plain = toml::to_string(&Config::default()).unwrap();
+        assert!(!plain.contains("exposed_rock"), "{plain}");
+        // `--set` reaches a leaf of the table the default leaves out; the rest stay 0.
+        let mut c = Config::default();
+        crate::registry::world().set(&mut c, "world.exposed_rock.ledges", toml::Value::Float(0.5)).unwrap();
+        assert_eq!(c.exposed_rock, only(|s| s.ledges = 0.5));
+        // Out of range is refused by name.
+        let mut bad = Config::default();
+        let e = crate::registry::world().set(&mut bad, "world.exposed_rock.crests", toml::Value::Float(1.5)).unwrap_err();
+        assert!(e.contains("world.exposed_rock.crests"), "{e}");
+        // A `[world]` table names it plainly.
+        let mut table: toml::Table = "[landform]\npreset = \"terrarium-small\"\n[exposed_rock]\noutcrops = 1.0\n".parse().unwrap();
+        table.insert("voxel_m".into(), toml::Value::Float(VM));
+        let read = crate::world_config_from_table(table).unwrap();
+        assert_eq!(read.exposed_rock, only(|s| s.outcrops = 1.0));
+        // A save's config document keeps it, and an old document without it reads as none.
+        let doc = crate::savedoc::to_doc(&c);
+        let (back, _) = crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS).unwrap();
+        assert_eq!(back.exposed_rock, c.exposed_rock);
+        let old = crate::savedoc::to_doc(&Config::default());
+        let (back, _) = crate::savedoc::from_doc_skipping(&old, &Config::default(), crate::config::SKIPPED_FIELDS).unwrap();
+        assert!(back.exposed_rock.is_none());
+    }
+
     /// The small terrarium at a seed with these settings: its rock skyline columns.
     fn small(seed: u64, s: ExposedRock) -> (World, usize) {
         let t = Terrarium::preset("terrarium-small").unwrap();

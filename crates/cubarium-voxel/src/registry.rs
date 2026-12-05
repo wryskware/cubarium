@@ -956,10 +956,18 @@ impl Registry {
         let Some((last, parents)) = rel.split_last() else {
             return Err(unknown(path));
         };
+        // An optional row with no `*` may sit in a table its default leaves out (one written
+        // only when not default, `[world.exposed_rock]`): its missing parents are made.
+        let make_parents = self.row_for(path).is_some_and(|r| r.optional && r.wildcards() == 0);
         let mut node = tree;
         for seg in parents {
             node = match node {
-                Value::Table(t) => t.get_mut(seg.as_str()),
+                Value::Table(t) => {
+                    if make_parents && !t.contains_key(seg.as_str()) {
+                        t.insert(seg.clone(), Value::Table(toml::Table::new()));
+                    }
+                    t.get_mut(seg.as_str())
+                }
                 Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
                 _ => None,
             }

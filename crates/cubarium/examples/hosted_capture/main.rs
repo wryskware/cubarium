@@ -156,6 +156,9 @@ struct Args {
     seed: u64,
     #[arg(long, default_value = "config/desktop/terrarium.toml")]
     sim_config: PathBuf,
+    /// `--found`: `torus` (the default) or `ring` (the strip, as a desktop terrarium is).
+    #[arg(long, value_parser = ["torus", "ring"], default_value = "torus")]
+    topology: String,
     #[arg(long)]
     save_to: Option<PathBuf>,
     /// `--found`: registry `PATH=VALUE` overrides, as `cubarium voxel --set` takes them.
@@ -523,7 +526,7 @@ fn found(args: &Args, root: &Path) -> Result<()> {
     let spec = WorldSpec {
         config: Some(root.join(&args.sim_config)),
         size: Some([args.size[0], args.size[1], args.size[2]]),
-        topology: Some(cubarium_voxel::config::Topology::Torus),
+        topology: Some(if args.topology == "ring" { cubarium_voxel::config::Topology::Ring } else { cubarium_voxel::config::Topology::Torus }),
         seed: Some(args.seed),
         sets: args.sets.clone(),
         ..Default::default()
@@ -556,7 +559,7 @@ fn found(args: &Args, root: &Path) -> Result<()> {
             Err(e) => bail!("the founded world was not saved: {e}"),
         }
     };
-    println!("hosted_capture: founded {:?} torus world (seed {}) saved to {} at tick {}", args.size, args.seed, to.display(), meta.tick);
+    println!("hosted_capture: founded {:?} {} world (seed {}) saved to {} at tick {}", args.size, args.topology, args.seed, to.display(), meta.tick);
     session.close();
     Ok(())
 }
