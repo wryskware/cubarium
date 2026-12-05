@@ -7538,7 +7538,15 @@ flora.wind_shape	2.0
 flora.wind_tries	4
 flora.wood_decomposition	0.0001
 light.antialiasing	"smooth"
+light.camera_pitch_min_deg	-10.0
 light.figure_sun_per_cube	false
+light.horizon	"haze"
+light.horizon_band_worlds	0.5
+light.horizon_curve_worlds	2.0
+light.horizon_deep_curve_worlds	0.75
+light.horizon_flat_worlds	0.25
+light.horizon_limb_worlds	0.15000000596046448
+light.horizon_worlds	1.5
 light.image_aa	0
 light.one_light_anchor	"face"
 light.one_light_full_px	0.800000011920929

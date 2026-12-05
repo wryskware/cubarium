@@ -796,7 +796,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1272 rows)
+**`flora.*`** (1271 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2041,7 +2041,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
 | `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
 | `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
-| `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
@@ -8416,6 +8415,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_haze_ramp_worlds` | 1.0 | larger world-widths | (0, inf) | torus: fade reaches full at start plus ramp; lap cull shares this limit |
 | `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
+
+**`light.*`** (HORIZON: where a torus's copies stop and the free camera's lowest tilt; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.camera_pitch_min_deg` | -10.0 | degrees | [-30, 90) | free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON) |
+| `light.horizon_band_worlds` | 0.5 | larger world-widths | [0, inf) | haze: the fade's width, ending at the draw distance |
+| `light.horizon_curve_worlds` | 2.0 | larger world-widths | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
+| `light.horizon_deep_curve_worlds` | 0.75 | larger world-widths | (0, inf) | curve-deep: radius of the smaller world |
+| `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
+| `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance |
+| `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
+| `light.horizon` | "haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
 
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
