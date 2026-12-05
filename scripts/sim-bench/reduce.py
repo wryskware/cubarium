@@ -53,7 +53,8 @@ def main():
         path = out / "arms" / f"{arm['name']}.jsonl"
         start, warm, end, windows = summary(path)
         if gpu:
-            check_gpu_summary(path, end, manifest["probe"]["ticks"])
+            check_gpu_summary(path, end, manifest["probe"]["ticks"],
+                              (manifest.get("remote_gpu") or {}).get("device", "RTX 5090"))
         if end is None:
             raise SystemExit(f"{arm['name']}: no summary line")
         order = order or [name for name, _ in end.get("phase_order", [])]
