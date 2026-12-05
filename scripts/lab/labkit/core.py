@@ -29,7 +29,16 @@ ARCH = platform.machine()
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
-GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3070": "10de:2484!"}
+# Lane name -> MESA_VK_DEVICE_SELECT (the card's PCI vendor:device; "!" hides every other device).
+GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3070": "10de:2484!", "3080ti": "10de:2420!"}
+# An ssh host's own card (wardian's 3070, vesper's 3080 Ti): placed only where a spec names it and the
+# host lists it (hosts.toml gpu_lanes), always budget-shared (vram_gb required), guarded by that host's
+# free VRAM and its kernel journal over ssh (labkit/gpuguard.py, remote_tick). A new one is a line in
+# GPU_DEVICES, its name here, and the host's gpu_lanes / gpu_pci_buses.
+REMOTE_GPU_LANES = frozenset({"3070", "3080ti"})
+# What a lane's task gets as CUBARIUM_GPU when the lane name is not a part of the adapter's name
+# (the water and renderer pick the adapter whose name contains it): "NVIDIA GeForce RTX 3080 Ti Laptop GPU".
+GPU_ADAPTER_NAMES = {"3080ti": "3080 ti"}
 
 
 def gpu_lane(value):
@@ -37,16 +46,27 @@ def gpu_lane(value):
     return "5090" if value is True else value if isinstance(value, str) else None
 
 
+def remote_lane(lane):
+    """Is `lane` an ssh host's own card (REMOTE_GPU_LANES)?"""
+    return lane in REMOTE_GPU_LANES
+
+
+def gpu_adapter(lane):
+    """CUBARIUM_GPU for a task on `lane`: a part of that card's adapter name."""
+    return GPU_ADAPTER_NAMES.get(lane, lane)
+
+
 def validate_gpu(value, vram_gb=None, env=None, gpu_share=False):
     import math
     if value is not None and value is not True and value is not False and value not in GPU_DEVICES:
-        raise ValueError('gpu must be true, false, "5090", "5080" or "3070"')
+        raise ValueError("gpu must be true, false, " + ", ".join(f'"{name}"' for name in GPU_DEVICES))
     lane = gpu_lane(value)
     if not isinstance(gpu_share, bool):
         raise ValueError('gpu_share must be true or false')
-    if gpu_share and lane not in ("5090", "3070"):
-        raise ValueError('gpu_share requires gpu = true, "5090" or "3070"')
-    if (lane in ("5080", "3070") or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
+    if gpu_share and lane != "5090" and not remote_lane(lane):
+        raise ValueError('gpu_share requires gpu = true, "5090" or a remote lane ('
+                         + ", ".join(f'"{name}"' for name in sorted(REMOTE_GPU_LANES)) + ")")
+    if (lane == "5080" or remote_lane(lane) or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
                            or not math.isfinite(vram_gb) or vram_gb <= 0):
         raise ValueError('guarded GPU tasks require a positive finite vram_gb')
     selected = (env or {}).get("MESA_VK_DEVICE_SELECT")
@@ -79,9 +99,9 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
-    gpu: bool | str = False          # true = 5090; named 5090/5080/3070
+    gpu: bool | str = False          # true = 5090; a GPU_DEVICES name (5090/5080/3070/3080ti)
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
-    gpu_share: bool = False          # opt-in on 5090; always enabled on 3070
+    gpu_share: bool = False          # opt-in on 5090; always enabled on a remote lane (3070, 3080ti)
     vram_gb: float | None = None     # peak budget required for shared tasks and guarded lanes
     gpu_fallback: bool = True        # a shared 5090 task may move to the 5080 while ComfyUI holds the
                                      # 5090 (labkit/gpuguard.py, GpuGuard.fallback); false pins the 5090
@@ -106,7 +126,7 @@ class Task:
         validate_gpu(self.gpu, self.vram_gb, self.env, self.gpu_share)
         if not isinstance(self.gpu_fallback, bool):
             raise ValueError(f"task {self.name}: gpu_fallback must be true or false")
-        if gpu_lane(self.gpu) == "3070":
+        if remote_lane(gpu_lane(self.gpu)):
             self.gpu_share = True
         if not SAFE.fullmatch(self.name):
             raise ValueError(f"task name {self.name!r} is not a safe identifier")

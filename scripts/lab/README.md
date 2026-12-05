@@ -90,7 +90,7 @@ tests: `tests/test_needs.py`.
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; wardian's 3070 only when a spec names it; the 5080 when a spec names it, or for a shared 5090 task while ComfyUI holds the 5090 and the Godot app is closed (5080 fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
+| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti) only when a spec names it; the 5080 when a spec names it, or for a shared 5090 task while ComfyUI holds the 5090 and the Godot app is closed (5080 fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -406,7 +406,7 @@ the desktop's 5080 instead when, at admission, all of these hold:
 - nothing else runs on the 5080 lane, and the task's threads and memory fit now (a move never
   holds a reservation).
 
-Never moved: exclusive tasks, both phases of a `timing` job, tasks naming `"3070"`, and tasks whose
+Never moved: exclusive tasks, both phases of a `timing` job, tasks naming a remote lane, and tasks whose
 spec says `gpu_fallback = false`. A task that names `"5080"` behaves as before. A moved task is a
 5080 task from its launch on (its row says `gpu = "5080"`, `meta.gpu_moved` keeps the request and
 why): one at a time, the 2 s / 1.5 GiB watchdog, the Xid hold. labd sets the 5080's selector
@@ -520,6 +520,20 @@ New tasks wait if the remote journal cannot be read. `lab gpu status` shows the
 lane, budgets and SSH kernel-watch state. After the parent deploys and restarts
 labd, submit `runs/lab-eidolon-gpu-2026-10-23/smoke.json`; its small specimen render
 checks headless wgpu and binary compatibility without a display.
+
+**Remote lanes and vesper's 3080 Ti (2026-12-04).** Wrysk: "add vesper's gpu as a labd lane i
+guess?". Wardian's lane is now the general case: a remote lane is an ssh host's own card, named in
+`labkit/core.py` (`GPU_DEVICES` gives its selector, `REMOTE_GPU_LANES` makes it remote,
+`GPU_ADAPTER_NAMES` its `CUBARIUM_GPU` when the lane name is not part of the adapter name) and
+listed in that host's `gpu_lanes`, with its `gpu_pci_buses` and `gpu_share_max`. Everything above for
+the 3070 applies to each. Vesper's RTX 3080 Ti Laptop GPU (16 GB, PCI 01:00, beside an Intel iGPU) is
+`gpu = "3080ti"` (lane `vesper-3080ti`): selector `MESA_VK_DEVICE_SELECT=10de:2420!`,
+`CUBARIUM_GPU="3080 ti"` (the water and renderer pick the adapter whose name contains it), resume with
+`lab gpu resume vesper-3080ti`. An Xid naming a configured PCI bus holds that lane, any other Xid on the
+host holds all of its remote lanes. Vesper is a laptop: while it sleeps or is away (`lab hosts` shows it
+down) its tasks wait, they do not fail. `scripts/sim-bench/submit.py --water gpu --host vesper` times
+the GPU water on this lane (one shared, budgeted job that owns vesper's threads; not the 5090's
+exclusive timing phase); `--remote-gpu` stays for a host with no lane.
 
 After merging into the main checkout, run `systemctl --user restart labd.service`:
 the installed daemon runs from that checkout. Running task units survive and are reattached;

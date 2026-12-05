@@ -30,7 +30,7 @@ import tempfile
 import time
 import traceback
 
-from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
+from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
@@ -2535,7 +2535,7 @@ class Daemon:
             if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on" \
                     and not task.meta.get("gpu_moved"):
                 env["CUBARIUM_WATER_GPU"] = "off"
-            env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
+            env["CUBARIUM_GPU"] = gpu_adapter(gpu_lane(task.gpu))   # "3080 ti" for the 3080ti lane
         else:
             # Off a GPU lane the water steps on the CPU, whatever the spec asks: no device opens.
             env["CUBARIUM_WATER_GPU"] = "off"

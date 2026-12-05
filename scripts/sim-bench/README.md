@@ -61,6 +61,13 @@ tick, or a device other than the RTX 5090 fails the run. The table reports the f
 device time, readback wait and each measured water CPU phase. Device time overlaps biology.
 Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
 
+On another host's card: `--water gpu --host vesper` runs on that host's labd lane (`"3080ti"`,
+config/lab/hosts.toml `gpu_lanes`) as one job that owns the host's threads, like the CPU bench: a
+shared lane task declaring `--vram-gb` (default 6) that labd admits while that plus 3 GiB is free,
+so it is not exclusive the way the 5090's timing phase is. The runner fails unless labd set the lane's
+`CUBARIUM_GPU` and selector and every arm reports that card. A host with no lane needs
+`--remote-gpu CARD:DEVICE` (outside labd's GPU guard); naming it for a host with a lane is refused.
+
 ## What it runs
 
 - **Probe:** `crates/cubarium/examples/gpu_water_probe.rs` (GPU-WATER-D's, extended here with

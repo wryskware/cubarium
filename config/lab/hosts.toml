@@ -155,10 +155,16 @@ enabled = true
 idle_overcommit = true
 # Wrysk's Intel laptop, set up 2026-12-04 ("we can add it to labd. ssh vesper.local"): i7-12800H,
 # 6 P cores with two threads each (cpus 0-11) + 8 E cores (cpus 12-19), one 24 MB L3 over all 20;
-# 31 GB; RTX 3080 Ti Laptop 16 GB (probed 2026-12-04). No GPU lane yet: labd's lane names are fixed
-# in labkit/core.py GPU_DEVICES, so the sim bench opens that card itself (scripts/sim-bench --remote-gpu).
+# 31 GB; RTX 3080 Ti Laptop 16 GB, PCI 10de:2420 at 01:00, driver 620.85.02, beside an Intel iGPU
+# (probed 2026-12-04). Wrysk, 2026-12-04: "add vesper's gpu as a labd lane i guess?". The "3080ti"
+# lane (`vesper-3080ti`) is a remote lane like wardian's 3070 (labkit/core.py REMOTE_GPU_LANES): only a
+# spec naming gpu = "3080ti" lands here; always budget-shared, vram_gb required, combined peaks + 3 GiB
+# reserve fit free VRAM; the kernel journal (readable as the login user) is read over ssh for Xid.
+# The laptop may sleep or leave: GPU tasks then wait for the host, they do not fail.
 kind = "ssh"
-gpu_lanes = []
+gpu_lanes = ["3080ti"]
+gpu_pci_buses = { "3080ti" = "0000:01:00" }   # nvidia-smi PCI bus ID
+gpu_share_max = 3
 address = "vesper.local"    # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 20

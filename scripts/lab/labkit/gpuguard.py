@@ -33,7 +33,9 @@ device-loss lines. Faults stop tasks on the affected named device and hold that 
 `lab gpu resume HOST-DEVICE`. Unidentified kernel faults close all host lanes. CPU tasks keep
 running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
 5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
-free-VRAM watchdog that kills its unit below 1.5 GiB.
+free-VRAM watchdog that kills its unit below 1.5 GiB. A remote lane (an ssh host's own card,
+core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti) admits shared tasks against that host's free
+VRAM over ssh and only while its kernel journal is read (`remote_tick`); an Xid there holds that lane.
 
 5080 fallback (`GpuGuard.fallback`, Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
 some bs from comfyui"; asked whether labd should move GPU tests there by itself: "yes, as long as the
@@ -56,7 +58,7 @@ import subprocess
 
 from dataclasses import replace
 
-from .core import GPU_DEVICES, Task, gpu_lane, validate_gpu
+from .core import GPU_DEVICES, Task, gpu_lane, remote_lane, validate_gpu
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
@@ -395,7 +397,7 @@ def apply_spec(spec, ctx):
     """Set `gpu = true` on a spec that touches the GPU, or record an explicit `gpu = false` opt-out.
     Idempotent (the daemon validates a submitted spec again). Returns a note for `lab submit`, or None."""
     validate_gpu(spec.get("gpu"), spec.get("vram_gb"), spec.get("env"), spec.get("gpu_share", False))
-    if gpu_lane(spec.get("gpu")) == "3070":
+    if remote_lane(gpu_lane(spec.get("gpu"))):
         spec["gpu_share"] = True
     if "_gpu" in spec:
         return None
@@ -801,8 +803,12 @@ class GpuGuard:
             self.d.store.kv_set(IDLE_KEY, reports)
 
     def remote_tick(self):
+        """Each up ssh host with its own card (core.REMOTE_GPU_LANES) has its kernel journal read over
+        ssh. An Xid naming a configured PCI bus (hosts.toml gpu_pci_buses) holds that lane; any other
+        holds all of the host's remote lanes."""
         for host in self.d.hosts():
-            if host.kind != "ssh" or "3070" not in host.gpu_names or not host.up or not host.enabled:
+            lanes = [lane for lane in host.gpu_names if remote_lane(lane)]
+            if host.kind != "ssh" or not lanes or not host.up or not host.enabled:
                 continue
             if host.name not in self.remote_kernels:
                 source = SshJournalSource(self.d.transports[host.name],
@@ -812,11 +818,21 @@ class GpuGuard:
             watch = self.remote_kernels[host.name]
             for line in watch.poll(self.d.clock()):
                 if XID.search(line):
-                    self.trip(self.lane_key(host.name, "3070"), "ssh kernel", line)
+                    for lane in self.xid_lanes(host, line, lanes):
+                        self.trip(self.lane_key(host.name, lane), "ssh kernel", line)
             source = self.remote_sources[host.name]
             if source.cursor:
                 self.d.store.kv_set(f"gpu-cursor:{host.name}", source.cursor)
             self.d.store.kv_set(f"{WATCH_KEY}:{host.name}", dict(watch.state(), at=self.d.clock()))
+
+    @staticmethod
+    def xid_lanes(host, line, lanes):
+        """The lanes among `lanes` an Xid `line` names by PCI bus (host.gpu_pci_buses), else all of them."""
+        pci = re.search(r"PCI:([0-9a-fA-F:.]+)", line)
+        bus = pci.group(1).lower() if pci else None
+        named = [name for name, address in host.gpu_pci_buses.items()
+                 if name in lanes and bus and address.lower().removesuffix(".0") == bus.removesuffix(".0")]
+        return named or lanes
 
     # ---- state
     def holds(self):
@@ -881,12 +897,12 @@ class GpuGuard:
         lane = gpu_lane(task.gpu)
         if lane != "5080" and not task.gpu_share:
             return None
-        if host.kind != "local" and not (host.kind == "ssh" and lane == "3070"):
+        if host.kind != "local" and not (host.kind == "ssh" and remote_lane(lane)):
             return f"waiting: the guarded {lane} lane requires a local host"
         if host.kind == "ssh":
             watch = self.remote_kernels.get(host.name)
             if watch is None or watch.state()["state"] != "watching":
-                return "waiting for 3070 guard probes: remote kernel journal unavailable"
+                return f"waiting for {lane} guard probes: remote kernel journal unavailable"
         usage = usage if usage is not None else self.d.usage()[host.name]
         budget = task.vram_gb
         if task.gpu_share:

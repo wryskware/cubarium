@@ -18,7 +18,7 @@ import tomllib
 from types import SimpleNamespace
 
 from . import budget, history, learn, toolchain
-from .core import Context, SpecError, Task, load_kinds, gpu_lane, validate_gpu
+from .core import Context, SpecError, Task, load_kinds, gpu_lane, remote_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
@@ -467,7 +467,7 @@ def print_gpu_lanes(store, paths):
             if idle:
                 print(f"  {idle}")
             watch = store.kv_get(f"{WATCH_KEY}:{host_name}", {})
-            if lane_name == "3070":
+            if remote_lane(lane_name):
                 print(f"  ssh kernel watch: {watch.get('state', 'starting')}" +
                       (f" ({watch['error']})" if watch.get("error") else ""))
     for row in store.q("SELECT job, name, host, state, spec, reason FROM tasks WHERE state IN ('pending','running')"):

@@ -33,7 +33,8 @@ def check_gpu_summary(path, end, ticks, card="RTX 5090"):
         raise ValueError(f"{path}: missing summary")
     device = end.get("device") or ""
     gpu = end.get("gpu", {})
-    if card not in device.partition(" (")[0] or end.get("gpu_off") is not False:
+    # Case-blind: a labd lane names its card as CUBARIUM_GPU does ("3080 ti", core.GPU_ADAPTER_NAMES).
+    if card.lower() not in device.partition(" (")[0].lower() or end.get("gpu_off") is not False:
         raise ValueError(f"{path}: expected an active {card}, got {device!r}, gpu_off={end.get('gpu_off')}")
     if (ticks <= 0 or end.get("measured_ticks") != ticks or gpu.get("gpu_ticks") != ticks
             or gpu.get("cpu_ticks") != 0):
