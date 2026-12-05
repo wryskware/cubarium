@@ -138,6 +138,9 @@ pub struct FineStats {
     pub instances: u32,
     pub entries: u32,
     pub draws: u32,
+    /// PIC-FINE: the draw calls the camera's layers and the sun map record for them (a
+    /// multi-draw one, a direct draw one a chunk of [`QUAD_CHUNK`] faces).
+    pub calls: u32,
     /// Instances in view by the level they show, and how many were mid-fade.
     pub per_level: [u32; 8],
     pub fading: u32,
@@ -335,6 +338,46 @@ struct Draw {
     count: u32,
 }
 
+/// **PIC-FINE: one step of a layer's draws, in their order**: a run of unskinned draws as one
+/// multi-draw over `count` indirect records from record `first` of the frame's argument buffer,
+/// or draw `0` of the list recorded directly (a skinned level names its skin records in the
+/// draw's immediates, which a multi-draw cannot vary).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Multi { first: u32, count: u32 },
+    Direct(u32),
+}
+
+/// One indexed draw's indirect record (`wgpu::util::DrawIndexedIndirectArgs`).
+type Args = [u32; 5];
+
+/// PIC-FINE: the steps of `draws` that `keep` takes, in their order, their indirect records
+/// pushed onto `args`. An unskinned draw's faces start at its base vertex (four a face, the
+/// shader's face from the vertex index) instead of its immediates' first face, and its entries
+/// at its first instance, so consecutive ones share one multi-draw; each is cut into chunks of
+/// [`QUAD_CHUNK`] faces as a direct draw is.
+fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
+    for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
+        if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.faces) > (i32::MAX / 4) as u64 {
+            steps.push(Step::Direct(i as u32));
+            continue;
+        }
+        let start = args.len() as u32;
+        let mut at = 0;
+        while at < d.faces {
+            let n = (d.faces - at).min(QUAD_CHUNK);
+            args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
+            at += n;
+        }
+        let added = args.len() as u32 - start;
+        match steps.last_mut() {
+            _ if added == 0 => {}
+            Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
+            _ => steps.push(Step::Multi { first: start, count: added }),
+        }
+    }
+}
+
 /// One frame of the pass, made by [`FinePass::prepare`] and drawn by `life.rs`.
 pub(super) struct FineFrame {
     pipeline: wgpu::RenderPipeline,
@@ -342,6 +385,9 @@ pub(super) struct FineFrame {
     draws: Vec<Draw>,
     /// The quads' index buffer, when drawn indexed.
     quads: Option<wgpu::Buffer>,
+    /// PIC-FINE: the frame's indirect records and each layer's steps (A, B), when drawn
+    /// indexed on a device that takes an indirect first instance (`None`: every draw direct).
+    indirect: Option<(wgpu::Buffer, [Vec<Step>; 2])>,
     /// The composite's figure records for the fine instances (`figures::FigGpu`'s layout:
     /// anchor (-, -, layer B's weight, fade), tiles (-1, -1, the followed figure's frame index
     /// or -1, -), k (highlight, -, -, -)), after the frame's own.
@@ -373,6 +419,8 @@ struct SunFrame {
     pipeline: wgpu::RenderPipeline,
     window: super::fine_sun::SunWindow,
     draws: Vec<Draw>,
+    /// PIC-FINE: the draws as steps over the frame's indirect records (`None`: direct).
+    steps: Option<Vec<Step>>,
     /// Instances casting, and the faces drawn.
     casters: u32,
     faces: u64,
@@ -420,7 +468,7 @@ impl FineFrame {
         if let Some(q) = &self.quads {
             pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
         }
-        for d in &sun.draws {
+        let direct = |pass: &mut wgpu::RenderPass<'_>, d: &Draw| {
             let push = FinePush { k: [d.first_face as i32, 0, d.skin, i32::from(self.quads.is_some())], origin: [0; 4] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             if self.quads.is_some() {
@@ -433,6 +481,21 @@ impl FineFrame {
             } else {
                 pass.draw(0..d.faces * 6, d.first..d.first + d.count);
             }
+        };
+        match (&self.indirect, &sun.steps) {
+            (Some((args, _)), Some(steps)) => {
+                for step in steps {
+                    match *step {
+                        Step::Multi { first, count } => {
+                            let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
+                            pass.set_immediates(0, bytemuck::bytes_of(&push));
+                            pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
+                        }
+                        Step::Direct(i) => direct(pass, &sun.draws[i as usize]),
+                    }
+                }
+            }
+            _ => sun.draws.iter().for_each(|d| direct(pass, d)),
         }
     }
 
@@ -478,6 +541,34 @@ impl FineFrame {
         }
         // FIGURE-WHY: the faces a probe draws of each draw (all, as one draw, unless one says).
         let why = super::figure_why::FigureWhy::get();
+        // PIC-FINE: runs of unskinned draws as one multi-draw each, in the list's order.
+        if let Some((args, steps)) = &self.indirect
+            && why.fine_faces(2) == [Some(0..2), None]
+        {
+            for step in &steps[usize::from(b)] {
+                let d = match *step {
+                    Step::Multi { first, count } => {
+                        let push = FinePush { k: [0, before as i32, -1, 1], origin: [origin.0 as i32, origin.1 as i32, 0, 0] };
+                        pass.set_immediates(0, bytemuck::bytes_of(&push));
+                        pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
+                        continue;
+                    }
+                    Step::Direct(i) => &self.draws[i as usize],
+                };
+                let push = FinePush {
+                    k: [d.first_face as i32, before as i32, d.skin, 1],
+                    origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+                };
+                pass.set_immediates(0, bytemuck::bytes_of(&push));
+                let mut at = 0;
+                while at < d.faces {
+                    let n = (d.faces - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            }
+            return;
+        }
         for d in self.draws.iter().filter(|d| d.b == b) {
             let push = FinePush {
                 k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
@@ -524,6 +615,10 @@ pub(super) struct FinePass {
     data_group: Option<([wgpu::Buffer; 7], wgpu::BindGroup)>,
     quads: wgpu::Buffer,
     indexed: bool,
+    /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks), and whether
+    /// the device takes a first instance from them (else every draw is direct).
+    args: wgpu::Buffer,
+    pub(super) indirect: bool,
     models: Vec<ModelGpu>,
     /// COVER-WIRE: the face and palette buffers' slots, taken and free (PIC-FINE: a model put
     /// in place of one it outgrows gives the old ones back, [`Slots`]).
@@ -798,6 +893,16 @@ fn grow_arena(gpu: &Gpu, buffer: &mut wgpu::Buffer, slots: &mut Slots, need: u32
     true
 }
 
+/// PIC-FINE: a buffer of `n` indirect records.
+fn indirect_args(gpu: &Gpu, n: u64) -> wgpu::Buffer {
+    gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("core fine draws"),
+        size: n * std::mem::size_of::<Args>() as u64,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// Shared across every fine scene of a warmed core. Models and poses are bound at draw time.
 #[derive(Clone)]
 pub(super) struct FinePipelines {
@@ -881,6 +986,8 @@ impl FinePass {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
+        let args = indirect_args(gpu, 1024);
+        let indirect = gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
         gpu.check_alive()?;
         Ok(FinePass {
             pipeline: pipes.pipeline.clone(),
@@ -898,6 +1005,8 @@ impl FinePass {
             data_group: None,
             quads,
             indexed: true,
+            args,
+            indirect,
             models,
             face_slots,
             palette_slots,
@@ -1699,7 +1808,7 @@ impl FinePass {
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
             stats.upload_bytes += std::mem::size_of_val(&u) as u64;
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, casters, faces }
+            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces }
         });
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
         if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
@@ -1756,6 +1865,40 @@ impl FinePass {
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
+        // PIC-FINE: the draws as steps over one buffer of indirect records, written with the
+        // entries (queue writes, on the device before this frame's submission reads them).
+        let mut sun = sun;
+        let indirect = (self.indexed && self.indirect).then(|| {
+            let mut args: Vec<Args> = Vec::new();
+            let mut steps = [Vec::new(), Vec::new()];
+            for (layer, b) in steps.iter_mut().zip([false, true]) {
+                plan_steps(&draws, |d| d.b == b, &mut args, layer);
+            }
+            if let Some(s) = &mut sun {
+                let mut list = Vec::new();
+                plan_steps(&s.draws, |_| true, &mut args, &mut list);
+                s.steps = Some(list);
+            }
+            let bytes = std::mem::size_of_val(args.as_slice()) as u64;
+            if bytes > self.args.size() {
+                self.args = indirect_args(gpu, (args.len() as u64).next_power_of_two());
+            }
+            if !args.is_empty() {
+                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&args));
+                self.stats.upload_bytes += bytes;
+            }
+            (self.args.clone(), steps)
+        });
+        let chunks = |d: &Draw| d.faces.div_ceil(QUAD_CHUNK);
+        let calls = |list: &[Step], draws: &[Draw]| list.iter().map(|s| match *s {
+            Step::Multi { .. } => 1,
+            Step::Direct(i) => chunks(&draws[i as usize]),
+        }).sum::<u32>();
+        self.stats.calls = match &indirect {
+            Some((_, steps)) => calls(&steps[0], &draws) + calls(&steps[1], &draws)
+                + sun.as_ref().map_or(0, |s| calls(s.steps.as_deref().unwrap_or(&[]), &s.draws)),
+            None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { 1 }).sum(),
+        };
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
         let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
@@ -1765,7 +1908,7 @@ impl FinePass {
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         casting_plants.sort_unstable();
         casting_plants.dedup();
-        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, indirect, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
     }
 }
 

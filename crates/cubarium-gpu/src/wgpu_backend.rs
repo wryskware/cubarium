@@ -385,6 +385,9 @@ impl Gpu {
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
                 | wgpu::Features::PIPELINE_CACHE
+                // PIC-FINE: the fine pass's multi-draws name each draw's entries by its first
+                // instance (without it every fine draw is recorded on its own, as before).
+                | wgpu::Features::INDIRECT_FIRST_INSTANCE
                 // PLANT-WHY: the counted frame's plant visibility statistics
                 // (`render_core::plant_why::VisStats`); a query only a counted frame begins.
                 | wgpu::Features::PIPELINE_STATISTICS_QUERY);

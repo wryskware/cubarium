@@ -1908,6 +1908,30 @@ fn past_the_room_the_buffers_grow_and_draw_as_a_fresh_upload() {
     rig.no_errors();
 }
 
+/// PIC-FINE: the fine pass's multi-draws (a run of unskinned draws one indirect draw, its
+/// entries named by its first instance, its faces by its base vertex) draw exactly what a
+/// direct draw each draws, at both levels, in fewer calls.
+#[test]
+fn fine_multi_draws_draw_what_direct_draws_draw() {
+    use cover_put_indep::{block, shots};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let models: Vec<_> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter()
+        .map(|&c| block(&[c, [1.0, 1.0, 1.0]], 12)).collect();
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.clone(), ..Default::default() })).unwrap();
+    assert!(core.fine.as_ref().unwrap().indirect, "the device takes an indirect first instance");
+    let multi = shots(&rig, &mut core, models.len());
+    let s = core.fine_stats().unwrap();
+    assert!(s.draws >= 3 && s.calls < s.draws, "three models' draws in fewer calls ({} draws, {} calls)", s.draws, s.calls);
+    core.fine.as_mut().unwrap().indirect = false;
+    let direct = shots(&rig, &mut core, models.len());
+    assert!(core.fine_stats().unwrap().calls >= s.draws, "direct: a call a draw at least");
+    assert!(multi == direct, "the multi-draws' pictures are the direct draws'");
+    rig.no_errors();
+}
+
 /// FINE-RIG Arm SKIN: a skinned model posed by its rest rows draws what it draws unposed (its
 /// rest model), and turning one bone changes the picture.
 #[test]
