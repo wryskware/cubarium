@@ -578,6 +578,12 @@ struct Runtime {
     extra: Vec<FaceExtra>,
     /// Read-only render publication. Parent storage slot (u32::MAX for none) and path length.
     render_paths: Vec<[u32; 2]>,
+    /// PACK-MARKS, a render picture only: each slot's path as the live layer held it (parent
+    /// face, path length), which the next picture patched from this one compares against.
+    render_raw: Vec<(Option<Face>, u32)>,
+    /// PACK-MARKS, a render picture only: the steps from the pictures before it, newest
+    /// first ([`Cover::drawn_since`]).
+    drawn: Vec<DrawStep>,
     aux: Vec<VineAux>,
     /// Root site → the vine rooted there.
     roots: FxHashMap<Site, VineId>,
@@ -623,13 +629,46 @@ pub struct Cover {
     rt: Runtime,
 }
 
+/// PACK-MARKS: one step between two render pictures: the earlier picture (by identity) and
+/// every slot whose draw input ([`Cover::runner_draws_in`]: the record's drawn fields, its
+/// owner's dormancy and root, its path) may differ in the later one, ascending.
+#[derive(Clone, Debug)]
+struct DrawStep {
+    from: Weak<Cover>,
+    slots: Arc<Vec<u32>>,
+}
+
+/// The pictures between which [`RenderCover`] keeps its steps (a buffer size, not a knob):
+/// a reader as far behind as this still gets its changes.
+const DRAW_STEPS: usize = 8;
+/// Earlier pictures kept to be patched into a later one once no reader holds them.
+const SPARE_PICTURES: usize = 2;
+
+/// PACK-MARKS: measurement only. With `CUBARIUM_COVER_WHOLE=1` every picture is copied whole
+/// and lists no changes, as before PACK-MARKS (the probe's base arm).
+pub fn cover_whole_switch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_COVER_WHOLE").is_some_and(|v| v == "1"))
+}
+
 /// The last cover published to the renderer. Only a weak reference points
 /// into the simulation. Every mutable borrow goes through Shared::deref_mut,
 /// whose Arc::make_mut disassociates this weak reference before writing.
+///
+/// PACK-MARKS: a picture is patched from an earlier one no reader holds any more (or from a
+/// copy of the last), so publishing copies only what moved, and each picture lists, step by
+/// step, the slots whose draw input moved since the pictures before it.
 #[derive(Default)]
 pub struct RenderCover {
     source: Weak<Cover>,
     picture: Arc<Cover>,
+    /// Whether `picture` can be patched: it was cut from an indexed layer (its face lookup is
+    /// the layer's index) and its steps are known.
+    patchable: bool,
+    /// Pictures published before `picture`, oldest first.
+    spares: std::collections::VecDeque<Arc<Cover>>,
+    /// The steps between the last pictures, oldest first; the last ends at `picture`.
+    steps: std::collections::VecDeque<DrawStep>,
 }
 
 impl RenderCover {
@@ -640,31 +679,79 @@ impl RenderCover {
         let live = flora.shared_cover();
         let source = Arc::downgrade(&live);
         if !self.source.ptr_eq(&source) {
-            let picture = cubarium_voxel::voxel_spot!("cover.publish_records", {
-                let lookup = if live.rt.built { live.rt.index.clone().into() } else { live.rt.lookup.clone() };
-                Cover {
-                    vines: live.vines.clone(),
-                    faces: live.faces.clone(),
-                    rt: Runtime {
-                        render_paths: live.rt.extra.iter().map(|e| [
-                            e.parent.and_then(|f| live.rt.index.get(&f).copied()).unwrap_or(u32::MAX),
-                            e.dist,
-                        ]).collect(),
-                        lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            });
-            self.picture = Arc::new(picture);
+            let picture = cubarium_voxel::voxel_spot!("cover.publish_records", { self.next_picture(&live) });
+            self.picture = picture;
             self.source = source;
         }
         self.picture.clone()
+    }
+
+    fn next_picture(&mut self, live: &Cover) -> Arc<Cover> {
+        let prev = std::mem::take(&mut self.picture);
+        if !(self.patchable && live.rt.built && !cover_whole_switch()) {
+            self.spares.clear();
+            self.steps.clear();
+            self.patchable = live.rt.built;
+            return Arc::new(Cover::whole_picture(live));
+        }
+        // A spare no reader holds (the oldest first) is patched to the layer; failing that, a
+        // copy of the last picture. Either way the steps from it to `prev` are known.
+        let prev_from = Arc::downgrade(&prev);
+        self.spares.push_back(prev);
+        let named = |a: &Arc<Cover>, w: &Weak<Cover>| std::ptr::eq(Arc::as_ptr(a), w.as_ptr());
+        let mut base = None;
+        let mut k = 0;
+        while k < self.spares.len() {
+            let spare = &self.spares[k];
+            if Arc::strong_count(spare) == 1 && (named(spare, &prev_from) || self.steps.iter().any(|s| named(spare, &s.from))) {
+                let spare = self.spares.remove(k).expect("a spare in range");
+                let from = Arc::downgrade(&spare);
+                // A reader can take a new hold only through a weak reference: then the spare
+                // stays and the next is tried.
+                match Arc::try_unwrap(spare) {
+                    Ok(cover) => {
+                        base = Some((from, cover));
+                        break;
+                    }
+                    Err(spare) => self.spares.insert(k, spare),
+                }
+            }
+            k += 1;
+        }
+        let (from, mut pic) = match base {
+            Some(b) => b,
+            None => (prev_from.clone(), Cover::picture_copy(self.spares.back().expect("the last picture"))),
+        };
+        let mut slots = pic.patch_picture(live);
+        // The steps from `from` to `prev`: a slot moved between them may differ from `prev`
+        // now even where it equals `from` (chosen above only with its steps kept).
+        if let Some(at) = self.steps.iter().position(|s| s.from.ptr_eq(&from)).filter(|_| !from.ptr_eq(&prev_from)) {
+            for step in self.steps.range(at..) {
+                slots.extend_from_slice(&step.slots);
+            }
+            slots.sort_unstable();
+            slots.dedup();
+        }
+        self.steps.push_back(DrawStep { from: prev_from, slots: Arc::new(slots) });
+        while self.steps.len() > DRAW_STEPS {
+            self.steps.pop_front();
+        }
+        // A spare older than the steps kept could not be patched with its steps known.
+        while self.spares.len() > SPARE_PICTURES {
+            self.spares.pop_front();
+        }
+        pic.rt.drawn = self.steps.iter().rev().cloned().collect();
+        Arc::new(pic)
     }
 }
 
 impl cubarium_voxel::memory::HeapBytes for RenderCover {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         self.picture.heap_bytes(r, p);
+        // PACK-MARKS: earlier pictures kept to be patched (a reader may hold one too).
+        for spare in &self.spares {
+            spare.heap_bytes(r, &cubarium_voxel::memory::child(p, "spares"));
+        }
     }
 }
 
@@ -998,6 +1085,188 @@ impl Cover {
                 )));
             (slot, draw, path)
         })
+    }
+
+    /// PACK-MARKS: every slot whose draw input may differ from `base`'s (a render picture
+    /// this one was published after, by identity), ascending and unique: `None` when this
+    /// picture does not know its steps from `base` (another layer, a whole copy, or more than a
+    /// few pictures behind); the reader then compares every slot. Slots at or past
+    /// [`Cover::face_count`] are not listed.
+    pub fn drawn_since(&self, base: &Weak<Cover>) -> Option<Vec<u32>> {
+        let at = self.rt.drawn.iter().position(|s| s.from.ptr_eq(base))?;
+        let mut out: Vec<u32> = Vec::new();
+        for step in &self.rt.drawn[..=at] {
+            out.extend_from_slice(&step.slots);
+        }
+        let n = self.faces.len() as u32;
+        out.retain(|&s| s < n);
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
+    /// A render picture of `live`, copied whole.
+    fn whole_picture(live: &Cover) -> Cover {
+        let lookup = if live.rt.built { live.rt.index.clone().into() } else { live.rt.lookup.clone() };
+        Cover {
+            vines: live.vines.clone(),
+            faces: live.faces.clone(),
+            rt: Runtime {
+                render_paths: live.rt.extra.iter().map(|e| [
+                    e.parent.and_then(|f| live.rt.index.get(&f).copied()).unwrap_or(u32::MAX),
+                    e.dist,
+                ]).collect(),
+                render_raw: live.rt.extra.iter().map(|e| (e.parent, e.dist)).collect(),
+                lookup, flower_slots: live.rt.flower_slots.clone(), ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// A copy of a render picture's published parts (no steps).
+    fn picture_copy(pic: &Cover) -> Cover {
+        Cover {
+            vines: pic.vines.clone(),
+            faces: pic.faces.clone(),
+            rt: Runtime {
+                render_paths: pic.rt.render_paths.clone(),
+                render_raw: pic.rt.render_raw.clone(),
+                lookup: pic.rt.lookup.clone(),
+                flower_slots: pic.rt.flower_slots.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// PACK-MARKS: patch this render picture (cut from an indexed layer) into
+    /// [`Cover::whole_picture`]`(live)` for an indexed `live`, writing only what differs;
+    /// returns every slot whose draw input may differ from this picture's, ascending.
+    ///
+    /// A slot's draw input is its record's drawn fields, its owner's dormancy and root, its
+    /// path length and its parent face, published only while the layer indexes it. So a slot
+    /// is listed when its record's drawn fields or its path moved, when its owner's dormancy
+    /// or root moved, when it is new, or when its parent face is one whose place in the index
+    /// may have moved (a face that left or entered a slot here). The face lookup and the
+    /// parent rows change only for those faces.
+    fn patch_picture(&mut self, live: &Cover) -> Vec<u32> {
+        debug_assert!(live.rt.built && live.rt.extra.len() == live.faces.len());
+        // The vines whose dormancy or root moved, or that came or went (both lists sorted by id).
+        let mut vines_moved: Vec<VineId> = Vec::new();
+        {
+            let (have, want) = (&self.vines, &live.vines);
+            let (mut i, mut j) = (0, 0);
+            loop {
+                match (have.get(i), want.get(j)) {
+                    (None, None) => break,
+                    (Some(x), Some(y)) if x.id == y.id => {
+                        if x.dormant != y.dormant || x.root != y.root {
+                            vines_moved.push(x.id);
+                        }
+                        i += 1;
+                        j += 1;
+                    }
+                    (Some(x), y) if y.is_none_or(|y| x.id < y.id) => {
+                        vines_moved.push(x.id);
+                        i += 1;
+                    }
+                    (_, Some(y)) => {
+                        vines_moved.push(y.id);
+                        j += 1;
+                    }
+                    (Some(_), None) => unreachable!("taken by the arm before"),
+                }
+            }
+            vines_moved.sort_unstable();
+        }
+        self.vines.clone_from(&live.vines);
+        let owner_moved = |id: VineId| !vines_moved.is_empty() && vines_moved.binary_search(&id).is_ok();
+        let row = |p: Option<Face>| p.and_then(|f| live.rt.index.get(&f).copied()).unwrap_or(u32::MAX);
+        let (old_n, n) = (self.faces.len(), live.faces.len());
+        let mut listed: Vec<u32> = Vec::new();
+        // Faces that left or entered a slot: their index entries, and their children's rows.
+        let mut moved_faces: Vec<Face> = Vec::new();
+        let rt = &mut self.rt;
+        for (i, ((have, want), e)) in self.faces.iter_mut().zip(&live.faces).zip(&live.rt.extra).enumerate() {
+            let mut drawn = false;
+            if *have != *want {
+                if have.face != want.face {
+                    moved_faces.push(have.face);
+                    moved_faces.push(want.face);
+                }
+                drawn = have.face != want.face
+                    || have.owner != want.owner
+                    || have.leafiness.to_bits() != want.leafiness.to_bits()
+                    || have.rooted != want.rooted
+                    || have.spur != want.spur;
+                *have = *want;
+            }
+            let raw = (e.parent, e.dist);
+            if rt.render_raw[i] != raw {
+                rt.render_raw[i] = raw;
+                rt.render_paths[i] = [row(e.parent), e.dist];
+                drawn = true;
+            }
+            if drawn || owner_moved(want.owner) {
+                listed.push(i as u32);
+            }
+        }
+        if n > old_n {
+            self.faces.extend_from_slice(&live.faces[old_n..]);
+            for (i, e) in live.rt.extra.iter().enumerate().skip(old_n) {
+                rt.render_raw.push((e.parent, e.dist));
+                rt.render_paths.push([row(e.parent), e.dist]);
+                moved_faces.push(live.faces[i].face);
+                listed.push(i as u32);
+            }
+        } else {
+            moved_faces.extend(self.faces[n..].iter().map(|c| c.face));
+            self.faces.truncate(n);
+            rt.render_raw.truncate(n);
+            rt.render_paths.truncate(n);
+        }
+        if !moved_faces.is_empty() {
+            moved_faces.sort_unstable();
+            moved_faces.dedup();
+            // The lookup is the layer's index again: only these faces' entries moved.
+            if let Some(lookup) = rt.lookup.get_mut() {
+                for f in &moved_faces {
+                    match live.rt.index.get(f) {
+                        Some(&s) => {
+                            lookup.insert(*f, s);
+                        }
+                        None => {
+                            lookup.remove(f);
+                        }
+                    }
+                }
+            }
+            // The children of those faces: a bit per hashed face first, the list on a hit.
+            const BITS: usize = 1 << 12;
+            let bit = |f: &Face| {
+                (f.x.wrapping_mul(0x9E37_79B1) ^ f.y.wrapping_mul(0x85EB_CA77) ^ f.z.wrapping_mul(0xC2B2_AE3D) ^ f.dir as u32) as usize % BITS
+            };
+            let mut filter = vec![0u64; BITS / 64];
+            for f in &moved_faces {
+                let b = bit(f);
+                filter[b / 64] |= 1 << (b % 64);
+            }
+            for (i, (p, dist)) in rt.render_raw.iter().enumerate() {
+                let Some(p) = p else { continue };
+                let b = bit(p);
+                if filter[b / 64] & (1 << (b % 64)) != 0 && moved_faces.binary_search(p).is_ok() {
+                    rt.render_paths[i] = [row(Some(*p)), *dist];
+                    listed.push(i as u32);
+                }
+            }
+        }
+        if rt.lookup.get().is_none() {
+            rt.lookup = live.rt.index.clone().into();
+        }
+        rt.flower_slots = live.rt.flower_slots.clone();
+        listed.sort_unstable();
+        listed.dedup();
+        listed
     }
 
     /// A cold save has records and roots but no runner parents. For an offline
@@ -4548,6 +4817,7 @@ impl cubarium_voxel::memory::HeapBytes for Runtime {
         use cubarium_voxel::memory::child;
         r.vec(&child(p, "extra"), &self.extra);
         r.vec(&child(p, "render paths"), &self.render_paths);
+        r.vec(&child(p, "render raw"), &self.render_raw);
         r.vec(&child(p, "aux"), &self.aux);
         r.vec(&child(p, "dirty"), &self.dirty);
         r.vec(&child(p, "nbuf"), &self.nbuf);
@@ -4614,3 +4884,7 @@ mod tick_tail_litter_tests;
 #[cfg(test)]
 #[path = "tick_tail_litter_indep_tests.rs"]
 mod tick_tail_litter_indep_tests;
+
+#[cfg(test)]
+#[path = "render_patch_tests.rs"]
+mod render_patch_tests;
