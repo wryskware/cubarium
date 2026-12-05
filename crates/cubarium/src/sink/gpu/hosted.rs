@@ -1281,6 +1281,11 @@ struct FreeState {
     elevation_deg: f32,
     /// ORBIT-PIVOT: an orbit drag still waiting for the pick at its press pixel.
     grab: Option<GrabWait>,
+    /// ZOOM-LATCH: the nearest zoom the last wheel notch's anchor allowed, while that notch
+    /// moved the focus onto the ground it aimed at ([`Hosted::free_wheel_zoom`]); a held
+    /// notch ([`Hosted::free_wheel_zoom_held`]) zooms on about the same point. `None`:
+    /// the last notch zoomed about the focus as it was (sky, following, locked, orthographic).
+    wheel_hold: Option<f32>,
 }
 
 impl FreeState {
@@ -1303,6 +1308,7 @@ impl FreeState {
             locked: false,
             elevation_deg: 30.0,
             grab: None,
+            wheel_hold: None,
         }
     }
 }
@@ -2798,13 +2804,35 @@ impl Shared {
                 let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                 let c = &sub.cpu;
                 let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
-                eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                // PRESENTER-LEAN: the vine bricks this picture scanned, and the vine lists built.
+                let vine_builds = st.sink.core.as_ref().map_or((0, 0), |(core, _)| core.vine_builds());
+                let fine = st.sink.core.as_ref().and_then(|(core, _)| core.fine_stats());
+                let vine_meter = st.sink.core.as_ref().map(|(core, _)| core.vine_meter()).unwrap_or_default();
+                let mut meter = serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
                     "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
-                    "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    "uploads_ms":c.uploads_ms,"upload_record_ms":c.upload_record_ms,"feed_ms":c.feed_ms,"world_tick":sub.world_tick,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    // PIC-FINE: the fine models' host share, the fine pass's prepare (inside
+                    // `record_ms`) and what it drew.
+                    "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),
+                    "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
-                    "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
+                    "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
+                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds});
+                // PIC-VINES: the vine part of prepare_fine (choice, set on the core), the draw
+                // calls the vine pass records, the vine buffers made so far and the set's work
+                // (a second object: one `json!` this long passes the macro's recursion limit).
+                let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
+                    "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
+                    "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                eprintln!("RENDER_METER {meter}");
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
@@ -3609,8 +3637,30 @@ impl Hosted {
                     _ => ZOOM_MIN,
                 };
                 r.zoom_to_ground_near(cam, distance, factor, m.wraps(), nearest);
+                fs.wheel_hold = Some(nearest);
             } else {
                 r.zoom_by(factor);
+                fs.wheel_hold = None;
+            }
+        });
+    }
+
+    /// ZOOM-LATCH (Wrysk, 2026-12-05: the zoom "takes the new raycast point (or object) as the
+    /// reference anchor and gets all glitchy"): a wheel notch of a gesture already running. The
+    /// view calls this instead of [`Self::free_wheel_zoom`] while the pointer is still and the
+    /// wheel has not gone quiet (`game/world/world_view.gd`, `ZOOM_ANCHOR_MOVE_PX` and
+    /// `ZOOM_ANCHOR_QUIET_S`). It zooms about the anchor the gesture's first notch picked, which
+    /// that notch made the focus, and does not aim again, so neither the ease's lag nor a plant
+    /// or an animal coming into the middle moves it. With no anchor held (the first notch found
+    /// no ground, or the view is following, locked or orthographic) it is a plain zoom about
+    /// the focus, as such a first notch was.
+    pub fn free_wheel_zoom_held(&self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 { return; }
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            match fs.wheel_hold {
+                Some(nearest) if fs.follow.is_none() && r.lock.is_none() && fs.perspective => r.zoom_held(factor, nearest),
+                _ => r.zoom_by(factor),
             }
         });
     }

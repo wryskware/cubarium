@@ -12,6 +12,7 @@ publish = false
 # in this direction.
 [dependencies]
 anyhow = { workspace = true }
+rustc-hash = { workspace = true }
 bytemuck = { version = "1", features = ["derive"] }
 png = { workspace = true }
 # WATER-V2: the screen water's numbers are the app config's `[water]` knobs.

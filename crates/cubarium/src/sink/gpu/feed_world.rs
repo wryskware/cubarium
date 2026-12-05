@@ -92,6 +92,8 @@ struct Version {
     rows: Vec<(u32, VoxelStyle)>,
     boxes: CoreTerrain,
     epoch: f64,
+    /// The world tick it is of (PIC-SHAPES: what a picture shows, metered).
+    tick: u64,
     /// The glow the instances do not carry, as of this version.
     glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
 }
@@ -151,6 +153,12 @@ pub(super) struct FeedWorld {
     /// the frame clock each frame into the glow's sources and the emitter table.
     mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
     pub(super) animal_emitters: std::sync::Arc<[([u32; 3], [f32; 3])]>,
+    /// PIC-SHAPES: what the life feed's mark emitters and vine fades were last made from: the
+    /// version's glow, the animals' emitters (both held, so neither address is reused while
+    /// compared) and the frame clock's bits. The same three make the same lists
+    /// ([`super::encode::MarkGlow::at`] is a function of its glow and the clock), so they are
+    /// kept rather than made again (a paused world's frames: the clock stands still).
+    glow_from: Option<(std::sync::Arc<super::encode::MarkGlow>, std::sync::Arc<[([u32; 3], [f32; 3])]>, u64)>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -173,6 +181,11 @@ pub(super) struct FeedWorld {
     /// Versions staged and applied, ever (tests).
     pub(super) staged: u64,
     pub(super) applied: u64,
+    /// PIC-SHAPES: the world tick of the newest version applied: what the frames since show.
+    pub(super) shown_tick: u64,
+    /// PIC-SHAPES (CUBARIUM_FRAME_LOG): this frame's milliseconds growing the GPU's shape
+    /// library, read by the frame's meter.
+    shapes_ms: f64,
     /// RF-SWITCH 4b: each frame's GPU timestamps between its stages, with the scrub's fixed
     /// count and the plant cell total in the read-back's two spare words (where the device
     /// stamps inside encoders); a frame's stamps are read at the next frame, once.
@@ -302,6 +315,7 @@ impl FeedWorld {
             live: FxHashMap::default(),
             by_stand: FxHashMap::default(),
             mark_glow: None,
+            glow_from: None,
             animal_emitters: Default::default(),
             epoch: 0.0,
             styles: vec![VoxelStyle::default(); MAX_STYLES],
@@ -315,6 +329,8 @@ impl FeedWorld {
             draw: None,
             staged: 0,
             applied: 0,
+            shown_tick: 0,
+            shapes_ms: 0.0,
             other_ms: 0.0,
             timing: Default::default(),
             timed: false,
@@ -533,6 +549,7 @@ impl FeedWorld {
             rows,
             boxes: e.boxes,
             epoch: e.epoch,
+            tick: e.tick,
             glow: e.glow,
         };
         if e.whole {
@@ -618,8 +635,10 @@ impl FeedWorld {
                 self.world.stage(&LaneLists::default(), &MarkList { cells: cells.to_vec(), words: words.to_vec() })?;
             }
             if self.shapes.len() > self.shapes_sent {
+                let at = std::time::Instant::now();
                 self.life.set_shapes(gpu, &self.shapes)?;
                 self.shapes_sent = self.shapes.len();
+                self.shapes_ms += at.elapsed().as_secs_f64() * 1e3;
             }
             if v.instances_whole {
                 let mut all: Vec<u32> = self.live.drain().map(|(slot, _)| slot).collect();
@@ -652,6 +671,7 @@ impl FeedWorld {
                 self.mark_glow = v.glow;
             }
             self.epoch = v.epoch;
+            self.shown_tick = v.tick;
             n += 1;
         }
         self.world.record_apply(gpu, encoder, up)?;
@@ -734,6 +754,8 @@ impl FeedWorld {
             }
         };
         let mut expand_ms = 0.0;
+        let mut glow_at_ms = 0.0;
+        self.shapes_ms = 0.0;
         let recorded = (|| -> Result<()> {
             mark(&mut encoder);
             let lanes_up = match self.load.is_some() {
@@ -848,10 +870,18 @@ impl FeedWorld {
             if planes.life {
                 let gains = renderer.emit_gains();
                 if let Some(g) = &self.mark_glow {
-                    let (mut sources, cells) = g.at(now);
-                    sources.extend_from_slice(&self.animal_emitters);
-                    self.life.mark_emitters(&sources);
-                    self.life.vine_fades(&cells);
+                    let same = self.glow_from.as_ref().is_some_and(|(glow, animals, clock)| {
+                        std::sync::Arc::ptr_eq(glow, g) && std::sync::Arc::ptr_eq(animals, &self.animal_emitters) && *clock == now.to_bits()
+                    });
+                    if !same {
+                        let at = std::time::Instant::now();
+                        let (mut sources, cells) = g.at(now);
+                        sources.extend_from_slice(&self.animal_emitters);
+                        self.life.mark_emitters(&sources);
+                        self.life.vine_fades(&cells);
+                        self.glow_from = Some((g.clone(), self.animal_emitters.clone(), now.to_bits()));
+                        glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
+                    }
                 }
                 if lit {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
@@ -884,7 +914,9 @@ impl FeedWorld {
         // Submitted whatever happened: what was recorded has advanced (the scatter's batches,
         // the sky's cursor) and must run.
         let recorded_ms = began.elapsed().as_secs_f64() * 1e3;
-        gpu.queue.submit(uploads.take().into_iter().chain([encoder.finish()]));
+        let commands = encoder.finish();
+        let finish_ms = began.elapsed().as_secs_f64() * 1e3 - recorded_ms;
+        gpu.queue.submit(uploads.take().into_iter().chain([commands]));
         self.other_ms = (began.elapsed().as_secs_f64() * 1e3 - expand_ms).max(0.0);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
@@ -893,6 +925,8 @@ impl FeedWorld {
                 .map(|(k, ms)| (k.to_string(), serde_json::json!(ms))).collect();
             eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_cpu","wall_s":wall_s,"wait_ms":waited_ms,"laps":laps,
                 "recorded_ms":recorded_ms,"ms":began.elapsed().as_secs_f64() * 1e3,"parts":parts,
+                "finish_ms":finish_ms,"shapes_ms":self.shapes_ms,"shapes":self.shapes.len(),"shape_words":self.shapes.words_len(),
+                "glow_at_ms":glow_at_ms,"applied":out.applied,"tick":self.shown_tick,
                 "changing":self.life.changing(),"staging":self.life.staging_revision()}));
         }
         self.ring = Some(ring);

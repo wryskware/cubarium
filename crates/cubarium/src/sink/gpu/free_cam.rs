@@ -493,6 +493,14 @@ impl FreeRig {
             self.held = None;
             self.drawn = Some(shown);
         }
+        self.zoom_held(factor, nearest);
+    }
+
+    /// ZOOM-LATCH: zoom by `factor` about the focus as it is, coming in no nearer than
+    /// `nearest` (a camera already nearer stays where it is): the zoom of a wheel notch whose
+    /// anchor an earlier notch of the gesture picked and made the focus
+    /// ([`Self::zoom_to_ground_near`]).
+    pub(super) fn zoom_held(&mut self, factor: f32, nearest: f32) {
         if factor < 1.0 {
             let floor = nearest.min(self.target.zoom);
             self.target.zoom = (self.target.zoom * factor).max(floor);
@@ -996,7 +1004,14 @@ pub struct FreeFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeCpu {
     pub uploads_ms: f64,
+    /// PIC-SHAPES: within `uploads_ms`, the walk renderer's upload-only record, and the GPU
+    /// world's frame (its own submission included).
+    pub upload_record_ms: f64,
+    pub feed_ms: f64,
     pub prepare_fine_ms: f64,
+    /// PIC-FINE: the fine models' share of `prepare_fine_ms` (instances, poses, cover puts),
+    /// the vines' being the rest.
+    pub fine_models_ms: f64,
     pub record_ms: f64,
     pub submit_ms: f64,
     pub total_ms: f64,
@@ -1646,6 +1661,9 @@ pub struct FreeSubmit {
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
     pub cpu: FreeCpu,
+    /// PIC-SHAPES: the world tick of the version a submitted picture shows (under the GPU
+    /// world; `None` without one).
+    pub world_tick: Option<u64>,
 }
 
 /// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
@@ -1932,7 +1950,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_upload_only(true);
             self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
+            let record_at = Instant::now();
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            out.cpu.upload_record_ms = record_at.elapsed().as_secs_f64() * 1e3;
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             if let Err(e) = recorded {
@@ -1964,7 +1984,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
+        let feed_at = Instant::now();
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
         if let Some(fault) = upload_scope.end() {
             return Ok(self.free_core_fault(flight, size, fault, at));
@@ -2063,6 +2085,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
+        out.cpu.fine_models_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
         // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
         // next frame) and charges the fit like the fine models'.
@@ -2194,6 +2217,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
+        out.world_tick = self.feed_world.as_ref().map(|f| f.shown_tick);
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
@@ -2722,6 +2746,39 @@ mod tests {
             let q = cam.view((800, 600)).project(p, (800, 600)).unwrap();
             assert!((q[0] - 400.0).hypot(q[1] - 300.0) < 0.01);
         }
+    }
+
+    /// ZOOM-LATCH: a wheel gesture's later notches zoom about the anchor its first notch moved
+    /// the focus onto, mid-ease too, compounding, and stop at the first notch's floor. By hand:
+    /// the shown camera's middle ray meets the ground `164` voxels out, so the first notch
+    /// (0.5) asks 82; three held notches ask 41, 20.5 and 10.25; the floor is 10.
+    #[test]
+    fn held_wheel_notches_keep_the_first_notchs_anchor_and_its_floor() {
+        let wraps = Wraps::of(128, 64, true);
+        let shown = CoreCamera::perspective([120.0, 32.0, 55.0], 0.0, 30.0, 50.0, 100.0);
+        let mut rig = FreeRig::new(shown);
+        let depth = 100.0 + 32.0 / 0.5;
+        rig.zoom_to_ground_near(shown, depth, 0.5, wraps, 10.0);
+        let anchor = rig.target.focus;
+        assert!(anchor[1].abs() < 1e-4, "fixture: the first notch's anchor is on the ground: {anchor:?}");
+        assert!((rig.target.zoom - 82.0).abs() < 1e-3, "{}", rig.target.zoom);
+        // The same point of the torus (the ease may hand the focus back wrapped).
+        let same = |r: &FreeRig| {
+            let p = wraps.nearest(r.target.focus, anchor);
+            (0..3).all(|i| (r.target.focus[i] - p[i]).abs() < 1e-4)
+        };
+        for want in [41.0, 20.5, 10.25] {
+            rig.advance(0.02, wraps); // the next notch lands mid-ease
+            rig.zoom_held(0.5, 10.0);
+            assert!(same(&rig), "the anchor held: {:?} vs {anchor:?}", rig.target.focus);
+            assert!((rig.target.zoom - want).abs() < 1e-3, "zoom {} vs {want}", rig.target.zoom);
+        }
+        for _ in 0..5 {
+            rig.zoom_held(0.5, 10.0);
+        }
+        assert_eq!(rig.target.zoom, 10.0, "no nearer than the first notch's floor");
+        rig.zoom_held(2.0, 10.0);
+        assert!((rig.target.zoom - 20.0).abs() < 1e-3 && same(&rig), "and out again about the same point");
     }
 
     #[test]

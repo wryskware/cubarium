@@ -81,15 +81,13 @@ pub fn detritus_visible(stock: f64) -> bool {
     stock >= 0.05
 }
 
-/// The legacy ground marks: detritus visibility and the selected seed species (none on a
-/// face ground cover holds, [`cubarium_voxel_flora::FloraView::seed_mark_shown`]).
-pub fn ground_marks(g: &Ground, flora: &cubarium_voxel_flora::FloraView<'_>) -> [u8; 4] {
-    let seed = flora.seed_mark_shown(g).map_or(0, |sp| sp.index() as u8 + 1);
+/// The legacy ground marks: detritus visibility (dead wood, litter, carrion). Seed banks
+/// draw no mark (Wrysk, 2026-12-05: "get rid of seeds").
+pub fn ground_marks(g: &Ground) -> [u8; 3] {
     [
         u8::from(detritus_visible(g.dead_wood)),
         u8::from(detritus_visible(g.litter)),
         u8::from(detritus_visible(g.carrion)),
-        seed,
     ]
 }
 

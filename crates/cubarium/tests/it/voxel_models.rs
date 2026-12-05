@@ -178,7 +178,6 @@ fn drawn_plant(s: &Stands, x: i64, y: i64, z: u32) -> Option<(String, Style)> {
         Part::None => return None,
         Part::Trunk(_) => "trunk".to_string(),
         Part::Crown { heart, .. } => format!("crown heart={heart}"),
-        Part::Sprout(_) => "sprout".to_string(),
         Part::Log(_) => "log".to_string(),
         Part::Litter(_) => "litter".to_string(),
         Part::Carrion(_) => "carrion".to_string(),

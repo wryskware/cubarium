@@ -148,6 +148,16 @@ fn spawn_fallback(name: &str, build: impl FnOnce() + Send + 'static, spawn_faile
     }
 }
 
+/// QUIT-COMPILE: whether [`stop`] would wait on a compile: the warm-up or a fallback warm-up
+/// still runs, or any thread is creating a pipeline in the driver. The app asks at quit and,
+/// when so, ends the process at once instead of joining (Wrysk, 2026-12-05: quitting during
+/// the first shader compile hung with nothing on screen).
+pub fn busy() -> bool {
+    let warm = THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| !t.is_finished());
+    let fallback = FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| !t.is_finished());
+    warm || fallback || cubarium_gpu::pipeline_cache::compiling()
+}
+
 /// Stop the warm-up and join its thread: a phase being compiled is finished first (a
 /// pipeline compile cannot be interrupted, and a process that exits with one in the driver
 /// can crash on the way out), none is started after. The fallback warm-ups are joined too

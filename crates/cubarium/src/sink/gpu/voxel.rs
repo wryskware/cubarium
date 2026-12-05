@@ -1148,11 +1148,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
+        // the same world version) keeps the core's vine draws as they are: no scan, no table.
+        if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            return None;
+        }
         let scope = self.gpu.fault_scope();
+        let select_at = Instant::now();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
         let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
+        let set_at = Instant::now();
         let table = core.set_vine_draws(&self.gpu,copies);
+        self.vine_presenter.counts.select_ms = (set_at - select_at).as_secs_f32() * 1e3;
+        self.vine_presenter.counts.set_ms = set_at.elapsed().as_secs_f32() * 1e3;
         let fault = scope.end();
         let table = match (fault, table) {
             (None, Ok(table)) => table,
@@ -1313,7 +1322,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else if cover_on {
             for (slot, model) in self.cover_scene.puts(COVER_PUT_BYTES) {
                 if !core.put_fine_model(&self.gpu, head + slot, (*model).clone())? {
-                    // No room: the whole list goes up next frame.
+                    // No room even grown (the device's limits; PIC-FINE: a brick that outgrows its
+                    // slots takes freed ones or grows the buffers on the device): the whole list
+                    // goes up next frame.
                     self.cover_scene.base = None;
                     break;
                 }
@@ -1522,9 +1533,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     ) -> bool {
         // GROUNDCOVER-4: a live view's field drawn as tufts among its stands.
         let mut tufts = std::mem::take(&mut self.tufts);
-        let (flora, covered) = tufts.view_covered(flora, view.config.width, view.config.depth);
-        // SEED-MARKS: the field's covered faces beside the tufted view (none without a field).
-        self.packer.stands.set_covered_faces(covered);
+        let flora = tufts.view(flora, view.config.width, view.config.depth);
         let (stager, _) = self.stager();
         let staged = stager.stage(view, flora, fauna, Hint::default());
         self.tufts = tufts;
@@ -2340,7 +2349,6 @@ const COVER_PUT_BYTES: usize = 2 << 20;
 
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
     stager.packer.cover_faces = snap.cover_faces();
-    stager.packer.stands.set_covered_faces(snap.covered_faces());
     mirror.apply(snap);
     let staged = {
         let (view, flora, fauna) = mirror.views(snap);

@@ -467,11 +467,10 @@ Sparse records avoid dense empty surface planes and use the established generati
 reset contract. Coordinates below name the **support/rock voxel**, in global voxels.
 
 - `marks.site: I32` is x/y/z, three each; `kind: Byte` is named by
-  `species.mark_kinds` (log, litter, carrion, glassfilm, seed_bank), `species: I32` is the
-  seed mark's plant species or −1, `stock: F32` is organic stock (the named seed species'
-  summed bank stock), and `strength: F32` is glassfilm's stock/capacity clamped 0–1,
-  otherwise 1. Logs/litter/carrion use the legacy minimum visible stock; seed banks use
-  the simulation's recent-landing/sprouting rule. Film strength is the uneased target;
+  `species.mark_kinds` (log, litter, carrion, glassfilm), `species: I32` is −1,
+  `stock: F32` is organic stock, and `strength: F32` is glassfilm's stock/capacity clamped
+  0–1, otherwise 1. Logs/litter/carrion use the legacy minimum visible stock; seed banks
+  draw no mark (Wrysk, 2026-12-05). Film strength is the uneased target;
   easing belongs to the presenter.
 - `vines.site: I32` is rock x/y/z, three each; `direction: Byte` names its outward face
   via `species.vine_directions`; `owner: I64` is the vine id; `density: Byte` and
