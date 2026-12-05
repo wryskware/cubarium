@@ -30,6 +30,8 @@ mod independent_plant_dispatch;
 mod rf_vram_independent;
 mod life_local_independent;
 mod rock_look;
+/// ROCK-LOOK-TESTS: the independent pass on the rock look and its strata.
+mod rock_look_indep;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
