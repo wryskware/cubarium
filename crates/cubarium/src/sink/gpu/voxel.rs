@@ -859,6 +859,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.feed_world.as_ref().is_some_and(|f| f.withholds())
     }
 
+    /// COVER-PAUSED: the cover looks want frames while a build runs (the next frame takes it
+    /// in), and until its bricks and paint are in the fine pass; a still camera over a paused
+    /// world otherwise never draws an edit's or an install's ground cover. All three end on
+    /// their own (a build finishes, the puts and the paint are made by the frames).
+    pub fn cover_owed(&self) -> bool {
+        self.cover.busy() || self.cover_scene.owed() > 0 || self.cover_scene.paint_owed
+    }
+
     /// RENDER-FEED: the GPU world wants frames whether or not anything moved (the load, the
     /// compose's leftover, the sky bake).
     pub fn feed_owed(&self) -> bool {

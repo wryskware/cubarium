@@ -2722,7 +2722,9 @@ impl Shared {
         });
         #[cfg(not(feature = "rtx"))]
         let traced_work = false;
-        let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
+        let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed()
+            // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
+            || st.sink.cover_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -4496,6 +4498,10 @@ impl LoopHook for LiveHook {
                 }
                 // PRESENT-PACE: its plant revisions step off the presenter.
                 sink.split_feed_revisions();
+                // COVER-PAUSED: the cover looks' faces of the world as installed, which no
+                // snapshot brings to a paused world: its ground cover is built and drawn at
+                // once (the split's twin keeps them for the presenter).
+                sink.packer.cover_faces = self.copier.read_cover_faces(&world.view(), flora.view());
                 // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
                 // renderer starts from them, the pack thread's encoder goes on from them. Made
                 // before the world is staged, so the first pack's style plane is the encoder's
