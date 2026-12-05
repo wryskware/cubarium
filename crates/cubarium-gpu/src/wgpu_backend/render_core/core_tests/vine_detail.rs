@@ -256,3 +256,44 @@ fn vine_allocations_that_fail_are_forgotten_and_the_core_draws_plain() {
     assert_ne!(&fine.rgba[p * 4..p * 4 + 3], &plain.rgba[p * 4..p * 4 + 3], "fine detail is back once the allocations succeed");
     rig.no_errors();
 }
+
+/// PRESENTER-LEAN: the same copies asked again keep the draws, rows and table they were built
+/// into (no build, the same picture); a fade weight that moves, another mesh or no copies
+/// build afresh.
+#[test]
+fn the_same_vine_copies_again_keep_their_draws_and_a_change_builds_afresh() {
+    let Some(mut rig) = rig_with_params(params()) else { return };
+    let blue = [0.1, 0.2, 0.7];
+    let style = VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK);
+    let mut scene = Scene::empty();
+    scene.solid(11, 5, 7, 2);
+    scene.part(11, 5, 6, PART_CROWN_HEART);
+    rig.load_style(&scene, style);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let a = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21, 0]]);
+    let b = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21, 0]]);
+    let copy = |layers: [Option<Arc<Vec<[u32; 2]>>>; 2], weight_b| CopyDraw { origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b, layers };
+    let view = CoreCamera::orthographic([12., 5.5, 6.5], 0., 0., 4.).view(PIC);
+    let look = CoreLook { primary: Primary::Mesh { samples: 1 }, stamped: true, water: false, haze: false, ..plain() };
+    let plain_shot = rig.shot(&mut core, &view, look);
+    let (built, kept) = core.vine_builds();
+    core.set_vine_draws(&rig.gpu, vec![copy([Some(a.clone()), None], 0.)]).unwrap();
+    assert_eq!(core.vine_builds(), (built + 1, kept));
+    let first = rig.shot(&mut core, &view, look);
+    assert!(first.surface != plain_shot.surface, "the vine copy draws");
+    core.set_vine_draws(&rig.gpu, vec![copy([Some(a.clone()), None], 0.)]).unwrap();
+    assert_eq!(core.vine_builds(), (built + 1, kept + 1), "the same copy is kept");
+    let again = rig.shot(&mut core, &view, look);
+    assert!(again.rgba == first.rgba && again.surface == first.surface, "a kept list draws the same picture");
+    // A fade under way (its weight moves each frame), another mesh, nothing: built afresh.
+    core.set_vine_draws(&rig.gpu, vec![copy([Some(a.clone()), Some(b.clone())], 0.25)]).unwrap();
+    core.set_vine_draws(&rig.gpu, vec![copy([Some(a.clone()), Some(b.clone())], 0.5)]).unwrap();
+    core.set_vine_draws(&rig.gpu, vec![copy([Some(b.clone()), None], 0.)]).unwrap();
+    assert_eq!(core.vine_builds(), (built + 4, kept + 1));
+    core.set_vine_draws(&rig.gpu, vec![]).unwrap();
+    assert_eq!(core.vine_builds(), (built + 5, kept + 1));
+    let off = rig.shot(&mut core, &view, look);
+    assert!(off.rgba == plain_shot.rgba && off.surface == plain_shot.surface, "no copies: the plain picture");
+    rig.no_errors();
+}

@@ -58,6 +58,46 @@ pub(super) struct Vines {
     staging: HashMap<usize, (Faces, wgpu::Buffer, usize)>,
     requested: std::collections::HashSet<usize>,
     draws: Vec<(u32, u32, usize, std::ops::Range<u32>)>,
+    /// PRESENTER-LEAN: the copies (in drawing order) the draws, rows and table were last built
+    /// from, and the meshes those draws use: the same copies asked again keep them
+    /// ([`MeshCore::set_vines`]).
+    built: Vec<BuiltCopy>,
+    built_keys: std::collections::HashSet<usize>,
+    /// PRESENTER-LEAN: lists built afresh and lists kept as they were.
+    pub(super) builds: (u64, u64),
+}
+
+/// PRESENTER-LEAN: what of a copy its draws and rows are made of: its place, its lap, its
+/// meshes (held, so their addresses stay theirs), the faces it keeps, and the weight as drawn.
+struct BuiltCopy {
+    origin: [i32; 3],
+    lap: (i32, i32),
+    layers: [Option<Faces>; 2],
+    ranges: Option<Ranges>,
+    weight: i32,
+}
+
+impl BuiltCopy {
+    fn of(c: &CopyDraw) -> Self {
+        Self { origin: c.origin, lap: c.lap, layers: c.layers.clone(), ranges: c.ranges.clone(), weight: (c.weight_b * 256.).round() as i32 }
+    }
+    fn same(&self, c: &CopyDraw) -> bool {
+        let arc = |a: &Option<Faces>, b: &Option<Faces>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.origin == c.origin
+            && self.lap == c.lap
+            && self.weight == (c.weight_b * 256.).round() as i32
+            && arc(&self.layers[0], &c.layers[0])
+            && arc(&self.layers[1], &c.layers[1])
+            && match (&self.ranges, &c.ranges) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 impl Vines {
     pub(super) fn new(gpu: &Gpu) -> Self {
@@ -71,6 +111,9 @@ impl Vines {
             staging: HashMap::new(),
             requested: Default::default(),
             draws: Vec::new(),
+            built: Vec::new(),
+            built_keys: Default::default(),
+            builds: (0, 0),
         }
     }
     fn table(gpu: &Gpu, n: usize) -> wgpu::Buffer {
@@ -141,6 +184,11 @@ impl MeshCore {
         counts
     }
 
+    /// PRESENTER-LEAN: vine draw lists built afresh, and kept as they were ([`Self::set_vines`]).
+    pub(crate) fn vine_builds(&self) -> (u64, u64) {
+        self.vines.builds
+    }
+
     /// VINE-VRAM: the set of vine allocations this core holds (changes when they are forgotten).
     pub(crate) fn vine_epoch(&self) -> u64 {
         self.vines.epoch
@@ -159,6 +207,8 @@ impl MeshCore {
         v.requested.clear();
         v.draws.clear();
         v.rows.clear();
+        v.built.clear();
+        v.built_keys.clear();
         v.copy_count = 0;
         v.allocation_left = 0;
     }
@@ -207,6 +257,21 @@ impl MeshCore {
     pub(crate) fn set_vines(&mut self, gpu: &Gpu, mut copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
         let v = &mut self.vines;
         copies.sort_unstable_by_key(|c| c.origin);
+        // PRESENTER-LEAN: the copies the draws, rows and table were built from, again (a camera
+        // that moved without changing which bricks show at which level): they stay as they
+        // are. What a full build would do besides is kept: the meshes held are the ones drawn
+        // (already moved out of staging when built) and those requested; the staged ones not
+        // requested are dropped.
+        if v.built.len() == copies.len() && v.built.iter().zip(&copies).all(|(b, c)| b.same(c)) {
+            v.staging.retain(|key, _| v.requested.contains(key));
+            v.held.retain(|key, _| v.built_keys.contains(key) || v.requested.contains(key));
+            v.requested.clear();
+            v.builds.1 += 1;
+            return Ok(0);
+        }
+        v.builds.0 += 1;
+        v.built = copies.iter().map(BuiltCopy::of).collect();
+        v.built_keys.clear();
         let mut held = HashMap::new();
         let mut coverage = HashMap::new();
         let mut rows = Vec::with_capacity(copies.len());
@@ -225,6 +290,7 @@ impl MeshCore {
                 };
                 let key = Arc::as_ptr(&faces) as usize;
                 let count = faces.len() as u32;
+                v.built_keys.insert(key);
                 let (faces, _, cells) = held.entry(key).or_insert_with(|| {
                     v.held.remove(&key).unwrap_or_else(|| {
                         if let Some((held, buf, uploaded)) = v.staging.remove(&key) {
