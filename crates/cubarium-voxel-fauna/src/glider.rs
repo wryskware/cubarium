@@ -2542,13 +2542,21 @@ const POOL_MAP_MIN: usize = 256;
 /// else on this thread. `f` reads only what it borrows, so the results are those of one pass
 /// whatever the thread count; the chunks come back in order ([`crate::par::run`]).
 fn pool_map<T: Sync, R: Send + 'static>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let ranges = crate::par::ranges(items.len(), threads, POOL_MAP_MIN);
+    pool_chunks(threads, items.len(), |r| items[r].iter().map(&f).collect::<Vec<R>>()).into_iter().flatten().collect()
+}
+
+/// **`f` of each chunk of `0..n`, in order** ([`pool_map`]'s chunks, SLOW-DECIDERS): on the
+/// compute pool in at most `threads` contiguous chunks of at least [`POOL_MAP_MIN`] when `n` is
+/// that long, else `f(0..n)` on this thread. For a scan that folds its chunk into one result
+/// (a nearest per key) rather than one result per item.
+fn pool_chunks<R: Send + 'static>(threads: usize, n: usize, f: impl Fn(std::ops::Range<usize>) -> R + Sync) -> Vec<R> {
+    let ranges = crate::par::ranges(n, threads, POOL_MAP_MIN);
     // While this thread waits on the pool it runs other bodies of the pass, whose rules may
     // come here too. One that does runs its list on this thread instead of waiting again, so
     // a body's rule nests at most one deep on a thread however many bodies the world has (a
     // second wait inside the first would nest without bound on the pool's 2 MiB stacks).
     if ranges.len() <= 1 || POOL_MAP_WAITING.get() {
-        return items.iter().map(&f).collect();
+        return vec![f(0..n)];
     }
     struct Waiting;
     impl Drop for Waiting {
@@ -2559,11 +2567,8 @@ fn pool_map<T: Sync, R: Send + 'static>(threads: usize, items: &[T], f: impl Fn(
     POOL_MAP_WAITING.set(true);
     let _waiting = Waiting;
     let f = &f;
-    let jobs: Vec<crate::par::Job<'_, Vec<R>>> = ranges.into_iter().map(|r| {
-        let part = &items[r];
-        Box::new(move || part.iter().map(f).collect::<Vec<R>>()) as crate::par::Job<'_, Vec<R>>
-    }).collect();
-    crate::par::run(threads, jobs).into_iter().flatten().collect()
+    let jobs: Vec<crate::par::Job<'_, R>> = ranges.into_iter().map(|r| Box::new(move || f(r)) as crate::par::Job<'_, R>).collect();
+    crate::par::run(threads, jobs)
 }
 
 thread_local! {
@@ -2791,29 +2796,50 @@ fn vine_hosts_from(
         let (dx, _) = ring.delta((a.pose.x, a.pose.z), ((f64::from(x) + 0.5) * v, a.pose.z));
         dx.abs()
     };
-    // Per vine: (horizontal distance, 3-D distance, face, foot).
-    let mut best: rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, f64, VineFace, Site)> = rustc_hash::FxHashMap::default();
-    for (face, cf) in leafy_wall_faces(fv, ix, (a.pose.x, a.pose.z), search_m + v, col_m) {
-        if !(cf.leafiness > 0.0) {
-            continue;
+    // Per vine: (horizontal distance, 3-D distance, face, foot), the face least by
+    // `(3-D distance, face)` of those it can reach.
+    type Best = rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, (f64, f64, VineFace, Site)>;
+    // SLOW-DECIDERS: the faces are read on the compute pool in contiguous chunks
+    // ([`pool_chunks`]), each its own nearest face per vine, the chunks' nearest then taken
+    // the same way; each test reads the frozen view and plants alone, and the least by
+    // `(3-D distance, face)` is the same whatever the faces' order, so the hosts are those of
+    // one pass. One pass read every leafy face within the search on the body's own thread
+    // (World 5: 30,000-45,000 faces, 5-10 ms for one seedporter's tree check).
+    let faces: Vec<(VineFace, &cubarium_voxel_flora::CoveredFace)> = leafy_wall_faces(fv, ix, (a.pose.x, a.pose.z), search_m + v, col_m).collect();
+    let scan = |r: std::ops::Range<usize>| -> Best {
+        let mut best = Best::default();
+        for &(face, cf) in &faces[r] {
+            if !(cf.leafiness > 0.0) {
+                continue;
+            }
+            let Some((x, y, z)) = face.front(view) else { continue };
+            let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
+            let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
+            let dh = dx.hypot(dz);
+            if dh > search_m {
+                continue;
+            }
+            let d3 = dh.hypot(my - a.pose.y_m);
+            if best.get(&cf.owner).is_some_and(|b| (b.1, b.2) <= (d3, face)) {
+                continue;
+            }
+            let Some(foot) = flight::support_below(view, sx, sz, my) else { continue };
+            let (low, high) = body_rows(crate::surface_m(foot.y, v), shape, v);
+            if !(low..=high).any(|row| row >= 0 && fv.cover.face(VineFace::new(face.x, row as u32, face.z, face.dir)).is_some()) {
+                continue;
+            }
+            best.insert(cf.owner, (dh, d3, face, foot));
         }
-        let Some((x, y, z)) = face.front(view) else { continue };
-        let (sx, sz, my) = ((f64::from(x) + 0.5) * v, (f64::from(z) + 0.5) * v, (f64::from(y) + 0.5) * v);
-        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
-        let dh = dx.hypot(dz);
-        if dh > search_m {
-            continue;
+        best
+    };
+    let mut best = Best::default();
+    for part in pool_chunks(fauna.core().pool_threads.max(1), faces.len(), scan) {
+        for (owner, b) in part {
+            if best.get(&owner).is_some_and(|c| (c.1, c.2) <= (b.1, b.2)) {
+                continue;
+            }
+            best.insert(owner, b);
         }
-        let d3 = dh.hypot(my - a.pose.y_m);
-        if best.get(&cf.owner).is_some_and(|b| (b.1, b.2) <= (d3, face)) {
-            continue;
-        }
-        let Some(foot) = flight::support_below(view, sx, sz, my) else { continue };
-        let (low, high) = body_rows(crate::surface_m(foot.y, v), shape, v);
-        if !(low..=high).any(|row| row >= 0 && fv.cover.face(VineFace::new(face.x, row as u32, face.z, face.dir)).is_some()) {
-            continue;
-        }
-        best.insert(cf.owner, (dh, d3, face, foot));
     }
     best.into_iter()
         .filter_map(|(owner, (dh, _, face, foot))| {
@@ -3397,7 +3423,7 @@ mod maps_independent_tests;
 
 #[cfg(test)]
 mod pool_map_tests {
-    use super::{POOL_MAP_MIN, pool_map};
+    use super::{POOL_MAP_MIN, pool_chunks, pool_map};
 
     /// TICK-TAIL-2: `pool_map` gives what one pass in order gives, at any thread count, for a
     /// list below one job's least, of exactly a few jobs' worth, and of an uneven length.
@@ -3408,6 +3434,43 @@ mod pool_map_tests {
             let serial: Vec<u64> = items.iter().map(|x| x.rotate_left(7) ^ 3).collect();
             for threads in [1, 2, 3, 8] {
                 assert_eq!(pool_map(threads, &items, |x| x.rotate_left(7) ^ 3), serial, "{n} items at {threads} threads");
+            }
+        }
+    }
+
+    /// SLOW-DECIDERS: `pool_chunks` cuts `0..n` into contiguous chunks that come back in order
+    /// and cover it once, so a fold over each chunk merged by an order-free rule (the vine
+    /// scan's nearest face per vine: the least by distance then face) is the one pass's.
+    #[test]
+    fn pool_chunks_cover_the_range_in_order_and_a_least_per_key_is_the_serial_one() {
+        for n in [0, 1, POOL_MAP_MIN - 1, 4 * POOL_MAP_MIN, 7 * POOL_MAP_MIN + 13] {
+            // (key, distance, face): few keys, distances with ties, faces unique.
+            let items: Vec<(u64, u64, u64)> = (0..n as u64).map(|k| (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) % 17, (k * 7919) % 23, k)).collect();
+            let least = |part: &[(u64, u64, u64)]| {
+                let mut m = std::collections::BTreeMap::<u64, (u64, u64)>::new();
+                for &(key, d, face) in part {
+                    if m.get(&key).is_some_and(|&b| b <= (d, face)) {
+                        continue;
+                    }
+                    m.insert(key, (d, face));
+                }
+                m
+            };
+            let serial = least(&items);
+            for threads in [1, 2, 3, 8] {
+                let parts = pool_chunks(threads, n, |r| r);
+                let flat: Vec<usize> = parts.iter().flat_map(|r| r.clone()).collect();
+                assert_eq!(flat, (0..n).collect::<Vec<_>>(), "{n} at {threads} threads: the chunks in order, once each");
+                let mut merged = std::collections::BTreeMap::<u64, (u64, u64)>::new();
+                for part in pool_chunks(threads, n, |r| least(&items[r])) {
+                    for (key, b) in part {
+                        if merged.get(&key).is_some_and(|&c| c <= b) {
+                            continue;
+                        }
+                        merged.insert(key, b);
+                    }
+                }
+                assert_eq!(merged, serial, "{n} items at {threads} threads");
             }
         }
     }
