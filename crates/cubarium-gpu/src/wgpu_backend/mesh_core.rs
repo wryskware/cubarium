@@ -3465,6 +3465,8 @@ impl MeshCore {
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         self.prev_view_proj = Some(view.view_proj);
         let prep = self.prepare(gpu, view, samples, shadows, look.stamped.then_some(false))?;
+        // PIC-VINES: the vine rows and arguments changed, scattered before the raster reads them.
+        self.vines.record_patches(gpu, encoder);
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 0, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
@@ -3540,6 +3542,8 @@ impl MeshCore {
     ) -> Result<u32> {
         samples_offered(gpu, samples, self.sample_offer)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
+        // PIC-VINES: the vine rows and arguments changed, scattered before the raster reads them.
+        self.vines.record_patches(gpu, encoder);
         let px = u64::from(size.0) * u64::from(size.1);
         // VRAM: the job room follows what the last frame read back asked for.
         if let Some(want) = self.job_counts.take(gpu) {

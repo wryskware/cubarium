@@ -2822,7 +2822,8 @@ impl Shared {
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
-                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes}));
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches}));
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();

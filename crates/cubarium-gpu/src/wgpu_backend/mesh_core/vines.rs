@@ -65,8 +65,70 @@ const GONE: i32 = -2;
 /// The fewest coverage rows a hash holds, and the fewest packed faces a slab holds.
 const MIN_HASH: u32 = 1024;
 const MIN_SLAB: u32 = 1 << 16;
-/// Dirty rows or arguments this close together are written in one run.
-const RUN_GAP: u32 = 8;
+/// PIC-VINES: the scatter: patch k (from 1) is a head `[index, 0 table | 1 arguments, 0, 0]`
+/// and a value; `patches[0].x` counts them.
+const PATCH_SHADER: &str = "
+@group(0) @binding(0) var<storage, read> patches: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> table: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read_write> args: array<vec4<u32>>;
+@compute @workgroup_size(64)
+fn vinePatch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < patches[0].x) {
+        let head = patches[1u + 2u * id.x];
+        let value = patches[2u + 2u * id.x];
+        if (head.y == 0u) { table[head.x] = value; } else { args[head.x] = value; }
+    }
+}
+";
+
+/// PIC-VINES: the scatter's pipeline, its patch buffer (`cap` patches) and its group (made
+/// again when the table, the arguments or the patch buffer are).
+struct Patcher {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    buffer: wgpu::Buffer,
+    cap: usize,
+    group: Option<wgpu::BindGroup>,
+}
+
+impl Patcher {
+    fn new(gpu: &Gpu) -> Self {
+        let storage = |read_only| wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let layout = super::layout(gpu, "vine patches", &[entry(0, storage(true), cs), entry(1, storage(false), cs), entry(2, storage(false), cs)]);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("vine patches"),
+            source: wgpu::ShaderSource::Wgsl(PATCH_SHADER.into()),
+        });
+        let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("vine patches"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+            label: Some("vine patches"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("vinePatch"),
+            compilation_options: Default::default(),
+            cache: gpu.disk_pipeline_cache(),
+        });
+        Self { layout, pipeline, buffer: Self::buffer(gpu, 1), cap: 0, group: None }
+    }
+    fn buffer(gpu: &Gpu, patches: usize) -> wgpu::Buffer {
+        gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("vine patches"),
+            size: (1 + 2 * patches as u64) * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+}
+
 /// PIC-VINES: the coverage hash's first row for an unwrapped cell in a hash of `1 << bits`
 /// rows (`mesh_raster.wgsl`'s `vineSlot`, the same arithmetic in wrapping 32-bit integers).
 pub(crate) fn cell_slot(c: [i32; 3], bits: u32) -> u32 {
@@ -381,6 +443,12 @@ pub(super) struct Vines {
     buffers: u64,
     /// PIC-VINES: the last set's work, for the meter.
     pub(super) last: SetCounts,
+    patcher: Option<Patcher>,
+    /// PIC-VINES: the scatters recorded (`serial`), the last one known submitted, and the
+    /// entries of each recorded since (table rows, arguments).
+    serial: u64,
+    confirmed: Arc<std::sync::atomic::AtomicU64>,
+    unconfirmed: std::collections::VecDeque<(u64, Vec<u32>, Vec<u32>)>,
 }
 
 /// PIC-VINES: what the last [`MeshCore::set_vines`] did: copies set anew (new or changed),
@@ -392,6 +460,11 @@ pub struct SetCounts {
     pub removed: u32,
     pub writes: u32,
     pub bytes: usize,
+    /// Entries the picture's scatter set (recorded after the set).
+    pub patches: u32,
+    /// Microseconds: the copies compared and set, those not named taken away with the meshes
+    /// no one draws, and the writes.
+    pub us: [u32; 3],
 }
 
 /// PRESENTER-LEAN: what of a copy its draws and rows are made of: its place, its lap, its
@@ -431,42 +504,6 @@ fn weight_of(c: &CopyDraw) -> i32 {
     (c.weight_b * 256.).round() as i32
 }
 
-/// The `dirty` entries of `cpu` written into `buffer` in runs (all of it when `whole`); the
-/// bytes written, and the writes counted in `writes`.
-fn flush<T: bytemuck::Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, cpu: &[T], dirty: &mut Vec<u32>, whole: &mut bool, writes: &mut u32) -> usize {
-    let size = std::mem::size_of::<T>();
-    if std::mem::take(whole) {
-        dirty.clear();
-        if !cpu.is_empty() {
-            gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(cpu));
-            *writes += 1;
-        }
-        return cpu.len() * size;
-    }
-    if dirty.is_empty() {
-        return 0;
-    }
-    dirty.sort_unstable();
-    dirty.dedup();
-    let mut bytes = 0;
-    let mut i = 0;
-    while i < dirty.len() {
-        let start = dirty[i];
-        let mut end = start + 1;
-        i += 1;
-        while i < dirty.len() && dirty[i] <= end + RUN_GAP {
-            end = dirty[i] + 1;
-            i += 1;
-        }
-        let run = &cpu[start as usize..end as usize];
-        gpu.queue.write_buffer(buffer, u64::from(start) * size as u64, bytemuck::cast_slice(run));
-        bytes += run.len() * size;
-        *writes += 1;
-    }
-    dirty.clear();
-    bytes
-}
-
 impl Vines {
     pub(super) fn new(gpu: &Gpu) -> Self {
         Self {
@@ -488,6 +525,10 @@ impl Vines {
             builds: (0, 0),
             buffers: 2,
             last: SetCounts::default(),
+            patcher: None,
+            serial: 0,
+            confirmed: Arc::default(),
+            unconfirmed: Default::default(),
         }
     }
     fn table(gpu: &Gpu, n: usize) -> wgpu::Buffer {
@@ -502,7 +543,7 @@ impl Vines {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("vine draws"),
             size: n as u64 * 16,
-            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         })
     }
@@ -578,6 +619,99 @@ impl Vines {
                 }
             }
         }
+    }
+
+    /// PIC-VINES: a table or argument buffer made again (or laid out again) is written whole
+    /// now; what then waits for a scatter is moot. The bytes written; the writes counted.
+    fn write_whole(&mut self, gpu: &Gpu, writes: &mut u32) -> usize {
+        let mut bytes = 0;
+        if std::mem::take(&mut self.table.whole) {
+            let rows: &[[u32; 4]] = bytemuck::cast_slice(&self.table.rows);
+            if !rows.is_empty() {
+                gpu.queue.write_buffer(&self.table_buffer, 0, bytemuck::cast_slice(rows));
+                *writes += 1;
+            }
+            bytes += rows.len() * 16;
+            self.table.dirty.clear();
+            self.unconfirmed.iter_mut().for_each(|u| u.1.clear());
+        }
+        if std::mem::take(&mut self.args.whole) {
+            if !self.args.cpu.is_empty() {
+                gpu.queue.write_buffer(&self.args_buffer, 0, bytemuck::cast_slice(&self.args.cpu));
+                *writes += 1;
+            }
+            bytes += self.args.cpu.len() * 16;
+            self.args.dirty.clear();
+            self.unconfirmed.iter_mut().for_each(|u| u.2.clear());
+        }
+        bytes
+    }
+
+    /// PIC-VINES: **the rows and arguments changed, scattered into place at the start of the
+    /// picture's own commands**: one queue write of the patch list (each changed entry with
+    /// its value now) and one compute dispatch, before the raster reads them. The entries a
+    /// scatter not yet known to be submitted carried go again (a picture dropped unsubmitted
+    /// loses nothing; one still in flight has them set twice, to the same values): a recorded
+    /// scatter counts as submitted once its work is done (`on_submitted_work_done`, which only
+    /// a submitted command buffer reports), and the scatter after it carried everything it
+    /// did. The patches recorded.
+    ///
+    /// The order on the queue: the patch list's write lands at the start of the submission
+    /// that carries it (a queue's writes go at the start of the next submission, whichever
+    /// thread makes it), so before this picture's commands; a picture submitted earlier read
+    /// the list and the table before it in queue order (wgpu orders a buffer's uses across
+    /// submissions on one queue).
+    pub(super) fn record_patches(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> usize {
+        let confirmed = self.confirmed.load(std::sync::atomic::Ordering::Acquire);
+        self.unconfirmed.retain(|u| u.0 > confirmed);
+        let t = &mut self.table;
+        let a = &mut self.args;
+        if t.dirty.is_empty() && a.dirty.is_empty() && self.unconfirmed.iter().all(|u| u.1.is_empty() && u.2.is_empty()) {
+            return 0;
+        }
+        for d in [&mut t.dirty, &mut a.dirty] {
+            d.sort_unstable();
+            d.dedup();
+        }
+        let mut rows_at: Vec<u32> = t.dirty.iter().chain(self.unconfirmed.iter().flat_map(|u| &u.1)).copied().collect();
+        let mut args_at: Vec<u32> = a.dirty.iter().chain(self.unconfirmed.iter().flat_map(|u| &u.2)).copied().collect();
+        for d in [&mut rows_at, &mut args_at] {
+            d.sort_unstable();
+            d.dedup();
+        }
+        let rows: &[[u32; 4]] = bytemuck::cast_slice(&t.rows);
+        let mut patches: Vec<[u32; 4]> = Vec::with_capacity(1 + 2 * (rows_at.len() + args_at.len()));
+        patches.push([(rows_at.len() + args_at.len()) as u32, 0, 0, 0]);
+        patches.extend(rows_at.iter().flat_map(|&i| [[i, 0, 0, 0], rows[i as usize]]));
+        patches.extend(args_at.iter().flat_map(|&i| [[i, 1, 0, 0], a.cpu[i as usize]]));
+        let n = rows_at.len() + args_at.len();
+        let p = self.patcher.get_or_insert_with(|| Patcher::new(gpu));
+        if n > p.cap {
+            p.cap = n.next_power_of_two();
+            p.buffer = Patcher::buffer(gpu, p.cap);
+            self.buffers += 1;
+            p.group = None;
+        }
+        let group = p.group.get_or_insert_with(|| group(gpu, "vine patches", &p.layout, &[
+            (0, p.buffer.as_entire_binding()),
+            (1, self.table_buffer.as_entire_binding()),
+            (2, self.args_buffer.as_entire_binding()),
+        ]));
+        gpu.queue.write_buffer(&p.buffer, 0, bytemuck::cast_slice(&patches));
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("vine patches"), timestamp_writes: None });
+            pass.set_pipeline(&p.pipeline);
+            pass.set_bind_group(0, &*group, &[]);
+            pass.dispatch_workgroups((n as u32).div_ceil(64), 1, 1);
+        }
+        self.serial += 1;
+        let (serial, done) = (self.serial, self.confirmed.clone());
+        encoder.on_submitted_work_done(move || {
+            done.fetch_max(serial, std::sync::atomic::Ordering::Release);
+        });
+        self.unconfirmed.push_back((serial, std::mem::take(&mut t.dirty), std::mem::take(&mut a.dirty)));
+        self.last.patches = n as u32;
+        n
     }
 
     /// A run of `n` faces in the slab; the slab made, grown or packed when no free run is
@@ -770,6 +904,7 @@ impl MeshCore {
         v.by_slot.clear();
         v.table.reset();
         v.args = Args::default();
+        v.unconfirmed.clear();
         v.allocation_left = 0;
     }
 
@@ -825,6 +960,7 @@ impl MeshCore {
         let mut changed = false;
         let mut cells = Vec::new();
         let mut n = SetCounts::default();
+        let at = std::time::Instant::now();
         for c in copies {
             let lap = lap_entry(wrap_z, c.lap.0, c.lap.1);
             let slot = match v.copies.get_mut(&c.origin) {
@@ -852,6 +988,8 @@ impl MeshCore {
             n.installed += 1;
             v.install(gpu, c, lap, slot, &mut cells);
         }
+        n.us[0] = at.elapsed().as_micros() as u32;
+        let at = std::time::Instant::now();
         let gone: Vec<[i32; 3]> = v.copies.iter().filter(|(_, c)| c.stamp != stamp).map(|(o, _)| *o).collect();
         changed |= !gone.is_empty();
         n.removed = gone.len() as u32;
@@ -874,6 +1012,8 @@ impl MeshCore {
         } else {
             v.builds.1 += 1;
         }
+        n.us[1] = at.elapsed().as_micros() as u32;
+        let at = std::time::Instant::now();
         // Growth of the table or the argument buffer, each made in a scope of its own.
         let table_rows = v.table.rows.len();
         if table_rows as u64 * 16 > v.table_buffer.size() {
@@ -889,6 +1029,7 @@ impl MeshCore {
             v.table_buffer = table;
             self.glyph_group = group;
             v.table.whole = true;
+            if let Some(p) = &mut v.patcher { p.group = None; }
         }
         let arg_count = v.args.cpu.len();
         if arg_count as u64 * 16 > v.args_buffer.size() {
@@ -899,14 +1040,12 @@ impl MeshCore {
             }
             v.args_buffer = args;
             v.args.whole = true;
+            if let Some(p) = &mut v.patcher { p.group = None; }
         }
-        let t = &mut v.table;
-        let mut written = flush(gpu, &v.table_buffer, &t.rows, &mut t.dirty, &mut t.whole, &mut n.writes);
-        let a = &mut v.args;
-        written += flush(gpu, &v.args_buffer, &a.cpu, &mut a.dirty, &mut a.whole, &mut n.writes);
-        n.bytes = written;
+        n.bytes = v.write_whole(gpu, &mut n.writes);
+        n.us[2] = at.elapsed().as_micros() as u32;
         v.last = n;
-        Ok(written)
+        Ok(n.bytes)
     }
 }
 
