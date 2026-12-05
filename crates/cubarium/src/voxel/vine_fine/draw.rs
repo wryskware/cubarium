@@ -77,6 +77,8 @@ impl Worker {
             let work = worker.work.clone();
             let report = report.clone();
             std::thread::Builder::new().name(format!("vine bake {i}")).spawn(move || {
+                // APP-PACE: the bakers are made by the presenter; off its reserved CPUs.
+                cubarium_session::place_off_presenter();
                 let (lock, bell) = &*work;
                 loop {
                     let (key, source, generation) = {
