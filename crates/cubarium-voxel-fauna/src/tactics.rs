@@ -350,6 +350,14 @@ pub struct Tactics {
     /// packmate does, by the same paths, floors and ration, after the begging pups. Off: only
     /// pups and the wounded are fed. A switch, read on the giver's lineage.
     pub feed_carrier: bool,
+    /// **BONDS-GORGE, a well-stocked hound rests** (Wrysk 2026-12-05: "gorge then rest like
+    /// wolves do"; [`crate::pack::searches`]): a hound whose appetite is open
+    /// ([`crate::pack::hungry`]: its stomach) gets up to look for food — stays up or wakes out
+    /// of its hours ([`crate::pack::wants_rest`]) and patrols ([`search`]) — only while its
+    /// reserve, less what it holds back ([`crate::step::hunger`]), is under this share of its
+    /// cap. At or above it, it rests on an empty stomach. Its appetite still decides whether
+    /// it eats. 1: any reserve short of full gets it up; 0: only its emergency. Fraction.
+    pub search_reserve: f64,
 }
 
 impl Default for Tactics {
@@ -503,6 +511,11 @@ impl Tactics {
         rival_factor: 0.5,
         // BONDS-CARRIER: packmates feed a hungry carrier at the den.
         feed_carrier: true,
+        // BONDS-GORGE (placeholder): a day's awake basal upkeep is about 1.4 of a grown
+        // hound's reserve cap (`maintenance_per_s` x 7200 s / `reserve_cap`), so no line keeps
+        // a day in hand; 0.7 gets it up with about 60 world minutes of awake upkeep left, some
+        // seven times the old 10 % emergency point.
+        search_reserve: 0.7,
     };
 }
 
@@ -2306,7 +2319,7 @@ pub(crate) fn tactic(
     let (feed_site, weighed): (Option<(u64, Site)>, Option<Weighed>) = {
         let mem = memory(fauna, id);
         let resting_off = mem.gave_up_tick > 0 && now.saturating_sub(mem.gave_up_tick) as f64 * DT < tac.rest_s;
-        let feeds = a.eating && (a.emergency || !wants_rest(fauna, i, clock_on, daylight)) && !mem.committed && !resting_off;
+        let feeds = a.eating && (a.emergency || !wants_rest(fauna, i, view, clock_on, daylight)) && !mem.committed && !resting_off;
         let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
         let c = feeds.then(|| mem.carcass.filter(|&c| feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))).flatten().or_else(|| {
             feeds.then(|| fauna.percept(id).and_then(|p| {
@@ -2347,9 +2360,10 @@ pub(crate) fn tactic(
         return Some(act);
     }
 
-    // Fed or out of phase: home to rest; a hunt in hand is dropped. BONDS-PATROL: a hungry
-    // hound is never out of phase ([`wants_rest`]): it hunts, and rests once fed.
-    if !a.emergency && (wants_rest(fauna, i, clock_on, daylight) || !a.eating) {
+    // Fed or out of phase: home to rest; a hunt in hand is dropped. BONDS-GORGE: a hound
+    // kept up by its hunger ([`crate::pack::stays_up`]: one that searches, or one gorging at
+    // a carcass) is never out of phase ([`wants_rest`]): it hunts or eats, and rests once fed.
+    if !a.emergency && (wants_rest(fauna, i, view, clock_on, daylight) || !a.eating) {
         drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         if must_walk_home(fauna, i, view) {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
@@ -3657,13 +3671,14 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
             return walk_to(fauna, view, founder, &a, geometry, h, pk, (m.x, m.z), m.site.1, 1.0, pk.follow_radius_m, 0.0);
         }
     }
-    // BONDS-PATROL (Wrysk 2026-12-04, "definitely 1"): the patrol, for a hungry hound
-    // ([`crate::pack::hungry`]: its stomach at its appetite's line, not its reserve) that its
-    // heuristic holds still or creeping, with or without feed: the lanternjaw's wait beside a
-    // crown holds feed off, and a hungry hound held there (or at its den) stood until its
-    // reserve ran into its emergency (VH-BOLD's gate was that emergency). Its hunger, not the
-    // hold's feed, sends it out over its ground.
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || crate::pack::hungry(&fauna.config, &a)) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
+    // BONDS-PATROL (Wrysk 2026-12-04, "definitely 1"): the patrol, for a hungry hound that
+    // its heuristic holds still or creeping, with or without feed: the lanternjaw's wait
+    // beside a crown holds feed off, and a hungry hound held there (or at its den) stood until
+    // its reserve ran into its emergency (VH-BOLD's gate was that emergency). Its hunger, not
+    // the hold's feed, sends it out over its ground. BONDS-GORGE (Wrysk 2026-12-05, "gorge
+    // then rest like wolves do"): only one that searches ([`crate::pack::searches`]: an empty
+    // stomach and a reserve under `search_reserve`); a well-stocked one stays.
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || crate::pack::searches(&fauna.config, &a)) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }

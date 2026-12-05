@@ -784,7 +784,8 @@ struct Before {
     phys: crate::FounderPhysiology,
     hungry: f64,
     emergency: bool,
-    /// BONDS-PATROL: a hungry hound ([`crate::pack::hungry`]): kept up as by its emergency.
+    /// BONDS-PATROL: a hungry hound ([`crate::pack::hungry`]): its eating latch may come on
+    /// out of its hours (whether it is kept up is [`crate::pack::stays_up`]).
     appetite: bool,
     on_phase: bool,
     dark_awake: bool,
@@ -878,10 +879,14 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         && !a
             .strike
             .is_some_and(|s| s.phase != StrikePhase::Recovery);
-    // BONDS-PATROL: a hungry hound (its stomach, not its reserve) is not put to sleep by its
-    // rhythm, and one asleep wakes when its stomach falls to its appetite's line.
+    // BONDS-PATROL: a hungry hound (its stomach, not its reserve) may switch its eating
+    // latch on out of its hours. BONDS-GORGE: only one that gets up for food (its stomach
+    // empty and its reserve under `search_reserve`) or is gorging at a carcass is kept from
+    // sleep by its rhythm, and one asleep wakes when it would search
+    // ([`crate::pack::stays_up`]); a well-stocked hound rests on an empty stomach.
     let appetite = crate::pack::hungry(&core.config, a);
-    let rest = if free && !on_phase && !emergency && !appetite {
+    let stays_up = crate::pack::stays_up(&core.config, &core.remains, view, a);
+    let rest = if free && !on_phase && !emergency && !stays_up {
         Some(Rest::Sleep)
     } else {
         None
@@ -995,8 +1000,8 @@ fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
     if b.dark_awake && a.state != State::Asleep {
         s.dark_awake = true;
     }
-    // The eating latch goes on (rule 7: on-phase, or in an emergency, or a hungry hound kept
-    // up by its stomach; awake; not riding a host).
+    // The eating latch goes on (rule 7: on-phase, or in an emergency, or a hungry hound by
+    // its stomach; awake; not riding a host).
     let nursing = c.nurseries.binary_search(&a.id).is_ok();
     let kind = bout_kind_now(a, &phys, nursing);
     if !a.eating

@@ -466,24 +466,56 @@ pub(crate) fn pass_reserve(fauna: &mut crate::live::Cx<'_>, g: usize, k: usize, 
 }
 
 /// Whether body `i` wants to sleep now: out of its activity phase, not in an emergency and
-/// not a hungry hound ([`hungry`]) — the circadian stage's own reading for an awake body
-/// (the satiated rest went with the minimal gut).
-pub(crate) fn wants_rest(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, clock_on: bool, daylight: f64) -> bool {
+/// not a hound kept up by its hunger ([`stays_up`]) — the circadian stage's own reading for
+/// an awake body (the satiated rest went with the minimal gut).
+pub(crate) fn wants_rest(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>, clock_on: bool, daylight: f64) -> bool {
     let fauna = &fauna.see();
     let a = &fauna.animals[i];
     if a.founder.is_none() {
         return false;
     }
-    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency && !hungry(&fauna.config, a)
+    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency && !stays_up(&fauna.config, &fauna.remains, view, a)
+}
+
+/// **Whether hound `a` stays up (or wakes) out of its hours for food** (BONDS-GORGE, Wrysk
+/// 2026-12-05: "gorge then rest like wolves do"): it gets up to look for food
+/// ([`searches`]), or it is gorging — its eating latch on and its mouth on a usable carcass
+/// ([`crate::hunt::mouth_on_carcass`]), so a meal under way is eaten to full whatever its
+/// reserve and it rests after. The circadian stage and [`wants_rest`] read it.
+pub(crate) fn stays_up(config: &crate::FaunaConfig, remains: &[crate::Remains], view: &VoxelView<'_>, a: &Animal) -> bool {
+    if searches(config, a) {
+        return true;
+    }
+    let Some(f) = a.founder.filter(|_| a.eating && hungry(config, a)) else {
+        return false;
+    };
+    let phys = config.founder(f);
+    crate::hunt::mouth_on_carcass(remains, view, a, &phys.body_at(a.body), phys.dead_left(f))
+}
+
+/// **Whether hungry hound `a` gets up to look for food** (BONDS-GORGE, Wrysk 2026-12-05:
+/// "gorge then rest like wolves do"; with 2026-12-04's "reserves dont generally correspond to
+/// how hungry something is"): its stomach wants food ([`hungry`]) and its reserve says it is
+/// worth getting up for — the reserve less what it holds back (`1 −` [`crate::step::hunger`])
+/// under `pack.tactics.search_reserve` of its cap. Such a hound stays up or wakes out of its
+/// hours ([`stays_up`]) and its search patrols ([`crate::pack::tactics`]); a hungry hound
+/// above the line rests on its empty stomach. Its emergency latch keeps its own jobs.
+pub(crate) fn searches(config: &crate::FaunaConfig, a: &Animal) -> bool {
+    let Some((f, t)) = a.founder.and_then(|f| config.founder(f).pack.map(|t| (f, t))) else {
+        return false;
+    };
+    hungry(config, a) && 1.0 - crate::step::hunger(a, &config.founder(f).core) < t.tactics.search_reserve
 }
 
 /// **A hungry hound** (BONDS-PATROL, Wrysk 2026-12-04: "reserves dont generally correspond
 /// to how hungry something is"): a grown body of a pack lineage whose appetite is open — its
 /// eating latch on, or its stomach at or under the line the latch goes on at
 /// (`gut.s_start · K`, [`crate::Gut::s_start`]), which a sleeper's latch cannot reach. Its
-/// stomach, not its reserve, says it is hungry; it stays up (the circadian rest and
-/// [`wants_rest`]) and its search patrols ([`crate::pack::tactics`]) until it has eaten to
-/// full. A pup (a dependent) and a body of no pack lineage are never hungry by this rule.
+/// stomach, not its reserve, says it wants food: it eats, may switch its eating latch on out
+/// of its hours, is fed at the den as a carrier ([`provision`]) and does not read as abundant
+/// ([`crate::bonded`]). Whether it gets up to look for food is [`searches`] (BONDS-GORGE): its
+/// reserve decides that. A pup (a dependent) and a body of no pack lineage are never hungry
+/// by this rule.
 pub(crate) fn hungry(config: &crate::FaunaConfig, a: &Animal) -> bool {
     let Some(f) = a.founder.filter(|_| grown_hound(config, a)) else {
         return false;
