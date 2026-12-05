@@ -274,6 +274,42 @@ fn a_hungry_hunter_walks_to_a_carcass_out_of_its_mouths_reach_and_eats_it() {
     assert_eq!(ate_by_rule[1], 0.0, "with main's rule it does not");
 }
 
+/// **BONDS-MEAT: only the meal's own give-up hides a carcass.** The hungry patroller of the
+/// case above, with a fruitless patch remembered where the carcass lies: one its patrol or a
+/// spent carrion trail would leave there ([`crate::hunt::HuntMemory::remember_fruitless`],
+/// nothing found there before the carcass) does not keep it off the carcass: it walks over
+/// and eats. One the meal step leaves when its walk to a carcass there did not arrive
+/// ([`crate::hunt::HuntMemory::remember_meal_fruitless`]) does: in the same time it has not
+/// eaten.
+#[test]
+fn a_place_marked_fruitless_before_a_carcass_lay_there_does_not_hide_it() {
+    let mut ate_by_mark = Vec::new();
+    for meal_mark in [false, true] {
+        let hunt = HuntConfig { meal_first: true, ..patrol() };
+        let world = clock_off(12);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(quick_meal_config(hunt, Founder::Blind));
+        litter_at(&mut flora, 8.0, LANE_Z, SURFACE_Y);
+        let lj = patroller(&mut fauna, &world, 4.0, LANE_Z, EAST);
+        let d = 0.5 * hunt.carcass_scan_m;
+        let site = carcass_at(&mut fauna, 4.0 - d, LANE_Z, SURFACE_Y, 0.5);
+        let (x, z) = ((f64::from(site.x) + 0.5) * VOXEL_M, (f64::from(site.z) + 0.5) * VOXEL_M);
+        let until = fauna.tick + cubarium_voxel::ticks_at_least_one(10.0 * hunt.fruitless_memory_s.max(60.0));
+        let mut b = fauna.body_mut(lj);
+        if meal_mark {
+            b.hunt.remember_meal_fruitless(x, z, until);
+        } else {
+            b.hunt.remember_fruitless(x, z, until);
+        }
+        drop(b);
+        let ticks = walk_ticks(&fauna, LJ, d);
+        step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, LJ) > 0.0);
+        ate_by_mark.push(eaten(&fauna, LJ));
+    }
+    assert!(ate_by_mark[0] > 0.0, "a patrol's or a trail's mark there: it walks to the carcass and eats");
+    assert_eq!(ate_by_mark[1], 0.0, "the meal's own give-up there: it leaves the carcass");
+}
+
 /// A hunter whose mouth is over a usable carcass and a shredder standing in its capsule:
 /// hungry, it eats and does not strike; sated, it does neither. With the meal rule off
 /// (main's rule) the hungry one strikes.

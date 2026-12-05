@@ -93,6 +93,13 @@ pub struct FruitlessPatch {
     pub x: f64,
     pub z: f64,
     pub until_tick: u64,
+    /// **The meal's own** (BONDS-MEAT): remembered by the meal step, a walk to a carcass there
+    /// that did not arrive ([`HuntMemory::remember_meal_fruitless`]); only these give a carcass
+    /// up ([`HuntMemory::is_meal_fruitless`]). A patrol's empty wait or a carrion trail that
+    /// found no carcass is not one: it says nothing about a carcass that lies there now. By
+    /// name; a save without it reads `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meal: bool,
 }
 
 /// A patroller's memory ([`crate::Animal::hunt`]).
@@ -149,7 +156,15 @@ impl HuntMemory {
             .iter_mut()
             .min_by_key(|p| p.until_tick)
             .expect("at least one slot");
-        *slot = FruitlessPatch { x, z, until_tick };
+        *slot = FruitlessPatch { x, z, until_tick, meal: false };
+    }
+
+    /// The meal step's give-up: a carcass at `(x, z)` it walked to and did not reach, remembered
+    /// like any fruitless patch (the patrol avoids it too) and, alone among them, one that
+    /// gives a carcass there up ([`Self::is_meal_fruitless`]).
+    pub fn remember_meal_fruitless(&mut self, x: f64, z: f64, until_tick: u64) {
+        let slot = self.fruitless.iter_mut().min_by_key(|p| p.until_tick).expect("at least one slot");
+        *slot = FruitlessPatch { x, z, until_tick, meal: true };
     }
 
     /// Whether `(x, z)` is within [`HuntConfig::fruitless_radius_m`] of a fruitless patch
@@ -157,6 +172,14 @@ impl HuntMemory {
     pub fn is_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
         let ring = ring.into();
         near_any(&self.fruitless, cfg.fruitless_radius_m, x, z, tick, ring)
+    }
+
+    /// Whether a carcass at `(x, z)` is one the meal step gave up (BONDS-MEAT): within
+    /// [`HuntConfig::fruitless_radius_m`] of a patch its own give-up remembered
+    /// ([`Self::remember_meal_fruitless`]) and still remembered at `tick`.
+    pub fn is_meal_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
+        self.fruitless.iter().any(|p| p.meal && near_any(std::slice::from_ref(p), cfg.fruitless_radius_m, x, z, tick, ring))
     }
 
     /// Remember a kill at `(x, z)` as a productive place until `until_tick`, over the slot
@@ -168,7 +191,7 @@ impl HuntMemory {
             .iter_mut()
             .min_by_key(|p| p.until_tick)
             .expect("at least one slot");
-        *slot = FruitlessPatch { x, z, until_tick };
+        *slot = FruitlessPatch { x, z, until_tick, meal: false };
         for p in &mut self.fruitless {
             if near_any(std::slice::from_ref(p), cfg.fruitless_radius_m, x, z, tick, ring) {
                 p.until_tick = 0;
@@ -921,7 +944,9 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
             let (x, z) = centre(s);
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
             let d = (dx * dx + dz * dz).sqrt();
-            ((only.is_some() || d <= scan) && !a.hunt.is_fruitless(&cfg, x, z, tick, ring)).then_some((s, d))
+            // BONDS-MEAT: only the meal's own give-up gives a carcass up; a patrol's empty
+            // patch or a spent carrion trail there said nothing of the carcass lying there now.
+            ((only.is_some() || d <= scan) && !a.hunt.is_meal_fruitless(&cfg, x, z, tick, ring)).then_some((s, d))
         })
         .collect();
     if on_stem {
@@ -976,7 +1001,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         m.samples += 1;
         if m.samples >= samples_for(cfg.patrol_give_up_s, cadence_s) {
             let (x, z) = centre(site);
-            m.remember_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
+            m.remember_meal_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
             fauna.defer(|f| f.ledger_mut().hunt_fruitless += 1);
             m.mode = HuntMode::Idle;
             m.samples = 0;
