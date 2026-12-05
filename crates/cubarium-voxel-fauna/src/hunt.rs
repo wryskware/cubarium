@@ -1798,3 +1798,7 @@ mod slow_deciders_breadth_tests;
 #[cfg(test)]
 #[path = "jaw_cache_tests.rs"]
 mod jaw_cache_tests;
+
+#[cfg(test)]
+#[path = "jaw_cache_indep_tests.rs"]
+mod jaw_cache_indep_tests;
