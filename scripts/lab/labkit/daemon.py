@@ -36,6 +36,7 @@ from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reserv
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
                     unprobed_benefit)
+from . import reserve
 from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_threads, paused_info
@@ -1738,6 +1739,7 @@ class Daemon:
         self.preempt.begin()
         self.history.dep_wait.clear()
         claimed = self.ec2.claimed()
+        reserve_hosts, gpu_for, waiters = self.gpu_reserve_waiters(rows, specs, states, usage, claimed)
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
@@ -1825,6 +1827,24 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for a build slot ({len(slot_commits)}/{slot_cap} "
                                       "in use by other commits)")
                     continue
+            # Desktop GPU reserve (labkit/reserve.py): a CPU task that can run elsewhere tries the other
+            # hosts first while the reserve host is busy; none starts there into the reserve, or reserves
+            # it, while one of its GPU tasks waits.
+            owner = f"{row['job']}/{row['name']}"
+            gpu_here = {h.name for h in reserve_hosts if reserve.gpu_task_of(task, h, gpu_for.get(owner))}
+            had_note = task.meta.pop("placement_note", None) is not None
+            away = None   # (reserve host, why, the order before) when it was moved last
+            if reserve_hosts and not same_host(task, specs[row["job"]]):
+                for h in reserve_hosts:
+                    if h.name in gpu_here or not any(c.name == h.name for c in candidates) \
+                            or not reserve.can_leave(task, h, candidates):
+                        continue
+                    why = reserve.busy_reason(task, h, usage[h.name], live_mem, waiters[h.name],
+                                              reserve.running_gpu(h, usage[h.name]))
+                    if why:
+                        away = (h, why, [c.name for c in candidates])
+                        candidates = [c for c in candidates if c.name != h.name] + [h]
+            held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name not in gpu_here}
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
@@ -1854,6 +1874,9 @@ class Daemon:
                     # One upload at a time per remote host; the task keeps its choice of host.
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
+                if host.name in held_on and not reserve.keeps_reserve(
+                        task, host, view, group, live_mem if host.kind == "local" else None):
+                    continue   # a GPU task waits here: the reserve stays free (the reason is set below)
                 # A quick task never waits behind a reservation (its own pool is above usable).
                 # Other backfill, including equal priority, may start on a reserved host only where
                 # it cannot delay any reserved start (EASY backfill): it ends by that start, or the
@@ -1889,11 +1912,22 @@ class Daemon:
                 barred = toolchain_note(task, self.hosts()) if host.kind == "local" and task_toolchain(task) else None
                 if barred:
                     task.meta["toolchain_note"] = f"on {host.name}: {barred}"
+                # A task sent past the reserve host says why (lab status), when that host came first before.
+                sent = (away is not None and host.name != away[0].name and host.name in away[2]
+                        and away[2].index(away[0].name) < away[2].index(host.name))
+                if sent:
+                    task.meta["placement_note"] = f"sent to {host.name}: {away[1]}"
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
                     idle_spent[host.name] += task.threads
-                    if idle_reason or barred:
+                    if idle_reason or barred or sent or had_note:
                         self.store.update("tasks", key, spec=json.dumps(task.to_dict()))
+                    if sent:
+                        self.events.emit("sent-away", job=row["job"], task=row["name"], host=host.name,
+                                         instead_of=away[0].name, why=away[1])
+                    for h in reserve_hosts:
+                        if h.name in gpu_here and owner in waiters[h.name]:
+                            waiters[h.name].remove(owner)
                     if slot and host.kind == "local":
                         slot_commits.add(slot)
                     if host.kind == "local":
@@ -1916,8 +1950,12 @@ class Daemon:
                 barred = toolchain_note(task, self.hosts()) if task_toolchain(task) else None
                 if barred:
                     note = "; ".join(n for n in (note, barred) if n)
+                if away is not None:
+                    note = "; ".join(n for n in (note, f"not on {away[0].name}: {away[1]}") if n)
                 if refusal is None:
-                    placed, preempt_note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
+                    # A preemptor never freezes its way into a reserve kept for a waiting GPU task.
+                    open_hosts = [h for h in candidates if h.name not in held_on]
+                    placed, preempt_note = self.preempt.place(row, task, priority, open_hosts, usage, reservations, live_mem)
                     note = "; ".join(n for n in (note, preempt_note) if n) or None
                     if placed:
                         idle_spent[placed[0].name] += task.threads
@@ -1927,6 +1965,12 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
+                # While a GPU task waits on a reserve host, a CPU task neither waits in line there nor
+                # reserves it (its reservation would hold the GPU task's start back): it is held.
+                held = [h for h in eligible if h.name in held_on]
+                if held and len(held) < len(eligible):
+                    eligible = [h for h in eligible if h.name not in held_on]
+                    held = []
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
                     reason = guard_reasons[host.name]
@@ -1935,6 +1979,10 @@ class Daemon:
                 elif not eligible and barred:
                     # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
+                elif held:
+                    host = held[0]
+                    self.store.update("tasks", key, reason=reserve.hold_reason(host, waiters[host.name])
+                                      + (f"; {note}" if note else ""))
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
                     host = eligible[0]
@@ -2158,6 +2206,37 @@ class Daemon:
         if memory is not None:
             memory -= task.mem_gb
         return fits(reserved, host, then, memory) is not None
+
+    def gpu_reserve_waiters(self, rows, specs, states, usage, claimed):
+        """For the desktop GPU reserve (labkit/reserve.py), once per pass: the hosts that keep one, the
+        GPU value of the task each pending prebuild serves ("job/name" -> gpu), and per reserve host the
+        "job/name" of its GPU tasks that wait to start: deps done, not paused, staging or claimed, a
+        free GPU slot of their lane there and able ever to fit the host. Fills `states` as the pass does."""
+        reserve_hosts = [h for h in self.hosts() if reserve.reserve_of(h)]
+        gpu_for, waiters = {}, {h.name: [] for h in reserve_hosts}
+        if not reserve_hosts:
+            return reserve_hosts, gpu_for, waiters
+        for row, task in rows:
+            owner = f"{row['job']}/{row['name']}"
+            if task.meta.get("prebuild_for"):
+                target = self.store.one("SELECT spec FROM tasks WHERE job=? AND name=?",
+                                        row["job"], task.meta["prebuild_for"])
+                gpu_for[owner] = json.loads(target["spec"]).get("gpu") if target else None
+            if not (task.gpu or gpu_for.get(owner)):
+                continue
+            if ((row["job"], row["name"]) in self.staging or (row["job"], row["name"]) in claimed
+                    or (row["reason"] or "").startswith(UNCERTAIN_START) or specs[row["job"]].get("paused")):
+                continue
+            if row["job"] not in states:
+                states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
+                    "SELECT name, state FROM tasks WHERE job=?", row["job"])}
+            if any(states[row["job"]].get(d) != "done" for d in task.deps):
+                continue
+            for h in reserve_hosts:
+                if (reserve.gpu_task_of(task, h, gpu_for.get(owner)) and h.up and could_ever_fit(task, h)
+                        and not (task.gpu and gpu_waiting(task, h, usage[h.name]))):
+                    waiters[h.name].append(owner)
+        return reserve_hosts, gpu_for, waiters
 
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""

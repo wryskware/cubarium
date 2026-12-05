@@ -212,6 +212,8 @@ def cmd_status(args, paths):
                 note += "  " + spec["meta"]["idle_overcommit"]
             if spec.get("meta", {}).get("toolchain_note"):
                 note += "  " + spec["meta"]["toolchain_note"]
+            if spec.get("meta", {}).get("placement_note"):
+                note += "  " + spec["meta"]["placement_note"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
@@ -366,6 +368,9 @@ def print_hosts(store, paths, brief=False):
                 notes += f"; labd rust {want} missing{f' (has {have})' if have else ''}: cargo jobs stay home (lab bootstrap {name})"
             else:
                 notes += f"; labd {have}"
+        if host.kind == "local" and (host.gpu_reserve_threads or host.gpu_reserve_mem_gb):
+            notes += (f"; GPU reserve {host.gpu_reserve_threads} threads {host.gpu_reserve_mem_gb:g} GB"
+                      " (CPU work tries other hosts first)")
         if not host.enabled:
             notes += "; disabled"
         state = "up" if up else "down"

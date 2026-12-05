@@ -231,6 +231,30 @@ reservation forecasts: without a finish estimate, repeatedly admitting backfill 
 estimated work waiting indefinitely. Frozen tasks also keep an unknown end; paused tasks
 free their threads but retain memory and GPU slots with no estimated release.
 
+### Desktop GPU reserve
+
+(Wrysk, 2026-12-05: push jobs that don't need the GPU to a free machine when GPU runs are requested.
+2026-12-04 night: a Godot check waited over 3 h for 8 desktop threads while eidolon, wardian and
+vesper sat idle.) A local host's `gpu_reserve_threads` / `gpu_reserve_mem_gb` (hosts.toml; desktop 8
+threads, 24 GB) is kept for its GPU tasks: tasks on its own lanes (5090, 5080) and the CPU prebuilds
+of such tasks. Everything else is a CPU task here (`labkit/reserve.py`). Placement time only: a
+running task is never stopped or moved.
+
+- A CPU task that another up host could take (after its pins, needs, local files, toolchain and
+  bindings) tries the other hosts first while the desktop is busy: a desktop GPU task waits or runs,
+  or placing it there would dip into the reserve. It falls back to the desktop only when no other
+  host takes it now. `lab status` shows `sent to eidolon: desktop reserve (8 threads, 24 GB) kept
+  for GPU jobs` on the running task; the event is `sent-away`.
+- While a desktop GPU task waits (deps done, its GPU slot free), no CPU task starts on the desktop
+  into the reserve and none reserves the desktop: it shows `held off desktop: its reserve (...) is
+  kept for waiting GPU task JOB/TASK`. A CPU task another host could take reserves that host instead.
+  With no GPU task waiting, a CPU task that only the desktop can take may use the reserve.
+- Unchanged: tasks tied to the desktop (local_only, local files, hidden, a hosts pin, a prebuild's
+  host, same-host and timing jobs) keep their host; a down or backing-off host is skipped; quick
+  tasks still try local first unless the desktop is busy; GPU tasks are never held by the reserve.
+- The reserve is a floating, normal-lane probe: build and quick pools above usable do not count
+  toward it, outside load does; it is not L3-aware. A GPU task waiting only for VRAM still holds it.
+
 ## EC2 limits and downs
 
 An approval's hour limit downs the instance `limit_margin_min` (`[ec2]`, default 15) before

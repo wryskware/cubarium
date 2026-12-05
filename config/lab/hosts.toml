@@ -73,6 +73,14 @@ max_mem_gb = 64       # Wrysk's ceiling for offline work (WORKING_POLICY.md); al
 max_cpu_fraction = 0.9
 reserve_cpus = 4      # Wrysk's app / desktop
 build_overcommit_threads = 8 # shared extra threads for build / cargo-test only
+# Desktop GPU reserve (labkit/reserve.py; Wrysk 2026-12-05: push jobs that don't need the GPU to a
+# free machine when GPU runs are requested). Kept for tasks on this host's GPU lanes and their
+# prebuilds: one of the largest common GPU tasks (cargo GPU suites ask 8 threads 24 GB, the Godot
+# check 8 threads 16 GB, slot device tests 4 threads 10 GB). CPU work that can run on another host
+# goes there first while this host is busy; CPU work starts into the reserve only when no other host
+# can take it and no GPU task waits here. 0 and 0 turn it off.
+gpu_reserve_threads = 8
+gpu_reserve_mem_gb = 24
 quick_overcommit_threads = 8 # separate extra threads for quick tasks only (Wrysk 2026-10-11)
 gpus = 2              # two devices; shared tasks use budgets; true = 5090
 # 5080 drives the desktop and holds vLLM: only small, proven headless stills/captures <= 1440p,
