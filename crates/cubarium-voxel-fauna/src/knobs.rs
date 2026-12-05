@@ -1412,6 +1412,10 @@ pub struct Social {
     pub orphan_days: f64,
     /// A den not slept at this long is forgotten, world days. 10.
     pub den_forget_days: f64,
+    /// A carrier's gestation makes its den **active** (BONDS-DENS: a den that holds a litter,
+    /// the one its packmates converge on) once at most this share of the gestation is left,
+    /// fraction (1: from conception). 0.5.
+    pub den_term_share: f64,
     /// Side of a mark cell, metres (columns; height ignored). 2.
     pub mark_cell_m: f64,
     /// Read-time half-life of a mark, world days. 2.
@@ -1447,6 +1451,7 @@ impl Social {
         mate_recent_days: 2.0,
         orphan_days: 0.5,
         den_forget_days: 10.0,
+        den_term_share: 0.5,
         mark_cell_m: 2.0,
         mark_half_life_days: 2.0,
         mark_fresh: 0.25,

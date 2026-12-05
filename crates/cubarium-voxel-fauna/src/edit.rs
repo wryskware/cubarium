@@ -433,7 +433,9 @@ impl crate::live::Cx<'_> {
             crate::step::born_social(self, den, carrier, sire, &[id]);
         } else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
-            self.side.place_memory.entry(id).or_default().set_den(den, now);
+            // The group's den keeps its age for the newcomer (BONDS-DENS).
+            let since = grown.iter().chain(std::iter::once(&carrier)).filter_map(|m| self.side.place_memory.get(m)).filter(|m| m.den.is_some() && m.den == den).map(|m| m.den_since).min().unwrap_or(now);
+            self.side.place_memory.entry(id).or_default().adopt_den(den, since, now);
             for &m in &grown {
                 self.side.bonds.entry(id).or_default().note(m, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
                 self.side.bonds.entry(m).or_default().note(id, crate::bonds::BondKind::Companion, 1.0, now, &r, 0);
@@ -957,7 +959,10 @@ impl crate::Fauna {
             held.sort_unstable();
             if from != to {
                 for &id in &held {
-                    cx.side.place_memory.entry(id).or_default().set_den(Some(to), now);
+                    // The den moved, not a new one: it keeps its age (BONDS-DENS).
+                    let m = cx.side.place_memory.entry(id).or_default();
+                    let since = m.den_since;
+                    m.adopt_den(Some(to), since, now);
                 }
             }
             held

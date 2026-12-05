@@ -82,6 +82,13 @@ pub(crate) struct Memory {
     /// (`social.den_forget_days`). Meaningless while `den` is none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) den_slept: u64,
+    /// **The den's age stamp** (BONDS-DENS, 2026-12-05): the tick the den was first taken, by
+    /// whichever body took it first; a body adopting a den takes the stamp with it, so every
+    /// holder of one den reads the same age. Of two dens the older (lower stamp, then lower
+    /// site) is the one a hound converges on ([`crate::bonded::dens`]). By name; a save
+    /// without it reads 0 (the oldest).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) den_since: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -89,10 +96,19 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Memory {
-    /// The den set to `den` (none forgets it), slept at `tick`.
+    /// The den set to `den` (none forgets it), slept at `tick`. A new den is stamped `tick`
+    /// ([`Memory::den_since`]); the same den keeps its stamp.
     pub(crate) fn set_den(&mut self, den: Option<Site>, tick: u64) {
+        let since = if den.is_some() && den == self.den { self.den_since } else { tick };
+        self.adopt_den(den, since, tick);
+    }
+
+    /// The den set to `den` with the age stamp `since` it carries (an adopted den keeps the
+    /// age it had), slept at `tick`.
+    pub(crate) fn adopt_den(&mut self, den: Option<Site>, since: u64, tick: u64) {
         self.den = den;
         self.den_slept = if den.is_some() { tick } else { 0 };
+        self.den_since = if den.is_some() { since } else { 0 };
     }
 }
 

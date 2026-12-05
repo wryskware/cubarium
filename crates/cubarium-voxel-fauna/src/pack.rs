@@ -642,6 +642,23 @@ pub(crate) fn flooded(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, t: 
     view.water_depth_m(i64::from(site.x), site.y, site.z) > limit
 }
 
+/// **Whether den `d` is usable to grown body `a`** (DEN-FLOOD and its reach): dry, and on the
+/// walking component of `graph` that `a` stands on (or `a` stands on no node). The test a den
+/// held fails before [`renew_dens`] replaces it, and the one a den must pass to be adopted
+/// ([`crate::bonded::dens`]), so an adopted den is never one the next pass replaces.
+pub(crate) fn den_usable(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, graph: &crate::encounter::RouteGraph, a: &Animal, d: Site) -> bool {
+    let fauna = &fauna.see();
+    let Some(f) = a.founder else { return false };
+    let phys = fauna.config.founder(f);
+    let Some(t) = phys.pack else { return false };
+    if flooded(view, phys, &t, d) {
+        return false;
+    }
+    let reach = anchor_node(fauna, graph, a, view).map(|n| graph.components[n]);
+    let den_k = graph.face(d).map(|i| graph.components[i]);
+    reach.is_none() || den_k == reach
+}
+
 /// The node adult `a` is on in `graph`, as the trip home finds it ([`must_walk_home`]):
 /// [`stand_node`]. A body lying against a wall stands on a face the disc rule leaves out of
 /// the graph; it is still on its range.
@@ -866,11 +883,11 @@ pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::b
 ///    ([`crate::den_quality`], then the nearest, then the lowest site) on its walking component
 ///    within `den_search_m` of it, dry and never on foreign ground ([`foreign_to`]). A dry den
 ///    with dependants in it stays: a litter can't follow a move.
-/// 3. **A pair settles** (checked every `pair_check_s`): a mated pair whose den holds another
-///    pair's brood ([`crate::bonded::brood_at`]), or which has no den, takes the best dry face
-///    on unmarked ground (no fresh mark of a body outside the pair) within `den_search_m` of
-///    its lower id, which adopts it; its mate follows by the adoption rule
-///    ([`crate::bonded::dens`]). That pair is a new pack.
+/// 3. **A pair settles** (checked every `pair_check_s`): a mated pair whose lower id has no
+///    den takes the best dry face on unmarked ground (no fresh mark of a body outside the
+///    pair) within `den_search_m` of its lower id, which adopts it; its mate follows by the
+///    mate rule ([`crate::bonded::dens`]). A pair whose den holds another pair's brood stays
+///    (BONDS-DENS, one active den per litter, Wrysk 2026-12-05).
 ///
 /// Each body writes only its own den, in body order.
 pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig) {
@@ -912,24 +929,19 @@ pub(crate) fn renew_dens(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
                 // 2. Flooded or out of reach.
                 let see = crate::live::AsSee::see(fauna);
                 let wet = flooded(view, &phys, &t, d);
-                let reach = anchor_node(&see, &graph, &a, view).map(|n| graph.components[n]);
-                let den_k = graph.face(d).map(|i| graph.components[i]);
-                let usable = !wet && (reach.is_none() || den_k == reach);
+                let usable = den_usable(&see, view, &graph, &a, d);
                 let litter_in = !wet && crate::bonded::brood_at(&see, lineage, d).iter().any(|(b, c)| b != c);
                 if !usable && !litter_in {
                     moved = best(fauna, &|see, s| !foreign_to(see, &a, s, view));
                 }
             }
         }
-        // 3. A pair settles.
+        // 3. A pair settles. (BONDS-DENS, 2026-12-05: a pair whose den holds another pair's
+        // brood no longer leaves it: one active den per litter, so it stays at the litter's den.)
         let every = cubarium_voxel::ticks_at_least_one(r.social.pair_check_s);
-        if moved.is_none() && a.id % every == now % every {
+        if moved.is_none() && den.is_none() && a.id % every == now % every {
             if let Some(m) = crate::bonded::living_mate(fauna, a.id).filter(|&m| m > a.id) {
-                let see = crate::live::AsSee::see(fauna);
-                let theirs = den.is_some_and(|d| crate::bonded::brood_at(&see, lineage, d).iter().any(|&(_, c)| c != a.id && c != m));
-                if den.is_none() || theirs {
-                    moved = best(fauna, &|see, s| unmarked_to_pair(see, &r, (a.id, m), s, view));
-                }
+                moved = best(fauna, &|see, s| unmarked_to_pair(see, &r, (a.id, m), s, view));
             }
         }
         if let Some(to) = moved.filter(|&to| Some(to) != den) {

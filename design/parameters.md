@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6501 rows)
+**`fauna.*`** (6512 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2662,6 +2662,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.littershredder.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.littershredder.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.littershredder.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.littershredder.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.littershredder.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.littershredder.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -3216,6 +3217,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.frondgrazer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.frondgrazer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.frondgrazer.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.frondgrazer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.frondgrazer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.frondgrazer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -3770,6 +3772,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.lanternjaw.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.lanternjaw.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.lanternjaw.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.lanternjaw.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.lanternjaw.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.lanternjaw.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -4324,6 +4327,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.capgnawer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.capgnawer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.capgnawer.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.capgnawer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.capgnawer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.capgnawer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -4878,6 +4882,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.loftstrider.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.loftstrider.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.loftstrider.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.loftstrider.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.loftstrider.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.loftstrider.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -5432,6 +5437,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.ripple-snail.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.ripple-snail.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.ripple-snail.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.ripple-snail.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.ripple-snail.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.ripple-snail.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -5986,6 +5992,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.bellwing.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.bellwing.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.bellwing.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.bellwing.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.bellwing.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.bellwing.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -6540,6 +6547,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.seedporter.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.seedporter.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.seedporter.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.seedporter.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.seedporter.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.seedporter.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -7094,6 +7102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.social.mate_recent_days` | 2.0 | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.chorister.social.orphan_days` | 0.5 | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.chorister.social.den_forget_days` | 10.0 | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.chorister.social.den_term_share` | 0.5 | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.chorister.social.mark_cell_m` | 2.0 | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.chorister.social.mark_half_life_days` | 2.0 | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.chorister.social.mark_fresh` | 0.25 | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -7648,6 +7657,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.colony.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.colony.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colony.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.colony.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.colony.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.colony.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
@@ -8202,6 +8212,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
 | `fauna.founders.colonist.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
 | `fauna.founders.colonist.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colonist.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
 | `fauna.founders.colonist.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
 | `fauna.founders.colonist.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
 | `fauna.founders.colonist.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
