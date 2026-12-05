@@ -222,7 +222,9 @@ struct ModelGpu {
     /// Per level: its first face in the pass's face buffer, its face count, and its first skin
     /// record in the skin buffer (-1: not skinned).
     levels: Vec<(u32, u32, i32)>,
-    bounds: Vec<super::vine_bounds::ModelBounds>,
+    /// PIC-FINE: made the first time a frame's tile mask asks (`None` until then): a put
+    /// brick's bounds cost nothing until the brick is in view.
+    bounds: Option<Vec<super::vine_bounds::ModelBounds>>,
     palette: u32,
     /// COVER-WIRE: the face and palette slots it holds from `face_at` and `palette`
     /// ([`FinePass::put_model`] writes a model that fits them in place; PIC-FINE: one that
@@ -721,7 +723,7 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
-        let bounds = model_bounds(m);
+        let bounds = None;
         let face_room = levels.iter().map(|l| l.1).sum();
         let face_at = (faces.len() as u32).saturating_sub(face_room);
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
@@ -1115,7 +1117,7 @@ impl FinePass {
         if !rows.is_empty() {
             gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
-        let entry = ModelGpu { levels: level_table(&model, first), bounds: model_bounds(&model), palette, face_at: first, face_room, palette_room };
+        let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
         if index == self.models.len() {
             self.models.push(entry);
             self.scene.models.push(model);
@@ -1729,7 +1731,8 @@ impl FinePass {
                     mask.add(super::layer_b::Need::Full);
                 } else {
                     for &(m, level, _, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
-                        let shape = self.models[m].bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
+                        let bounds = self.models[m].bounds.get_or_insert_with(|| model_bounds(&self.scene.models[m]));
+                        let shape = bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
                         for &(_, dx, dz) in in_laps.iter() {
                             mask.add(shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]));
                         }
