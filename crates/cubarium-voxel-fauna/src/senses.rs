@@ -460,6 +460,12 @@ pub(crate) struct DetritusField {
     /// Whether `emit` holds the held sources' emission on every node and zero elsewhere
     /// (DETRITUS-SPIKE's dense update); a sparse update or a scan through the scratch clears it.
     emit_dense: bool,
+    /// **The node of each ground entry's site, by ground position** (DETRITUS-SPIKE), as the
+    /// last scan found it: a scan reads an entry's node here when the site there is the
+    /// entry's, and looks it up in the graph (and notes it) otherwise. The ground is in site
+    /// order, the graph in column order, so the lookups stride across the graph; the notes are
+    /// read in order. Cleared when the graph changes; shared by clones until one scans.
+    site_nodes: std::sync::Arc<Vec<(Site, u32)>>,
     /// The field's own numbers ([`CueConfig`]): half-life, diffusion, discard threshold
     /// and the emission reference.
     cue: CueConfig,
@@ -604,6 +610,7 @@ impl DetritusField {
         self.emit = vec![0.0; graph.len()];
         self.prime = vec![0.0; graph.len()];
         self.emit_dense = false;
+        self.site_nodes = Default::default();
         self.epoch = 0;
         self.graph = std::sync::Arc::new(graph);
     }
@@ -918,25 +925,38 @@ impl DetritusField {
                             .then(|| film_strength(fv.edible_film(g), capacity) * UPDATE_S),
                     }
                 };
-                let read = move |part: &[Ground], out: &mut Vec<(u32, f64)>| {
-                    for g in part {
+                let read = move |part: &[Ground], notes: &mut [(Site, u32)], out: &mut Vec<(u32, f64)>| {
+                    for (g, note) in part.iter().zip(notes) {
                         let Some(e) = emission(g) else { continue };
-                        if let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) {
+                        let n = if note.0 == g.site {
+                            note.1
+                        } else {
+                            let n = graph.node(i64::from(g.site.x), g.site.y, g.site.z).unwrap_or(NO_NODE);
+                            *note = (g.site, n);
+                            n
+                        };
+                        if n != NO_NODE {
                             out.push((n, e));
                         }
                     }
                 };
+                // A site no ground entry has: `x` is stored wrapped into the width.
+                const UNNOTED: (Site, u32) = (Site { x: u32::MAX, y: u32::MAX, z: u32::MAX }, NO_NODE);
+                let notes = std::sync::Arc::make_mut(&mut self.site_nodes);
+                notes.resize(fv.ground.len(), UNNOTED);
                 let ranges = crate::par::ranges(fv.ground.len(), threads, SCAN_MIN_ENTRIES);
                 if ranges.len() <= 1 {
-                    read(fv.ground, &mut self.held);
+                    read(fv.ground, notes, &mut self.held);
                 } else {
-                    let jobs: Vec<crate::par::Job<'_, Vec<(u32, f64)>>> = ranges
-                        .into_iter()
-                        .map(|r| -> crate::par::Job<'_, Vec<(u32, f64)>> {
-                            let part = &fv.ground[r];
+                    let per = ranges[0].len().max(1);
+                    let jobs: Vec<crate::par::Job<'_, Vec<(u32, f64)>>> = fv
+                        .ground
+                        .chunks(per)
+                        .zip(notes.chunks_mut(per))
+                        .map(|(part, notes)| -> crate::par::Job<'_, Vec<(u32, f64)>> {
                             Box::new(move || {
                                 let mut out = Vec::with_capacity(part.len());
-                                read(part, &mut out);
+                                read(part, notes, &mut out);
                                 out
                             })
                         })

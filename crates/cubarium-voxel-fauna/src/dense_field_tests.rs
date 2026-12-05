@@ -158,3 +158,61 @@ fn a_field_thinning_from_dense_to_sparse_leaves_no_value_unlisted() {
         assert!(f.active.len() * DENSE_SHARE < f.graph.len(), "t{threads}: it ended sparse");
     }
 }
+
+/// A study, run by name on a save (`DENSE_FIELD_SAVE=DIR`): the detritus and film fields'
+/// update on a read tick (with and without the site notes) and between reads, fastest of
+/// five, on 1 and `DENSE_FIELD_THREADS` (10) threads.
+#[test]
+#[ignore = "study: run by name"]
+fn dense_field_update_timing() {
+    let dir = std::path::PathBuf::from(std::env::var("DENSE_FIELD_SAVE").expect("DENSE_FIELD_SAVE"));
+    let read = |prefix: &str| {
+        let path = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(prefix))
+            .unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let world = cubarium_voxel::World::load(&read("world-")).unwrap();
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora-"), &world).unwrap();
+    let fauna = crate::Fauna::load(&read("fauna-")).unwrap();
+    let view = world.view();
+    let fv = flora.view();
+    let many: usize = std::env::var("DENSE_FIELD_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(10);
+    let mut senses = Senses::with_cue(fauna.config().cue);
+    for (name, field) in [("detritus", &mut senses.field), ("film", &mut senses.film)] {
+        field.update_in(&view, &fv, many, Some(0));
+        for threads in [1, many] {
+            let best = |f: &mut dyn FnMut() -> std::time::Duration| (0..5).map(|_| f()).min().unwrap();
+            let mut period = 1;
+            let fresh = best(&mut || {
+                let mut g = field.clone();
+                g.site_nodes = Default::default();
+                period += 1;
+                let at = std::time::Instant::now();
+                g.update_in(&view, &fv, threads, Some(period));
+                at.elapsed()
+            });
+            let noted = best(&mut || {
+                let mut g = field.clone();
+                period += 1;
+                let at = std::time::Instant::now();
+                g.update_in(&view, &fv, threads, Some(period));
+                at.elapsed()
+            });
+            let held = best(&mut || {
+                let mut g = field.clone();
+                let at = std::time::Instant::now();
+                g.update_in(&view, &fv, threads, Some(0));
+                at.elapsed()
+            });
+            eprintln!(
+                "{name} t{threads}: read without notes {fresh:?}, read with notes {noted:?}, between reads {held:?}; nodes {}, held {}, dense {}",
+                field.graph.len(),
+                field.held.len(),
+                field.dense_due(field.graph.len())
+            );
+        }
+    }
+}
