@@ -1659,3 +1659,42 @@ fn plant_light_pages_and_pick_slots_publish_with_the_same_dense_revision() {
     assert_eq!(pick.stand(1),Some(a.stand_id()));
     rig.no_errors();
 }
+
+/// PIC-SHAPES: a library sent in three parts (first whole, then a small shape appended into
+/// the buffer's room, then two big shapes past the room, laid out afresh) expands exactly as
+/// the same library sent whole: every shape's cells reach the GPU where its head says.
+#[test]
+fn a_library_grown_in_place_and_past_its_room_expands_as_one_sent_whole() {
+    let Some(rig) = rig() else { return };
+    let gpu = &rig.gpu;
+    let keys = KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 };
+    // A 30 x 10 x 30 block: 9000 cells, so two of them pass the first room (16384 cells).
+    let block: Vec<ShapeCell> = (-15..15)
+        .flat_map(|dx| (0..10).flat_map(move |dy| (-15..15).map(move |dz| ShapeCell { offset: [dx, dy, dz], tag: 0x10, material: 2, rank: 0 })))
+        .collect();
+    let mut lib = ShapeLib::new(keys);
+    let short = lib.push(&shape(2), 2, None).unwrap();
+    let first = lib.clone();
+    let tall = lib.push(&shape(5), 5, None).unwrap();
+    let second = lib.clone();
+    let big_a = lib.push(&block, 9, None).unwrap();
+    let big_b = lib.push(&block[..8000], 9, None).unwrap();
+    // The copies taken before are unchanged by what was pushed after them.
+    assert_eq!((first.len(), second.len()), (1, 2));
+    let records = [instance(1, short, (2, 0, 2)), instance(2, tall, (10, 0, 10)), instance(3, big_a, (20, 0, 40)), instance(4, big_b, (49, 0, 10))];
+    let expand = |f: &mut LifeFeed| {
+        f.upsert(&records);
+        let mut e = gpu.encoder("grown library");
+        f.record_expand(gpu, &mut e, None).unwrap();
+        gpu.queue.submit([e.finish()]);
+        f.read(gpu).unwrap()
+    };
+    let mut grown = LifeFeed::new(gpu, (64, 32, 64), true, &first).unwrap();
+    grown.set_shapes(gpu, &second).unwrap();
+    grown.set_shapes(gpu, &lib).unwrap();
+    let mut whole = LifeFeed::new(gpu, (64, 32, 64), true, &lib).unwrap();
+    let (a, b) = (expand(&mut grown), expand(&mut whole));
+    assert_eq!(a.cells.len(), 11 + 14 + 9000 + 8000, "every shape's cells expanded");
+    assert_eq!(a, b);
+    rig.no_errors();
+}

@@ -285,11 +285,66 @@ pub struct KeyLayout {
 /// `dy`, which every state of it bands by) and, for a dressed fruit, the fruit's own ramp.
 /// Each cell carries the tag and material of its four unturned neighbours (±x, ±z), so the
 /// GPU finds crown edges without searching.
+///
+/// PIC-SHAPES: the library only grows, and its copies (the GPU world's, the feed's, a queued
+/// revision input's) are of one library at different lengths, so its cells live in shared
+/// runs ([`CellRuns`]): a copy costs the shape heads and the runs' handles, never the cells.
 #[derive(Clone, Debug)]
 pub struct ShapeLib {
     pub keys: KeyLayout,
     heads: Vec<[u32; 4]>,
-    cells: Vec<[u32; 4]>,
+    cells: CellRuns,
+}
+
+/// Cells per run of [`CellRuns`] (a larger shape takes a run of its own).
+const CELL_RUN: usize = 1 << 14;
+
+/// PIC-SHAPES: **a shape library's cells in runs shared between its copies.** A shape's
+/// cells are contiguous inside one run (a shape never straddles two), so a shape reads as one
+/// slice. Adding cells writes only the last run, and copies it first only while another copy
+/// still shares it.
+#[derive(Clone, Debug, Default)]
+struct CellRuns {
+    runs: Vec<std::sync::Arc<Vec<[u32; 4]>>>,
+    /// Each run's first cell, in the library's numbering.
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl CellRuns {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    /// One shape's cells, in order: they become cells `len..len + cells.len()`.
+    fn push_shape(&mut self, cells: &[[u32; 4]]) {
+        let fits = self.runs.last().is_some_and(|r| r.len() + cells.len() <= CELL_RUN);
+        if !fits {
+            self.starts.push(self.len);
+            self.runs.push(std::sync::Arc::new(Vec::with_capacity(CELL_RUN.max(cells.len()))));
+        }
+        let run = self.runs.last_mut().expect("a run");
+        std::sync::Arc::make_mut(run).extend_from_slice(cells);
+        self.len += cells.len();
+    }
+
+    /// Cells `first..first + n` of one shape (one run holds them all).
+    fn shape(&self, first: usize, n: usize) -> &[[u32; 4]] {
+        if n == 0 {
+            return &[];
+        }
+        let i = self.starts.partition_point(|&s| s <= first).saturating_sub(1);
+        let at = first - self.starts.get(i).copied().unwrap_or(0);
+        self.runs.get(i).and_then(|r| r.get(at..at + n)).unwrap_or(&[])
+    }
+
+    /// Cells `from..` appended to `out`.
+    fn extend_from(&self, from: usize, out: &mut Vec<[u32; 4]>) {
+        let i = self.starts.partition_point(|&s| s <= from).saturating_sub(1);
+        for (run, &start) in self.runs.iter().zip(&self.starts).skip(i) {
+            out.extend_from_slice(&run[from.saturating_sub(start).min(run.len())..]);
+        }
+    }
 }
 
 impl ShapeLib {
@@ -297,7 +352,7 @@ impl ShapeLib {
         ShapeLib {
             keys,
             heads: Vec::new(),
-            cells: Vec::new(),
+            cells: CellRuns::default(),
         }
     }
 
@@ -308,6 +363,11 @@ impl ShapeLib {
 
     pub fn is_empty(&self) -> bool {
         self.heads.is_empty()
+    }
+
+    /// The words the GPU holds of it: one a shape, one a cell.
+    pub fn words_len(&self) -> usize {
+        self.heads.len() + self.cells.len()
     }
 
     /// Cells of shape `id`.
@@ -342,6 +402,7 @@ impl ShapeLib {
         // Sorted by the packed offset, so the GPU finds a cell of another state by bisection.
         let mut order: Vec<&ShapeCell> = cells.iter().collect();
         order.sort_by_key(|c| pack_offset(c.offset));
+        let mut words = Vec::with_capacity(cells.len());
         for c in order {
             let [dx, dy, dz] = c.offset;
             let (mut tags, mut materials) = (0u32, 0u32);
@@ -353,13 +414,14 @@ impl ShapeLib {
                 tags |= u32::from(t) << (8 * k);
                 materials |= u32::from(m) << (8 * k);
             }
-            self.cells.push([
+            words.push([
                 pack_offset(c.offset),
                 u32::from(c.tag) | u32::from(c.material) << 8 | u32::from(c.rank) << 16,
                 tags,
                 materials,
             ]);
         }
+        self.cells.push_shape(&words);
         let ramp = fruit.map_or(0, |(base, top)| {
             (base as u16 as u32) | (top as u16 as u32) << 16
         });
@@ -368,11 +430,64 @@ impl ShapeLib {
         Ok(self.heads.len() as u32 - 1)
     }
 
+    /// The heads, then every cell (tests: the library as one list).
+    #[cfg(test)]
     fn words(&self) -> Vec<[u32; 4]> {
-        let mut out = Vec::with_capacity(self.heads.len() + self.cells.len());
-        out.extend_from_slice(&self.heads);
-        out.extend_from_slice(&self.cells);
+        let mut out = self.heads.clone();
+        self.cells.extend_from(0, &mut out);
         out
+    }
+
+    /// Shape `id`'s cells (none past the library).
+    pub(super) fn model(&self, id: u32) -> &[[u32; 4]] {
+        self.heads.get(id as usize).map_or(&[], |h| self.cells.shape(h[0] as usize, h[1] as usize))
+    }
+}
+
+/// PIC-SHAPES: **the shape library on the GPU, with room to grow in place.** One storage
+/// buffer: `heads` shape heads from word 0, the cells from word `heads` on (the shaders'
+/// `cells_base`), room left in both. A grown library appends its new heads and cells into the
+/// room (`Queue::write_buffer`: the words no frame reads yet, before the next submission's
+/// commands); only a library past the room is laid out afresh, in a new buffer with half as
+/// much again of each.
+#[derive(Clone, Debug)]
+struct GpuLib {
+    buffer: wgpu::Buffer,
+    /// Room for shape heads (the cells' first word), and for cells.
+    heads: u32,
+    cells: u32,
+}
+
+impl GpuLib {
+    /// `lib` whole, into a new buffer with room for half as much again.
+    fn whole(gpu: &Gpu, lib: &ShapeLib) -> Result<GpuLib> {
+        let room = |n: usize, least: usize| (n + n / 2).max(least);
+        let (heads, cells) = (room(lib.heads.len(), 256), room(lib.cells.len(), CELL_RUN));
+        let mut words = Vec::with_capacity(heads + cells);
+        words.extend_from_slice(&lib.heads);
+        words.resize(heads, [0; 4]);
+        lib.cells.extend_from(0, &mut words);
+        words.resize(heads + cells, [0; 4]);
+        let buffer = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)?;
+        Ok(GpuLib { buffer, heads: heads as u32, cells: cells as u32 })
+    }
+
+    /// `lib`, grown from the `had` shapes this buffer holds: appended into the room (true), or
+    /// false when it does not fit (nothing written).
+    fn append(&self, gpu: &Gpu, lib: &ShapeLib, had: usize) -> bool {
+        let first_cell = lib.heads.get(had).map_or(lib.cells.len(), |h| h[0] as usize);
+        if lib.heads.len() > self.heads as usize || lib.cells.len() > self.cells as usize {
+            return false;
+        }
+        if let Some(new) = lib.heads.get(had..).filter(|h| !h.is_empty()) {
+            gpu.queue.write_buffer(&self.buffer, had as u64 * 16, bytemuck::cast_slice(new));
+        }
+        let mut cells = Vec::new();
+        lib.cells.extend_from(first_cell, &mut cells);
+        if !cells.is_empty() {
+            gpu.queue.write_buffer(&self.buffer, (u64::from(self.heads) + first_cell as u64) * 16, bytemuck::cast_slice(&cells));
+        }
+        true
     }
 }
 
@@ -408,7 +523,8 @@ struct Params {
     keys_len: u32,
     captures: u32,
     grow: f32,
-    _pad: u32,
+    /// PIC-SHAPES: the library's first cell word (the room for heads before it, [`GpuLib`]).
+    cells_base: u32,
 }
 
 /// `life_colour.wgsl`'s `ColourParams`.
@@ -668,7 +784,7 @@ pub struct LifeFeed {
     bend: f32,
     timing: LifeTiming,
     shape_cells: Vec<u32>,
-    lib: wgpu::Buffer,
+    lib: GpuLib,
     shapes: u32,
     /// Each slot's last record (not alive: empty). APP-STALL-2: in shared chunks, so a
     /// revision's back copy shares them (`plant_cow.rs`).
@@ -980,16 +1096,7 @@ impl LifeFeed {
         check_order_dims(dims)?;
         let brick_grid = brick_dims(dims.0, dims.1, dims.2);
         let bricks = brick_grid.0 * brick_grid.1 * brick_grid.2;
-        let mut words = lib.words();
-        if words.is_empty() {
-            words.push([0; 4]);
-        }
-        let lib_buffer = filled(
-            gpu,
-            "life shapes",
-            bytemuck::cast_slice(&words),
-            wgpu::BufferUsages::STORAGE,
-        )?;
+        let lib_buffer = GpuLib::whole(gpu, lib)?;
         let pipelines = Self::pipelines(gpu);
         Ok(LifeFeed {
             dims,
@@ -1136,11 +1243,12 @@ impl LifeFeed {
         if lib.heads.len() < self.shape_cells.len() || lib.keys != self.keys {
             bail!("a shape library must grow from the one the feed has");
         }
-        let mut words = lib.words();
-        if words.is_empty() {
-            words.push([0; 4]);
+        // PIC-SHAPES: the new shapes into the buffer's room; past it, the library afresh in a
+        // new buffer (and the groups that bound the old one made again).
+        let grew = !self.lib.append(gpu, lib, self.shapes as usize);
+        if grew {
+            self.lib = GpuLib::whole(gpu, lib)?;
         }
-        self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
         let mut arriving = BTreeSet::new();
         for id in self.shapes..lib.len() as u32 {
             if let Some(slots) = self.unknown_shapes.remove(&id) { arriving.extend(slots); }
@@ -1151,7 +1259,7 @@ impl LifeFeed {
             self.emit_touch(slot);
         }
         self.models = std::sync::Arc::new(lib.clone());
-        self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
+        self.shape_cells.extend(lib.heads[self.shape_cells.len()..].iter().map(|h| h[1]));
         self.shapes = lib.heads.len() as u32;
         for slot in arriving {
             let r = self.record(slot);
@@ -1159,8 +1267,10 @@ impl LifeFeed {
             self.before.entry(slot).or_insert(r);
             self.force_geometry.insert(slot);
         }
-        self.groups = None;
-        self.dirty_group = None;
+        if grew {
+            self.groups = None;
+            self.dirty_group = None;
+        }
         Ok(())
     }
 
@@ -1698,7 +1808,7 @@ impl LifeFeed {
             keys_len: self.colours.row_of.len() as u32,
             captures: captures.len() as u32,
             grow: self.timing.grow_s.max(0.0),
-            _pad: 0,
+            cells_base: self.lib.heads,
         };
         staging.put(bytemuck::bytes_of(&params), &self.params);
         let uploaded = staging.bytes.len() + work.upload_bytes()
@@ -1730,7 +1840,7 @@ impl LifeFeed {
                     (0, &self.params),
                     (1, &self.instances),
                     (2, &nexts),
-                    (3, &self.lib),
+                    (3, &self.lib.buffer),
                     (14, &jobs),
                     (18, &self.colours.row_of_buf),
                     (19, &self.colours.rows_buf),

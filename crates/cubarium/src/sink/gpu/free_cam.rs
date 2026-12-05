@@ -1004,6 +1004,10 @@ pub struct FreeFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeCpu {
     pub uploads_ms: f64,
+    /// PIC-SHAPES: within `uploads_ms`, the walk renderer's upload-only record, and the GPU
+    /// world's frame (its own submission included).
+    pub upload_record_ms: f64,
+    pub feed_ms: f64,
     pub prepare_fine_ms: f64,
     pub record_ms: f64,
     pub submit_ms: f64,
@@ -1654,6 +1658,9 @@ pub struct FreeSubmit {
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
     pub cpu: FreeCpu,
+    /// PIC-SHAPES: the world tick of the version a submitted picture shows (under the GPU
+    /// world; `None` without one).
+    pub world_tick: Option<u64>,
 }
 
 /// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
@@ -1940,7 +1947,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_upload_only(true);
             self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
+            let record_at = Instant::now();
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            out.cpu.upload_record_ms = record_at.elapsed().as_secs_f64() * 1e3;
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             if let Err(e) = recorded {
@@ -1972,7 +1981,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
+        let feed_at = Instant::now();
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
         if let Some(fault) = upload_scope.end() {
             return Ok(self.free_core_fault(flight, size, fault, at));
@@ -2202,6 +2213,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
+        out.world_tick = self.feed_world.as_ref().map(|f| f.shown_tick);
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
