@@ -241,19 +241,24 @@ of such tasks. Everything else is a CPU task here (`labkit/reserve.py`). Placeme
 running task is never stopped or moved.
 
 - A CPU task that another up host could take (after its pins, needs, local files, toolchain and
-  bindings) tries the other hosts first while the desktop is busy: a desktop GPU task waits or runs,
-  or placing it there would dip into the reserve. It falls back to the desktop only when no other
-  host takes it now. `lab status` shows `sent to eidolon: desktop reserve (8 threads, 24 GB) kept
-  for GPU jobs` on the running task; the event is `sent-away`.
-- While a desktop GPU task waits (deps done, its GPU slot free), no CPU task starts on the desktop
-  into the reserve and none reserves the desktop: it shows `held off desktop: its reserve (...) is
-  kept for waiting GPU task JOB/TASK`. A CPU task another host could take reserves that host instead.
-  With no GPU task waiting, a CPU task that only the desktop can take may use the reserve.
-- Unchanged: tasks tied to the desktop (local_only, local files, hidden, a hosts pin, a prebuild's
-  host, same-host and timing jobs) keep their host; a down or backing-off host is skipped; quick
-  tasks still try local first unless the desktop is busy; GPU tasks are never held by the reserve.
-- The reserve is a floating, normal-lane probe: build and quick pools above usable do not count
-  toward it, outside load does; it is not L3-aware. A GPU task waiting only for VRAM still holds it.
+  bindings) tries the other hosts first, even on an idle desktop (Wrysk, 2026-12-05: "spread them
+  better around the cluster"; merge checks' suite and ws went to the desktop whenever it had the most
+  free threads). It falls back to the desktop only when no other host takes it now. A quick task
+  keeps local-first order unless the desktop is busy (a desktop GPU task waits or runs, or it would
+  dip into the reserve). `lab status` shows `sent to eidolon: desktop ...` on the running task; the
+  event is `sent-away`.
+- While a desktop GPU task waits (deps done, its GPU slot free), no such CPU task starts on the
+  desktop into the reserve and none reserves the desktop: it reserves the other host instead, or
+  shows `held off desktop: its reserve (...) is kept for waiting GPU task JOB/TASK`.
+- A task only the desktop can take (local_only, local files, hidden, a hosts pin, a prebuild's host,
+  same-host and timing jobs, or no other host that could ever take it) is never held by the reserve:
+  it competes by priority under the ordinary reservation rules, as the GPU task does. (2026-12-05: the
+  app extension rebuild, priority 20, waited 40 minutes behind a priority-10 Godot prebuild that could
+  not start.) GPU tasks are never held by the reserve; a down or backing-off host is skipped.
+- The reserve is a normal-lane probe: build and quick pools above usable do not count toward it,
+  outside load does. When a waiting GPU task needs one L3 group, the probe does too, so the room kept
+  is room that task can use. A GPU command's CPU prebuild floats (no L3 group); its GPU phase keeps
+  the spec's `l3`. A GPU task waiting only for VRAM still holds the reserve.
 
 ## EC2 limits and downs
 
