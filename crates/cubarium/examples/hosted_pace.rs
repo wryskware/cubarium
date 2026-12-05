@@ -12,7 +12,7 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json]
+//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4]
 //! ```
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -62,6 +62,64 @@ struct Args {
     aa: Option<String>,
     #[arg(long)]
     json: Option<PathBuf>,
+    /// The last camera picture, a PNG.
+    #[arg(long)]
+    png: Option<PathBuf>,
+    /// A real-time MP4 (60 fps, a quarter of the size each way) of the pictures as they came
+    /// during the last `--film-seconds` of the run: each 1/60 s shows the newest picture
+    /// arrived by then, so the film runs at the app's pace.
+    #[arg(long)]
+    film: Option<PathBuf>,
+    #[arg(long, default_value_t = 8.0)]
+    film_seconds: f64,
+}
+
+/// A picture a quarter of the size each way (a 4x4 box), RGBA.
+fn quarter(f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (f.width / 4, f.height / 4);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for dy in 0..4 {
+                let row = ((y * 4 + dy) * f.width + x * 4) as usize * 4;
+                for dx in 0..4 {
+                    for c in 0..4 {
+                        acc[c] += u32::from(f.rgba[row + dx * 4 + c]);
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / 16) as u8;
+            }
+        }
+    }
+    (w, h, out)
+}
+
+fn write_film(path: &std::path::Path, frames: &[(f64, (u32, u32, Vec<u8>))], seconds: f64) -> Result<()> {
+    use std::io::Write;
+    let Some((_, (w, h, _))) = frames.first() else { bail!("no pictures for the film") };
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", "60", "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv444p", "-crf", "12"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdin = ff.stdin.take().expect("piped");
+    let start = frames[0].0;
+    let mut i = 0;
+    for n in 0..(seconds * 60.0) as usize {
+        let t = start + n as f64 / 60.0;
+        while i + 1 < frames.len() && frames[i + 1].0 <= t {
+            i += 1;
+        }
+        stdin.write_all(&frames[i].1.2)?;
+    }
+    drop(stdin);
+    ensure!(ff.wait()?.success(), "ffmpeg failed");
+    Ok(())
 }
 
 fn per(a: f64, n: u64) -> f64 {
@@ -206,6 +264,9 @@ fn main() -> Result<()> {
     let run_until = Instant::now() + Duration::from_secs_f64(args.warm + args.seconds);
     let measure_from = Instant::now() + Duration::from_secs_f64(args.warm);
     let mut lines = Vec::new();
+    let film_from = run_until - Duration::from_secs_f64(args.film_seconds);
+    let mut film: Vec<(f64, (u32, u32, Vec<u8>))> = Vec::new();
+    let mut last_frame = None;
     let mut sample: Option<(Instant, HostedStats, f64)> = None;
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
@@ -216,7 +277,14 @@ fn main() -> Result<()> {
         let dt = (now - last).as_secs_f32();
         last = now;
         host.free_orbit(args.orbit_dps * dt, 0.0);
-        while host.take_frame().is_some() {}
+        while let Some(f) = host.take_frame() {
+            if f.free && !f.rgba.is_empty() && f.width == size.0 && f.height == size.1 {
+                if args.film.is_some() && now >= film_from {
+                    film.push(((now - film_from).as_secs_f64(), quarter(&f)));
+                }
+                last_frame = Some(f);
+            }
+        }
         if now >= measure_from {
             let (stats, tick) = (host.stats(), tick_of(&session));
             match &sample {
@@ -244,6 +312,12 @@ fn main() -> Result<()> {
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
     whole["threads"] = sched_delta(&threads0, &sched(), at.elapsed().as_secs_f64());
     println!("WHOLE {} load {}", whole, load_avg());
+    if let (Some(p), Some(f)) = (&args.png, &last_frame) {
+        cubarium_gpu::target::write_png(p, f.width, f.height, &f.rgba)?;
+    }
+    if let Some(p) = &args.film {
+        write_film(p, &film, args.film_seconds)?;
+    }
     if let Some(p) = &args.json {
         std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"whole": whole, "seconds": lines, "load": load_avg()}))?)?;
     }
