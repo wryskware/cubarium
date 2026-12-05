@@ -266,9 +266,32 @@ fn a_sated_pup_does_not_leave_for_an_escorted_kill() {
     s.stays_at_den("a visible feeding adult does not override satiety");
 }
 
+/// BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): the scene's adult is
+/// the newborn pup's mother, who holds the den in a real step and no longer feeds at a kill
+/// beyond it. The escort feeding at the kill here is a second grown hound of the pack, tied to
+/// the pup and its mother and not its mother, in the adult's place and state; the mother is
+/// put at the den.
 #[test]
 fn a_hungry_pup_at_the_kill_takes_meat_into_its_stomach() {
     let mut s = Scene::new(4, 10);
+    let helper = found_in(&mut s.fauna, &s.world, s.den);
+    crate::test_social::tie(&mut s.fauna, helper, s.adult, crate::bonds::BondKind::Companion);
+    crate::test_social::tie(&mut s.fauna, helper, s.pup, crate::bonds::BondKind::Companion);
+    put(&mut s.fauna, s.adult, s.den);
+    put(&mut s.fauna, helper, s.kill);
+    {
+        let mut h = s.fauna.body_mut(helper);
+        h.founder_state.held.feed = 1.0;
+        h.eating = true;
+        h.stomach = Default::default();
+    }
+    s.fauna.side_mut(|x| { x.hounds.entry(helper).or_default().feast = None; });
+    assert!(crate::pack::holds_den(&s.fauna, &body(&s.fauna, s.adult)), "fixture: the pup's mother holds the den");
+    assert!(crate::pack::packmate(&s.fauna, s.pup, helper), "fixture: the escort is the pup's packmate");
+    assert_ne!(body(&s.fauna, s.pup).mother, Some(helper), "fixture: the escort is not the pup's mother");
+    assert!(!crate::pack::holds_den(&s.fauna, &body(&s.fauna, helper)), "fixture: the escort does not hold the den");
+    s.adult = helper;
+    s.track(Some(helper), SIGHT, true, 0);
     put(&mut s.fauna, s.pup, s.kill);
     {
         let mut pup = s.fauna.body_mut(s.pup);

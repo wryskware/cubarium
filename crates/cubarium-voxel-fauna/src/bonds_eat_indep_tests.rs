@@ -19,6 +19,11 @@
 //! no tuned default is asserted. The meeting case (6) reuses the predation fixture's 12 m plain
 //! and the meeting tests' staging. The howl (7) is really heard: the pup's mother howls as she
 //! feeds at a kill out of the pup's sight. A child of `tactics_tests`.
+//!
+//! BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): the mother of a pup
+//! below the travel age holds the den and no longer walks out to a kill beyond it, so in the
+//! young-pup cases (4, 7) the adult feeding and howling at the kill is a grown packmate tied to
+//! the pup and its mother ([`family`]), the mother resting at the den with an empty stomach.
 
 use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, drive};
 use crate::bonds::BondKind;
@@ -228,6 +233,32 @@ fn pup(s: &mut Scene, mother: u64, age_s: f64) -> u64 {
     id
 }
 
+/// The pup `age_s` old and the grown hound that feeds at its kill: its mother when the pup is
+/// old enough to travel; for a younger pup, whose mother holds the den (BONDS-STAY), a second
+/// grown hound of the group, tied to the pup and its mother and not its mother, while the
+/// mother rests at the den hungry with an empty stomach (nothing to regurgitate; her reserve
+/// full, far from her emergency). Returns (the feeder, the pup).
+fn family(s: &mut Scene, age_s: f64) -> (u64, u64) {
+    if age_s >= TRAVEL_FRACTION * INDEPENDENCE_S {
+        let b = grown(s, 1)[0];
+        let p = pup(s, b, age_s);
+        return (b, p);
+    }
+    let ids = grown(s, 2);
+    let (m, b) = (ids[0], ids[1]);
+    let p = pup(s, m, age_s);
+    tie(&mut s.f, b, m, BondKind::Companion);
+    tie(&mut s.f, b, p, BondKind::Companion);
+    let (cx, cz) = den_centre();
+    place(&mut s.f, m, (cx - 0.3, cz), EAST);
+    hungry(&mut s.f, m, 1.0);
+    assert!(crate::pack::holds_den(&s.f, &animal(&s.f, m)), "fixture: the young pup's mother holds the den");
+    assert!(crate::pack::packmate(&s.f, p, b), "fixture: the feeder is the pup's packmate");
+    assert_ne!(animal(&s.f, p).mother, Some(b), "fixture: the feeder is not the pup's mother");
+    assert!(!crate::pack::holds_den(&s.f, &animal(&s.f, b)), "fixture: the feeder does not hold the den");
+    (b, p)
+}
+
 fn lay(s: &mut Scene, site: Site) -> u64 {
     s.f.lay_remains(site, PREY, CARCASS_ORGANIC, 0.0, VOXEL_M).expect("a dead body is laid")
 }
@@ -321,14 +352,14 @@ struct KillSeen {
     adult_fed: bool,
 }
 
-/// A grown hound (the pup's mother) hungry beside a kill 5 m east of the den (beyond
-/// `pup_feast_m`), held hungry every tick so it keeps feeding there; its hungry pup `age_s` old
-/// at the den; `pup_kill_m` as given. Returns the scene, the adult, the pup and the kill's centre.
+/// A grown hound (the pup's mother, or for a young pup a packmate: [`family`]) hungry beside a
+/// kill 5 m east of the den (beyond `pup_feast_m`), held hungry every tick so it keeps feeding
+/// there; its hungry pup `age_s` old at the den; `pup_kill_m` as given. Returns the scene, the
+/// feeding adult, the pup and the kill's centre.
 fn kill_scene(age_s: f64, kill_m: f64) -> (Scene, u64, u64, (f64, f64)) {
     let mut s = scene();
     set_kill_m(&mut s.f, kill_m);
-    let b = grown(&mut s, 1)[0];
-    let p = pup(&mut s, b, age_s);
+    let (b, p) = family(&mut s, age_s);
     let site = site_east(5.0);
     let k = face_centre(site);
     place(&mut s.f, b, (k.0 - 0.9, k.1), EAST);
@@ -379,7 +410,8 @@ fn bonds_eat_indep_a_travelling_pup_does_not_go_to_a_kill_beyond_pup_kill_m() {
 }
 
 /// **Requirement 4.** A pup too young to travel, the kill within `pup_kill_m` but beyond
-/// `pup_feast_m`, its mother feeding there: hungry throughout the watch, it stays within the
+/// `pup_feast_m`, a packmate feeding there (its mother holds the den: [`family`]): hungry
+/// throughout the watch, it stays within the
 /// den radius. Then a fed packmate comes to the den: the pup is fed there (its stomach rises)
 /// and still stays within the den radius.
 #[test]
@@ -453,8 +485,9 @@ struct HowlSeen {
     hungry_throughout: bool,
 }
 
-/// The pup really hears its mother: she feeds (held hungry every tick) at a kill 6 m east of
-/// the den and howls there as she feeds. Her calls are explicit here: heard 20 m off, a
+/// The pup really hears its mother (for a young pup a packmate, its mother holding the den:
+/// [`family`]): she feeds (held hungry every tick) at a kill 6 m east of the den and howls
+/// there as she feeds. Her calls are explicit here: heard 20 m off, a
 /// regroup howl at most once a second, records kept 60 s, voices known. The pup, `age_s` old
 /// and hungry at the den, sees [`HOWL_SIGHT_M`], so it cannot see her feed from the den;
 /// `pup_kill_m` as given.
@@ -475,8 +508,7 @@ fn howl_case(age_s: f64, kill_m: f64) -> HowlSeen {
         t.recognise_voice = true;
     });
     set_kill_m(&mut s.f, kill_m);
-    let b = grown(&mut s, 1)[0];
-    let p = pup(&mut s, b, age_s);
+    let (b, p) = family(&mut s, age_s);
     let site = site_east(6.0);
     let k = face_centre(site);
     place(&mut s.f, b, (k.0 - 0.9, k.1), EAST);
@@ -498,11 +530,11 @@ fn howl_case(age_s: f64, kill_m: f64) -> HowlSeen {
         }
         let d = s.from_den(p);
         seen.far_m = seen.far_m.max(d);
-        let mother = {
+        let howler = {
             let a = animal(&s.f, b);
             (a.pose.x, a.pose.z)
         };
-        seen.left_unseen |= d > DEN_R && s.from(p, mother) > HOWL_SIGHT_M;
+        seen.left_unseen |= d > DEN_R && s.from(p, howler) > HOWL_SIGHT_M;
         seen.hungry_throughout &= animal(&s.f, p).eating;
     }
     seen
@@ -511,7 +543,8 @@ fn howl_case(age_s: f64, kill_m: f64) -> HowlSeen {
 /// **Requirement 7.** A hungry travelling pup that hears its mother's regroup howl from about
 /// 5 m (within `pup_kill_m` 8 m, beyond the den radius and beyond its sight) sets out toward it
 /// while it still cannot see her, and comes to where it came from (within 1.5 m: the point is
-/// her body, feeding). A young pup hearing the same howl, and a travelling pup whose howl came
+/// her body, feeding). A young pup hearing the same howl (from a packmate: its mother holds the
+/// den), and a travelling pup whose howl came
 /// from beyond its reach (`pup_kill_m` 4 m), hungry throughout, stay within the den radius.
 #[test]
 fn bonds_eat_indep_a_travelling_pup_walks_toward_its_packs_howl_and_a_young_one_does_not() {

@@ -39,6 +39,11 @@
 //! cannot run, and its hungry roaming layer may override it). In case 1 the mother walks to the
 //! kill by her own rules, and case 6 also has a real chase: she stalks and rushes a calf by her
 //! own rules. A child of `tactics_tests`.
+//!
+//! BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): the mother of a pup
+//! below the travel age holds the den and no longer walks out to a kill, so in case 2 the hound
+//! walking out to the kill is a grown packmate tied to the pup and its mother (not its mother),
+//! the mother resting at the den ([`kill_watch`]).
 
 use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, drive, introduce};
 use crate::bonds::BondKind;
@@ -335,28 +340,49 @@ fn lay(s: &mut Scene, site: Site) -> u64 {
 struct KillSeen {
     /// The farthest the pup got from the den.
     far_m: f64,
-    /// First ticks: the mother within 1.5 m of the kill; the mother feeding there; the pup
+    /// First ticks: the carer within 1.5 m of the kill; the carer feeding there; the pup
     /// within 1.5 m of the kill; the pup's stomach rising beyond the den radius.
-    mother_at: Option<usize>,
-    mother_fed: Option<usize>,
+    carer_at: Option<usize>,
+    carer_fed: Option<usize>,
     pup_at: Option<usize>,
     pup_ate_away: Option<usize>,
-    /// The nearest the pup, within the den radius, was to its mother while she fed at the kill.
-    near_feeding_mother_from_den_m: f64,
+    /// The nearest the pup, within the den radius, was to its carer while she fed at the kill.
+    near_feeding_carer_from_den_m: f64,
     hungry_at_end: bool,
 }
 
 /// The kill scene (sight [`HIDE_SIGHT_M`]): the family at the den, both hungry; a kill
-/// [`KILL_DX`] east of the den, out of the pup's sight from the den; the mother walks to it by her
+/// [`KILL_DX`] east of the den, out of the pup's sight from the den; the carer walks to it by her
 /// own rules and is held hungry every tick so she keeps feeding there (and never brings food
-/// home). `sated`: the pup is fed full before every tick. Watched `secs`.
+/// home). The carer is the mother when the pup is old enough to travel; for a pup below the
+/// travel age, whose mother holds the den (BONDS-STAY), a second grown hound founded at the den
+/// after the mother, tied to the pup and its mother, starting where the mother would, while the
+/// mother rests at the den (hungry, her stomach empty, her reserve full). `sated`: the pup is
+/// fed full before every tick. Watched `secs`.
 fn kill_watch(k: Knobs, age_s: f64, sated: bool, secs: f64) -> KillSeen {
     let mut s = scene(Knobs { sight_m: HIDE_SIGHT_M, ..k }, |_| {});
-    let (b, p) = family(&mut s, age_s);
+    let (m, p) = family(&mut s, age_s);
+    let b = if age_s >= k.travel_fraction * INDEPENDENCE_S {
+        m
+    } else {
+        let w = grown_at(&mut s, DEN, 1)[0];
+        tie(&mut s.f, w, m, BondKind::Companion);
+        tie(&mut s.f, w, p, BondKind::Companion);
+        let (cx, cz) = den_centre();
+        place(&mut s.f, m, (cx - 0.3, cz - 0.3), EAST);
+        place(&mut s.f, w, carer_spot(), EAST);
+        hungry(&mut s.f, w, 1.0);
+        assert!(w > p, "fixture: the carer's id is above the pup's");
+        assert!(crate::pack::holds_den(&s.f, &animal(&s.f, m)), "fixture: the young pup's mother holds the den");
+        assert!(crate::pack::packmate(&s.f, p, w), "fixture: the carer is the pup's packmate");
+        assert_ne!(animal(&s.f, p).mother, Some(w), "fixture: the carer is not the pup's mother");
+        assert!(!crate::pack::holds_den(&s.f, &animal(&s.f, w)), "fixture: the carer does not hold the den");
+        w
+    };
     let site = site_east(KILL_DX);
     let kp = face_centre(site);
     lay(&mut s, site);
-    let mut seen = KillSeen { near_feeding_mother_from_den_m: f64::INFINITY, ..KillSeen::default() };
+    let mut seen = KillSeen { near_feeding_carer_from_den_m: f64::INFINITY, ..KillSeen::default() };
     for t in 0..ticks(secs) {
         if sated {
             fed(&mut s.f, p);
@@ -366,15 +392,15 @@ fn kill_watch(k: Knobs, age_s: f64, sated: bool, secs: f64) -> KillSeen {
         hungry(&mut s.f, b, 1.0);
         let d = s.from_den(p);
         seen.far_m = seen.far_m.max(d);
-        let mother_near = s.from(b, kp) < 1.5;
-        if mother_near {
-            seen.mother_at.get_or_insert(t);
+        let carer_near = s.from(b, kp) < 1.5;
+        if carer_near {
+            seen.carer_at.get_or_insert(t);
         }
-        let feeding = mother_near && animal(&s.f, b).founder_state.held.feed > 0.0;
+        let feeding = carer_near && animal(&s.f, b).founder_state.held.feed > 0.0;
         if feeding {
-            seen.mother_fed.get_or_insert(t);
+            seen.carer_fed.get_or_insert(t);
             if d <= DEN_R {
-                seen.near_feeding_mother_from_den_m = seen.near_feeding_mother_from_den_m.min(s.from(p, s.at(b)));
+                seen.near_feeding_carer_from_den_m = seen.near_feeding_carer_from_den_m.min(s.from(p, s.at(b)));
             }
         }
         if s.from(p, kp) < 1.5 {
@@ -396,29 +422,29 @@ fn kill_watch(k: Knobs, age_s: f64, sated: bool, secs: f64) -> KillSeen {
 #[test]
 fn bonds_pupfollow_indep_a_hungry_pup_follows_its_mother_out_to_a_kill_it_cannot_see_and_eats() {
     let seen = kill_watch(BASE, TRAVEL_AGE_S, false, 45.0);
-    let mother_at = seen.mother_at.unwrap_or_else(|| panic!("fixture: the mother walks to the kill by her own rules ({seen:?})"));
-    assert!(seen.mother_fed.is_some(), "fixture: the mother feeds at the kill ({seen:?})");
+    let mother_at = seen.carer_at.unwrap_or_else(|| panic!("fixture: the mother walks to the kill by her own rules ({seen:?})"));
+    assert!(seen.carer_fed.is_some(), "fixture: the mother feeds at the kill ({seen:?})");
     let pup_at = seen.pup_at.unwrap_or_else(|| panic!("the pup follows its mother out to the kill ({seen:?})"));
     assert!(pup_at > mother_at, "the pup arrives at the kill after its mother ({seen:?})");
     assert!(seen.pup_ate_away.is_some(), "the pup eats at the kill ({seen:?})");
 
     let off = kill_watch(Knobs { follow_m: 0.0, ..BASE }, TRAVEL_AGE_S, false, 45.0);
-    assert!(off.mother_fed.is_some(), "fixture: control: the mother feeds at the kill ({off:?})");
-    assert!(off.near_feeding_mother_from_den_m > HIDE_SIGHT_M, "fixture: from the den the pup cannot see its mother feed ({off:?})");
+    assert!(off.carer_fed.is_some(), "fixture: control: the mother feeds at the kill ({off:?})");
+    assert!(off.near_feeding_carer_from_den_m > HIDE_SIGHT_M, "fixture: from the den the pup cannot see its mother feed ({off:?})");
     assert!(off.hungry_at_end, "fixture: control: the pup stays hungry ({off:?})");
     assert!(off.far_m <= DEN_R, "with following off the pup stays at the den ({off:?})");
 }
 
 /// **Requirement 2.** The same scene with a pup below the travel age: a younger pup (0.4 of
 /// independence, travel from 0.5), and the travelling-aged pup (0.6) with the travel age raised
-/// to 0.7 of independence. Each, hungry to the end, never leaves the den radius while its mother
-/// walks out to the kill and feeds.
+/// to 0.7 of independence. Each, hungry to the end, never leaves the den radius while a grown
+/// packmate walks out to the kill and feeds (its mother holds the den: [`kill_watch`]).
 #[test]
 fn bonds_pupfollow_indep_a_pup_below_the_travel_age_does_not_follow() {
     for (age_s, fraction) in [(YOUNG_AGE_S, TRAVEL_FRACTION), (TRAVEL_AGE_S, 0.7)] {
         assert!(age_s < fraction * INDEPENDENCE_S, "fixture: below the travel age");
         let seen = kill_watch(Knobs { travel_fraction: fraction, ..BASE }, age_s, false, 30.0);
-        assert!(seen.mother_fed.is_some() && seen.hungry_at_end, "fixture: age {age_s} s, travel at {fraction}: the mother fed at the kill and the pup stayed hungry ({seen:?})");
+        assert!(seen.carer_fed.is_some() && seen.hungry_at_end, "fixture: age {age_s} s, travel at {fraction}: the packmate fed at the kill and the pup stayed hungry ({seen:?})");
         assert!(seen.far_m <= DEN_R, "age {age_s} s, travel at {fraction}: a pup below the travel age does not follow ({seen:?})");
     }
 }
@@ -428,7 +454,7 @@ fn bonds_pupfollow_indep_a_pup_below_the_travel_age_does_not_follow() {
 #[test]
 fn bonds_pupfollow_indep_a_pup_that_is_not_hungry_does_not_follow() {
     let seen = kill_watch(BASE, TRAVEL_AGE_S, true, 30.0);
-    assert!(seen.mother_fed.is_some(), "fixture: the mother fed at the kill ({seen:?})");
+    assert!(seen.carer_fed.is_some(), "fixture: the mother fed at the kill ({seen:?})");
     assert!(seen.far_m <= DEN_R, "a sated pup does not follow ({seen:?})");
 }
 

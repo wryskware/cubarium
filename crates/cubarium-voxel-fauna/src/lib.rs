@@ -4311,7 +4311,8 @@ pub struct FaunaLedger {
     /// packmate carrying a litter at the den, one per giver, carrier and tick it was fed, by
     /// either path (regurgitation or the reserve fallback); and the organic matter the carriers
     /// received by them (after the fallback's efficiency). A carrier lying up with its wound
-    /// counts here too.
+    /// counts here too, and (BONDS-STAY) a nursing mother fed by the same rule
+    /// ([`pack::nursing`]).
     #[serde(default)]
     pub carrier_feeds: u64,
     #[serde(default)]

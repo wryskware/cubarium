@@ -6,6 +6,7 @@
 //! vh_meat load=DIR    [config=FILE] [minutes=20]  [threads=T] [every=10] [set=P=V ...]
 //! vh_meat scene       [config=FILE] [minutes=30]  [threads=T] [every=5] [size=4] [prey=6] [prey_m=13] [reserve=0.3]
 //!                     [pups=0] [pup_age=0] [pup_reserve=born] [width_m=40]
+//!                     [carry=-1] [carry_young=3] [carry_reserve=0.6]
 //! ```
 //!
 //! `found` founds the config's world (as `hunter_study found` does) and runs it; `load`
@@ -14,7 +15,11 @@
 //! it from the den), the hounds at `reserve` of a full reserve; with `pups`,
 //! the first grown hound that can pay whelps that many at the den (paid at a full reserve, then
 //! set back to `reserve`), aged `pup_age` of the lineage's independence age, each pup's reserve
-//! at `pup_reserve` of its cap when given.
+//! at `pup_reserve` of its cap when given. With `carry` at 0 or more (BONDS-STAY), the first
+//! grown hound carries a litter of `carry_young` with that share of its gestation already paid
+//! (the escrow set by hand, matter introduced), its reserve at `carry_reserve` of its cap; a
+//! `C,` line every `every` minutes follows it (reserve, stomach, instalments, label, den
+//! distance, the carrier feedings booked), and a `CS,` line sums it at the end.
 //!
 //! Every tick it follows each dead body a Veilhound killed in the window (its remains record,
 //! by the dead animal's id) and books what leaves it: rot (from the record's `rot`), bites
@@ -177,6 +182,23 @@ struct Ledger {
     carrier_fed: f64,
 }
 
+/// The followed carrier's window (BONDS-STAY).
+#[derive(Default)]
+struct Carrier {
+    id: u64,
+    ticks0: u64,
+    paid_ticks: u64,
+    min_fraction: f64,
+    at_den: u64,
+    awake: u64,
+    ticks: u64,
+    labels: BTreeMap<&'static str, u64>,
+    feeds0: u64,
+    fed0: f64,
+    failed0: u64,
+    born0: u64,
+}
+
 fn ledger(f: &Fauna) -> Ledger {
     let l = &f.view().ledger;
     let k = VH.index();
@@ -198,6 +220,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     cubarium_voxel_sim::experiment_args(&args);
     let mode = args.get(1).map(String::as_str).unwrap_or("");
+    let mut carrier = None;
     let (sim, minutes, every) = match mode {
         "found" => {
             let params = resolve(&args, "config/desktop/terrarium-wide.toml");
@@ -223,17 +246,21 @@ fn main() {
             cubarium_voxel_sim::saved::restore(&mut fauna, &[]).expect("heuristics");
             (Sim::ambient(world, flora, fauna, SimConfig::experiment()), 20.0, 10.0)
         }
-        "scene" => (scene(&args), 30.0, 5.0),
+        "scene" => {
+            let (sim, c) = scene(&args);
+            carrier = c;
+            (sim, 30.0, 5.0)
+        }
         _ => panic!("usage: vh_meat found seed=N | load=DIR | scene  [config=FILE] [minutes=M] [threads=T] [every=E]"),
     };
     let minutes: f64 = arg(&args, "minutes=").map_or(minutes, |m| m.parse().unwrap());
     let every: f64 = arg(&args, "every=").map_or(every, |m| m.parse().unwrap());
     let trace_s: f64 = arg(&args, "trace_s=").map_or(0.0, |m| m.parse().unwrap());
-    run(sim, minutes, every, trace_s);
+    run(sim, minutes, every, trace_s, carrier);
 }
 
 /// One bonded group on bare soil with `prey` frondgrazers `prey_m` from its den (bonds).
-fn scene(args: &[String]) -> Sim {
+fn scene(args: &[String]) -> (Sim, Option<u64>) {
     let params = resolve(args, "config/desktop/terrarium.toml");
     let size: usize = arg(args, "size=").map_or(4, |s| s.parse().unwrap());
     let prey: usize = arg(args, "prey=").map_or(6, |s| s.parse().unwrap());
@@ -243,6 +270,9 @@ fn scene(args: &[String]) -> Sim {
     let pup_age: f64 = arg(args, "pup_age=").map_or(0.0, |s| s.parse().unwrap());
     let pup_reserve: Option<f64> = arg(args, "pup_reserve=").map(|s| s.parse().unwrap());
     let width_m: f64 = arg(args, "width_m=").map_or(40.0, |s| s.parse().unwrap());
+    let carry: f64 = arg(args, "carry=").map_or(-1.0, |s| s.parse().unwrap());
+    let carry_young: u32 = arg(args, "carry_young=").map_or(3, |s| s.parse().unwrap());
+    let carry_reserve: f64 = arg(args, "carry_reserve=").map_or(0.6, |s| s.parse().unwrap());
     let base = params.world.clone();
     let v = base.voxel_m;
     let (width, depth) = (((width_m / v).ceil() as u32).max(64), ((20.0 / v).ceil() as u32).max(16));
@@ -286,6 +316,23 @@ fn scene(args: &[String]) -> Sim {
         }
         assert!(!litter.is_empty(), "no grown hound could whelp at {den:?}");
     }
+    // BONDS-STAY: the first grown hound carries a litter with `carry` of its gestation paid.
+    let mut carrier = None;
+    if carry >= 0.0 {
+        let id = founded[0];
+        let core = params.fauna.founder(VH).core;
+        let n = core.reproduction.gestation_ticks();
+        let paid = ((carry.min(1.0) * n as f64) as u64).min(n.saturating_sub(1));
+        let organic = core.reproduction.package_cost(&core) * f64::from(carry_young.max(1)) * (paid as f64 / n as f64);
+        fauna.set_reserve_fraction(id, carry_reserve);
+        let mut a = fauna.body_mut(id);
+        let held = (a.body + a.reserve).max(1e-300);
+        let (mineral, energy) = (a.mineral * organic / held, a.energy * organic / held);
+        a.reproduction.escrow = Some(cubarium_voxel_fauna::Escrow { organic, mineral, energy, ticks: paid, young: carry_young, sire: None });
+        drop(a);
+        carrier = Some(id);
+        println!("scene: carrier {id} with {carry_young} young, {paid} of {n} instalments paid ({organic:.4} organic), reserve {carry_reserve} of its cap");
+    }
     let mut placed = Vec::new();
     for k in 0..prey {
         let dz = (k as f64 - (prey as f64 - 1.0) / 2.0) * 1.2;
@@ -308,10 +355,10 @@ fn scene(args: &[String]) -> Sim {
     }
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
     println!("scene: group {founded:?} at den {den:?}, reserve {reserve}; pups {litter:?} aged {pup_age} of independence; prey {placed:?} at {prey_m} m; {width}x{depth} cells at {v} m");
-    Sim::ambient(world, flora, fauna, SimConfig::experiment())
+    (Sim::ambient(world, flora, fauna, SimConfig::experiment()), carrier)
 }
 
-fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
+fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64, carrier: Option<u64>) {
     let hz = u64::from(TICK_HZ);
     let total = (minutes * 60.0 * hz as f64).round() as u64;
     let every_t = ((every * 60.0 * hz as f64).round() as u64).max(1);
@@ -328,6 +375,12 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
     let mut fruitless_counts = (0u64, 0u64);
     let p = *sim.fauna().config().founder(VH);
     println!("vh_meat,{},start_tick={t0},minutes={minutes},ring_m={ring:.1}", branch::NAME);
+    let mut follow = carrier.map(|id| {
+        let l = &sim.fauna().view().ledger;
+        let ticks0 = sim.fauna().view().animals.iter().find(|a| a.id == id).and_then(|a| a.reproduction.escrow).map_or(0, |e| e.ticks);
+        println!("C,minute,id,reserve_fraction,reserve,stomach,escrow_ticks,escrow_organic,label,state,den_m,carrier_feeds,carrier_fed_organic,gestations_failed,born");
+        Carrier { id, ticks0, min_fraction: 1.0, feeds0: l.carrier_feeds, fed0: l.carrier_fed_organic, failed0: l.gestations_failed, born0: l.born, ..Carrier::default() }
+    });
     for step in 1..=total {
         // Stomachs of every body near a live tracked kill, before the tick.
         let pre: Vec<(u64, u64, f64)> = {
@@ -577,6 +630,42 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             }
         }
         targets = view.animals.iter().filter(|a| a.founder == Some(VH)).map(|a| (a.id, fa.hound(a.id).and_then(|m| m.target))).collect();
+        if let Some(c) = follow.as_mut() {
+            if let Some(a) = by_id(c.id) {
+                let fr = a.reserve / cap_of(a);
+                c.min_fraction = c.min_fraction.min(fr);
+                c.ticks += 1;
+                if let Some(e) = a.reproduction.escrow {
+                    c.paid_ticks = e.ticks.saturating_sub(c.ticks0);
+                }
+                let den_m = branch::den(fa, a).map_or(f64::NAN, |d| dist(centre(d, v), (a.pose.x, a.pose.z), ring));
+                if den_m <= p.pack.map_or(0.0, |k| k.den_radius_m) {
+                    c.at_den += 1;
+                }
+                if a.state != State::Asleep {
+                    c.awake += 1;
+                    *c.labels.entry(branch::held(fa, a.id)).or_default() += 1;
+                }
+                if step % every_t == 0 || step == total {
+                    let l = &view.ledger;
+                    let e = a.reproduction.escrow;
+                    println!(
+                        "C,{minute:.1},{},{fr:.3},{:.4},{:.4},{},{:.4},{},{:?},{den_m:.1},{},{:.4},{},{}",
+                        a.id,
+                        a.reserve,
+                        a.stomach.organic(),
+                        e.map_or("-".into(), |e| e.ticks.to_string()),
+                        e.map_or(0.0, |e| e.organic),
+                        branch::held(fa, a.id),
+                        a.state,
+                        l.carrier_feeds - c.feeds0,
+                        l.carrier_fed_organic - c.fed0,
+                        l.gestations_failed - c.failed0,
+                        l.born - c.born0,
+                    );
+                }
+            }
+        }
         if step % every_t == 0 || step == total {
             let l = ledger(fa);
             let alive = view.animals.iter().filter(|a| a.founder == Some(VH)).count();
@@ -648,6 +737,22 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             h.target as f64 / t,
             h.fullness_sum / t,
             h.min_fullness,
+        );
+    }
+    if let Some(c) = &follow {
+        let l = &sim.fauna().view().ledger;
+        let awake = c.awake.max(1) as f64;
+        let labels = c.labels.iter().map(|(k, n)| format!("{k}={:.3}", *n as f64 / awake)).collect::<Vec<_>>().join(";");
+        println!(
+            "CS,id={},instalments_paid={},min_reserve_fraction={:.3},at_den_share={:.3},carrier_feeds={},carrier_fed_organic={:.4},gestations_failed={},born={},awake_labels={labels}",
+            c.id,
+            c.paid_ticks,
+            c.min_fraction,
+            c.at_den as f64 / c.ticks.max(1) as f64,
+            l.carrier_feeds - c.feeds0,
+            l.carrier_fed_organic - c.fed0,
+            l.gestations_failed - c.failed0,
+            l.born - c.born0,
         );
     }
     let l = ledger(sim.fauna());
