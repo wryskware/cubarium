@@ -1,15 +1,17 @@
 // The pre-split update retained independently as the byte oracle.
 use super::*;
 
+/// The field's readable state: every node's value, bit for bit, and the nodes holding a
+/// non-zero value, ascending (DETRITUS-SPIKE: the dense update keeps its scratch, the
+/// active list's order and zero-valued entries differently; none of them is ever read).
 fn bytes(field: &DetritusField) -> Vec<u8> {
+    let mut holding: Vec<u32> = field.active.iter().copied().filter(|&n| field.value[n as usize] != 0.0).collect();
+    holding.sort_unstable();
+    let nonzero = field.value.iter().filter(|v| **v != 0.0).count();
     postcard::to_stdvec(&(
-        &field.value,
-        &field.active,
-        &field.seen,
-        &field.emit,
-        &field.prime,
-        field.epoch,
-        &field.work,
+        field.value.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        holding,
+        nonzero,
     ))
     .unwrap()
 }

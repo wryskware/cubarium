@@ -1522,7 +1522,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     ) -> bool {
         // GROUNDCOVER-4: a live view's field drawn as tufts among its stands.
         let mut tufts = std::mem::take(&mut self.tufts);
-        let flora = tufts.view(flora, view.config.width, view.config.depth);
+        let (flora, covered) = tufts.view_covered(flora, view.config.width, view.config.depth);
+        // SEED-MARKS: the field's covered faces beside the tufted view (none without a field).
+        self.packer.stands.set_covered_faces(covered);
         let (stager, _) = self.stager();
         let staged = stager.stage(view, flora, fauna, Hint::default());
         self.tufts = tufts;
@@ -2338,6 +2340,7 @@ const COVER_PUT_BYTES: usize = 2 << 20;
 
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
     stager.packer.cover_faces = snap.cover_faces();
+    stager.packer.stands.set_covered_faces(snap.covered_faces());
     mirror.apply(snap);
     let staged = {
         let (view, flora, fauna) = mirror.views(snap);

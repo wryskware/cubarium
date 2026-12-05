@@ -709,6 +709,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
     intersected it with the body. but other than that its basically there. im also not sure we need to nitpick
     too much further on the model at this point before an artist does their own pass". The rough models stop
     here; an artist's pass comes later. The uniformity of the scales is the known flaw to hand to that pass.
+- **Hungry Veilhounds patrol; reserves are not hunger** (Wrysk 2026-12-04, on hounds that stood or slept at the den until their reserves fell below 10 %, offered "patrol when hungry / raise the emergency point / leave it"): "yah reserves dont generally correspond to how hungry something is. definitely 1". A hungry hound leaves the den to look for prey; hunger is not read off the reserve level.
+- **Packmates feed a carrying Veilhound** (Wrysk 2026-12-04, on pregnancies that ended because the carrier's reserve could not pay for them, offered "packmates feed a carrier at the den / wait for the patrol change / soften the failure rule / accept it"): "1, packmates should feed the carrier".
+- **A packmate feeds only a carrier leaner than itself** (Wrysk 2026-12-04, offered "only when the carrier is leaner than the giver / only when its reserve runs short of its next payments / keep it as built" after a hound at 0.53 reserve was seen feeding a carrier at 0.75): "1".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
@@ -1211,6 +1214,12 @@ ambient piece stays a mode.
   wind strength 0.4 / 1 / 2 for calm / breezy / lively, sheen gain 0.65): "looks really good."
   On the sheen gain (0.5, 0.65, 0.8 shown at breezy): "in mid weather id opt for the highest gain
   probably".
+- **The new grass and moss are on by default in the game** (2026-12-04, after the game wiring merged with
+  `render.meadow.cover_looks` off and a recap of its pictures and cost): "turn on by default".
+- **The meadow wind stops while the world is paused** (2026-12-04, to "grass holds its pose on pause and
+  carries on from there when you unpause; no jump on paused edits", against wind on the world's clock or on
+  real time): "yah option 1, wind stops when paused". Its pace while running stays real time at every
+  game speed.
 - **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
   keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
   changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific

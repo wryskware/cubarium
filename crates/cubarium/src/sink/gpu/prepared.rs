@@ -1223,6 +1223,7 @@ impl PackSide {
     /// renderer's part, which the packet carries.
     pub(super) fn prepare(&mut self, snap: &mut PackSnapshot, ctx: PrepCtx) -> Prep {
         self.packer.cover_faces = snap.cover_faces();
+        self.packer.stands.set_covered_faces(snap.covered_faces());
         if self.fed() {
             return self.prepare_fed(snap);
         }
