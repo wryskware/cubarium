@@ -7,6 +7,7 @@
 //! # A scene: one group founded on a flat world, reported every --every minutes.
 //! cargo run -p cubarium --release --example veilhound_bonds_scene -- \
 //!     [--config config/desktop/terrarium.toml] [--size 4] [--minutes 30] [--every 1] [--set KEY=VALUE ...]
+//! # Either, with the Veilhound's carrier feeding switched (BONDS-CARRIER): --feed-carrier on|off
 //! ```
 //!
 //! With `--load` the save is dumped, then (with `--minutes`) run on and dumped every `--every`
@@ -43,10 +44,11 @@ struct Args {
     every: f64,
     threads: usize,
     sets: Vec<String>,
+    feed_carrier: Option<bool>,
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { config: "config/desktop/terrarium.toml".into(), load: None, size: None, minutes: 0.0, every: 1.0, threads: 1, sets: Vec::new() };
+    let mut a = Args { config: "config/desktop/terrarium.toml".into(), load: None, size: None, minutes: 0.0, every: 1.0, threads: 1, sets: Vec::new(), feed_carrier: None };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut val = || it.next().with_context(|| format!("{k} VALUE"));
@@ -58,6 +60,11 @@ fn args() -> Result<Args> {
             "--every" => a.every = val()?.parse()?,
             "--threads" => a.threads = val()?.parse()?,
             "--set" => a.sets.push(val()?),
+            "--feed-carrier" => a.feed_carrier = Some(match val()?.as_str() {
+                "on" => true,
+                "off" => false,
+                v => bail!("--feed-carrier on|off, not {v}"),
+            }),
             _ => bail!("unexpected argument {k}"),
         }
     }
@@ -119,8 +126,12 @@ fn dump(fauna: &Fauna, world: &World) {
         let ties: Vec<String> = reads.iter().map(|b| format!("{}:{}:{:.2}/{}", b.peer, kind(b.kind), b.strength, class_of_read(&r, b))).collect();
         let meet = fauna.hound(a.id).map(|h| h.meet).filter(|m| m.phase != MeetPhase::None);
         let cap = cubarium_voxel_fauna::effective_config(fauna.config(), a).reserve_of(a.body);
+        // BONDS-CARRIER: a carrier's term so far and what it has paid, and every hound's stomach
+        // (fraction of its capacity) and eating latch.
+        let gest = a.reproduction.escrow.map_or("no".into(), |e| format!("yes {} ticks {:.4} paid", e.ticks, e.organic));
+        let k = fauna.config().founder(VH).gut.capacity(a.body);
         println!(
-            "  #{} {} age {:.0} min{} at ({:.1},{:.1}) {:?} wound {:.2} reserve {:.2} gest {} den {} ({}) parents {} | {} | meet {}",
+            "  #{} {} age {:.0} min{} at ({:.1},{:.1}) {:?} wound {:.2} reserve {:.2} ({:.4}) stomach {:.2} eating {} gest {} den {} ({}) parents {} | {} | meet {}",
             a.id,
             if social::dependent(fauna.config(), a) { "pup" } else { "grown" },
             minute(a.age_ticks),
@@ -130,7 +141,10 @@ fn dump(fauna: &Fauna, world: &World) {
             a.state,
             a.wound,
             if cap > 0.0 { a.reserve / cap } else { 0.0 },
-            a.reproduction.escrow.is_some(),
+            a.reserve,
+            if k > 0.0 { a.stomach.organic() / k } else { 0.0 },
+            a.eating,
+            gest,
             site(den),
             den_m.map_or("-".into(), |m| format!("{m:.1} m off")),
             kin,
@@ -154,9 +168,10 @@ fn dump(fauna: &Fauna, world: &World) {
     }
     let l = view.ledger;
     println!(
-        "   ledger: meetings {} yields {} chases {} fights {} pairings {} dens_taken {} veilhounds killed by a hound {}",
+        "   ledger: meetings {} yields {} chases {} fights {} pairings {} dens_taken {} veilhounds killed by a hound {} | carrier_feeds {} carrier_fed_organic {:.4} gestations opened {} failed {}",
         l.meetings, l.meeting_yields, l.meeting_chases, l.meeting_fights, l.pairings, l.dens_taken,
-        l.departed_founder(VH, cubarium_voxel_fauna::Departure::Killed { by: VH })
+        l.departed_founder(VH, cubarium_voxel_fauna::Departure::Killed { by: VH }),
+        l.carrier_feeds, l.carrier_fed_organic, l.gestations_opened, l.gestations_failed
     );
     for rem in view.remains.iter().filter(|r| r.lineage == Some(VH)) {
         let marks = fauna.fresh_markers_at(VH, rem.site, &world.view());
@@ -187,6 +202,16 @@ fn changes(fauna: &Fauna, last: &mut BTreeMap<u64, (Option<u64>, Option<Site>, M
     }
 }
 
+/// BONDS-CARRIER: `--feed-carrier on|off` sets the Veilhound's `pack.tactics.feed_carrier`.
+fn feed_carrier(fauna: &mut Fauna, on: Option<bool>) -> Result<()> {
+    let Some(on) = on else { return Ok(()) };
+    let mut c = fauna.config().clone();
+    c.founders[VH.index()].pack.as_mut().context("the Veilhound has a pack table")?.tactics.feed_carrier = on;
+    fauna.replace_config(c).map_err(anyhow::Error::msg)?;
+    println!("pack.tactics.feed_carrier = {on}");
+    Ok(())
+}
+
 fn run(sim: &mut Sim, minutes: f64, every: f64) {
     let hz = f64::from(TICK_HZ);
     let cap = (minutes * 60.0 * hz).round() as u64;
@@ -206,8 +231,9 @@ fn main() -> Result<()> {
     let args = args()?;
     cubarium_voxel::set_thread_override(args.threads.max(1));
     if let Some(dir) = &args.load {
-        let s = cubarium_voxel_sim::saved::load(Path::new(dir), &[]).map_err(anyhow::Error::msg)?;
+        let mut s = cubarium_voxel_sim::saved::load(Path::new(dir), &[]).map_err(anyhow::Error::msg)?;
         println!("save {} at minute {}", dir.display(), s.minute);
+        feed_carrier(&mut s.fauna, args.feed_carrier)?;
         dump(&s.fauna, &s.world);
         if args.minutes > 0.0 {
             let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::with_threads(args.threads.max(1)));
@@ -241,6 +267,7 @@ fn main() -> Result<()> {
     let founded = fauna.found_group(&world, den, VH, StartingStores::FULL, 0.0, size);
     ensure!(!founded.is_empty(), "the group could not be founded at {den:?}");
     cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
+    feed_carrier(&mut fauna, args.feed_carrier)?;
     println!("one group {founded:?} founded at {den:?} on bare soil {width}x{depth} cells at {v} m; sets {:?}", args.sets);
     dump(&fauna, &world);
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(args.threads.max(1)));

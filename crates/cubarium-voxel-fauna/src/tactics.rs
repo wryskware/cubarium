@@ -344,6 +344,12 @@ pub struct Tactics {
     /// ...× (1 + this) against a rival it beat, × (1 − this) against one it lost to (its own
     /// rival slot), so the same two settle at display next time. Fraction.
     pub rival_factor: f64,
+    /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
+    /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
+    /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there as a wounded
+    /// packmate does, by the same paths, floors and ration, after the begging pups. Off: only
+    /// pups and the wounded are fed. A switch, read on the giver's lineage.
+    pub feed_carrier: bool,
 }
 
 impl Default for Tactics {
@@ -495,6 +501,8 @@ impl Tactics {
         resolve_ally: 0.5,
         resolve_wound_half: 0.5,
         rival_factor: 0.5,
+        // BONDS-CARRIER: packmates feed a hungry carrier at the den.
+        feed_carrier: true,
     };
 }
 
@@ -3842,3 +3850,7 @@ mod vh_wayhome_indep_tests;
 #[cfg(test)]
 #[path = "vh_mend_tests.rs"]
 mod vh_mend_tests;
+
+#[cfg(test)]
+#[path = "bonds_carrier_tests.rs"]
+mod bonds_carrier_tests;

@@ -210,6 +210,15 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
 /// under the same giver floors and the same ration; a sated pup is fed only when neither pups
 /// nor the wounded beg. A giver never feeds itself. Packmates feed it as they come home; no
 /// one walks home for it.
+///
+/// BONDS-CARRIER, **the carrier fed like the wounded** (Wrysk 2026-12-04, "packmates should
+/// feed the carrier"; the giver's `pack.tactics.feed_carrier`): a grown packmate carrying a
+/// litter (an open gestation) within `den_radius_m` that is hungry ([`hungry`]: its eating
+/// latch on, or its stomach at or under the line the latch goes on at) is a receiver of the
+/// wounded's rank: after the begging pups, with the wounded, the hungriest (lowest reserve
+/// fraction) first, under the same giver floors and ration. A sated carrier is never fed.
+/// What it takes it pays its instalments from as from its own meals; the instalment rule is
+/// unchanged. Booked `carrier_feeds` and `carrier_fed_organic`.
 fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
@@ -248,15 +257,23 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             for (k, p) in fauna.animals.iter().enumerate() {
                 let pup = p.id != giver.id && p.founder == giver.founder && crate::social::dependent(&fauna.config, p);
                 let laid_up = p.id != giver.id && p.eating && !pup && packmate(fauna, giver.id, p.id) && lying_up.get(&p.id).is_some();
-                if !(pup || laid_up)
-                    || (!sated_too && !p.eating)
+                // BONDS-CARRIER: a hungry grown packmate carrying a litter, ranked with the wounded.
+                let carrier = t.tactics.feed_carrier
+                    && p.id != giver.id
+                    && !pup
+                    && p.reproduction.escrow.is_some()
+                    && hungry(&fauna.config, p)
+                    && packmate(fauna, giver.id, p.id);
+                if !(pup || laid_up || carrier)
+                    || (!sated_too && !p.eating && !carrier)
                     || distance(p, cx, cz, ring) > t.den_radius_m
                     || !(room(fauna, p) > 0.0)
                 {
                     continue;
                 }
-                if laid_up {
-                    // The wounded, hungriest first (lowest reserve fraction, lowest id on a tie).
+                if laid_up || carrier {
+                    // The wounded and the carriers, hungriest first (lowest reserve fraction,
+                    // lowest id on a tie).
                     ranked.push(((2, reserve_fraction(fauna, p), 0.0), k));
                     continue;
                 }
@@ -339,6 +356,11 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 if let Some(f) = giver {
                     l.provision_by_founder[f.index()] += moved.organic;
                 }
+                if carrying(&fauna.config, &fauna.animals[k]) {
+                    let l = fauna.ledger_mut();
+                    l.carrier_feeds += 1;
+                    l.carrier_fed_organic += moved.organic;
+                }
                 if let Some(b) = fauna.animals[g].bout.as_mut() {
                     b.kind = b.kind.max(crate::BoutKind::Provisioning);
                 }
@@ -381,11 +403,21 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                 fauna.ledger_mut().provision_by_founder[f.index()] += given;
             }
             fauna.ledger_mut().provision_received_organic += received;
+            if carrying(&fauna.config, &fauna.animals[k]) {
+                let l = fauna.ledger_mut();
+                l.carrier_feeds += 1;
+                l.carrier_fed_organic += received;
+            }
             if !(ration > 0.0) {
                 break;
             }
         }
     }
+}
+
+/// **A carrier** (BONDS-CARRIER): a grown body with an open gestation (a litter it carries).
+fn carrying(config: &crate::FaunaConfig, a: &Animal) -> bool {
+    a.reproduction.escrow.is_some() && !crate::social::dependent(config, a)
 }
 
 /// **A tick of feeding** (BONDS stage 1, [`crate::bonds::on_feed`]): giver `g` fed dependent

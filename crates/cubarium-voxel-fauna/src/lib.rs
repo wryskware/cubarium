@@ -4300,6 +4300,15 @@ pub struct FaunaLedger {
     pub meeting_chases: u64,
     #[serde(default)]
     pub meeting_fights: u64,
+    /// BONDS-CARRIER ([`pack::provision`], `pack.tactics.feed_carrier`): transfers into a grown
+    /// packmate carrying a litter at the den, one per giver, carrier and tick it was fed, by
+    /// either path (regurgitation or the reserve fallback); and the organic matter the carriers
+    /// received by them (after the fallback's efficiency). A carrier lying up with its wound
+    /// counts here too.
+    #[serde(default)]
+    pub carrier_feeds: u64,
+    #[serde(default)]
+    pub carrier_fed_organic: f64,
     /// Conceptions a breeding season refused (outside the window, or the year's litters
     /// used), counted once per refused tick a ready body waited (LIFE-HISTORY).
     #[serde(default)]

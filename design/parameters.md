@@ -2081,7 +2081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6490 rows)
+**`fauna.*`** (6501 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2642,6 +2642,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.littershredder.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.littershredder.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.littershredder.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.littershredder.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.littershredder.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.littershredder.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -3195,6 +3196,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.frondgrazer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.frondgrazer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.frondgrazer.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.frondgrazer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.frondgrazer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.frondgrazer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -3748,6 +3750,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.lanternjaw.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.lanternjaw.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.lanternjaw.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.lanternjaw.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.lanternjaw.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.lanternjaw.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -4301,6 +4304,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.capgnawer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.capgnawer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.capgnawer.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.capgnawer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.capgnawer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.capgnawer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -4854,6 +4858,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.loftstrider.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.loftstrider.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.loftstrider.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.loftstrider.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.loftstrider.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.loftstrider.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -5407,6 +5412,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.ripple-snail.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.ripple-snail.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.ripple-snail.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.ripple-snail.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.ripple-snail.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.ripple-snail.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -5960,6 +5966,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.bellwing.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.bellwing.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.bellwing.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.bellwing.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.bellwing.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.bellwing.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -6513,6 +6520,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.seedporter.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.seedporter.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.seedporter.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.seedporter.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.seedporter.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.seedporter.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -7066,6 +7074,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.resolve_ally` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.chorister.pack.tactics.resolve_wound_half` | 0.5 | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.chorister.pack.tactics.rival_factor` | 0.5 | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.chorister.pack.tactics.feed_carrier` | true | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.chorister.social.bond_slots` | 8 | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.chorister.social.bond_near_m` | 4.0 | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.chorister.social.familiar_after_days` | 5.0 | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -7619,6 +7628,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.colony.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.colony.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.colony.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.colony.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.colony.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.colony.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
@@ -8172,6 +8182,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength |
 | `fauna.founders.colonist.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.colonist.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.colonist.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there as it feeds a wounded one, by the same paths, floors and ration, after the begging pups (false: only pups and the wounded) |
 | `fauna.founders.colonist.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
 | `fauna.founders.colonist.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
 | `fauna.founders.colonist.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
