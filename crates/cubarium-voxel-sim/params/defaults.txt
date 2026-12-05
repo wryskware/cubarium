@@ -7655,6 +7655,10 @@ render.meadow.sheen_lift	0.5
 render.meadow.strength_breezy	1.0
 render.meadow.strength_calm	0.4000000059604645
 render.meadow.strength_lively	2.0
+render.rock.cap	0.4000000059604645
+render.rock.flecks	0.125
+render.rock.grain	0.2800000011920929
+render.rock.strata	0.5
 water.water_film_darken	0.30000001192092896
 water.water_film_full_mm	30.0
 water.water_film_skin_from_mm	2.0

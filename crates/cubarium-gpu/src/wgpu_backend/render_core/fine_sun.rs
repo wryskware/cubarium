@@ -276,8 +276,8 @@ impl FineSun {
         }
     }
 
-    /// ROCK-LOOK: how bare rock is drawn (words 36..45, all zero for today's look).
-    pub(super) fn set_rock_look(&mut self, look: super::rock_look::RockLook) {
+    /// ROCK-LOOK: how bare rock is drawn (words 36..50, all zero for today's look).
+    pub(super) fn set_rock_look(&mut self, look: super::rock_look::RockDraw) {
         let words = look.words();
         let at = super::rock_look::WORD..super::rock_look::WORD + super::rock_look::WORDS;
         if self.header[at.clone()] != words {

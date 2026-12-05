@@ -2,12 +2,15 @@
 //! setting's meaning (`render_core/rock_look.rs`), never from recorded pictures: today's look
 //! draws the picture it drew before any look was set (and again after one was); a sky-facing
 //! look changes rock tops, leaves rock's sides, the soil and the plants pixel for pixel; strata
-//! reaches rock's sides too. Pictures 96 x 64; skips without an adapter.
+//! reaches rock's sides too. ROCK-BLEND: cap-grain with no cap, grain or flecks is today's
+//! picture; a stronger cap lightens the tops; the fine strata touch rock's sides only, and
+//! vanish where a face texel is under a pixel. Pictures 96 x 64 (the strata's 384 x 256);
+//! skips without an adapter.
 #![forbid(unsafe_code)]
 
 use super::*;
 use super::super::Primary;
-use super::super::rock_look::RockLook;
+use super::super::rock_look::{RockAmounts, RockDraw, RockLook, RockStrata};
 
 /// The floor (bedrock, then soil at y 1); a rock tower 3 x 3 over x 10..13, z 11..14, y 2..=13
 /// (four strata beds tall); a soil block beside it over x 18..21, y 2..=5; a stamped trunk
@@ -64,11 +67,17 @@ fn changed(a: &Shot, b: &Shot, which: Class) -> (usize, usize) {
     (n, diff)
 }
 
+/// Both primaries, drawing today's rock (the tests' baseline, named: the default is cap-grain).
 fn looks() -> Vec<(&'static str, CoreLook)> {
+    let today = CoreLook { rock: RockDraw::TODAY, ..plain() };
     vec![
-        ("ray", plain()),
-        ("mesh", CoreLook { primary: Primary::Mesh { samples: 1 }, ..plain() }),
+        ("ray", today),
+        ("mesh", CoreLook { primary: Primary::Mesh { samples: 1 }, ..today }),
     ]
+}
+
+fn draw(base: CoreLook, look: RockLook, strata: RockStrata, amounts: RockAmounts) -> CoreLook {
+    CoreLook { rock: RockDraw { look, strata, amounts }, ..base }
 }
 
 fn view() -> CoreView {
@@ -76,17 +85,18 @@ fn view() -> CoreView {
     CoreCamera::orthographic([16.0, 6.0, 12.5], 20.0, 45.0, 30.0).view(PIC)
 }
 
-/// The default is today's look, and today's look draws the same picture before and after
+/// The default is Wrysk's cap-grain, and today's look draws the same picture before and after
 /// another look was drawn: switching back resets the scene words.
 #[test]
-fn todays_look_is_the_default_and_draws_the_same_picture_after_another_look() {
-    assert_eq!(CoreLook::default().rock, RockLook::Today);
+fn cap_grain_is_the_default_and_today_draws_the_same_picture_after_another_look() {
+    assert_eq!(CoreLook::default().rock.look, RockLook::CapGrain);
+    assert_eq!(CoreLook::default().rock.strata, RockStrata::None);
     let Some(mut rig) = rig() else { return };
     rig.load(&scene());
     for (what, base) in looks() {
         let mut core = rig.core();
         let before = rig.shot(&mut core, &view(), base);
-        let lifted = rig.shot(&mut core, &view(), CoreLook { rock: RockLook::LiftMore, ..base });
+        let lifted = rig.shot(&mut core, &view(), CoreLook { rock: RockDraw::look(RockLook::LiftMore), ..base });
         let after = rig.shot(&mut core, &view(), base);
         let (n, d) = changed(&before, &lifted, Class::RockTop);
         assert!(n >= 20 && d > 0, "{what}: fixture: the look shows on {n} rock-top pixels ({d} changed)");
@@ -105,7 +115,7 @@ fn a_look_changes_rock_and_leaves_soil_and_plants_alone() {
         let mut core = rig.core();
         let today = rig.shot(&mut core, &view(), base);
         for rock in RockLook::ALL.into_iter().skip(1) {
-            let shot = rig.shot(&mut core, &view(), CoreLook { rock, ..base });
+            let shot = rig.shot(&mut core, &view(), CoreLook { rock: RockDraw::look(rock), ..base });
             let at = format!("{what} {rock:?}");
             let (tops, tops_changed) = changed(&today, &shot, Class::RockTop);
             let (sides, sides_changed) = changed(&today, &shot, Class::RockSide);
@@ -121,6 +131,114 @@ fn a_look_changes_rock_and_leaves_soil_and_plants_alone() {
             } else {
                 assert_eq!(sides_changed, 0, "{at}: a sky-facing look changed rock's sides");
             }
+        }
+    }
+    rig.no_errors();
+}
+
+/// Cap-grain's amounts are what make it: with no cap, no grain and no flecks it draws today's
+/// picture exactly; with a stronger cap its rock tops move further from rock's own colour
+/// toward the cap (the fixture's rock is lighter than the game's, so here they darken), and
+/// the rest of the picture does not move.
+#[test]
+fn cap_grain_follows_its_amounts() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&scene());
+    let none = RockAmounts { cap: 0.0, grain: 0.0, flecks: 0.0, strata: 0.5 };
+    let luma = |s: &Shot| {
+        let (mut sum, mut n) = (0.0, 0);
+        for (p, k) in s.surface.iter().enumerate() {
+            if class(*k) == Class::RockTop {
+                let c = &s.rgba[4 * p..4 * p + 3];
+                sum += 0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2]);
+                n += 1;
+            }
+        }
+        sum / f64::from(n.max(1))
+    };
+    for (what, base) in looks() {
+        let mut core = rig.core();
+        let today = rig.shot(&mut core, &view(), base);
+        let zero = rig.shot(&mut core, &view(), draw(base, RockLook::CapGrain, RockStrata::None, none));
+        assert_eq!(today.rgba, zero.rgba, "{what}: cap-grain with no amounts is not today's picture");
+        let mut lumas = Vec::new();
+        for cap in [0.2, 0.6] {
+            let amounts = RockAmounts { cap, ..RockAmounts::DEFAULT };
+            let shot = rig.shot(&mut core, &view(), draw(base, RockLook::CapGrain, RockStrata::None, amounts));
+            let (soil, soil_changed) = changed(&today, &shot, Class::Soil);
+            let (sides, sides_changed) = changed(&today, &shot, Class::RockSide);
+            assert!(soil >= 20 && sides >= 20, "{what}: fixture");
+            assert_eq!((soil_changed, sides_changed), (0, 0), "{what} cap {cap}: only rock tops change");
+            lumas.push(luma(&shot));
+        }
+        let t = luma(&today);
+        assert!((lumas[1] - t).abs() > (lumas[0] - t).abs() && (lumas[0] - t).abs() > 1.0,
+            "{what}: tops' mean luma by cap 0, 0.2, 0.6: {t} {lumas:?}");
+    }
+    rig.no_errors();
+}
+
+/// A rock wall, 32 voxels long and 21 tall, on the floor, with a soil block in front of it.
+fn wall() -> Scene {
+    let mut s = Scene::empty().floor();
+    for x in 4..36 {
+        for z in 10..12 {
+            for y in 2..=22 {
+                s.solid(x, y, z, 2);
+            }
+        }
+    }
+    for x in 14..18 {
+        for z in 4..7 {
+            for y in 2..=4 {
+                s.solid(x, y, z, 3);
+            }
+        }
+    }
+    s
+}
+
+/// Each fine strata option, over cap-grain, marks rock's sides where a face texel spans
+/// a few pixels, and leaves rock's tops, the soil and everything else alone; where a texel
+/// is under a pixel (the far view), it draws nothing at all.
+#[test]
+fn fine_strata_touch_rock_sides_only_and_vanish_far_away() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&wall());
+    // Near: 20 voxels tall in 256 rows, 12.8 pixels a voxel, a texel (S = 4) 3.2 pixels,
+    // 2.3 as a side is seen at 45 degrees: the strata at full strength.
+    let near = CoreCamera::orthographic([20.0, 12.0, 10.0], 20.0, 45.0, 20.0).view((384, 256));
+    // Far: 30 voxels tall in 64 rows, a texel half a pixel: none.
+    let far = CoreCamera::orthographic([20.0, 12.0, 10.0], 20.0, 45.0, 30.0).view(PIC);
+    let near_shot = |core: &mut RenderCore, look: CoreLook| {
+        let (rgba, _) = core.render(&rig.gpu, &rig.r, &near, look, (384, 256)).expect("core frame");
+        let surface = core.read_surface(&rig.gpu).expect("surface");
+        Shot { rgba, surface }
+    };
+    for (what, base) in looks() {
+        let mut core = rig.core();
+        let plain = draw(base, RockLook::CapGrain, RockStrata::None, RockAmounts::DEFAULT);
+        let without = near_shot(&mut core, plain);
+        let far_without = rig.shot(&mut core, &far, plain);
+        for strata in RockStrata::ALL.into_iter().skip(1) {
+            let look = draw(base, RockLook::CapGrain, strata, RockAmounts::DEFAULT);
+            let with = near_shot(&mut core, look);
+            let at = format!("{what} {strata:?}");
+            let (tops, tops_changed) = changed(&without, &with, Class::RockTop);
+            let (sides, sides_changed) = changed(&without, &with, Class::RockSide);
+            let (soil, soil_changed) = changed(&without, &with, Class::Soil);
+            eprintln!("{at}: sides {sides_changed}/{sides}, tops {tops_changed}/{tops}, soil {soil_changed}/{soil}");
+            assert!(tops >= 100 && sides >= 1000 && soil >= 100, "{at}: fixture: every class in view");
+            assert!(sides_changed * 100 >= sides, "{at}: the strata should mark rock's sides ({sides_changed} of {sides})");
+            assert!(sides_changed < sides, "{at}: strata are lines and beds, not a new colour for every side");
+            assert_eq!((tops_changed, soil_changed), (0, 0), "{at}: strata stay on rock's sides");
+            let others = without.surface.iter().zip(&with.surface).enumerate()
+                .filter(|(_, (a, b))| class(**a) == Class::Other && class(**b) == Class::Other)
+                .filter(|(p, _)| without.rgba[4 * p..4 * p + 3] != with.rgba[4 * p..4 * p + 3])
+                .count();
+            assert_eq!(others, 0, "{at}: the floor and the sky stay as they were");
+            let far_with = rig.shot(&mut core, &far, look);
+            assert_eq!(far_without.rgba, far_with.rgba, "{at}: strata below a pixel should draw nothing");
         }
     }
     rig.no_errors();

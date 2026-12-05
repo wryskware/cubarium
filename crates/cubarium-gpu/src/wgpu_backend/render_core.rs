@@ -226,8 +226,9 @@ pub struct CoreLook {
     pub figure_sun: FigureSun,
     /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
     pub meadow: meadow::MeadowLook,
-    /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockLook`]); today's by default.
-    pub rock: rock_look::RockLook,
+    /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockDraw`]): Wrysk's cap-grain by
+    /// default (ROCK-BLEND); [`rock_look::RockDraw::TODAY`] is the picture before it.
+    pub rock: rock_look::RockDraw,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -382,7 +383,7 @@ impl CoreLook {
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
             meadow: meadow::MeadowLook::DEFAULT,
-            rock: rock_look::RockLook::Today,
+            rock: rock_look::RockDraw::DEFAULT,
         }
     }
 }

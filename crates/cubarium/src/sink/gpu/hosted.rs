@@ -2068,7 +2068,10 @@ impl Shared {
         if let Err(e) = self.cfg.render.apply_meadow(&mut look) {
             eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
         }
-        look.rock = self.cfg.render.rock_look;
+        match self.cfg.render.rock_draw() {
+            Ok(rock) => look.rock = rock,
+            Err(e) => eprintln!("cubarium: [render.rock]: {e:#}; bare rock keeps its default look"),
+        }
         look
     }
 

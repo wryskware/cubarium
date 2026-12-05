@@ -164,10 +164,13 @@ struct Args {
     /// `--found`: registry `PATH=VALUE` overrides, as `cubarium voxel --set` takes them.
     #[arg(long = "set")]
     sets: Vec<String>,
-    /// ROCK-LOOK: after the cameras, each of these rock looks in turn (`[render] rock_look`
-    /// names: today, lift, lift-more, pale-cap, slate, rose, grain, strata): every camera's
-    /// settled still in `OUT/<camera>-rock-<look>/000000.png`, and with `--orbit` the orbit in
-    /// `OUT/orbit-rock-<look>/` (in place of the plain orbit).
+    /// ROCK-LOOK: after the cameras, each of these rock looks in turn, as
+    /// `LOOK[+STRATA][@CAP]` (`[render] rock_look` names: today, lift, lift-more, pale-cap,
+    /// slate, rose, grain, strata, cap-grain; `rock_strata` names: seams, bands, veins; CAP
+    /// the `[render.rock] cap` amount, the config's other amounts kept): every camera's
+    /// settled still in `OUT/<camera>-rock-<label>/000000.png` (the label the spec with `+`
+    /// and `@` as `-`), and with `--orbit` the orbit in `OUT/orbit-rock-<label>/` (in place of
+    /// the plain orbit).
     #[arg(long, value_delimiter = ',')]
     rock_looks: Vec<String>,
 }
@@ -818,10 +821,23 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
-    for look_name in &args.rock_looks {
-        use cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook;
-        let rock = RockLook::from_name(look_name).with_context(|| format!("unknown rock look {look_name:?}"))?;
-        live.host.free_edit_look(|look| look.rock = rock);
+    // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
+    let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();
+    for spec in &args.rock_looks {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::{RockLook, RockStrata};
+        let (rest, cap) = match spec.split_once('@') {
+            Some((rest, cap)) => (rest, Some(cap.parse::<f32>().with_context(|| format!("rock look {spec:?}: the cap amount"))?)),
+            None => (spec.as_str(), None),
+        };
+        let (look_part, strata_part) = rest.split_once('+').unwrap_or((rest, "none"));
+        let look = RockLook::from_name(look_part).with_context(|| format!("unknown rock look {look_part:?}"))?;
+        let strata = RockStrata::from_name(strata_part).with_context(|| format!("unknown rock strata {strata_part:?}"))?;
+        let mut rock = rock_base;
+        rock.look = look;
+        rock.strata = strata;
+        if let Some(cap) = cap { rock.amounts.cap = cap; }
+        let look_name = &spec.replace(['+', '@'], "-");
+        live.host.free_edit_look(|l| l.rock = rock);
         for name in &args.cameras {
             let cam = chosen[name].camera(size);
             live.aim(&cam)?;
@@ -830,9 +846,9 @@ fn main() -> Result<()> {
             let dir = out.join(&label);
             std::fs::create_dir_all(&dir)?;
             png(&dir.join("000000.png"), &f)?;
-            let drawn = live.host.free_look().map(|l| l.rock.name());
-            ensure!(drawn == Some(rock.name()), "{label}: the free camera draws rock look {drawn:?}");
-            shown.insert(label, json!({"rock_look": look_name, "tick": f.tick, "generation": f.generation}));
+            let drawn = live.host.free_look().map(|l| l.rock);
+            ensure!(drawn == Some(rock), "{label}: the free camera draws rock look {drawn:?}");
+            shown.insert(label, json!({"rock_look": spec, "cap": rock.amounts.cap, "tick": f.tick, "generation": f.generation}));
         }
         if args.orbit > 0.0 {
             let cam = chosen[&args.orbit_camera].camera(size);
@@ -849,7 +865,7 @@ fn main() -> Result<()> {
                     }
                 }
             })?;
-            clips.insert(label, json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn, "rock_look": look_name}));
+            clips.insert(label, json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn, "rock_look": spec}));
         }
     }
     if args.vine_fill > 0. {

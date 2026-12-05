@@ -175,6 +175,42 @@ pub fn meadow_wind() -> &'static Registry {
     ], vec![], vec![]))
 }
 
+/// ROCK-BLEND: bare rock's amounts, `[render.rock]`. Presentation only, never saved. Wrysk,
+/// 2026-12-05: "toned down cap will be good, and combine some grain lift as well". The look
+/// itself is `[render] rock_look` (cap-grain by default) and the strata `[render] rock_strata`
+/// (`cubarium_gpu::wgpu_backend::render_core::rock_look`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockLookConfig {
+    /// cap-grain: how far a sky-facing rock top goes from rock's indigo to the pale
+    /// lilac-grey cap (linear light). 1 is the old `pale-cap` look.
+    pub cap: f32,
+    /// cap-grain: each bare rock voxel's tone within +-this share of its colour.
+    pub grain: f32,
+    /// cap-grain: the share of bare rock voxels drawn as a pale fleck.
+    pub flecks: f32,
+    /// The strata on rock's sides (when `rock_strata` is not "none"): a seam's or vein's mix
+    /// toward its colour; the bands swing their tone by 0.4 of it.
+    pub strata: f32,
+}
+
+impl Default for RockLookConfig {
+    fn default() -> Self {
+        Self { cap: 0.4, grain: 0.28, flecks: 0.125, strata: 0.5 }
+    }
+}
+
+/// `[render.rock]`.
+pub fn rock_look() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.rock.cap", "fraction", Range::fraction(), "cap-grain: how far bare rock tops go from rock's indigo to the pale lilac-grey cap (1 = the old pale-cap look)"),
+        Row::new("render.rock.grain", "fraction", Range::fraction(), "cap-grain: each bare rock voxel's tone within +-this share"),
+        Row::new("render.rock.flecks", "fraction", Range::fraction(), "cap-grain: the share of bare rock voxels drawn as a pale fleck"),
+        Row::new("render.rock.strata", "fraction", Range::fraction(), "strength of the strata on rock's sides (render.rock_strata)"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
