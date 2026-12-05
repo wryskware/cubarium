@@ -366,6 +366,10 @@ pub struct Seeded {
     /// adult upkeep and the water it would have stood in), by [`Species::index`]. A zero
     /// is an unmet niche.
     pub eligible_by_species: [usize; Species::COUNT],
+    /// Of those, the faces still free when the species' turn came (the producers placed
+    /// before it took the rest), by [`Species::index`]: what its founder count is drawn
+    /// from. Zero for the decomposers, which are founded on their own terms.
+    pub pool_by_species: [usize; Species::COUNT],
     /// Everything the seeder brought in from outside, organic units: founder stands,
     /// logs, starter litter and founder bodies.
     pub imported_organic: f64,
@@ -1188,6 +1192,12 @@ pub(crate) fn seed_pre_rolled_reserved(
         let want = ((pool.len() as f64 * area * per_m2).round() as usize)
             .min(cap).saturating_sub(reserved.stands[species.index()])
             .min(pool.len());
+        seeded.pool_by_species[species.index()] = pool.len();
+        // ROCK-FOUNDERS: a species that spreads its colonies over its habitat looks for
+        // their anchors along a stride of that order; 0 keeps the pool as it is.
+        if sc.founder_spread > 0.0 {
+            pool = spread_order(&pool, want, patch_size, sc.founder_spread);
+        }
         let wood_max = sc.wood_max;
         for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
             .into_iter()
@@ -3907,6 +3917,20 @@ fn strided<T: Copy>(pool: &[T], want: usize) -> Vec<T> {
     pool.iter().step_by(stride).take(want).copied().collect()
 }
 
+/// **The order colony anchors are looked for in** when a species spreads its founders
+/// ([`cubarium_voxel_flora::SpeciesConfig::founder_spread`], `spread` > 0): the ordered
+/// `pool` read at a stride `t = ⌊1 + spread · (n / colonies − 1)⌋`, `colonies` =
+/// `⌈want / patch⌉`, pass after pass — `0, t, 2t, …`, then `1, 1 + t, …` — so every face
+/// appears once and the first pass's anchors fall evenly over the whole order. At a stride
+/// of 1 (spread 0, or a pool no bigger than its colonies) the pool comes back as it is.
+fn spread_order(pool: &[Site], want: usize, patch: usize, spread: f64) -> Vec<Site> {
+    let n = pool.len();
+    let colonies = want.div_ceil(patch.max(1)).max(1);
+    let even = n as f64 / colonies as f64;
+    let stride = (1.0 + spread.clamp(0.0, 1.0) * (even - 1.0).max(0.0)).floor().max(1.0) as usize;
+    (0..stride.min(n.max(1))).flat_map(|start| pool.iter().skip(start).step_by(stride).copied()).collect()
+}
+
 /// Patch centres at least `spacing` voxels apart, each grown into a colony over the
 /// **connected** suitable faces around it: neighbouring columns whose support faces are
 /// within `rise` voxels of each other, which is the same neighbourhood the generator's
@@ -4011,6 +4035,33 @@ mod tests {
         // Ascending neighbour indices are pushed onto a stack: the last is grown first.
         let pool = [Site { x: 1, y: 2, z: 1 }, Site { x: 0, y: 2, z: 1 }, Site { x: 2, y: 2, z: 1 }];
         assert_eq!(colonies(&pool, 2, 2, 0, cubarium_voxel::Wrap::ring(4, 3), 0), [pool[0], pool[2]]);
+    }
+
+    #[test]
+    fn spread_order_is_a_permutation_that_puts_evenly_spaced_anchors_first() {
+        let pool: Vec<Site> = (0..100).map(|x| Site { x, y: x, z: 0 }).collect();
+        // Spread 0: the pool as it is, whatever the want.
+        assert_eq!(spread_order(&pool, 10, 4, 0.0), pool);
+        // Spread 1, 12 founders in colonies of 4: 3 colonies, one anchor every 33 faces.
+        let spread = spread_order(&pool, 12, 4, 1.0);
+        let mut sorted = spread.clone();
+        sorted.sort();
+        assert_eq!(sorted, pool, "every face once");
+        assert_eq!(&spread[..4], &[pool[0], pool[33], pool[66], pool[99]]);
+        assert_eq!(spread[4], pool[1]);
+        // Half way: a stride of 1 + 0.5 * (33.3 - 1) = 17.
+        assert_eq!(&spread_order(&pool, 12, 4, 0.5)[..3], &[pool[0], pool[17], pool[34]]);
+        // A pool no bigger than its colonies, and an empty one, come back as they are.
+        assert_eq!(spread_order(&pool[..3], 12, 1, 1.0), &pool[..3]);
+        assert!(spread_order(&[], 5, 2, 1.0).is_empty());
+        // Colonies drawn from the spread order reach the far end of a long shelf; from the
+        // pool's own order they stay at its front.
+        let wrap = cubarium_voxel::Wrap::ring(200, 1);
+        let front = colonies(&pool, 8, 4, 5, wrap, 100);
+        let spread = colonies(&spread_order(&pool, 8, 4, 1.0), 8, 4, 5, wrap, 100);
+        assert!(front.iter().all(|s| s.x < 10), "{front:?}");
+        assert!(spread.iter().any(|s| s.x >= 50), "{spread:?}");
+        assert_eq!(spread.len(), 8);
     }
 
     #[test]

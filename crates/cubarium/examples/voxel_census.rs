@@ -684,6 +684,19 @@ fn main() {
             seeded.wanted,
             seeded.shortfall,
         );
+        // ROCK-FOUNDERS: each plant's habitat at founding (faces its gates pass), the part of
+        // it still free on its turn, and the founders placed.
+        eprintln!(
+            "founding by species (eligible/free/founders): {}",
+            cubarium_voxel_flora::Species::ALL
+                .iter()
+                .map(|s| {
+                    let i = s.index();
+                    format!("{} {}/{}/{}", s.name(), seeded.eligible_by_species[i], seeded.pool_by_species[i], seeded.stands_by_species[i])
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         // `water_report` (FOUNDING-FAST-B): the founded water in one line, both founding
         // modes alike. Reads every pool, which is slow on the large worlds; off by default.
         if args.iter().any(|a| a == "water_report") {

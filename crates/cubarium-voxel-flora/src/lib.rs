@@ -1802,6 +1802,19 @@ pub struct SpeciesConfig {
     pub founder_colony: u32,
     /// **Founding**: the cap a world puts on founders of this species, in stands.
     pub founder_cap: u32,
+    /// **Founding: how far the colonies spread over the habitat** (ROCK-FOUNDERS,
+    /// 2026-12-05), `0..=1`. The seeder orders a species' free habitat faces preferred
+    /// ground first, then low to high, and looks for colony anchors along that order. At
+    /// **0, the default**, it looks from the front, so a species whose founders are few
+    /// next to its habitat founds them all on its lowest ground. At 1 it looks at one face
+    /// in every `faces / colonies` first (`colonies` = founders over `founder_colony`,
+    /// rounded up), so the colonies fall evenly across the whole ordered habitat, every
+    /// height of it and preferred ground in proportion; between, the stride is
+    /// `1 + spread · (faces / colonies − 1)`. The founder count and the colony size are
+    /// unchanged; only which faces the colonies start on. Read for the producers; the
+    /// glowcap's log and dark founding keep their own order.
+    #[serde(default)]
+    pub founder_spread: f64,
     /// **The dark habitat** (`design/handoffs/plants-glowcap-vine-2026-10-01.md` B): terrain
     /// sky visibility ([`cubarium_voxel::VoxelView::sky_visibility`], no canopy in it) at and
     /// above which a site is not dark at all. Darkness is
@@ -2312,6 +2325,8 @@ impl SpeciesConfig {
             founder_per_m2: 0.0,
             founder_colony: 1,
             founder_cap: 0,
+            // Colonies from the front of the habitat's order (lowest preferred ground first).
+            founder_spread: 0.0,
             // No dark habitat: only the glowcap has one.
             dark_sky_max: 0.0,
             dark_sky_full: 0.0,
@@ -2809,8 +2824,25 @@ impl SpeciesConfig {
     pub fn stonecushion() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 1.0,
-            founder_colony: 8,
+            // ROCK-FOUNDERS (2026-12-05): single rosettes (was colonies of 8). Its ground is
+            // crack lines and ledge edges, seldom eight touching faces, and in a touching
+            // colony the seeder's shade proxy (`founder_canopy_shade` under a crown 1-1.25
+            // voxels wide) puts each placed cushion's four neighbours below its 0.6 light
+            // floor, so they were dropped: 9 of the 17 founders its habitat asked for on the
+            // terrarium with crests and ledges at 0.5. Single founders sit the founding
+            // spacing apart and every one is placed (17 of 17).
+            founder_colony: 1,
             founder_cap: 350,
+            // ROCK-FOUNDERS: its colonies spread evenly over its habitat (was 0, from the
+            // front). Its habitat is open rock and thin soil, much of it high crest and
+            // ledge, and its founders all went to its lowest ground, among the turf.
+            founder_spread: 1.0,
+            // ROCK-FOUNDERS: half its packages leave as offsets, a daughter rosette on a
+            // free neighbouring face its gates pass (was 0, every package a wind seed). A
+            // cushion grows out over its crack and ledge; on the terrarium 98.6 % of its
+            // wind seeds fell on faces it cannot take (another plant's, deep soil, shade),
+            // and a runner is sent only where there is room. The other half still blows.
+            clonal_share: 0.5,
             // SUCCULENT (2026-12-05): open rock's light. 1.0 (was 0.3), the open-ground
             // turf's: full income in open sky, L_eff 0.57 at a sky of 0.4 (was 0.74).
             light_half: 1.0,
