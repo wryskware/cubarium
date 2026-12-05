@@ -1189,7 +1189,19 @@ impl Cover {
         let rt = &mut self.rt;
         for (i, ((have, want), e)) in self.faces.iter_mut().zip(&live.faces).zip(&live.rt.extra).enumerate() {
             let mut drawn = false;
-            if *have != *want {
+            // To the bit (a NaN or a signed zero is a change), as a whole copy would be; every
+            // field named, so a new one cannot be missed.
+            let CoveredFace { face, owner, leafiness, rooted, spur, spur_timer_s, nectar, fruit, visits } = *want;
+            let same = have.face == face
+                && have.owner == owner
+                && have.leafiness.to_bits() == leafiness.to_bits()
+                && have.rooted == rooted
+                && have.spur == spur
+                && have.spur_timer_s.to_bits() == spur_timer_s.to_bits()
+                && have.nectar.to_bits() == nectar.to_bits()
+                && have.fruit.to_bits() == fruit.to_bits()
+                && have.visits == visits;
+            if !same {
                 if have.face != want.face {
                     moved_faces.push(have.face);
                     moved_faces.push(want.face);
