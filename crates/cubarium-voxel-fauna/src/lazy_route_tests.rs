@@ -38,7 +38,8 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             .then(x.1.x.total_cmp(&y.1.x))
             .then(x.1.z.total_cmp(&y.1.z))
     });
-    let route = fauna.lane(|cx| route_from(cx, i, view));
+    // HOUND-COST: `Route` no longer carries its start node and steps (no rule read them).
+    let route = fauna.lane(|cx| route_start(cx, i, view)).map(|s| (s.from, s.steps, s.route()));
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             {
@@ -55,7 +56,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
                 feed: 1.0,
             });
         }
-        let goal = if let Some(r) = &route {
+        let goal = if let Some((_, _, r)) = &route {
             r.field
                 .keys()
                 .copied()
@@ -76,7 +77,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         };
         let Some((patch, node)) = goal else { continue };
         let go = match (&route, node) {
-            (Some(r), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, r.from, j, r.steps)),
+            (Some((from, steps, r)), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, *from, j, *steps)),
             _ => patch,
         };
         {
