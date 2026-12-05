@@ -1215,6 +1215,10 @@ ambient piece stays a mode.
   probably".
 - **The new grass and moss are on by default in the game** (2026-12-04, after the game wiring merged with
   `render.meadow.cover_looks` off and a recap of its pictures and cost): "turn on by default".
+- **The meadow wind stops while the world is paused** (2026-12-04, to "grass holds its pose on pause and
+  carries on from there when you unpause; no jump on paused edits", against wind on the world's clock or on
+  real time): "yah option 1, wind stops when paused". Its pace while running stays real time at every
+  game speed.
 - **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
   keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
   changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
