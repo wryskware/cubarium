@@ -860,6 +860,19 @@ pub struct Pack {
     /// a minute no longer keeps the litter in).
     #[serde(default = "pack_pup_flee_hold_s")]
     pub pup_flee_hold_s: f64,
+    /// **BONDS-PUPFOLLOW** (Wrysk 2026-12-05: pups follow a carer out to a kill, "i mean i had
+    /// imagined 2 tbh"): a hungry pup old enough to travel, at its den, trails a grown packmate it
+    /// sees walk out from the den hungry, keeping this far behind it, metres, and no farther
+    /// from the den than `pup_kill_m` ([`crate::pack::tactics`]). 0: pups trail no one (a
+    /// packmate seen feeding and the pack's howl still bring them). 3 (a placeholder: about two
+    /// grown body lengths, near enough to keep it in sight).
+    #[serde(default = "pack_pup_follow_m")]
+    pub pup_follow_m: f64,
+    /// **BONDS-PUPFOLLOW**: a trailing pup that has not sensed its carer for this long, seconds,
+    /// gives it up and walks home; until then it walks to where it last sensed it. 10 (a
+    /// placeholder: a carer gone for a few of its own strides is lost).
+    #[serde(default = "pack_pup_follow_lost_s")]
+    pub pup_follow_lost_s: f64,
     /// Young in one litter: 2 up to this. 4.
     pub litter_size_max: u32,
     /// The breeder's litters are at least this far apart, seconds. 3 clock-days (the
@@ -1101,6 +1114,14 @@ fn pack_pup_flee_hold_s() -> f64 {
     Pack::CHORISTER.pup_flee_hold_s
 }
 
+fn pack_pup_follow_m() -> f64 {
+    Pack::CHORISTER.pup_follow_m
+}
+
+fn pack_pup_follow_lost_s() -> f64 {
+    Pack::CHORISTER.pup_follow_lost_s
+}
+
 impl Pack {
     /// **A grown founder's age band** at arrival, seconds (BONDS-FOUNDERS):
     /// `[founder_age_min, founder_age_max] × independence_age_s`.
@@ -1139,6 +1160,8 @@ impl Pack {
         pup_travel_age_fraction: 0.5,
         pup_kill_m: 30.0,
         pup_flee_hold_s: 60.0,
+        pup_follow_m: 3.0,
+        pup_follow_lost_s: 10.0,
         litter_size_max: 4,
         litter_interval_s: 0.10 * YEAR_S,
         independence_age_s: CHORISTER_INDEPENDENCE_S,

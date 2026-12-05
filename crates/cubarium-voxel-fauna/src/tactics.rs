@@ -621,6 +621,15 @@ pub struct Hound {
     /// reads no stranger.
     #[serde(default)]
     pub stranger_tick: u64,
+    /// **BONDS-PUPFOLLOW, the carer a pup trails** ([`pup_trail`]): the grown packmate this
+    /// travelling pup follows out from its den (`None`: none), where it last sensed it and the
+    /// tick it did. By name; a save without them reads no carer.
+    #[serde(default)]
+    pub carer: Option<u64>,
+    #[serde(default)]
+    pub carer_at: [f64; 2],
+    #[serde(default)]
+    pub carer_tick: u64,
 }
 
 /// The step a hound stands at in a meeting ([`meeting`]).
@@ -2084,6 +2093,138 @@ fn pup_to_howl(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: c
     Some(route_go(fauna, view, a, founder, to, ring, 0.0))
 }
 
+/// What a pup reads of a grown packmate it senses now ([`pup_trail`]).
+struct Carer {
+    id: u64,
+    /// Where it senses it, and how far its eye is from it.
+    x: f64,
+    z: f64,
+    d_m: f64,
+    /// Seen (not only heard or felt).
+    seen: bool,
+    /// Walking out: hungry (its eating latch), moving no faster than its cruise, its heading
+    /// away from the pup's den.
+    walks_out: bool,
+    /// Running: its forward above cruise (a rush or a sprint: a hunt).
+    runs: bool,
+}
+
+/// **BONDS-PUPFOLLOW, a pup trails its carer out to a kill** (Wrysk 2026-12-05: pups follow a
+/// carer out to a known kill, "i mean i had imagined 2 tbh"; the howl path stays). A hungry pup
+/// old enough to travel `a`, within `den_radius_m` of its den centre `(dcx, dcz)`, that SEES a
+/// grown packmate (its packmate tie, [`crate::pack::packmate`]; not a dependent) WALKING OUT
+/// (that one's eating latch on, its held forward above 0 and at most 1, cruise, and its sensed
+/// heading pointing away from the den centre) takes it as its carer ([`Hound::carer`], its own
+/// memory). It reads nothing of the carer's memory: where it goes is wherever the carer walks.
+/// Trailing, it walks after the carer by its litter's wading way (`pup_way_to`) and stands,
+/// facing it, within `pup_follow_m` of it. It gives the carer up and `None` (the caller's
+/// home rule walks it back) when: the carer RUNS (sensed by any sense, held forward above 1:
+/// a hunt is no place for a pup), the pup is `reach_m` (`pup_kill_m`) or farther from the den,
+/// it has not sensed the carer for `pup_follow_lost_s` (until then it walks to where it last
+/// sensed it), or it has no wading way there. A feeding carer in sight is the existing
+/// [`pup_feasts`] escort's, which comes first. `pup_follow_m` 0: no trail.
+#[allow(clippy::too_many_arguments)]
+fn pup_trail(
+    fauna: &mut crate::live::Cx<'_>,
+    view: &VoxelView<'_>,
+    founder: crate::Founder,
+    a: &Animal,
+    pk: &Pack,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+    (dcx, dcz): (f64, f64),
+    d_den: f64,
+    reach_m: f64,
+    lost_s: f64,
+) -> Option<Actions> {
+    let now = fauna.tick;
+    let ring = view.config.wrap_m();
+    let mem = memory(fauna, a.id);
+    let give_up = |fauna: &mut crate::live::Cx<'_>| {
+        if let Some(m) = fauna.side.hounds.get_mut(&a.id) {
+            m.carer = None;
+        }
+    };
+    if !(pk.pup_follow_m > 0.0) || (mem.carer.is_none() && d_den > pk.den_radius_m) {
+        if mem.carer.is_some() {
+            give_up(fauna);
+        }
+        return None;
+    }
+    let carers: Vec<Carer> = {
+        let see = fauna.see();
+        see.percept(a.id).map_or_else(Vec::new, |p| {
+            p.tracks()
+                .iter()
+                .filter_map(|t| {
+                    if !t.known || t.class != class::KIN || t.id == a.id || age_s(t, now) > lost_s {
+                        return None;
+                    }
+                    let b = see.animal_by_id(t.id)?;
+                    if crate::social::dependent(&see.config, b) || !crate::pack::packmate(&see, a.id, b.id) {
+                        return None;
+                    }
+                    let fwd = b.founder_state.held.forward;
+                    let (ox, oz) = ring.delta((dcx, dcz), (t.x, t.z));
+                    let away = ox * t.heading.sin() + oz * t.heading.cos() > 0.0;
+                    Some(Carer {
+                        id: b.id,
+                        x: t.x,
+                        z: t.z,
+                        d_m: t.d_m,
+                        seen: t.modes & SIGHT != 0,
+                        walks_out: b.eating && fwd > 0.0 && fwd <= 1.0 && away,
+                        runs: fwd > 1.0,
+                    })
+                })
+                .collect()
+        })
+    };
+    let carer = match mem.carer {
+        Some(c) => c,
+        None => {
+            let c = carers.iter().filter(|c| c.seen && c.walks_out && !c.runs).min_by(|p, q| p.d_m.total_cmp(&q.d_m).then(p.id.cmp(&q.id)))?;
+            c.id
+        }
+    };
+    if d_den >= reach_m {
+        give_up(fauna);
+        return None;
+    }
+    let (tx, tz) = match carers.iter().find(|c| c.id == carer) {
+        Some(c) if c.runs => {
+            give_up(fauna);
+            return None;
+        }
+        Some(c) => {
+            let m = fauna.side.hounds.entry(a.id).or_default();
+            m.carer = Some(carer);
+            m.carer_at = [c.x, c.z];
+            m.carer_tick = now;
+            (c.x, c.z)
+        }
+        None if now.saturating_sub(mem.carer_tick) as f64 * DT > pk.pup_follow_lost_s.max(0.0) => {
+            give_up(fauna);
+            return None;
+        }
+        None => (mem.carer_at[0], mem.carer_at[1]),
+    };
+    if gap(a.pose.x, a.pose.z, tx, tz, ring).2 <= pk.pup_follow_m {
+        return Some(face_point(a, tx, tz, ring, 0.0));
+    }
+    let v = view.config.voxel_m;
+    let graph = fauna.pack_routes(view, founder);
+    let (own_r, _) = node_radii(geometry, h, v);
+    let col = |m: f64, n: u32| ((m / v).floor() as i64).rem_euclid(i64::from(n.max(1))) as u32;
+    let guess = Site { x: col(tx, view.config.width), y: a.site.y, z: col(tz, view.config.depth) };
+    let way = graph.node_near(guess, (tx, tz), own_r + 1).and_then(|n| pup_way_to(fauna, view, founder, a, graph.faces[n]));
+    let Some(to) = way else {
+        give_up(fauna);
+        return None;
+    };
+    Some(route_go(fauna, view, a, founder, to, ring, 0.0))
+}
+
 /// **The Veilhound's tactic** (module note) for pack body `i`, over its own heuristic's
 /// `held` actions. `None` leaves them.
 #[allow(clippy::too_many_arguments)]
@@ -2210,6 +2351,22 @@ pub(crate) fn tactic(
                     label(fauna, id, "follow", Subject::None);
                     return Some(act);
                 }
+            }
+            // BONDS-PUPFOLLOW (Wrysk 2026-12-05, pups follow a carer out to a kill): no feeding
+            // packmate in sight and no howl to walk to, a travelling pup trails a grown packmate
+            // it saw walk out from the den hungry, at a walk, within `pup_kill_m` ([`pup_trail`]).
+            if travels && !alarmed {
+                let lost = phys.intent.subject_lost_s;
+                if let Some(act) = pup_trail(fauna, view, founder, &a, &pk, &geometry, &h, (dcx, dcz), d_den, reach_m, lost) {
+                    label(fauna, id, "follow", Subject::None);
+                    return Some(act);
+                }
+            }
+        }
+        // BONDS-PUPFOLLOW: sated, too young or alarmed, it trails no one.
+        if !(a.eating && travels && !alarmed) {
+            if let Some(m) = fauna.side.hounds.get_mut(&id) {
+                m.carer = None;
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
