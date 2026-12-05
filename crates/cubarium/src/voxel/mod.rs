@@ -594,6 +594,11 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+    /// ROCK-LOOK: how bare rock is drawn in the free camera (`rock_look = "today"`, the
+    /// default; or "lift", "lift-more", "pale-cap", "slate", "rose", "grain", "strata": see
+    /// [`cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook`]). Options for Wrysk to
+    /// pick from; nothing chosen.
+    pub rock_look: cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook,
 }
 
 impl RenderConfig {
@@ -619,6 +624,7 @@ impl Default for RenderConfig {
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
             meadow: Default::default(),
+            rock_look: Default::default(),
         }
     }
 }

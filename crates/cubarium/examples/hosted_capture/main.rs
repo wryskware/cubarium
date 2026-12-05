@@ -164,6 +164,12 @@ struct Args {
     /// `--found`: registry `PATH=VALUE` overrides, as `cubarium voxel --set` takes them.
     #[arg(long = "set")]
     sets: Vec<String>,
+    /// ROCK-LOOK: after the cameras, each of these rock looks in turn (`[render] rock_look`
+    /// names: today, lift, lift-more, pale-cap, slate, rose, grain, strata): every camera's
+    /// settled still in `OUT/<camera>-rock-<look>/000000.png`, and with `--orbit` the orbit in
+    /// `OUT/orbit-rock-<look>/` (in place of the plain orbit).
+    #[arg(long, value_delimiter = ',')]
+    rock_looks: Vec<String>,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -812,6 +818,40 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
+    for look_name in &args.rock_looks {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook;
+        let rock = RockLook::from_name(look_name).with_context(|| format!("unknown rock look {look_name:?}"))?;
+        live.host.free_edit_look(|look| look.rock = rock);
+        for name in &args.cameras {
+            let cam = chosen[name].camera(size);
+            live.aim(&cam)?;
+            let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let label = format!("{name}-rock-{look_name}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            let drawn = live.host.free_look().map(|l| l.rock.name());
+            ensure!(drawn == Some(rock.name()), "{label}: the free camera draws rock look {drawn:?}");
+            shown.insert(label, json!({"rock_look": look_name, "tick": f.tick, "generation": f.generation}));
+        }
+        if args.orbit > 0.0 {
+            let cam = chosen[&args.orbit_camera].camera(size);
+            live.aim(&cam)?;
+            live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let (yaw0, deg, secs) = (cam.yaw_deg, args.orbit_degrees, args.orbit);
+            let label = format!("orbit-rock-{look_name}");
+            let drawn = record(&mut live, &out.join(&label), secs, args.fps, |l, e| {
+                if let Some(c) = l.host.free_camera() {
+                    let want = yaw0 + deg * (e / secs) as f32;
+                    let d = (want - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
+                    if d.abs() > 1e-3 {
+                        l.host.free_orbit(d, 0.0);
+                    }
+                }
+            })?;
+            clips.insert(label, json!({"camera": args.orbit_camera, "seconds": secs, "degrees": deg, "frames_drawn": drawn, "rock_look": look_name}));
+        }
+    }
     if args.vine_fill > 0. {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.host.set_vine_fine(false);
@@ -832,7 +872,7 @@ fn main() -> Result<()> {
         clips.insert("fill".into(), json!({"frames_drawn":drawn, "ticks":[before,live.clock().map(|c|c.tick)],
             "counts":live.host.vine_counts()}));
     }
-    if args.orbit > 0.0 {
+    if args.orbit > 0.0 && args.rock_looks.is_empty() {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.aim(&cam)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;

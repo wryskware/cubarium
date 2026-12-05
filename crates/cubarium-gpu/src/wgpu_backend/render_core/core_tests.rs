@@ -29,6 +29,7 @@ mod plant_visibility;
 mod independent_plant_dispatch;
 mod rf_vram_independent;
 mod life_local_independent;
+mod rock_look;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 

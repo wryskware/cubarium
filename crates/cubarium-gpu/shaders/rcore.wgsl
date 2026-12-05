@@ -985,6 +985,42 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32
     return result;
 }
 
+// ROCK-LOOK (`render_core/rock_look.rs`): bare rock's look options, scene words 36..45. Word
+// 36 zero (today's look, the default) leaves rock as it is. `sky`: a rock top with no solid
+// cell over it. Every pattern is constant over a voxel's face (a hash of the cell, or its
+// height), so it is anchored to the world and cannot crawl below a voxel. One exit.
+fn rcRockLook(base: vec3<f32>, x: i32, y: i32, z: i32, sky: bool) -> vec3<f32> {
+    let mode = rcExtra[36];
+    var out = base;
+    let strata = (mode & 4u) != 0u;
+    if ((mode & 1u) != 0u && (sky || strata)) {
+        let cap = vec3(rxF(37u), rxF(38u), rxF(39u));
+        let second = vec3(rxF(41u), rxF(42u), rxF(43u));
+        let amp = rxF(44u);
+        var rock = base;
+        if (strata) {
+            // Bands by world height: a band is three voxels thick, its floor stepped by one
+            // voxel in blocks of 8 x 8 columns (faulted beds), and each band one of three
+            // tones between rock and the light bands' colour.
+            let shift = i32(cellHash(x >> 3, 0, z >> 3, 7) & 1u);
+            let bed = (y + shift) / 3;
+            let tone = f32(cellHash(0, bed, 0, 11) % 3u) * 0.5;
+            rock = mix(base, second, tone * amp);
+        }
+        if (sky) {
+            rock = mix(rock, cap, rxF(40u));
+            if ((mode & 2u) != 0u) {
+                // Grain: each voxel its own tone within +-amp, and one in eight a pale fleck.
+                let h = cellHash(x, y, z, 5);
+                let t = f32(h & 255u) / 255.0 * 2.0 - 1.0;
+                rock = select(rock * (1.0 + amp * t), second, ((h >> 8u) & 7u) == 0u);
+            }
+        }
+        out = rock;
+    }
+    return out;
+}
+
 fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: bool) -> vec3<f32> {
     let xw = wrapX(c.x);
     let zw = wrapZ(c.z);
@@ -998,7 +1034,9 @@ fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: b
     } else {
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
-    var body = blockBody(v, faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv));
+    var base = faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv);
+    if (m == 2 && builtOf(v) == 0) { base = rcRockLook(base, xw, c.y, zw, n.y > 0 && openUp); }
+    var body = blockBody(v, base);
     if (n.y > 0 && rcExtra[26] != 0u) { body = rcMeadowGround(body, c, f.pc.xz); }
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
