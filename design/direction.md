@@ -1211,6 +1211,8 @@ ambient piece stays a mode.
   wind strength 0.4 / 1 / 2 for calm / breezy / lively, sheen gain 0.65): "looks really good."
   On the sheen gain (0.5, 0.65, 0.8 shown at breezy): "in mid weather id opt for the highest gain
   probably".
+- **The new grass and moss are on by default in the game** (2026-12-04, after the game wiring merged with
+  `render.meadow.cover_looks` off and a recap of its pictures and cost): "turn on by default".
 - **Speed work may change behaviour** (2026-12-04, when a water-facts speed-up was being designed around
   keeping animals' 20-tick-stale water data exactly as it is): "omg i really dont care if animal behavior
   changes because it was already looking at stale water data... jfc i keep saying this isnt a scientific
