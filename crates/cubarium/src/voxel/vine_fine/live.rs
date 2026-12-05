@@ -131,13 +131,17 @@ impl Publisher {
         whole: bool,
         material: &[u32],
     ) {
-        self.update_on(view, flora, same_cover, whole, material, None);
+        self.update_on(view, flora, same_cover, whole, material, None, None);
     }
 
-    /// [`Publisher::update`] with the cover's records compared on `pool` in slot chunks
-    /// (PACK-MARKS: a live cover holds a few hundred thousand records and a version moves a
-    /// few hundred). The chunks only read; their changes are applied afterwards in slot
-    /// order, so the source is the same whatever the pool and its thread count.
+    /// [`Publisher::update`] reading only the cover slots `drawn` names, when it names every
+    /// slot whose draw input may differ from the cover this publisher read last (ascending;
+    /// a render picture's [`cubarium_voxel_flora::Cover::drawn_since`]); slots past those
+    /// held are read too. Without it, the cover's records are compared on `pool` in slot
+    /// chunks (PACK-MARKS: a live cover holds a few hundred thousand records and a version
+    /// moves a few hundred). The chunks only read; their changes are applied afterwards in
+    /// slot order, so the source is the same whatever the pool and its thread count.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_on(
         &mut self,
         view: &VoxelView<'_>,
@@ -146,6 +150,7 @@ impl Publisher {
         whole: bool,
         material: &[u32],
         pool: Option<&rayon::ThreadPool>,
+        drawn: Option<&[u32]>,
     ) {
         if self.source.is_none() && flora.cover.face_count() == 0 {
             return;
@@ -219,8 +224,19 @@ impl Publisher {
                         .filter(|&(i, input)| slots.get(i) != Some(&input))
                         .collect()
                 };
-                let moved = match pool {
-                    Some(pool) if n >= PAR_ROWS => {
+                let moved = match (drawn, pool) {
+                    // PACK-MARKS: the listed slots and the new ones, ascending.
+                    (Some(drawn), _) if !first => {
+                        let held = slots.len().min(n);
+                        drawn
+                            .iter()
+                            .map(|&s| s as usize)
+                            .take_while(|&s| s < held)
+                            .chain(held..n)
+                            .flat_map(|s| chunk(s..s + 1))
+                            .collect()
+                    }
+                    (_, Some(pool)) if n >= PAR_ROWS => {
                         use rayon::prelude::*;
                         let parts: Vec<Vec<(usize, Input)>> = pool.install(|| {
                             (0..n.div_ceil(PAR_ROWS / 4))
