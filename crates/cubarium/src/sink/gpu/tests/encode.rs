@@ -348,8 +348,9 @@ fn a_slot_lives_with_its_stand_and_frees_after_the_fade() {
     let mut r = Rig::new(&c);
     let fade = r.cfg.foliage_fade_s.max(f64::from(r.cfg.light.colour_fade_s));
     assert!(fade > 0.0, "fixture: a fade window");
+    // Stand species drawn as instances (not the ground covers the cover looks draw).
     seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
-    seed(&mut r.flora, &r.world, 20, 3, Species::Springturf, 1.0);
+    seed(&mut r.flora, &r.world, 20, 3, Species::Glowcap, 1.0);
     r.post("first");
     let id = |r: &Rig, x: u32| r.flora.view().stands.iter().find(|s| s.site.x == x).map(|s| s.id).unwrap();
     let (a, b) = (id(&r, 5), id(&r, 20));
@@ -375,7 +376,7 @@ fn a_slot_lives_with_its_stand_and_frees_after_the_fade() {
     r.post("faded");
     assert_eq!(r.last.removes, vec![sa], "removed once its fade has passed");
     assert_eq!(r.enc.slots().get(a), None);
-    seed(&mut r.flora, &r.world, 10, 4, Species::Springturf, 1.0);
+    seed(&mut r.flora, &r.world, 10, 4, Species::Glowcap, 1.0);
     r.step(1, 0.1);
     r.post("born after");
     assert_eq!(r.enc.slots().get(id(&r, 10)), Some(sa), "the freed slot is taken next");
@@ -531,7 +532,9 @@ pub(crate) fn script(r: &mut Rig, t: u32) {
                 seed(&mut r.flora, &r.world, x, z, sp, of);
             }
         }
-        3 => seed(&mut r.flora, &r.world, 28, 3, Species::Stonecushion, 0.7),
+        // A birth: a stand species drawn as an instance (not one of the ground covers the
+        // cover looks draw, `[render.meadow] cover_looks`, which have no instance).
+        3 => seed(&mut r.flora, &r.world, 28, 3, Species::Glowcap, 0.7),
         5 => {
             let at = site(&r.world, 17, 4);
             lay_dead(&mut r.fauna, &r.world, at, 40.0, 0.8);
@@ -852,7 +855,8 @@ fn a_new_epoch_moves_no_fade() {
     assert_eq!(r.last.epoch, 0.0, "the first version's epoch is its clock");
     let born_at = REBASE_S - 0.5;
     r.now = born_at - 0.25;
-    seed(&mut r.flora, &r.world, 20, 3, Species::Springturf, 1.0);
+    // A stand species drawn as an instance (not a ground cover the cover looks draw).
+    seed(&mut r.flora, &r.world, 20, 3, Species::Glowcap, 1.0);
     r.step(1, 0.25);
     r.post("born");
     let id = r.flora.view().stands.iter().find(|s| s.site.x == 20).map(|s| s.id).unwrap();
