@@ -9,7 +9,7 @@ cargo-tests, quick tasks, EC2 tasks, and systemd tasks with a timeout_h (Runtime
 frozen wall time and cannot be changed on a running unit) are never frozen.
 
 Mechanism: the launcher's freeze/thaw. Local systemd units use the cgroup v2 freezer
-(`systemctl --user freeze/thaw`); setsid tasks (eidolon) get SIGSTOP/SIGCONT on the child's whole
+(`systemctl --user freeze/thaw`); setsid and darwin tasks (eidolon, the Mac) get SIGSTOP/SIGCONT on the child's whole
 session. The simulators count ticks, not wall time, so a frozen task's results do not change.
 
 State lives in the task row's `live` JSON, so a restart keeps it and old readers still work:
@@ -230,7 +230,7 @@ class Preemption:
         if host.kind == "ec2":
             return "ec2"
         launcher = self.d.launchers.get(host.name)
-        if launcher is None or not hasattr(launcher, "freeze") or row["launcher"] not in ("systemd", "setsid"):
+        if launcher is None or not hasattr(launcher, "freeze") or row["launcher"] not in ("systemd", "setsid", "darwin"):
             return "launcher"
         if frozen_info(row):
             return "frozen"

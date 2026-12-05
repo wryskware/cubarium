@@ -92,7 +92,7 @@ import re
 import shutil
 import tomllib
 
-from . import toolchain
+from . import hostos, toolchain
 from .evict import Config as EvictConfig, parse as parse_evictors
 
 
@@ -114,7 +114,7 @@ class Host:
     idle_overcommit: bool = False   # small GPU tasks may borrow measured idle cycles
     cpu_busy: float | None = None   # same whole-host sample used for external_load
     cpu_sample_at: float | None = None
-    launcher: str = "systemd"        # systemd | setsid | auto
+    launcher: str = "systemd"        # systemd | setsid | auto | darwin (an os = "darwin" host)
     address: str | None = None
     root: str | None = None          # remote working root (tasks, artifacts, tools)
     python: str = "python3"
@@ -137,6 +137,10 @@ class Host:
     probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
     l3_mb: list | None = None        # L3 size per group (same order as groups); None: sysfs locally, else unknown
     evict: tuple[EvictConfig, ...] = ()
+    os: str = "linux"                # linux | darwin (labkit/hostos.py: probe, launcher, no pinning, cargo env)
+    caffeinate: bool = False         # darwin only: tasks run under `caffeinate -i` (no idle sleep while they run)
+    auto_place: bool = True          # False: only a spec naming this host lands here
+    timing_named_only: bool = False  # timing / same-host jobs (`same_host`) land here only when they name it
 
     @property
     def gpu_names(self):
@@ -460,7 +464,8 @@ def launch_argv(task, host, argv):
     the desktop's version at launch (toolchain.env_script), never the host's own rustc."""
     version = task_toolchain(task) if host.kind != "local" and host.root else None
     if version and not toolchain.wrapped(argv):
-        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root),
+                              prelude=hostos.cargo_prelude(host))
     return argv
 
 
@@ -527,10 +532,24 @@ def allowed(task, host):
         return False
     if not needs_met(task, host):
         return False
+    if host.os != hostos.LINUX and linux_binaries(task):
+        return False
     names = task.hosts
     if names is None:
-        return host.kind != "ec2"     # EC2 costs money: a job opts in by naming it
-    return host.name in names or host.kind in names
+        return host.kind != "ec2" and host.auto_place     # EC2 costs money: a job opts in by naming it
+    return host.name in names or (host.kind in names and host.auto_place)
+
+
+def linux_binaries(task):
+    """Does the task run a binary labd built (a `binary:` input)? Those are Linux builds (the desktop's,
+    or EC2's), so a Darwin host never takes them, whatever their arch."""
+    return any(str(key).startswith("binary:") for key in task.inputs or ())
+
+
+def timing_host_ok(task, host):
+    """May a timing / same-host task (`same_host`) run on `host`? A reference host (hosts.toml
+    timing_named_only: the MacBook) takes one only when the spec names it; others always."""
+    return not host.timing_named_only or bool(task.hosts and host.name in task.hosts)
 
 
 def fits(task, host, usage, live_mem=None):
@@ -852,6 +871,14 @@ class Inventory:
                 host.l3_mb = local_l3_mb(host.groups)
             if host.kind != "local":
                 host.up = False       # until a probe says otherwise
+            if host.os not in hostos.OSES:
+                raise ValueError(f"hosts.{name}.os: {host.os!r} is not one of {', '.join(hostos.OSES)}")
+            if host.os == hostos.DARWIN and (host.kind != "ssh" or host.launcher != "darwin"):
+                raise ValueError(f"hosts.{name}: an os = \"darwin\" host is kind \"ssh\" with launcher \"darwin\"")
+            if host.launcher == "darwin" and host.os != hostos.DARWIN:
+                raise ValueError(f"hosts.{name}.launcher: \"darwin\" needs os = \"darwin\"")
+            if host.caffeinate and host.os != hostos.DARWIN:
+                raise ValueError(f"hosts.{name}.caffeinate: only a darwin host has caffeinate")
             self.hosts[name] = host
 
     @classmethod

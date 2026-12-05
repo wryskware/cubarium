@@ -75,7 +75,9 @@ def main():
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
         f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
-        f"each arm on run-study slot 0 (one L3 group), sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
+        ("each arm on run-study slot 0 (one L3 group)" if manifest.get("pin", True) else
+         f"no CPU pinning (macOS): each arm floats over all {host['nproc']} cores (P and E)")
+        + f", sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
         f"{host.get('loadavg_end')}",
         ("RTX 5090 exclusive timing phase, shared desktop CPU. "
          "WaterLeg includes the readback wait and excludes biology; device work can overlap biology."

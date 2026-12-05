@@ -17,6 +17,10 @@ child world to one of them).
 rc.json and pid.json carry `boot_id`, the host's /proc/sys/kernel/random/boot_id while the task
 ran: labd's poll reads the current one, so a run killed by its host's shutdown or reboot is told
 from one killed on a host that stayed up (daemon.py `shutdown_kill`).
+
+On macOS (labkit/hostos.py) the boot id is `sysctl kern.bootsessionuuid`, the memory peak comes from
+ps (RSS of the child's process group and descendants), and there is no CPU pinning or SCHED_IDLE:
+the launch's group is ignored, idle is nice 19 alone, rlimit_as_gb is not applied; wrap.log says so.
 """
 
 import importlib.util
@@ -31,6 +35,8 @@ import threading
 import time
 
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
+DARWIN = sys.platform == "darwin"
+PINNING = hasattr(os, "sched_setaffinity")    # Linux; macOS has no CPU affinity
 DISPLAY_VARS = ("DISPLAY", "WAYLAND_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "XAUTHORITY")
 
 
@@ -41,6 +47,12 @@ def atomic(path, text):
 
 
 def boot_id(path=BOOT_ID):
+    if DARWIN and path == BOOT_ID:
+        try:
+            return subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True,
+                                  timeout=5).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            return None
     try:
         return Path(path).read_text().strip() or None
     except OSError:
@@ -90,9 +102,27 @@ def verify(pid, cpus, log):
     log.flush()
 
 
+def ps_tree_mem_gb(root):
+    """macOS: resident memory (ps RSS, shared pages included) of the child's process group (its
+    session leader's) and descendants, in GB."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True, timeout=10).stdout
+    rows = [tuple(int(x) for x in line.split()) for line in out.splitlines() if len(line.split()) == 4]
+    children, members = {}, {pid for pid, _, pgid, _ in rows if pgid == root}
+    for pid, parent, _, _ in rows:
+        children.setdefault(parent, []).append(pid)
+    stack = [root]
+    while stack:
+        pid = stack.pop()
+        members.add(pid)
+        stack.extend(children.get(pid, ()))
+    return sum(rss for pid, _, _, rss in rows if pid in members) / 1024**2
+
+
 def tree_mem_gb(root):
     """Private resident memory (RssAnon + RssShmem) of the child's session and descendants, in GB.
     Shared libraries and file cache are left out: this is what the task takes from the host."""
+    if not Path("/proc").is_dir():
+        return ps_tree_mem_gb(root)
     parents, members = {}, set()
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -235,8 +265,16 @@ def main():
     argv = list(spec["argv"])
     if spec.get("hidden_script"):
         argv = [spec["hidden_script"], *argv]
-    instances = instance_cpus(spec)
-    cpus = group_cpus(spec, instances)
+    if PINNING:
+        instances = instance_cpus(spec)
+        cpus = group_cpus(spec, instances)
+    else:
+        instances = cpus = None
+        log.write("no CPU pinning on this OS (macOS): the launch's group is not applied; idle = nice 19 only\n")
+    rlimit_as_gb = spec.get("rlimit_as_gb")
+    if rlimit_as_gb and DARWIN:
+        log.write(f"rlimit_as_gb {rlimit_as_gb} not applied on macOS\n")
+        rlimit_as_gb = None
     if instances:
         env["LABD_INSTANCE_CPUS"] = ";".join(cpu_text(group) for group in instances)
         # The launcher lists instances it gives back here (hosts.py header: released instances).
@@ -247,9 +285,10 @@ def main():
             os.sched_setaffinity(0, cpus)
         if spec.get("idle"):
             os.setpriority(os.PRIO_PROCESS, 0, 19)
-            os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
-        if spec.get("rlimit_as_gb"):
-            limit = int(float(spec["rlimit_as_gb"]) * 1024**3)
+            if hasattr(os, "SCHED_IDLE"):
+                os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+        if rlimit_as_gb:
+            limit = int(float(rlimit_as_gb) * 1024**3)
             resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
     for key in ("stdout", "stderr"):

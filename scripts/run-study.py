@@ -51,6 +51,16 @@ def main():
     args = parser.parse_args()
     if args.slot < 0:
         parser.error("--slot must be nonnegative")
+    if not hasattr(os, "sched_setaffinity"):
+        # macOS (labd's darwin host): no CPU affinity to set. The study runs unpinned, and says so.
+        if args.list:
+            print("no CPU pinning (macOS): one group, every CPU")
+            return
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command:
+            parser.error("provide a command after -- (or use --list)")
+        print(f"study slot {args.slot}: no CPU pinning (macOS)", file=sys.stderr, flush=True)
+        os.execvp(command[0], command)
     try:
         groups = l3_groups(os.sched_getaffinity(0))
         if args.list:

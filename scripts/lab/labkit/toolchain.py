@@ -119,10 +119,13 @@ RUSTUP_INSTALL = ("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | s
                   "--profile minimal --default-toolchain none")
 
 
-def env_script(toolchain, homes=None):
+def env_script(toolchain, homes=None, prelude=""):
     """A `bash -c` script that runs "$@" under `toolchain` (see the module doc). `homes` is a shell
     word naming the folder that holds labd's rustup/ and cargo/ (cargo-test passes "{root}",
-    which the daemon fills in with the host's root); None keeps the EC2 path's install on demand."""
+    which the daemon fills in with the host's root); None keeps the EC2 path's install on demand.
+    `prelude`: shell exports the host's OS needs first (labkit/hostos.py cargo_prelude; "" on Linux)."""
+    if prelude:
+        return prelude + env_script(toolchain, homes)
     toolchain = shlex.quote(toolchain)
     if homes is None:
         return ('. "$HOME/.cargo/env" 2>/dev/null; '
@@ -136,9 +139,9 @@ def env_script(toolchain, homes=None):
             + f'exit {TOOLCHAIN_MISSING_RC}; }}; exec "$@"')
 
 
-def wrap(argv, toolchain, homes=None, name="labd-cargo"):
+def wrap(argv, toolchain, homes=None, name="labd-cargo", prelude=""):
     """argv run under env_script: ["bash", "-c", script, name, *argv]."""
-    return ["bash", "-c", env_script(toolchain, homes), name, *argv]
+    return ["bash", "-c", env_script(toolchain, homes, prelude), name, *argv]
 
 
 def bootstrap_script(root, toolchain):
@@ -149,7 +152,7 @@ def bootstrap_script(root, toolchain):
     last lines report what the probe will see."""
     tc = shlex.quote(toolchain)
     body = f"""
-echo "== labd bootstrap $(date -Is) on $(hostname): rust {tc}, root $R"
+echo "== labd bootstrap $(date -Is 2>/dev/null || date) on $(hostname): rust {tc}, root $R"
 if [ -x "$CARGO_HOME/bin/rustup" ]; then
   echo "rustup: present ($("$CARGO_HOME/bin/rustup" --version 2>/dev/null))"
 else

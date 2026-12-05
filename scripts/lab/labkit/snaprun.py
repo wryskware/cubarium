@@ -54,10 +54,18 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def mounts():
+    """/proc/mounts lines; none on a host without /proc (macOS: no btrfs, no tmpfs checks there)."""
+    try:
+        return Path("/proc/mounts").read_text().splitlines()
+    except OSError:
+        return []
+
+
 def on_tmpfs(path):
     path = str(Path(path).absolute())
     best, kind = "", ""
-    for line in Path("/proc/mounts").read_text().splitlines():
+    for line in mounts():
         parts = line.split()
         if path == parts[1] or path.startswith(parts[1].rstrip("/") + "/"):
             if len(parts[1]) >= len(best):
@@ -69,7 +77,7 @@ def fs_type(path):
     """The filesystem type of the mount holding `path` (longest /proc/mounts prefix)."""
     path = str(Path(path).absolute())
     best, kind, options = "", "", ""
-    for line in Path("/proc/mounts").read_text().splitlines():
+    for line in mounts():
         parts = line.split()
         if path == parts[1] or path.startswith(parts[1].rstrip("/") + "/"):
             if len(parts[1]) >= len(best):

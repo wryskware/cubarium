@@ -70,6 +70,13 @@ so it is not exclusive the way the 5090's timing phase is. The runner fails unle
 A basic-renders lane (eidolon's `"5600xt"`, labd's `BASIC_GPU_LANES`) is refused: `--water gpu --host
 eidolon` stops with an error, with or without `--remote-gpu`. `--water cpu` on eidolon is unchanged.
 
+On the MacBook: `--water cpu --host space-puter` builds the probe there (labd's toolchain, the macOS
+SDK environment, no release debug info) and runs every arm **unpinned** (macOS has no CPU affinity:
+no run-study slot; `table.txt` says "no CPU pinning (macOS)") at the host's 8 threads, with the job's
+memory capped at the host's `max_mem_gb`. Its numbers are a macOS reference, not comparable with a
+pinned Linux run's. `--water gpu --host space-puter` is refused: the renderer and the water need Metal
+work first.
+
 ## What it runs
 
 - **Probe:** `crates/cubarium/examples/gpu_water_probe.rs` (GPU-WATER-D's, extended here with
