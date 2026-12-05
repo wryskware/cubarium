@@ -78,6 +78,8 @@ pub mod textures;
 pub mod tufts;
 /// LOOK-GRASS: ground-cover look candidates for the specimen (prototype, no app path).
 pub mod cover_looks;
+/// COVER-WIRE: the accepted ground cover fed to the game (`[render.meadow] cover_looks`).
+pub mod cover_feed;
 pub mod vine;
 pub mod vine_fine;
 

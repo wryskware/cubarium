@@ -146,12 +146,17 @@ pub struct MeadowWindConfig {
     /// lively gusts saturate instead of clipping to near-white. Wrysk, 2026-12-04, on gains
     /// 0.5 | 0.65 | 0.8 at breezy: "in mid weather id opt for the highest gain probably".
     pub sheen_ceiling: f32,
+    /// COVER-WIRE: the game draws springturf, velvetpad and stonecushion with the accepted
+    /// ground-cover looks (the AG-8 meadow blades with their gusts and sheen, the AM-4 and
+    /// SC-4-large moss bricks and their mid and far levels, and their ground paint), fed from
+    /// the live flora field, instead of today's tufts. Off: exactly today's picture.
+    pub cover_looks: bool,
 }
 
 impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
-            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9 }
+            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: false }
     }
 }
 
@@ -166,6 +171,7 @@ pub fn meadow_wind() -> &'static Registry {
         Row::new("render.meadow.sheen_lift", "fraction", Range::nonneg(), "the sheen's tone: the grass colour this much lighter"),
         Row::new("render.meadow.sheen_desaturate", "fraction", Range::fraction(), "the sheen's tone: this share toward the colour's grey"),
         Row::new("render.meadow.sheen_ceiling", "fraction", Range::fraction(), "the most sheen a lean past a unit-strength gust crest eases toward (soft knee)"),
+        Row::new("render.meadow.cover_looks", "bool", Range::fraction(), "draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts"),
     ], vec![], vec![]))
 }
 

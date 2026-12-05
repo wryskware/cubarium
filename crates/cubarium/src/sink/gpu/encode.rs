@@ -1010,6 +1010,9 @@ pub struct Encoder {
     stamp_remains: bool,
     tiles: bool,
     plants: PlantConfig,
+    /// COVER-WIRE-2: `[render.meadow] cover_looks`: the cover bricks draw springturf,
+    /// velvetpad and stonecushion, so their stands draw no plant instance here.
+    cover_looks: bool,
     fade_s: f64,
     candle: Option<Candle>,
     faces: SpeciesFaces,
@@ -1108,6 +1111,7 @@ impl Encoder {
             stamp_remains: cfg.figures.animals == crate::voxel::figure::AnimalDraw::Stamped,
             tiles: false,
             plants: cfg.plants.clone(),
+            cover_looks: cfg.render.meadow.cover_looks,
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
             // once both fades are over, and only then is its slot removed or settled here.
             fade_s: f64::from(life_timing(cfg).window()),
@@ -1903,6 +1907,7 @@ impl Encoder {
             slots: &self.slots,
             live: &self.live,
             plants: &self.plants,
+            cover_looks: self.cover_looks,
             candle: self.candle.as_ref(),
             emission: self.emission,
             now,
@@ -2381,6 +2386,7 @@ struct Judge<'a> {
     slots: &'a Slots,
     live: &'a FxHashMap<u32, Live>,
     plants: &'a PlantConfig,
+    cover_looks: bool,
     candle: Option<&'a Candle>,
     emission: bool,
     now: f64,
@@ -2422,6 +2428,12 @@ impl Judge<'_> {
     /// made yet.
     #[allow(clippy::type_complexity)]
     fn want_of(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
+        // COVER-WIRE-2: with the cover looks on, a stand of a species they draw (in a world
+        // without the cover field, every springturf, velvetpad and stonecushion) is drawn once,
+        // as its cover brick: no plant instance besides.
+        if self.cover_looks && crate::voxel::cover_feed::drawn(stand.species) {
+            return Ok(None);
+        }
         let drawn = match stand::as_drawn(view, flora, stand) {
             stand::Drawn::Hidden => return Ok(None),
             stand::Drawn::Same => *stand,
@@ -2804,6 +2816,11 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "tests/encode_changes.rs"]
 mod changes_tests;
+
+/// COVER-WIRE-2: with the cover looks on, the cover species' stands draw only as cover.
+#[cfg(test)]
+#[path = "tests/cover_wire_stands.rs"]
+mod cover_wire_stands;
 
 /// SEED-MARKS: the change-only mark pass revisits the faces of listed stands.
 #[cfg(test)]

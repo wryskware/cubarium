@@ -142,6 +142,8 @@ pub(super) struct Feed {
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
     fed_plants: Option<Vec<plants::PlantSlot>>,
+    /// COVER-WIRE: the cover looks' faces ([`super::Packer`]'s).
+    cover_faces: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,
     style_overflow: u64,
     wet: bool,
     /// The lit tier's sky plane for the terrain packed is still being baked.
@@ -1220,6 +1222,7 @@ impl PackSide {
     /// Prepare `snap` (its tick) into a packet: everything [`Stager::stage`] does but the
     /// renderer's part, which the packet carries.
     pub(super) fn prepare(&mut self, snap: &mut PackSnapshot, ctx: PrepCtx) -> Prep {
+        self.packer.cover_faces = snap.cover_faces();
         if self.fed() {
             return self.prepare_fed(snap);
         }
@@ -1555,6 +1558,7 @@ impl Packer {
             vine_source: self.vine_source.clone(),
             fine_bloomcrowns: self.fine_bloomcrowns.clone(),
             fed_plants: self.fed_plants.clone(),
+            cover_faces: self.cover_faces.clone(),
             style_overflow: self.style_overflow,
             wet: self.wet,
             light_pending: self.light_pending(),
@@ -1613,6 +1617,7 @@ impl Packer {
         self.vine_source = f.vine_source;
         self.fine_bloomcrowns = f.fine_bloomcrowns;
         self.fed_plants = f.fed_plants;
+        self.cover_faces = f.cover_faces;
         self.style_overflow = f.style_overflow;
         self.wet = f.wet;
     }
@@ -1966,6 +1971,7 @@ impl Packer {
             vine_source: None,
             fine_bloomcrowns: Vec::new(),
             fed_plants: None,
+            cover_faces: None,
             style_overflow: 0,
             wet: false,
             light_pending: false,

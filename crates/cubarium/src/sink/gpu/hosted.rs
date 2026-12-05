@@ -3247,11 +3247,14 @@ impl Hosted {
         if !self.shared.packing.swap(true, Ordering::SeqCst) {
             self.spawn("cubarium-hosted-pack", pack_main);
         }
+        // COVER-WIRE: `[render.meadow] cover_looks` has the copier read the cover looks' faces.
+        let mut copier = SnapshotCopier::new(self.shared.cfg.pack.pore_sweep);
+        copier.set_cover_looks(self.shared.cfg.render.meadow.cover_looks);
         Box::new(LiveHook {
             shared: self.shared.clone(),
             proj: None,
             owed: false,
-            copier: SnapshotCopier::new(self.shared.cfg.pack.pore_sweep),
+            copier,
             feed: super::feed::FieldFeed::new(super::feed::shared_pool()),
             generation: 0,
             fed: false,

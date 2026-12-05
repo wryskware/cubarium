@@ -213,6 +213,10 @@ struct ModelGpu {
     levels: Vec<(u32, u32, i32)>,
     bounds: Vec<super::vine_bounds::ModelBounds>,
     palette: u32,
+    /// COVER-WIRE: the face and palette slots it holds from `levels[0].0` and `palette`
+    /// ([`FinePass::put_model`] writes a model that fits them in place).
+    face_room: u32,
+    palette_room: u32,
 }
 
 /// One draw: a level's faces for its entries in one layer.
@@ -416,6 +420,10 @@ pub(super) struct FinePass {
     quads: wgpu::Buffer,
     indexed: bool,
     models: Vec<ModelGpu>,
+    /// COVER-WIRE: faces and palette entries written from the buffers' starts (past them,
+    /// room for [`Self::put_model`]).
+    faces_used: u32,
+    palette_used: u32,
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
     poses: Vec<[[f32; 4]; 3]>,
@@ -454,9 +462,41 @@ struct Uploaded {
     skin: wgpu::Buffer,
     models: Vec<ModelGpu>,
     bytes: u64,
+    /// Faces and palette entries written, from the buffers' starts; the rest is room.
+    faces_used: u32,
+    palette_used: u32,
+}
+
+/// The faces of a model and its level table from `first` (no skin: the caller checks).
+fn level_table(m: &Model, first: u32) -> Vec<(u32, u32, i32)> {
+    let mut at = first;
+    m.levels.iter().map(|l| {
+        let level = (at, l.faces.len() as u32, -1);
+        at += l.faces.len() as u32;
+        level
+    }).collect()
+}
+
+fn model_bounds(m: &Model) -> Vec<super::vine_bounds::ModelBounds> {
+    if super::super::mesh_core::geometry_vine_bounds() {
+        m.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect()
+    } else { Vec::new() }
+}
+
+fn palette_rows(m: &Model) -> Vec<[f32; 8]> {
+    m.palette.iter().map(|c| {
+        let e = c.emit.unwrap_or([0.0; 3]);
+        [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
+    }).collect()
 }
 
 fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
+    upload_with_room(gpu, scene_models, 0)
+}
+
+/// [`upload`] with `room` bytes more in the face buffer (and a sixteenth of it in the
+/// palette's) for models put in place later ([`FinePass::put_model`]).
+fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uploaded> {
     let mut faces = Vec::new();
     let mut skin: Vec<[u32; 4]> = Vec::new();
     let mut palette: Vec<[f32; 8]> = Vec::new();
@@ -470,20 +510,17 @@ fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
-        let bounds = if super::super::mesh_core::geometry_vine_bounds() {
-            m.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect()
-        } else { Vec::new() };
-        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32 });
-        palette.extend(m.palette.iter().map(|c| {
-            let e = c.emit.unwrap_or([0.0; 3]);
-            [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
-        }));
+        let bounds = model_bounds(m);
+        let face_room = levels.iter().map(|l| l.1).sum();
+        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_room, palette_room: m.palette.len() as u32 });
+        palette.extend(palette_rows(m));
     }
     ensure!(palette.len() < (1 << 20), "too many fine palette entries");
     let face_bytes = (faces.len() * 8) as u64;
     let pal_bytes = (palette.len() * 32) as u64;
-    let faces_buf = storage(gpu, "core fine faces", face_bytes);
-    let palette_buf = storage(gpu, "core fine palette", pal_bytes);
+    let room = room / 8 * 8;
+    let faces_buf = storage(gpu, "core fine faces", face_bytes + room);
+    let palette_buf = storage(gpu, "core fine palette", pal_bytes + room / 16 / 32 * 32);
     let skin_bytes = (skin.len() * 16) as u64;
     let skin_buf = storage(gpu, "core fine skin", skin_bytes);
     if !skin.is_empty() {
@@ -495,7 +532,8 @@ fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
     if !palette.is_empty() {
         gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
     }
-    Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes })
+    Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes,
+        faces_used: faces.len() as u32, palette_used: palette.len() as u32 })
 }
 
 /// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
@@ -653,7 +691,7 @@ impl FinePass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes } = upload(gpu, &scene.models)?;
+        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, faces_used, palette_used } = upload(gpu, &scene.models)?;
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
@@ -683,6 +721,8 @@ impl FinePass {
             quads,
             indexed: true,
             models,
+            faces_used,
+            palette_used,
             scene,
             poses: Vec::new(),
             poses_moved: false,
@@ -707,14 +747,68 @@ impl FinePass {
     /// the pipeline, the instances and every key's level, style and model over time (instances
     /// name models by index, so a list that keeps the old ones first keeps their pictures).
     pub(super) fn set_models(&mut self, gpu: &Gpu, models: Vec<Model>) -> Result<()> {
-        let up = upload(gpu, &models)?;
+        self.set_models_with_room(gpu, models, 0)
+    }
+
+    /// [`Self::set_models`] with `room` bytes of faces to spare for [`Self::put_model`].
+    pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, models: Vec<Model>, room: u64) -> Result<()> {
+        let up = upload_with_room(gpu, &models, room)?;
         self.faces = up.faces;
         self.palette = up.palette;
         self.skin = up.skin;
         self.models = up.models;
+        self.faces_used = up.faces_used;
+        self.palette_used = up.palette_used;
         self.stats.model_bytes = up.bytes;
         self.scene.models = models;
         Ok(())
+    }
+
+    /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
+    /// the count), written into the pass's buffers in place: into the slots the old model held
+    /// when it fits them, else after the last model written when the buffers have the room.
+    /// Only its own bytes go up; the buffers, the bind group, the instances and every key's
+    /// level and fade are kept. `false` (nothing changed): an unskinned model would not fit
+    /// (the caller sets the whole list again), or the model is skinned.
+    pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, model: Model) -> Result<bool> {
+        ensure!(index <= self.models.len(), "model {index} past the {} models", self.models.len());
+        if model.levels.iter().any(|l| !l.skin.is_empty()) {
+            return Ok(false);
+        }
+        let faces: u32 = model.levels.iter().map(|l| l.faces.len() as u32).sum();
+        let colours = model.palette.len() as u32;
+        let (face_cap, pal_cap) = (self.faces.size() / 8, self.palette.size() / 32);
+        let old = self.models.get(index);
+        let (first, face_room) = match old {
+            Some(o) if !o.levels.is_empty() && faces <= o.face_room => (o.levels[0].0, o.face_room),
+            _ if u64::from(self.faces_used) + u64::from(faces) <= face_cap => (self.faces_used, faces),
+            _ => return Ok(false),
+        };
+        let (palette, palette_room) = match old {
+            Some(o) if colours <= o.palette_room => (o.palette, o.palette_room),
+            _ if u64::from(self.palette_used) + u64::from(colours) <= pal_cap => (self.palette_used, colours),
+            _ => return Ok(false),
+        };
+        let packed: Vec<[u32; 2]> = model.levels.iter().flat_map(|l| l.faces.iter().copied()).collect();
+        if !packed.is_empty() {
+            gpu.queue.write_buffer(&self.faces, u64::from(first) * 8, bytemuck::cast_slice(&packed));
+        }
+        let rows = palette_rows(&model);
+        if !rows.is_empty() {
+            gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
+        }
+        if first == self.faces_used { self.faces_used += faces; }
+        if palette == self.palette_used { self.palette_used += colours; }
+        let entry = ModelGpu { levels: level_table(&model, first), bounds: model_bounds(&model), palette, face_room, palette_room };
+        if index == self.models.len() {
+            self.models.push(entry);
+            self.scene.models.push(model);
+        } else {
+            self.models[index] = entry;
+            self.scene.models[index] = model;
+        }
+        self.stats.model_bytes = u64::from(self.faces_used) * 8 + u64::from(self.palette_used) * 32;
+        Ok(true)
     }
 
     /// The models drawn.

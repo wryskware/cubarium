@@ -127,6 +127,12 @@ struct Args {
     shower_still: bool,
     #[arg(long)]
     indexed_plant_quads: bool,
+    /// COVER-WIRE: after each camera's still, this many frames drawn again at it (the pass's
+    /// models and instances as the app last set them, the fine clock stepping at 60 a second):
+    /// their median GPU ms (the core and sky passes) and the fine pass's counts, in
+    /// `OUT/<camera>-gpu.json`.
+    #[arg(long, default_value_t = 0)]
+    measure_frames: u32,
     /// Advance the world during the orbit.
     #[arg(long)]
     orbit_live: bool,
@@ -192,6 +198,36 @@ fn scenes(world: &World, flora: &Flora) -> (Option<[f32; 3]>, Option<[f32; 3]>) 
         })
     };
     (best(false), best(true))
+}
+
+/// COVER-WIRE-2: where the cover looks' species stand, for `--scenes`: per species, the
+/// 16 x 16 column cell with the most of its stands (count and mean site), and `mosses`, the
+/// cell with the most of the rarer moss where the other moss also stands.
+fn cover_scenes(flora: &Flora) -> serde_json::Value {
+    let species = [Species::Springturf, Species::Velvetpad, Species::Stonecushion];
+    let mut cells: BTreeMap<(u32, u32), ([u32; 3], [f64; 3])> = BTreeMap::new();
+    for s in flora.view().stands {
+        let Some(i) = species.iter().position(|&k| k == s.species) else { continue };
+        let e = cells.entry((s.site.x / 16, s.site.z / 16)).or_default();
+        e.0[i] += 1;
+        for (acc, v) in e.1.iter_mut().zip([s.site.x, s.site.y, s.site.z]) {
+            *acc += f64::from(v);
+        }
+    }
+    let at = |(n, sum): &([u32; 3], [f64; 3])| {
+        let total = f64::from(n.iter().sum::<u32>());
+        json!({"counts": n, "mean_site": sum.map(|v| (v / total * 10.0).round() / 10.0)})
+    };
+    let mut out = serde_json::Map::new();
+    for (i, s) in species.iter().enumerate() {
+        if let Some(c) = cells.values().max_by_key(|(n, _)| n[i]).filter(|(n, _)| n[i] > 0) {
+            out.insert(format!("{s:?}").to_lowercase(), at(c));
+        }
+    }
+    if let Some(c) = cells.values().max_by_key(|(n, _)| n[1].min(n[2])).filter(|(n, _)| n[1].min(n[2]) > 0) {
+        out.insert("mosses".into(), at(c));
+    }
+    serde_json::Value::Object(out)
 }
 
 /// The named shots of `world` (see the header), then the camera file's.
@@ -545,6 +581,7 @@ fn main() -> Result<()> {
             "night": {"wall_clock": night_wall, "tick": night_tick}, "day": {"wall_clock": day_wall, "tick": day_tick},
             "shots": all, "forest_found": scenes(&world, &flora).0.is_some(), "cave_found": scenes(&world, &flora).1.is_some(),
             "look": look_scenes(&world, &flora, &root),
+            "cover": cover_scenes(&flora),
         }))?);
         return Ok(());
     }
@@ -702,6 +739,26 @@ fn main() -> Result<()> {
             })?;
         }
         png(&dir.join("000000.png"), &f)?;
+        if args.measure_frames > 0 {
+            let n = args.measure_frames;
+            let measured = live.host.with_frozen_free_frame(|gpu, r, core, look| {
+                let view = cam.view(size);
+                let mut ms = Vec::new();
+                for i in 0..n {
+                    core.set_fine_clock(10.0 + f64::from(i) / 60.0);
+                    if let Some(t) = core.render(gpu, r, &view, look, size)?.1 {
+                        ms.push(t.frame());
+                    }
+                }
+                ms.sort_by(f64::total_cmp);
+                let stats = core.fine_stats();
+                Ok(json!({"frames": ms.len(), "gpu_ms_median": ms.get(ms.len() / 2), "gpu_ms_min": ms.first(),
+                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name,
+                    "size": [size.0, size.1], "primary": format!("{:?}", look.primary), "temporal": look.temporal.is_some()}))
+            })?;
+            eprintln!("hosted_capture: {name} measured {measured}");
+            std::fs::write(out.join(format!("{name}-gpu.json")), serde_json::to_vec_pretty(&measured)?)?;
+        }
         shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for arm in &args.sampling {
