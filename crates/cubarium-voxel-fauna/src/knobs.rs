@@ -1416,6 +1416,17 @@ pub struct Social {
     /// the one its packmates converge on) once at most this share of the gestation is left,
     /// fraction (1: from conception). 0.5.
     pub den_term_share: f64,
+    /// **Abundance** (BONDS-SECOND, Wrysk 2026-12-05: a second pair breeds "only if theres
+    /// really an abundance of food"): a grown hound's tick counts as abundant while its reserve
+    /// is at or above this share of its cap and it is not hungry ([`crate::pack::hungry`]),
+    /// fraction. Well above the carrier's `pack.breed_reserve_fraction`. 0.85.
+    pub abundance_reserve_fraction: f64,
+    /// The span abundance is read over, world days: one big meal is not abundance. 2.
+    pub abundance_days: f64,
+    /// A hound is in abundance when at least this share of the last `abundance_days` was
+    /// abundant (the conception hold's reading, [`crate::SurplusWindow`]), fraction; 0 lifts
+    /// the gate. 0.8.
+    pub abundance_share: f64,
     /// Side of a mark cell, metres (columns; height ignored). 2.
     pub mark_cell_m: f64,
     /// Read-time half-life of a mark, world days. 2.
@@ -1452,6 +1463,9 @@ impl Social {
         orphan_days: 0.5,
         den_forget_days: 10.0,
         den_term_share: 0.5,
+        abundance_reserve_fraction: 0.85,
+        abundance_days: 2.0,
+        abundance_share: 0.8,
         mark_cell_m: 2.0,
         mark_half_life_days: 2.0,
         mark_fresh: 0.25,

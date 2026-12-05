@@ -625,6 +625,9 @@ side_table! {
         // without them reads none.
         bonds: crate::bonds::Bonds,
         kin: crate::kin::Kin,
+        // BONDS-SECOND: a grown hound's abundance over the last `social.abundance_days`
+        // ([`crate::bonded::track_abundance`]). By name; a save without it reads none.
+        abundance: crate::SurplusWindow,
     }
     saved_latch { lying_up: crate::side::On }
     session {
