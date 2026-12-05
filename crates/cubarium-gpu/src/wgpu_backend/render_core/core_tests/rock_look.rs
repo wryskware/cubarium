@@ -243,3 +243,58 @@ fn fine_strata_touch_rock_sides_only_and_vanish_far_away() {
     }
     rig.no_errors();
 }
+
+/// The world wraps in x, so one picture wide enough shows a cell twice, a lap (W voxels)
+/// apart. The rock look is a function of a cell's wrapped world coordinates only, so both
+/// copies draw the same grain, flecks and fine strata. Orthographic, yaw 0 (screen right is
+/// world +x) at 13 pixels a voxel: the copy is exactly `13 W` columns over. A look keyed on
+/// unwrapped (lap-relative) or camera-relative cells gives the two copies different grain on
+/// most of their rock pixels. Tolerance as WRAP-RENDER's: float ties at texel edges, at most
+/// 1% of the rock pixels past 2 sRGB steps.
+#[test]
+fn a_cell_and_its_copy_a_lap_away_draw_the_same_rock() {
+    const PX: u32 = 13;
+    let size = (600u32, 256u32);
+    let lap = (W * PX) as usize;
+    assert!((size.0 as usize) > lap + 3 * PX as usize, "fixture: the picture spans a lap and a tower");
+    let mut s = Scene::empty().floor();
+    for x in 2..5 {
+        for z in 11..14 {
+            for y in 2..=13 {
+                s.solid(x, y, z, 2);
+            }
+        }
+    }
+    let Some(mut rig) = rig() else { return };
+    rig.load(&s);
+    // Screen x 0.4 .. 46.6: the tower at x 2..5 and its copy at 42..45 both in view.
+    let view = CoreCamera::orthographic([23.5, 8.0, 12.5], 0.0, 45.0, size.1 as f32 / PX as f32).view(size);
+    let shot = |core: &mut RenderCore, look: CoreLook| {
+        let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, size).expect("core frame");
+        Shot { rgba, surface: core.read_surface(&rig.gpu).expect("surface") }
+    };
+    let rock = |s: [u32; 4]| kind(s) == 1 && material(s) == 2;
+    for (what, base) in looks() {
+        let mut core = rig.core();
+        let today = shot(&mut core, base);
+        let look = draw(base, RockLook::CapGrain, RockStrata::Bands, RockAmounts::DEFAULT);
+        let new = shot(&mut core, look);
+        let (mut pairs, mut off, mut lifted) = (0, 0, 0);
+        for row in 0..size.1 as usize {
+            for col in 0..size.0 as usize - lap {
+                let (p, q) = (row * size.0 as usize + col, row * size.0 as usize + col + lap);
+                if !rock(new.surface[p]) || !rock(new.surface[q]) {
+                    continue;
+                }
+                pairs += 1;
+                off += usize::from(diff(&new.rgba, p, &new.rgba, q) > 2);
+                lifted += usize::from(step(&new.rgba, &today.rgba, p) > 2);
+            }
+        }
+        eprintln!("{what}: {pairs} rock pixel pairs a lap apart, {off} differ, {lifted} differ from today's");
+        assert!(pairs >= 1000, "{what}: fixture: both copies of the tower in view ({pairs} pairs)");
+        assert!(lifted * 2 > pairs, "{what}: fixture: cap-grain with bands shows on the tower ({lifted} of {pairs})");
+        assert!(off * 100 <= pairs, "{what}: {off} of {pairs} rock pixels differ from their copy a lap away");
+    }
+    rig.no_errors();
+}
