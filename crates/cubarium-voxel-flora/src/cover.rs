@@ -962,14 +962,18 @@ impl Cover {
     /// [`FaceDraw`], in no particular order. A read-only view for a presenter that only
     /// needs to know whether what it draws moved.
     pub fn face_draws(&self) -> impl Iterator<Item = FaceDraw> + '_ {
-        self.faces.iter().map(|c| FaceDraw {
+        self.faces.iter().map(|c| self.face_draw(c))
+    }
+
+    fn face_draw(&self, c: &CoveredFace) -> FaceDraw {
+        FaceDraw {
             face: c.face,
             owner: c.owner,
             leafiness: c.leafiness,
             rooted: c.rooted,
             dormant: self.vine(c.owner).is_some_and(|v| v.dormant),
             spur: c.spur,
-        })
+        }
     }
 
     /// Fine presenter input from the live cover. The optional pair is the derived
@@ -977,12 +981,22 @@ impl Cover {
     /// An unindexed cover has no pair. Render snapshots carry compact path rows. Reading never
     /// rebuilds paths, allocates, or changes the saved records.
     pub fn runner_draws(&self) -> impl Iterator<Item = (FaceDraw, Option<(Option<Face>, u32)>)> + '_ {
-        self.face_draws().enumerate().map(|(slot, draw)| {
+        self.runner_draws_in(0..self.faces.len()).map(|(_, draw, path)| (draw, path))
+    }
+
+    /// [`Cover::runner_draws`] over the record slots `slots` only, each with its slot (clamped
+    /// to the records held): a reader can split the records across threads.
+    pub fn runner_draws_in(&self, slots: std::ops::Range<usize>) -> impl Iterator<Item = (usize, FaceDraw, Option<(Option<Face>, u32)>)> + '_ {
+        let end = slots.end.min(self.faces.len());
+        let start = slots.start.min(end);
+        self.faces[start..end].iter().enumerate().map(move |(k, c)| {
+            let slot = start + k;
+            let draw = self.face_draw(c);
             let path = self.rt.extra.get(slot).map(|e| (e.parent, e.dist)).or_else(||
                 self.rt.render_paths.get(slot).map(|&[parent, dist]| (
                     self.faces.get(parent as usize).map(|c| c.face), dist,
                 )));
-            (draw, path)
+            (slot, draw, path)
         })
     }
 

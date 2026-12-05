@@ -1437,7 +1437,9 @@ impl Encoder {
         out.flora = tag;
         if !self.tiles {
             let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
-            self.vine_detail.update(view, flora, same, out.material.whole, &out.material.cells);
+            // PACK-MARKS: the cover's records compared on the feed pool (the walk was 40 ms of
+            // a 65 ms version on World 5); the same source whatever the pool.
+            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, self.pool.as_deref());
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
         let mark_sites = since.filter(|c| self.sparse && !c.ground_all).and_then(|c| mark_sites(c, flora));
