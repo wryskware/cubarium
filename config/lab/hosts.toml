@@ -151,6 +151,32 @@ python = "python3"
 speed = 1.0
 enabled = true
 
+[hosts.vesper]
+idle_overcommit = true
+# Wrysk's Intel laptop, set up 2026-12-04 ("we can add it to labd. ssh vesper.local"): i7-12800H,
+# 6 P cores with two threads each (cpus 0-11) + 8 E cores (cpus 12-19), one 24 MB L3 over all 20;
+# 31 GB; RTX 3080 Ti Laptop 16 GB (probed 2026-12-04). No GPU lane yet: labd's lane names are fixed
+# in labkit/core.py GPU_DEVICES, so the sim bench opens that card itself (scripts/sim-bench --remote-gpu).
+kind = "ssh"
+gpu_lanes = []
+address = "vesper.local"    # login shell is fish: labd always sends `bash -s` scripts
+arch = "x86_64"
+cpus = 20
+groups = "auto"
+l3_mb = [24]
+tools = []                  # the probe adds labd's rust after `lab bootstrap vesper`
+mem_gb = 31
+max_mem_gb = 24
+max_cpu_fraction = 1.0
+reserve_cpus = 0
+idle = true
+external_load = true
+launcher = "auto"           # setsid until linger is enabled there
+root = "~/cubarium-train/lab"   # labd writes only here
+python = "python3"
+speed = 1.0
+enabled = true
+
 [ec2]
 # docs/graviton-training.md. A launch needs `lab approve ec2 ID --max-hours H --max-usd D`
 # every time; labd calls `down` when the queue drains or a limit is hit.

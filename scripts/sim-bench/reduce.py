@@ -28,13 +28,13 @@ def summary(path):
     return start, warm, end, windows
 
 
-def check_gpu_summary(path, end, ticks):
+def check_gpu_summary(path, end, ticks, card="RTX 5090"):
     if not end:
         raise ValueError(f"{path}: missing summary")
     device = end.get("device") or ""
     gpu = end.get("gpu", {})
-    if not device.partition(" (")[0].endswith("RTX 5090") or end.get("gpu_off") is not False:
-        raise ValueError(f"{path}: expected an active RTX 5090, got {device!r}, gpu_off={end.get('gpu_off')}")
+    if card not in device.partition(" (")[0] or end.get("gpu_off") is not False:
+        raise ValueError(f"{path}: expected an active {card}, got {device!r}, gpu_off={end.get('gpu_off')}")
     if (ticks <= 0 or end.get("measured_ticks") != ticks or gpu.get("gpu_ticks") != ticks
             or gpu.get("cpu_ticks") != 0):
         raise ValueError(f"{path}: expected {ticks} measured GPU ticks, got {end.get('measured_ticks')} "

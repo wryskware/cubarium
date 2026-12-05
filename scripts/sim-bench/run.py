@@ -38,10 +38,12 @@ def supports_sets(source):
     return '"tick_ms"' in source and SET_CAPABILITY in source
 
 
-def arm_command(run_study, binary, save, arm, probe, water="cpu"):
+def arm_command(run_study, binary, save, arm, probe, water="cpu", card=None):
     switch = "on" if water == "gpu" else "off"
+    # A remote host's own card (plan "remote_gpu"): no labd lane names it, so the arm names it itself.
+    named = [f"CUBARIUM_GPU={card}"] if card else []
     return [
-        "python3", str(run_study), "--slot", "0", "--", "env", f"CUBARIUM_WATER_GPU={switch}",
+        "python3", str(run_study), "--slot", "0", "--", "env", f"CUBARIUM_WATER_GPU={switch}", *named,
         str(binary), f"save={save}", f"arm={arm['name']}", f"backend={water}", f"rain={arm['rain']}",
         *(f"{key}={value}" for key, value in probe.items()),
         *(f"set={assignment}" for assignment in arm.get("sets", [])),
@@ -90,7 +92,11 @@ def main():
     plan = json.loads((bench / "plan.json").read_text())
     phase = sys.argv[3] if len(sys.argv) > 3 else "all"
     gpu = plan.get("water", "cpu") == "gpu"
-    work = Path(plan["work"]) if gpu else inputs.parent / "work"
+    # remote_gpu = {"card": name the water matches, "device": the adapter name's ending}: GPU water on a
+    # remote host's own card, run as one unphased job like the CPU bench (labd has no lane for it).
+    remote = plan.get("remote_gpu")
+    phased = gpu and not remote
+    work = Path(plan["work"]) if phased else inputs.parent / "work"
     fail = out / "SIM_BENCH_FAILED"
 
     def die(reason):
@@ -98,9 +104,9 @@ def main():
         print(f"sim-bench: FAILED: {reason}", file=sys.stderr)
         sys.exit(1)
 
-    if phase not in (("build", "smoke", "arms") if gpu else ("all",)):
+    if phase not in (("build", "smoke", "arms") if phased else ("all",)):
         die(f"unexpected phase {phase}")
-    if gpu and phase != "build" and (os.environ.get("CUBARIUM_GPU") != "5090"
+    if phased and phase != "build" and (os.environ.get("CUBARIUM_GPU") != "5090"
                                       or os.environ.get("MESA_VK_DEVICE_SELECT") != "10de:2b85!"):
         die("the job service did not select the RTX 5090")
 
@@ -144,7 +150,8 @@ def main():
     for arm in arms:
         short = arm["commit"][:12]
         binary = work / "bin" / short / "gpu_water_probe"
-        argv = arm_command(run_study, binary, inputs / arm.get("save", "save"), arm, p, plan.get("water", "cpu"))
+        argv = arm_command(run_study, binary, inputs / arm.get("save", "save"), arm, p, plan.get("water", "cpu"),
+                           remote["card"] if remote else None)
         argv[0] = sys.executable
         (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
         before, t = loadavg(), time.monotonic()
@@ -162,7 +169,7 @@ def main():
             try:
                 path = out / "arms" / f"{arm['name']}.jsonl"
                 _, _, end, _ = summary(path)
-                check_gpu_summary(path, end, p["ticks"])
+                check_gpu_summary(path, end, p["ticks"], remote["device"] if remote else "RTX 5090")
             except ValueError as e:
                 die(str(e))
     if phase == "smoke":
