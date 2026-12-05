@@ -181,38 +181,114 @@ fn off_phase_a_fed_or_well_stocked_hound_sleeps_and_one_under_its_line_stays_up_
     assert!(!animal(&f, fed).emergency, "its emergency latch stays off");
 }
 
+/// What [`night_meal`] saw of its hound.
+struct Night {
+    /// Asleep at any sample while the carcass `off` metres away still had meat on it (with no
+    /// such carcass: at any sample before its stomach first rose).
+    slept: bool,
+    /// The most its stomach held.
+    stomach: f64,
+    /// Its stomach's rise after the carcass under its mouth was gone (eaten off the other one;
+    /// 0 with none under it, or while it lasted).
+    rise_after: f64,
+    /// Whether the carcass under its mouth was eaten to nothing (true with none laid).
+    under_gone: bool,
+    /// Its state at the end.
+    end: crate::State,
+    /// The nearest it came to the face centre of the carcass `off` metres away.
+    near: f64,
+    /// Its body length, metres.
+    length: f64,
+}
+
+/// One hound of [`night_pack`] at its den centre at midnight, its stomach empty, its eating
+/// latch on and its reserve at `share` of its cap; its packmate kept fed. With `under`, a
+/// carcass of that much organic matter under its mouth (awake and eating at it, it has sensed
+/// what lies around); with `off`, a carcass of 2 kg `off` metres east of it. Stepped `s`
+/// seconds.
+fn night_meal(share: f64, under: Option<f64>, off: Option<f64>, s: f64) -> Night {
+    let (w, mut flora, mut f, hs) = night_pack();
+    let (h, mate) = (hs[0], hs[1]);
+    let (dx, dz) = den_centre(&f, h);
+    place(&mut f, h, dx, dz, EAST);
+    place(&mut f, mate, dx - 1.0, dz, WEST);
+    feed_full(&mut f, mate);
+    let under = under.map(|kg| f.lay_remains(animal(&f, h).site, Founder::Blind, kg, 0.0, VOXEL_M).expect("a carcass is laid under it"));
+    let off = off.map(|m| {
+        let site = Site { x: ((dx + m) / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (dz / VOXEL_M).floor() as u32 };
+        let id = f.lay_remains(site, Founder::Blind, 2.0, 0.0, VOXEL_M).expect("a carcass is laid off it");
+        (id, crate::pack::centre(site, VOXEL_M))
+    });
+    hungry_at(&mut f, h, share);
+    animal_mut(&mut f, h).eating = true;
+    let lies = |f: &Fauna, id: u64| f.view().remains.iter().any(|r| r.id == id && r.edible());
+    let ring = cubarium_voxel::WrapM::ring(RING, f64::INFINITY);
+    let mut n = Night { slept: false, stomach: 0.0, rise_after: 0.0, under_gone: under.is_none(), end: crate::State::Resting, near: f64::INFINITY, length: 0.0 };
+    let mut at_gone = None;
+    for _ in 0..(s * f64::from(crate::TICK_HZ)).round() as u64 {
+        feed_full(&mut f, mate);
+        f.step_with(&w, &mut flora, 1);
+        let a = animal(&f, h);
+        let asleep = a.state == crate::State::Asleep;
+        n.slept |= asleep && off.map_or(n.stomach <= 0.0, |(id, _)| lies(&f, id));
+        n.stomach = n.stomach.max(a.stomach.organic());
+        if let Some(u) = under {
+            if at_gone.is_none() && !lies(&f, u) {
+                n.under_gone = true;
+                at_gone = Some(a.stomach.organic());
+            }
+        }
+        if let Some(s0) = at_gone {
+            n.rise_after = n.rise_after.max(a.stomach.organic() - s0);
+        }
+        if let Some((_, (x, z))) = off {
+            let (ex, ez) = crate::pose::wrapped_delta(a.pose.x, a.pose.z, x, z, ring);
+            n.near = n.near.min((ex * ex + ez * ez).sqrt());
+        }
+    }
+    let a = animal(&f, h);
+    n.end = a.state;
+    n.length = f.config.founder(CH).body_at(a.body).length_m;
+    n
+}
+
 /// **BONDS-GORGE: a hound gorging at a carcass eats on out of its hours, whatever its
 /// reserve.** Midnight for a diurnal Veilhound; one with an empty stomach, its eating latch
 /// on and its reserve full stands with its mouth on a carcass: over five seconds it never
-/// sleeps and its stomach rises. Its packmate, held the same with no carcass under it, is
-/// asleep by then (the case's control: the line, not the hour, is what is tested). Rejects
-/// a reserve gate that also stops a meal under way.
+/// sleeps and its stomach rises. The same hound with no carcass is asleep by then (the case's
+/// control: the meal, not the hour, keeps it up). Rejects a reserve gate that also stops a
+/// meal under way. (BONDS-GORGE-FIX: the control was a packmate two metres off the carcass,
+/// which a hound with appetite now walks to and eats; it runs alone instead.)
 #[test]
 fn off_phase_a_hound_gorging_at_a_carcass_eats_on_with_a_full_reserve() {
-    let (w, mut flora, mut f, hs) = night_pack();
-    let (eater, control) = (hs[0], hs[1]);
-    let (dx, dz) = den_centre(&f, eater);
-    place(&mut f, eater, dx, dz, EAST);
-    place(&mut f, control, dx - 2.0, dz, WEST);
-    let a = animal(&f, eater);
-    f.lay_remains(a.site, Founder::Blind, 2.0, 0.0, VOXEL_M).expect("a carcass is laid");
-    for id in [eater, control] {
-        hungry_at(&mut f, id, 1.0);
-        animal_mut(&mut f, id).eating = true;
-    }
-    let mut stomach = 0.0f64;
-    for _ in 0..5 * u64::from(crate::TICK_HZ) {
-        hungry_at(&mut f, control, 1.0);
-        animal_mut(&mut f, control).eating = true;
-        {
-            let cap = f.config.founder(CH).core.reserve_of(animal(&f, eater).body);
-            animal_mut(&mut f, eater).reserve = cap;
-        }
-        f.step_with(&w, &mut flora, 1);
-        let a = animal(&f, eater);
-        assert_ne!(a.state, crate::State::Asleep, "the gorging hound stays up");
-        stomach = stomach.max(a.stomach.organic());
-    }
-    assert!(stomach > 0.0, "it eats at the carcass");
-    assert_eq!(animal(&f, control).state, crate::State::Asleep, "control: a well-stocked hound with no carcass sleeps");
+    let n = night_meal(1.0, Some(2.0), None, 5.0);
+    assert!(!n.slept && n.end != crate::State::Asleep, "the gorging hound stays up: slept {}, at the end {:?}", n.slept, n.end);
+    assert!(n.stomach > 0.0, "it eats at the carcass");
+    let n = night_meal(1.0, None, None, 5.0);
+    assert_eq!(n.end, crate::State::Asleep, "control: a well-stocked hound with no carcass sleeps");
+}
+
+/// **BONDS-GORGE-FIX: a hungry hound over its search line walks on to a carcass a few metres
+/// off and eats; with none it rests** (the scene's fault: hounds at a finished carcass slept
+/// at the den two metres from the pack's next kill). Midnight for a diurnal Veilhound at its
+/// den, its stomach empty, its eating latch on, its reserve over the line: it eats a small
+/// carcass under its mouth (50 g) while a second lies east of it at 0.6 of
+/// `hunt.carcass_scan_m` (within its senses). Over thirty seconds the small one is eaten up;
+/// the hound is never asleep while the second has meat on it, reaches it (nearer than its body
+/// length) and its stomach rises again after the first is gone. With no carcass at all it is
+/// asleep at the end and has eaten nothing. Rejects the BONDS-GORGE rule that kept up only a
+/// hound with its mouth on a carcass, and a rule that keeps a well-stocked hound up with
+/// nothing to eat.
+#[test]
+fn off_phase_a_well_stocked_hungry_hound_walks_to_a_carcass_near_it_and_eats() {
+    let m = 0.6 * config().hunt.carcass_scan_m;
+    assert!(m > 1.0, "fixture: the carcass lies over a metre off");
+    let n = night_meal(OVER, Some(0.05), Some(m), 30.0);
+    assert!(n.under_gone, "fixture: the small carcass is eaten up (its stomach reached {:.3})", n.stomach);
+    assert!(!n.slept, "it does not sleep beside the meal (at the end {:?})", n.end);
+    assert!(n.near < n.length, "it walks to the carcass: nearest {:.2} m (body length {:.2} m)", n.near, n.length);
+    assert!(n.rise_after > 0.0, "it eats there: its stomach rose by {:.4} after the first was gone", n.rise_after);
+    let n = night_meal(OVER, None, None, 10.0);
+    assert_eq!(n.end, crate::State::Asleep, "with no carcass the well-stocked hound sleeps");
+    assert_eq!(n.stomach, 0.0, "control: nothing eaten");
 }

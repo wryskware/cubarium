@@ -474,37 +474,47 @@ pub(crate) fn wants_rest(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, v
     if a.founder.is_none() {
         return false;
     }
-    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency && !stays_up(&fauna.config, &fauna.remains, view, a)
+    crate::step::off_phase(fauna, i, clock_on, daylight) && !a.emergency && !stays_up(fauna, view, a)
 }
 
 /// **Whether hound `a` stays up (or wakes) out of its hours for food** (BONDS-GORGE, Wrysk
-/// 2026-12-05: "gorge then rest like wolves do"): it gets up to look for food
-/// ([`searches`]), or it is gorging — its eating latch on and its mouth on a usable carcass
-/// ([`crate::hunt::mouth_on_carcass`]), so a meal under way is eaten to full whatever its
-/// reserve and it rests after. The circadian stage and [`wants_rest`] read it.
-pub(crate) fn stays_up(config: &crate::FaunaConfig, remains: &[crate::Remains], view: &VoxelView<'_>, a: &Animal) -> bool {
-    if searches(config, a) {
+/// 2026-12-05: "gorge then rest like wolves do"): it gets up to look for food ([`searches`]),
+/// or its appetite is open ([`hungry`]) and there is food for it — its mouth on a usable
+/// carcass ([`crate::hunt::mouth_on_carcass`]) or a meal it knows of
+/// ([`crate::pack::tactics::meal_known`]: the carcass its memory holds, one its senses hold,
+/// carrion it smells and would follow, a packmate's feast howl) — so a meal is gone to and
+/// eaten to full whatever its reserve, and it rests after (BONDS-GORGE-FIX: the reserve line
+/// stops a roam to find food, never a walk to food that is there). The circadian stage and
+/// [`wants_rest`] read it.
+pub(crate) fn stays_up(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal) -> bool {
+    let see = fauna.see();
+    if searches(&see.config, a) {
         return true;
     }
-    let Some(f) = a.founder.filter(|_| a.eating && hungry(config, a)) else {
+    let Some(f) = a.founder.filter(|_| hungry(&see.config, a)) else {
         return false;
     };
-    let phys = config.founder(f);
-    crate::hunt::mouth_on_carcass(remains, view, a, &phys.body_at(a.body), phys.dead_left(f))
+    let phys = see.config.founder(f);
+    crate::hunt::mouth_on_carcass(&see.remains, view, a, &phys.body_at(a.body), phys.dead_left(f)) || tactics::meal_known(&see, view, a)
 }
 
-/// **Whether hungry hound `a` gets up to look for food** (BONDS-GORGE, Wrysk 2026-12-05:
-/// "gorge then rest like wolves do"; with 2026-12-04's "reserves dont generally correspond to
-/// how hungry something is"): its stomach wants food ([`hungry`]) and its reserve says it is
-/// worth getting up for — the reserve less what it holds back (`1 −` [`crate::step::hunger`])
-/// under `pack.tactics.search_reserve` of its cap. Such a hound stays up or wakes out of its
-/// hours ([`stays_up`]) and its search patrols ([`crate::pack::tactics`]); a hungry hound
-/// above the line rests on its empty stomach. Its emergency latch keeps its own jobs.
+/// **Whether hound `a` gets up to look for food** (BONDS-GORGE, Wrysk 2026-12-05: "gorge then
+/// rest like wolves do"; with 2026-12-04's "reserves dont generally correspond to how hungry
+/// something is"): a grown hound of a pack lineage in its emergency, or one whose stomach
+/// wants food ([`hungry`]) and whose reserve says it is worth getting up for — the reserve
+/// less what it holds back (`1 −` [`crate::step::hunger`]) under `pack.tactics.search_reserve`
+/// of its cap. Such a hound stays up or wakes out of its hours ([`stays_up`]) and its search
+/// patrols ([`crate::pack::tactics`]: BONDS-GORGE-FIX, this alone gates the patrol, not the
+/// heuristic's feed); a hungry hound above the line patrols nowhere, and out of its hours
+/// rests on its empty stomach unless a meal is there for it ([`stays_up`]).
 pub(crate) fn searches(config: &crate::FaunaConfig, a: &Animal) -> bool {
     let Some((f, t)) = a.founder.and_then(|f| config.founder(f).pack.map(|t| (f, t))) else {
         return false;
     };
-    hungry(config, a) && 1.0 - crate::step::hunger(a, &config.founder(f).core) < t.tactics.search_reserve
+    if !grown_hound(config, a) {
+        return false;
+    }
+    a.emergency || (hungry(config, a) && 1.0 - crate::step::hunger(a, &config.founder(f).core) < t.tactics.search_reserve)
 }
 
 /// **A hungry hound** (BONDS-PATROL, Wrysk 2026-12-04: "reserves dont generally correspond

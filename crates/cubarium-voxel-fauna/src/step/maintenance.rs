@@ -881,11 +881,12 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
             .is_some_and(|s| s.phase != StrikePhase::Recovery);
     // BONDS-PATROL: a hungry hound (its stomach, not its reserve) may switch its eating
     // latch on out of its hours. BONDS-GORGE: only one that gets up for food (its stomach
-    // empty and its reserve under `search_reserve`) or is gorging at a carcass is kept from
-    // sleep by its rhythm, and one asleep wakes when it would search
-    // ([`crate::pack::stays_up`]); a well-stocked hound rests on an empty stomach.
+    // empty and its reserve under `search_reserve`) or has a meal there for it (its mouth on
+    // a carcass, or one it knows of: BONDS-GORGE-FIX) is kept from sleep by its rhythm, and
+    // one asleep wakes when either holds ([`crate::pack::stays_up`]); a well-stocked hound
+    // with nothing to eat rests on an empty stomach.
     let appetite = crate::pack::hungry(&core.config, a);
-    let stays_up = crate::pack::stays_up(&core.config, &core.remains, view, a);
+    let stays_up = crate::pack::stays_up(core, view, a);
     let rest = if free && !on_phase && !emergency && !stays_up {
         Some(Rest::Sleep)
     } else {

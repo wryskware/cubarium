@@ -106,11 +106,16 @@ fn vh_bold_indep_a_starving_hound_held_still_goes_out_on_its_patrol() {
 
 /// **BONDS-PATROL: a hound only hungry goes out too** (Wrysk 2026-12-04: "reserves dont
 /// generally correspond to how hungry something is"). Its eating latch on but no emergency (a
-/// full reserve, an empty stomach), held still with feed off: within `WATCH_S` its patrol runs
-/// and it walks off at least half a hop. Gated on the emergency (the reserve), it stood.
+/// reserve well over its emergency floor, an empty stomach), held still with feed off: within
+/// `WATCH_S` its patrol runs and it walks off at least half a hop. Gated on the emergency (the
+/// reserve), it stood. BONDS-GORGE (Wrysk 2026-12-05, "gorge then rest like wolves do"): only
+/// a hound whose reserve is under its search line gets up to look for food, so the line is set
+/// at 0.8 and its reserve at 0.6 (it was full, over any line).
 #[test]
 fn vh_bold_indep_a_hungry_hound_not_starving_held_still_goes_out_on_its_patrol() {
-    let (world, mut fauna, mut flora, id) = scene(config(), StartingStores { body: 1.0, reserve: 1.0 });
+    let mut c = config();
+    c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table").tactics.search_reserve = 0.8;
+    let (world, mut fauna, mut flora, id) = scene(c, StartingStores { body: 1.0, reserve: 0.6 });
     let mut hold = |f: &mut Fauna| {
         f.body_mut(id).eating = true;
     };
