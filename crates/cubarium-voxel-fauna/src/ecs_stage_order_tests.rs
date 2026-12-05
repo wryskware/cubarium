@@ -733,6 +733,11 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
     assert!(hounds.len() >= 2, "fixture: pack adults");
     for (n, &id) in hounds.iter().enumerate() {
         place(&mut f, id, 18.0 + 0.7 * n as f64, 0.5 + 0.4 * (n % 5) as f64, EAST);
+        // BONDS-PATROL: fed (a hound with an empty stomach is hungry and stays up).
+        let gut = f.config.founder(VH).gut;
+        let mut a = animal_mut(&mut f, id);
+        let full = gut.full_tolerance * gut.capacity(a.body);
+        a.stomach.pools[crate::Food::Carrion.index()].organic = full;
     }
     for n in 0..6 {
         let id = introduce(&mut f, &world, SP, StartingStores::FULL);

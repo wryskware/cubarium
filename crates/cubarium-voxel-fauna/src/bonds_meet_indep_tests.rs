@@ -409,6 +409,9 @@ fn chase_run(seed: u64, own: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64, b
     let res = hound(&mut f, &w, 5.125, EAST);
     set_den(&mut f, res, Some(site_at(5.125)));
     let stranger = hound(&mut f, &w, 7.125, WEST);
+    // BONDS-PATROL: the resident sated, so it holds its den rather than patrolling (hungry)
+    // off the marked lane onto ground it would mark its own.
+    sate(&mut f, res);
     mark_span(&mut f, &w, if own { res } else { ABSENT }, 0.0, RING_M);
     let mut flora = Flora::new(FloraConfig::default());
     let mut trace = Vec::new();

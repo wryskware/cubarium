@@ -784,6 +784,8 @@ struct Before {
     phys: crate::FounderPhysiology,
     hungry: f64,
     emergency: bool,
+    /// BONDS-PATROL: a hungry hound ([`crate::pack::hungry`]): kept up as by its emergency.
+    appetite: bool,
     on_phase: bool,
     dark_awake: bool,
     free: bool,
@@ -876,7 +878,10 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         && !a
             .strike
             .is_some_and(|s| s.phase != StrikePhase::Recovery);
-    let rest = if free && !on_phase && !emergency {
+    // BONDS-PATROL: a hungry hound (its stomach, not its reserve) is not put to sleep by its
+    // rhythm, and one asleep wakes when its stomach falls to its appetite's line.
+    let appetite = crate::pack::hungry(&core.config, a);
+    let rest = if free && !on_phase && !emergency && !appetite {
         Some(Rest::Sleep)
     } else {
         None
@@ -885,7 +890,7 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         // CALLS-REST step 5: a bed search lasts one rest onset.
         a.doze.bed_until = 0;
     }
-    Some(Before { founder, phys, hungry, emergency, on_phase, dark_awake, free, rest })
+    Some(Before { founder, phys, hungry, emergency, appetite, on_phase, dark_awake, free, rest })
 }
 
 /// [`heuristic_rest_ask`] on the frozen layer, for body `a` whose rhythm would put it to rest;
@@ -990,13 +995,13 @@ fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
     if b.dark_awake && a.state != State::Asleep {
         s.dark_awake = true;
     }
-    // The eating latch goes on (rule 7: on-phase, or in an emergency; awake; not
-    // riding a host).
+    // The eating latch goes on (rule 7: on-phase, or in an emergency, or a hungry hound kept
+    // up by its stomach; awake; not riding a host).
     let nursing = c.nurseries.binary_search(&a.id).is_ok();
     let kind = bout_kind_now(a, &phys, nursing);
     if !a.eating
         && a.state != State::Asleep
-        && (b.on_phase || b.emergency)
+        && (b.on_phase || b.emergency || b.appetite)
         && a.attached.is_none()
         && a.stomach.organic() <= phys.gut.s_start(b.hungry) * phys.gut.capacity(a.body)
     {

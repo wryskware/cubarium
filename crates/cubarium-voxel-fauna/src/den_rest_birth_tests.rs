@@ -106,7 +106,10 @@ fn found(world: &World, den: Site) -> (Fauna, u64) {
     (fauna, pack)
 }
 
+/// Puts the adult at `site`, fed: its latches off and (BONDS-PATROL: a hound with an empty
+/// stomach is hungry and stays up) its stomach full.
 fn place(fauna: &mut Fauna, site: Site) {
+    let gut = fauna.config.founder(C).gut;
     let mut a = fauna.body_mut(fauna.animals()[0].id);
     a.site = site;
     (a.pose.x, a.pose.z) = crate::pack::centre(site, V);
@@ -114,6 +117,8 @@ fn place(fauna: &mut Fauna, site: Site) {
     a.pose.heading_rad = FRAC_PI_2;
     a.eating = false;
     a.emergency = false;
+    let full = gut.full_tolerance * gut.capacity(a.body);
+    a.stomach.pools[crate::Food::Carrion.index()].organic = full;
 }
 
 #[test]

@@ -134,6 +134,16 @@ fn place(fauna: &mut Fauna, id: u64, x: u32, z: u32, heading_rad: f64) {
     a.founder_state.held = crate::controller::Actions::REST;
 }
 
+/// BONDS-PATROL: the adult fed (its stomach full, its eating latch off): a hound with an empty
+/// stomach is hungry and hunts rather than walking home to rest.
+fn fed(fauna: &mut Fauna, id: u64) {
+    let gut = fauna.config.founder(CH).gut;
+    let mut a = animal_mut(fauna, id);
+    a.eating = false;
+    let full = gut.full_tolerance * gut.capacity(a.body);
+    a.stomach.pools[crate::Food::Carrion.index()].organic = full;
+}
+
 /// The premise: the corridor's centre column holds the route graph's nodes, the columns either
 /// side of it do not, and the body's disc stands clear on them; the ledge is off the graph,
 /// and the body's disc stands clear on it.
@@ -250,6 +260,7 @@ fn an_adult_walking_home_round_a_bend_keeps_to_its_route_graph() {
     assert_lane(&fauna, &world);
     let (den, _, adult) = pack(&mut fauna, &world);
     place(&mut fauna, adult, XA + 4, ZA + MID, EAST);
+    fed(&mut fauna, adult);
     let route = f64::from(XC + MID - (XA + 4)) * V + f64::from(den.z - (ZA + MID)) * V;
     let max = bound(&fauna, route);
     let radius = c.founder(CH).pack.unwrap().den_radius_m;

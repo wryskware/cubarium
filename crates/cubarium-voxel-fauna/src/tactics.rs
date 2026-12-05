@@ -563,6 +563,11 @@ pub struct Hound {
     /// give-up clock runs on through a load as in the running world (LOAD-EQUAL).
     #[serde(default)]
     pub trail: [u64; 2],
+    /// **BONDS-PATROL, the spent trail** ([`carrion_trail`]): it gave a carrion trail up and
+    /// has smelled carrion ever since, so the scent it smells is the one it gave up; cleared
+    /// the first sample it smells none. Saved by name.
+    #[serde(default)]
+    pub trail_spent: bool,
     /// **VH-DRAG** ([`drag_home`]): the kill it drags home, by remains id (REMAINS), and the
     /// tick that kill was made. Saved by name (`#[serde(default)]`): a load continues the
     /// drag. Saved under a new name (REMAINS): an older save's drag face is ignored.
@@ -1694,7 +1699,10 @@ fn give_up_carcass(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
 /// memory's fruitless places, [`crate::hunt::HuntMemory::near_fruitless`]), or when this trail
 /// has run `carrion_trail_give_up_s` without its scan finding a carcass: then the place is
 /// remembered fruitless for `fruitless_memory_s`. A trail is one run of samples with no gap
-/// over two controller periods.
+/// over two controller periods. BONDS-PATROL: after a give-up it takes no trail until it has
+/// smelled no carrion once ([`Hound::trail_spent`]): the scent it still smells is the one it
+/// gave up, and a hungry hound's patrol would otherwise carry it out past the shunned place and
+/// back up the same scent.
 fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<(f64, f64)> {
     let ring = ring.into();
     let a = fauna.animals[i];
@@ -1706,7 +1714,13 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     let floor = fauna.config.founder(founder).senses.smell_min;
     let r = fauna.percept(a.id)?.scent[crate::ScentChannel::Carrion.index()];
     let g = (r.gx * r.gx + r.gz * r.gz).sqrt();
-    if !(r.level >= floor && g > 0.0 && g.is_finite()) {
+    if !(r.level >= floor) {
+        if memory(fauna, a.id).trail_spent {
+            fauna.side.hounds.entry(a.id).or_default().trail_spent = false;
+        }
+        return None;
+    }
+    if !(g > 0.0 && g.is_finite()) || memory(fauna, a.id).trail_spent {
         return None;
     }
     let to = (a.pose.x + r.gx / g, a.pose.z + r.gz / g);
@@ -1722,6 +1736,7 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     }
     if now.saturating_sub(mem.trail[0]) as f64 * DT >= cfg.carrion_trail_give_up_s {
         mem.trail = [0, 0];
+        mem.trail_spent = true;
         fauna.side.hounds.insert(a.id, mem);
         let until = now + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s);
         fauna.animals[i].hunt.remember_fruitless(a.pose.x, a.pose.z, until);
@@ -2324,7 +2339,8 @@ pub(crate) fn tactic(
         return Some(act);
     }
 
-    // Fed or out of phase: home to rest; a hunt in hand is dropped.
+    // Fed or out of phase: home to rest; a hunt in hand is dropped. BONDS-PATROL: a hungry
+    // hound is never out of phase ([`wants_rest`]): it hunts, and rests once fed.
     if !a.emergency && (wants_rest(fauna, i, clock_on, daylight) || !a.eating) {
         drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         if must_walk_home(fauna, i, view) {
@@ -3633,14 +3649,13 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
             return walk_to(fauna, view, founder, &a, geometry, h, pk, (m.x, m.z), m.site.1, 1.0, pk.follow_radius_m, 0.0);
         }
     }
-    // VH-BOLD: the patrol, for a starving hound (its emergency latch, which the pack's and
-    // the staged check's hunger read) that its heuristic holds still or creeping, with or
-    // without feed: the lanternjaw's wait beside a crown holds feed off, and a starving hound
-    // held there beside bellwings it could not strike stood for whole windows. Its emergency,
-    // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
-    // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
-    let starving = a.emergency;
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
+    // BONDS-PATROL (Wrysk 2026-12-04, "definitely 1"): the patrol, for a hungry hound
+    // ([`crate::pack::hungry`]: its stomach at its appetite's line, not its reserve) that its
+    // heuristic holds still or creeping, with or without feed: the lanternjaw's wait beside a
+    // crown holds feed off, and a hungry hound held there (or at its den) stood until its
+    // reserve ran into its emergency (VH-BOLD's gate was that emergency). Its hunger, not the
+    // hold's feed, sends it out over its ground.
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || crate::pack::hungry(&fauna.config, &a)) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }
