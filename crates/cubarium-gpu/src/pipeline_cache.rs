@@ -354,11 +354,32 @@ fn traced<R>(what: &str, create: impl FnOnce() -> R) -> R {
     trace(format_args!("ok {what} {} ms", start.elapsed().as_millis()));
     r
 }
+/// The pipeline creations inside the driver now, for [`compiling`].
+static COMPILING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct Compiling;
+impl Compiling {
+    fn begin() -> Self {
+        COMPILING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Compiling
+    }
+}
+impl Drop for Compiling {
+    fn drop(&mut self) {
+        COMPILING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+/// QUIT-COMPILE: whether a thread is inside the driver creating a pipeline. A cold creation
+/// takes the better part of a minute and cannot be interrupted, so an app asked to quit
+/// meanwhile leaves without joining it rather than wait.
+pub fn compiling() -> bool {
+    COMPILING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
 /// Every compute pipeline the crate creates goes through here (traced).
 pub fn compute_pipeline(
     device: &wgpu::Device,
     d: &wgpu::ComputePipelineDescriptor<'_>,
 ) -> wgpu::ComputePipeline {
+    let _compiling = Compiling::begin();
     if !trace_on() {
         return device.create_compute_pipeline(d);
     }
@@ -375,6 +396,7 @@ pub fn render_pipeline(
     device: &wgpu::Device,
     d: &wgpu::RenderPipelineDescriptor<'_>,
 ) -> wgpu::RenderPipeline {
+    let _compiling = Compiling::begin();
     if !trace_on() {
         return device.create_render_pipeline(d);
     }

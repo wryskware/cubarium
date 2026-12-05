@@ -144,6 +144,14 @@ impl WorldRenderer {
         }
     }
 
+    /// QUIT-COMPILE: whether pipelines are compiling now (the warm-up, or any creation in the
+    /// driver). Unloading the extension waits for them, a minute or more cold, so the app
+    /// asked to quit meanwhile ends its process instead.
+    #[func]
+    fn compiling() -> bool {
+        cubarium::sink::gpu::voxel::warm::busy()
+    }
+
     /// Progress toward the current world's first frame; safe to poll every frame.
     #[func]
     fn warm_progress(&self) -> VarDictionary {

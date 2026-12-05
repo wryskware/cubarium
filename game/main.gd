@@ -97,6 +97,8 @@ var _mouse_moved_ms := 0
 var settings_path := SETTINGS
 ## What Quit does; tests swap it for a recorder.
 var quit_hook: Callable
+## QUIT-COMPILE: ends the process at once, with no unload (tests replace it).
+var hard_quit_hook: Callable
 
 var session
 var world_view: Node
@@ -186,7 +188,9 @@ func _ready() -> void:
 	_actions()
 	get_tree().auto_accept_quit = false
 	if not quit_hook.is_valid():
-		quit_hook = func(): get_tree().quit()
+		quit_hook = _leave
+	if not hard_quit_hook.is_valid():
+		hard_quit_hook = func(): OS.kill(OS.get_process_id())
 	settings.load(settings_path)
 	session = CubariumSession.new()
 	var table = session.query("species", null)
@@ -1757,6 +1761,12 @@ func _quit_after_save() -> void:
 		return
 	session.cancel()
 	session.pause()
+	# QUIT-COMPILE: a world still being opened has nothing to save (the one before it was
+	# saved before the load began), so with shaders compiling the app leaves now.
+	if pending_load != "" and _compiling():
+		quit_called = true
+		quit_hook.call()
+		return
 	quit_after_save = true
 	quit_save_done = false
 	# The menu goes away while the world saves (Wrysk 10-25, of loading: "it should make the
@@ -1764,6 +1774,23 @@ func _quit_after_save() -> void:
 	# sat under the menu before. A failed save opens the menu again with its question.
 	if has_world():
 		close_all()
+
+
+## Leave the app, everything saved. QUIT-COMPILE (Wrysk 2026-12-05: quitting during the
+## first shader compile hung with nothing on screen): the extension's unload joins a shader
+## compile, a minute or more cold, and one in the driver cannot be stopped; so while one
+## runs the process ends at once instead. The pipelines being compiled then are compiled
+## again next start; those finished were saved to the cache as they went.
+func _leave() -> void:
+	if _compiling():
+		hard_quit_hook.call()
+	else:
+		get_tree().quit()
+
+
+func _compiling() -> bool:
+	return ClassDB.class_exists("WorldRenderer") and ClassDB.class_has_method("WorldRenderer", "compiling") \
+		and WorldRenderer.compiling()
 
 
 func _notification(what: int) -> void:
