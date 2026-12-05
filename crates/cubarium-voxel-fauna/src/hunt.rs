@@ -809,6 +809,112 @@ impl Breadth {
     }
 }
 
+/// **What a flower ambush's proof that a flower has no node in reach holds on** (JAW-CACHE):
+/// the route graph (the `Arc` itself, held, so its address is never another graph's), the
+/// start node, the steps the walk takes, and the rule the candidate nodes are read by
+/// (`flower_ambush_m` and the bellwing's light reach, as bits). [`Breadth::nearest`]'s answer
+/// is a function of these, the candidates, and so of the flower's place ([`FlowerAt`]).
+#[derive(Clone)]
+pub(crate) struct AmbushKey {
+    graph: Arc<RouteGraph>,
+    from: usize,
+    steps: u32,
+    radius: u64,
+    light: u64,
+}
+
+impl AmbushKey {
+    fn new(graph: &Arc<RouteGraph>, from: usize, steps: u32, radius_m: f64, light_m: f64) -> AmbushKey {
+        AmbushKey { graph: graph.clone(), from, steps, radius: radius_m.to_bits(), light: light_m.to_bits() }
+    }
+
+    fn same(&self, o: &AmbushKey) -> bool {
+        Arc::ptr_eq(&self.graph, &o.graph) && (self.from, self.steps, self.radius, self.light) == (o.from, o.steps, o.radius, o.light)
+    }
+}
+
+/// A flower as the ambush reads it: its `x`, `z` and height, as bits.
+pub(crate) type FlowerAt = [u64; 3];
+
+fn flower_at(b: &crate::light::Beacon) -> FlowerAt {
+    [b.x.to_bits(), b.z.to_bits(), b.y_m.to_bits()]
+}
+
+/// The flowers a hunter's memory holds at most ([`AmbushMemo`]); the oldest goes first. A
+/// cost bound, not a knob: a flower forgotten is only proved again.
+pub(crate) const AMBUSH_MEMO_SLOTS: usize = 8;
+
+/// **A hunter's memory of the flowers it cannot walk to** (JAW-CACHE, the body's own session
+/// side entry `ambush_memo`, not saved): the flowers whose every candidate node a whole
+/// route field out to the walk's steps proved out of reach, under one [`AmbushKey`]. It is
+/// read only under that key, so a remembered flower is one a fresh proof finds none for; a
+/// new key drops it. On World 5 one lanternjaw proved the same flower out of reach from the
+/// same node on the same graph nearly every decision, each proof the whole field
+/// (95,000 nodes, 8 ms).
+#[derive(Clone)]
+pub(crate) struct AmbushMemo {
+    key: AmbushKey,
+    dead: Vec<FlowerAt>,
+}
+
+impl AmbushMemo {
+    /// Whether it holds `flower` out of reach under `key`.
+    fn knows(&self, key: &AmbushKey, flower: FlowerAt) -> bool {
+        self.key.same(key) && self.dead.contains(&flower)
+    }
+
+    /// `memo` with `flower` out of reach under `key`: its flowers kept under the same key
+    /// (the oldest dropped past [`AMBUSH_MEMO_SLOTS`]), none under another.
+    fn with(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt) -> AmbushMemo {
+        let mut dead = memo.filter(|m| m.key.same(key)).map_or_else(Vec::new, |m| m.dead.clone());
+        dead.retain(|&f| f != flower);
+        if dead.len() >= AMBUSH_MEMO_SLOTS {
+            dead.drain(..=dead.len() - AMBUSH_MEMO_SLOTS);
+        }
+        dead.push(flower);
+        AmbushMemo { key: key.clone(), dead }
+    }
+}
+
+/// Bitwise through the graph's address (the side state's agreement check reads `Debug`).
+impl std::fmt::Debug for AmbushMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let k = &self.key;
+        f.debug_struct("AmbushMemo")
+            .field("graph", &Arc::as_ptr(&k.graph))
+            .field("from", &k.from)
+            .field("steps", &k.steps)
+            .field("radius", &k.radius)
+            .field("light", &k.light)
+            .field("dead", &self.dead)
+            .finish()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for AmbushMemo {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        r.vec(&cubarium_voxel::memory::child(p, "dead"), &self.dead);
+    }
+}
+
+/// **The ambush node for one flower** (JAW-CACHE): none at once when `memo` holds the flower
+/// out of reach under `key`; else [`Breadth::nearest`] over `cands` on `field` (made on first
+/// need, shared by the decision's flowers). With the write to the memory: the flower added
+/// when the field found none, the memory dropped when it was under another key, else none.
+fn ambush_pick(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt, field: &mut Option<Breadth>, cands: &[(f64, usize)]) -> (Option<usize>, Option<Option<AmbushMemo>>) {
+    if memo.is_some_and(|m| m.knows(key, flower)) {
+        return (None, None);
+    }
+    let field = field.get_or_insert_with(|| Breadth::new(&key.graph, key.from, key.steps));
+    let j = field.nearest(&key.graph, cands);
+    let write = match (j, memo) {
+        (None, _) => Some(Some(AmbushMemo::with(memo, key, flower))),
+        (Some(_), Some(m)) if !m.key.same(key) => Some(None),
+        _ => None,
+    };
+    (j, write)
+}
+
 fn route_start<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
     let cfg = fauna.layer().config.hunt;
     if !cfg.reachable_only {
@@ -1370,7 +1476,10 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
     // flower needs it (the wait beside a flower does not), and then grown only as far as the
     // flowers' nodes need (TICK-TAIL-2, [`Breadth`]: the whole field's distances for every
     // node the pick reads; it was the whole field, 10-22 ms for one lanternjaw on World 5).
+    // JAW-CACHE: a flower proved out of reach is remembered under what the proof holds on
+    // ([`AmbushMemo`]), and not proved again while that holds.
     let start = route_start(fauna, i, view);
+    let key = start.as_ref().map(|r| AmbushKey::new(&r.graph, r.from, r.steps, radius, light_m));
     let mut field: Option<Breadth> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
@@ -1385,10 +1494,7 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 feed: 1.0,
             });
         }
-        if let Some(r) = &start && field.is_none() {
-            field = Some(Breadth::new(&r.graph, r.from, r.steps));
-        }
-        let goal = if let (Some(r), Some(field)) = (&start, field.as_mut()) {
+        let goal = if let (Some(r), Some(key)) = (&start, &key) {
             // The nodes the pick may take: within `radius` of the flower, in its light's reach
             // in height (PATH-S6: read off the columns about it, not the whole field).
             let near = |j: usize| {
@@ -1400,7 +1506,10 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
             };
             // The pick: the node nearest the flower, then nearest by route, then by key.
             let cands: Vec<(f64, usize)> = r.graph.nodes_around((b.x, b.z), radius).filter_map(|j| near(j).map(|d| (d, j))).collect();
-            let j = field.nearest(&r.graph, &cands);
+            let (j, write) = ambush_pick(fauna.ambush_memo(a.id), key, flower_at(&b), &mut field, &cands);
+            if let Some(m) = write {
+                fauna.set_ambush_memo(a.id, m);
+            }
             #[cfg(debug_assertions)]
             {
                 let whole = r.graph.distances(r.from, r.steps);
@@ -1684,3 +1793,7 @@ mod tick_tail_2_breadth_indep_tests;
 #[cfg(test)]
 #[path = "slow_deciders_breadth_tests.rs"]
 mod slow_deciders_breadth_tests;
+
+#[cfg(test)]
+#[path = "jaw_cache_tests.rs"]
+mod jaw_cache_tests;

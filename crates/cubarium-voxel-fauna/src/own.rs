@@ -653,6 +653,11 @@ pub(crate) trait Rules: Layer {
         goal: usize,
         max_steps: u32,
     ) -> std::sync::Arc<rustc_hash::FxHashMap<usize, u32>>;
+    /// Hunter `id`'s memory of the flowers its ambush cannot walk to (JAW-CACHE,
+    /// `side.ambush_memo`): its own side entry; on a decision only its own body's.
+    fn ambush_memo(&self, id: u64) -> Option<&crate::hunt::AmbushMemo>;
+    /// Write it (`None`: drop it); on a decision only its own body's.
+    fn set_ambush_memo(&mut self, id: u64, memo: Option<crate::hunt::AmbushMemo>);
 }
 
 impl Rules for Cx<'_> {
@@ -689,6 +694,19 @@ impl Rules for Cx<'_> {
         max_steps: u32,
     ) -> std::sync::Arc<rustc_hash::FxHashMap<usize, u32>> {
         Cx::hunt_path(self, graph, id, goal, max_steps)
+    }
+    fn ambush_memo(&self, id: u64) -> Option<&crate::hunt::AmbushMemo> {
+        self.side.ambush_memo.get(&id)
+    }
+    fn set_ambush_memo(&mut self, id: u64, memo: Option<crate::hunt::AmbushMemo>) {
+        match memo {
+            Some(m) => {
+                self.side.ambush_memo.insert(id, m);
+            }
+            None => {
+                self.side.ambush_memo.remove(&id);
+            }
+        }
     }
 }
 
@@ -774,6 +792,18 @@ impl Rules for Own<'_> {
             claim!(self, move |f: &mut Cx<'_>| f.route_stats.hunt_fields.absorb(&stats));
         }
         field
+    }
+    /// JAW-CACHE: the body's own side entry, read as it now stands.
+    fn ambush_memo(&self, id: u64) -> Option<&crate::hunt::AmbushMemo> {
+        assert_eq!(id, self.id, "a decision reads only its own ambush memory");
+        side_get!(self, ambush_memo)
+    }
+    fn set_ambush_memo(&mut self, id: u64, memo: Option<crate::hunt::AmbushMemo>) {
+        assert_eq!(id, self.id, "a decision writes only its own ambush memory");
+        match memo {
+            Some(m) => side!(self, ambush_memo).insert(m),
+            None => side!(self, ambush_memo).delete(),
+        }
     }
 }
 
