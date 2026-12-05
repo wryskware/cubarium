@@ -1659,6 +1659,9 @@ mod fix_r4_independent;
 // MESH-EXTRA-2D's list-fed dispatches past 65,535 workgroups at 4K (MESH-EXTRA-2D-TESTS).
 mod mesh_list_2d;
 
+// HORIZON: under the curve the surface output still names the cell drawn at each pixel.
+mod horizon_pick;
+
 // MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
 mod built;
 

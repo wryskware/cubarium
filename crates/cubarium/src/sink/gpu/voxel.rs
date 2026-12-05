@@ -5183,6 +5183,8 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
+        horizon: horizon_of(&cfg.light),
+        camera_pitch_min_deg: cfg.light.camera_pitch_min_deg,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
         one_light_full_px: cfg.light.one_light_full_px.clamp(0.0, 1.0),
@@ -7030,5 +7032,25 @@ mod fine_rig_tests {
         crate::voxel::fine::shift_rows(&mut want_b, offset_b);
         assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
         assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
+    }
+}
+
+/// HORIZON: the render core's horizon from the `[light]` knobs.
+pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
+    use cubarium_voxel::registry::Horizon as H;
+    Horizon {
+        end: match light.horizon {
+            H::Today => LandEnd::Today,
+            H::Haze => LandEnd::Haze,
+            H::Curve => LandEnd::Curve,
+            H::CurveDeep => LandEnd::CurveDeep,
+            H::CurveHaze => LandEnd::CurveHaze,
+        },
+        distance_worlds: light.horizon_worlds,
+        band_worlds: light.horizon_band_worlds,
+        limb_worlds: light.horizon_limb_worlds,
+        curve_worlds: light.horizon_curve_worlds,
+        deep_curve_worlds: light.horizon_deep_curve_worlds,
     }
 }

@@ -1219,6 +1219,98 @@ pub fn torus_haze() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// HORIZON (Wrysk, 2026-12-05: "lets do A, the horizon"): how a torus's land ends at the draw
+/// distance; Wrysk's look call between these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Horizon {
+    /// The picture before HORIZON: the torus haze alone (`torus_haze_*`), no bend.
+    Today,
+    /// The land fades into the sky behind it over `horizon_band_worlds` before the distance.
+    #[default]
+    Haze,
+    /// The ground drops away with distance as on a small world (`horizon_curve_worlds`).
+    Curve,
+    /// The same on a smaller world (`horizon_deep_curve_worlds`): the first copy sinks.
+    CurveDeep,
+    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance.
+    CurveHaze,
+}
+
+impl Horizon {
+    pub const ALL: [Horizon; 5] = [Self::Today, Self::Haze, Self::Curve, Self::CurveDeep, Self::CurveHaze];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Haze => "haze",
+            Self::Curve => "curve",
+            Self::CurveDeep => "curve-deep",
+            Self::CurveHaze => "curve-haze",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.name() == name)
+    }
+}
+
+/// HORIZON's `[light]` knobs: where a torus's copies stop, how the land ends, and how far the
+/// free camera may tilt up to see it. Distances in larger map widths, ground distance from the
+/// camera eye.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HorizonConfig {
+    pub horizon: Horizon,
+    /// The draw distance: nothing past it is drawn (positive).
+    pub horizon_worlds: f32,
+    /// `haze`: the fade's width before the draw distance.
+    pub horizon_band_worlds: f32,
+    /// `curve-haze`: the thin fade's width before the draw distance.
+    pub horizon_limb_worlds: f32,
+    /// `curve`, `curve-haze`: the small world's radius.
+    pub horizon_curve_worlds: f32,
+    /// `curve-deep`: the smaller world's radius.
+    pub horizon_deep_curve_worlds: f32,
+    /// The free camera's lowest tilt, degrees below the horizon (negative: above it; 5 before).
+    pub camera_pitch_min_deg: f32,
+}
+
+impl Default for HorizonConfig {
+    fn default() -> Self {
+        Self {
+            horizon: Horizon::default(),
+            horizon_worlds: 1.5,
+            horizon_band_worlds: 0.5,
+            horizon_limb_worlds: 0.15,
+            horizon_curve_worlds: 2.0,
+            horizon_deep_curve_worlds: 0.75,
+            camera_pitch_min_deg: -10.0,
+        }
+    }
+}
+
+/// HORIZON's knobs in `[light]`.
+pub fn horizon() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.horizon", "mode (today, haze, curve, curve-deep, curve-haze)", Range::any(),
+            "torus: how the land ends at the draw distance; today keeps the torus haze alone"),
+        Row::new("light.horizon_worlds", "larger world-widths", Range::positive(),
+            "torus: draw distance from the camera eye; nothing past it is drawn (not today)"),
+        Row::new("light.horizon_band_worlds", "larger world-widths", Range::nonneg(),
+            "haze: the fade's width, ending at the draw distance"),
+        Row::new("light.horizon_limb_worlds", "larger world-widths", Range::nonneg(),
+            "curve-haze: the thin fade's width, ending at the draw distance"),
+        Row::new("light.horizon_curve_worlds", "larger world-widths", Range::positive(),
+            "curve, curve-haze: radius of the small world the ground bends round"),
+        Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),
+            "curve-deep: radius of the smaller world"),
+        Row::new("light.camera_pitch_min_deg", "degrees", Range::closed(-30.0, 90.0).open_hi(),
+            "free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON)"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
 /// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

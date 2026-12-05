@@ -86,6 +86,14 @@ pub enum Collide {
 /// view tilted steeper to keep the eye a voxel over the columns under it).
 pub const COLLIDE: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
 
+/// HORIZON: where the torus's fade starts, in map widths, the horizon applied: the steep
+/// views' zoom ceiling keeps the frame's ground corners short of it, as before.
+fn haze_start_worlds(p: &cubarium_gpu::voxel::VoxelParams) -> f32 {
+    let side = p.width.max(p.depth).max(1) as f32;
+    let today = (p.torus_haze_start_worlds * side, (p.torus_haze_start_worlds + p.torus_haze_ramp_worlds) * side);
+    p.horizon.haze_depths(side, today).0 / side
+}
+
 /// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a
 /// hundredth of a degree (`ground(x, z)`: the top of column `(x, z)`'s terrain, voxels).
 pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i32) -> Option<f32>) -> f32 {
@@ -278,6 +286,11 @@ pub struct FreeRig {
     /// CAM-COLLIDE: the drawn camera this rig last left; a `current` changed since (placed by a
     /// tool or the wheel) carries no offset.
     drawn: Option<CoreCamera>,
+    /// HORIZON: the lowest tilt an orbit may ask, degrees below the horizon (negative: above
+    /// it); the app's `[light] camera_pitch_min_deg`, taken on each framed frame
+    /// ([`Self::advance_framed`]). [`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)
+    /// until then, the limit before.
+    pub pitch_min: f32,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -310,6 +323,7 @@ impl FreeRig {
             pivot: None,
             pan: None,
             offset: [0.0; 3],
+            pitch_min: cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN,
             held: None,
             drawn: None,
         }
@@ -346,7 +360,7 @@ impl FreeRig {
     /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         if self.lock.is_none() {
-            self.target.orbit(dyaw, dpitch);
+            self.target.orbit_within(dyaw, dpitch, self.pitch_min);
         }
     }
 
@@ -389,8 +403,8 @@ impl FreeRig {
             return;
         }
         match self.pivot() {
-            Some(p) => self.target.orbit_about(p, dyaw, dpitch),
-            None => self.target.orbit(dyaw, dpitch),
+            Some(p) => self.target.orbit_about_within(p, dyaw, dpitch, self.pitch_min),
+            None => self.target.orbit_within(dyaw, dpitch, self.pitch_min),
         }
     }
 
@@ -660,11 +674,14 @@ impl FreeRig {
         let offset = self.clearance_offset();
         self.held = self.held.filter(|_| self.drawn == Some(self.current));
         self.current.focus = std::array::from_fn(|i| self.current.focus[i] - offset[i]);
+        if let Some((_, p)) = limit {
+            self.pitch_min = p.camera_pitch_min_deg;
+        }
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
         if let Some((size, p)) = limit {
             if p.wrap_z {
-                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, haze_start_worlds(p),
                     p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
                 self.target.zoom = goal.zoom;
             }
@@ -699,7 +716,7 @@ impl FreeRig {
         c.slice = t.slice;
         if let Some((size, p)) = limit.filter(|(_, p)| p.wrap_z) {
             let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
-                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                haze_start_worlds(p), p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
                 p.torus_zoom_haze_fraction);
             // A steepening pitch waits for the eased zoom to fit. Merely easing the
             // two independently can reach a steep view while still far outside its
@@ -3065,6 +3082,33 @@ mod tests {
         let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
         p.wrap_z = torus;
         p
+    }
+
+    /// HORIZON: the app's free camera tilts up to its configured lowest tilt (above the
+    /// horizon by default) and no further; set to today's 5 degrees it stops there as before.
+    #[test]
+    fn the_free_camera_tilts_to_the_configured_limit_and_no_further() {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        let size = (1920, 1080);
+        let mut p = world_params(64, 32, 64, true);
+        assert!(p.camera_pitch_min_deg < 0.0, "the app's default looks above the horizon");
+        for limit in [p.camera_pitch_min_deg, PITCH_MIN, -20.0] {
+            p.camera_pitch_min_deg = limit;
+            let mut r = FreeRig::new(CoreCamera::perspective([32.0, 10.0, 32.0], 0.0, 45.0, FOV_Y_DEG, 40.0));
+            step(&mut r, &p, size, 1);
+            r.orbit(0.0, -200.0);
+            assert_eq!(r.target.pitch_deg, limit, "a key turn stops at {limit}");
+            r.orbit(0.0, 100.0);
+            r.grab(Some([32.0, 0.0, 40.0]), Wraps::of(p.width, p.depth, p.wrap_z));
+            r.drag_orbit(0.0, -200.0);
+            assert!((r.target.pitch_deg - limit).abs() < 1e-4, "a drag about a pivot stops at {limit}");
+            step(&mut r, &p, size, 600);
+            assert!((r.current.pitch_deg - limit).abs() < 0.02, "the drawn camera lands at {limit}: {}", r.current.pitch_deg);
+        }
+        // A rig the app never framed keeps today's limit.
+        let mut bare = FreeRig::new(CoreCamera::perspective([0.0; 3], 0.0, 45.0, FOV_Y_DEG, 40.0));
+        bare.orbit(0.0, -200.0);
+        assert_eq!(bare.target.pitch_deg, PITCH_MIN);
     }
 
     /// A locked rig framed afresh on `p` at `size` as the app frames one.

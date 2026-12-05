@@ -835,6 +835,22 @@ pub struct LightConfig {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
+    /// HORIZON: how a torus's land ends at the draw distance (`today`, `haze`, `curve`,
+    /// `curve-deep`, `curve-haze`; `today` is the picture before it).
+    pub horizon: cubarium_voxel::registry::Horizon,
+    /// HORIZON: the draw distance from the eye, larger map widths.
+    pub horizon_worlds: f32,
+    /// HORIZON `haze`: the fade's width before the draw distance, map widths.
+    pub horizon_band_worlds: f32,
+    /// HORIZON `curve-haze`: the thin fade's width, map widths.
+    pub horizon_limb_worlds: f32,
+    /// HORIZON `curve`, `curve-haze`: the small world's radius, map widths.
+    pub horizon_curve_worlds: f32,
+    /// HORIZON `curve-deep`: the smaller world's radius, map widths.
+    pub horizon_deep_curve_worlds: f32,
+    /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
+    /// it; 5 before).
+    pub camera_pitch_min_deg: f32,
     /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
     /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
@@ -1162,6 +1178,13 @@ impl Default for LightConfig {
             torus_zoom_steep_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_steep_pitch_deg,
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
+            horizon: cubarium_voxel::registry::HorizonConfig::default().horizon,
+            horizon_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_worlds,
+            horizon_band_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_band_worlds,
+            horizon_limb_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_worlds,
+            horizon_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_worlds,
+            horizon_deep_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_worlds,
+            camera_pitch_min_deg: cubarium_voxel::registry::HorizonConfig::default().camera_pitch_min_deg,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,
             one_light_full_px: cubarium_voxel::registry::ShadeCapConfig::default().one_light_full_px,

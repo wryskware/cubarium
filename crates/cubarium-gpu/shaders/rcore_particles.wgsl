@@ -65,7 +65,8 @@ fn pVpp(z: f32) -> f32 {
 @vertex
 fn rpVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PVary {
     let p = pInst[ii];
-    var clip = pc.vp * vec4(p.pos.xyz, 1.0);
+    // HORIZON: drawn lower by the bend, as the terrain is (`CoreCam::bend`).
+    var clip = pc.vp * vec4(p.pos.xyz, 1.0) - rcBendDrop(cam.bend, p.pos.xyz) * pc.vp[1];
     if (clip.w <= 1e-4) { return pDead(); }
     let z = dot(p.pos.xyz - cam.origin.xyz, cam.fwd.xyz);
     let vpp = pVpp(z);

@@ -67,6 +67,8 @@ struct CullParams {
     far_px: f32,
     far_band: f32,
     far_height: f32,
+    /// HORIZON: the eye's x and z, the bend's k, 0 ([`LifeCull::set_bend`]).
+    bend: [f32; 4],
 }
 
 /// FAR-COVER-2: the cull's source: `life_cull.wgsl` and the far level's handover rule.
@@ -152,6 +154,8 @@ pub struct LifeCull {
     legacy_bindings: bool,
     pub(crate) solid_glyphs: u32,
     force_overflow: bool,
+    /// HORIZON: the bend the culled cells are drawn with ([`Self::set_bend`]).
+    bend: [f32; 4],
     groups: Option<CullGroups>,
     /// FAR-COVER-2: this frame's far level (`None`: off), and the table bound without one.
     far: Option<FarInput>,
@@ -195,6 +199,12 @@ impl CullPipelines {
 }
 
 impl LifeCull {
+    /// HORIZON: the next culls keep the cells the bend draws into view (the eye's x and z,
+    /// the bend's k; zero flat, as before).
+    pub fn set_bend(&mut self, eye_xz: [f32; 2], k: f32) {
+        self.bend = [eye_xz[0], eye_xz[1], k.max(0.0), 0.0];
+    }
+
     pub fn new(gpu: &Gpu) -> Self {
         Self::with_pipelines(gpu, &CullPipelines::build(gpu))
     }
@@ -224,6 +234,7 @@ impl LifeCull {
             solid_glyphs: 0,
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
+            bend: [0.0; 4],
             far: None,
             far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
         }
@@ -350,6 +361,7 @@ impl LifeCull {
             far_px: self.far.as_ref().filter(|_| !self.legacy_bindings).map_or(0.0, |f| f.px),
             far_band: self.far.as_ref().map_or(0.0, |f| f.band),
             far_height: self.far.as_ref().map_or(0.0, |f| f.height),
+            bend: self.bend,
             draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {

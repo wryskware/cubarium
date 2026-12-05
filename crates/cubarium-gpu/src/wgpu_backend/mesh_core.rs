@@ -111,7 +111,7 @@ const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
 /// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
 const GLYPH_PASS: &str = "// GLYPH_PASS";
 /// The raster's camera block: view-projection, info, opts.
-const RASTER_CAM_BYTES: u64 = 96;
+const RASTER_CAM_BYTES: u64 = 112;
 const SHADE: &str = include_str!("../../shaders/mesh_shade.wgsl");
 const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
 
@@ -977,6 +977,14 @@ fn read_volume(gpu: &Gpu, texture: &wgpu::Texture, origin: [u32; 3], extent: [u3
     Ok((bytes, row as usize))
 }
 
+/// [`in_view`] of `view`, for geometry drawn under its HORIZON bend
+/// ([`CoreView::bent_box`]): a box far away is drawn lower, so it can come into view from
+/// above the picture's top. The same as [`in_view`] when flat.
+pub fn in_view_of(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let (lo, hi) = view.bent_box(lo, hi);
+    in_view(&view.view_proj, lo, hi)
+}
+
 /// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
 pub fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
     let mut all_out = 0b11_1111u32;
@@ -1144,7 +1152,7 @@ impl Laps {
     pub fn in_view<'a>(&'a self, view: &'a CoreView, [w, h, d]: [f32; 3], margin: f32) -> impl Iterator<Item = (i32, i32)> + 'a {
         self.iter().filter(move |&(kx, kz)| {
             let (x0, z0) = (kx as f32 * w, kz as f32 * d);
-            in_view(&view.view_proj, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+            in_view_of(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
                 && haze_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
         })
     }
@@ -1217,7 +1225,11 @@ pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) 
     if !wrap_z {
         return Laps { x: laps(view, [w, h, d], margin), z: 0..1 };
     }
-    let Some((xs, zs)) = extents(view, h, None, margin) else { return Laps { x: 0..0, z: 0..0 } };
+    // HORIZON: a bent copy is drawn as much as the bend's drop at the view's reach lower: room
+    // for it below the slab (and, conservatively, round it), then `Laps::in_view` keeps those seen.
+    let reach = if view.haze_full > 0.0 { view.haze_full } else { view.rays.reach };
+    let sink = super::render_core::horizon::drop(view.bend.max(0.0), reach).min(1.0e5);
+    let Some((xs, zs)) = extents(view, h, None, margin + sink) else { return Laps { x: 0..0, z: 0..0 } };
     let m = f64::from(margin);
     let axis = |[lo, hi]: [f64; 2], size: f32| -> std::ops::Range<i32> {
         let size = f64::from(size);
@@ -3141,6 +3153,9 @@ impl MeshCore {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         for x in [u32::from(glyphs == Some(true)), self.vines.copy_count as u32, self.vines.rows.len() as u32, 0] {
+            rc.extend_from_slice(&x.to_le_bytes());
+        }
+        for x in [view.eye[0], view.eye[2], view.bend, 0.0] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);

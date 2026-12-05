@@ -45,7 +45,7 @@ use anyhow::Result;
 use super::super::Gpu;
 use super::super::render_core::CoreView;
 use super::super::render_core::core_modules::CoreShader;
-use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, in_view, layout, storage, texture, uniform};
+use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, layout, storage, texture, uniform};
 
 /// The water layer's kernels, composed after the mesh shade's source; WATER-V2's screen water
 /// (`waterScreen`) after them.
@@ -801,7 +801,7 @@ impl WaterLayer {
                 mapped_at_creation: false,
             })
         };
-        let raster_cam = uniform_buffer("water raster camera", 80);
+        let raster_cam = uniform_buffer("water raster camera", 96);
         let raster_cam_group = group(gpu, "water raster camera", &pipes.raster_cam_layout, &[(0, raster_cam.as_entire_binding())]);
         let lap_bytes = super::lap_table(pipes.wrap_z);
         let laps = uniform_buffer("water laps", lap_bytes.len() as u64);
@@ -877,8 +877,8 @@ impl WaterLayer {
     }
 
     /// The runs of consecutive chunks (first, count) whose boxes (their columns, up to the
-    /// visible top) lie in view `vp` on lap `lap`.
-    fn chunk_runs(&self, vp: &super::super::render_core::Mat4, lap: i32, lap_z: i32, top: u32) -> Vec<(u32, u32)> {
+    /// visible top) lie in `view` (its HORIZON bend applied) on lap `lap`.
+    fn chunk_runs(&self, view: &CoreView, lap: i32, lap_z: i32, top: u32) -> Vec<(u32, u32)> {
         let [w, _, d] = self.world;
         let (nx, nz) = self.chunks;
         let dx = lap as f32 * w as f32;
@@ -888,7 +888,7 @@ impl WaterLayer {
             let (z0, z1) = (dz + (cz * CHUNK) as f32, dz + ((cz + 1) * CHUNK).min(d) as f32);
             for cx in 0..nx {
                 let (x0, x1) = (dx + (cx * CHUNK) as f32, dx + ((cx + 1) * CHUNK).min(w) as f32);
-                if !in_view(vp, [x0, 0.0, z0], [x1, top as f32, z1]) {
+                if !super::in_view_of(view, [x0, 0.0, z0], [x1, top as f32, z1]) {
                     continue;
                 }
                 let i = cz * nx + cx;
@@ -1074,7 +1074,7 @@ impl WaterLayer {
             return ((centre - span).max(-LAPS)..=(centre + span).min(LAPS - 1))
                 .filter(|&lap| {
                     let dx = lap as f32 * wf;
-                    in_view(&view.view_proj, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32])
+                    crate::wgpu_backend::mesh_core::in_view_of(view, [dx, 0.0, 0.0], [dx + wf, top as f32, d as f32])
                 })
                 .map(|lap| (lap, 0))
                 .collect();
@@ -1087,7 +1087,7 @@ impl WaterLayer {
         z.flat_map(|lz| x.clone().map(move |lx| (lx, lz)))
             .filter(|&(lx, lz)| {
                 let (dx, dz) = (lx as f32 * wf, lz as f32 * df);
-                in_view(&view.view_proj, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
+                crate::wgpu_backend::mesh_core::in_view_of(view, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
                     && super::haze_reach(view, [dx, 0.0, dz], [dx + wf, top as f32, dz + df])
             })
             .collect()
@@ -1283,13 +1283,17 @@ impl WaterLayer {
 
         // The raster.
         let vp = f.view.view_proj;
-        let mut rc = Vec::with_capacity(80);
+        let mut rc = Vec::with_capacity(96);
         for col in vp {
             for x in col {
                 rc.extend_from_slice(&x.to_le_bytes());
             }
         }
         for x in [w as f32, top as f32, h as f32, d as f32] {
+            rc.extend_from_slice(&x.to_le_bytes());
+        }
+        // HORIZON: the bend, as the terrain's raster takes it.
+        for x in [f.view.eye[0], f.view.eye[2], f.view.bend, 0.0] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
@@ -1350,7 +1354,7 @@ impl WaterLayer {
                 }
                 // WATER-FAR: only the chunks in view on this lap, each run of them along x
                 // one multi-draw.
-                for (start, count) in self.chunk_runs(&vp, lap, lap_z, top) {
+                for (start, count) in self.chunk_runs(&f.view, lap, lap_z, top) {
                     pass.multi_draw_indirect(&self.chunk_args, 16 * u64::from(start), count);
                     drawn += count;
                 }

@@ -54,6 +54,7 @@ use cubarium_voxel::World;
 use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
+use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
 mod vine_wall;
 use serde_json::json;
 
@@ -150,6 +151,25 @@ struct Args {
     /// (`pick ...` lines).
     #[arg(long, value_delimiter = ',')]
     sampling: Vec<String>,
+    /// HORIZON: after the cameras, each land's end in turn (`today`, `haze`, `curve`,
+    /// `curve-deep`, `curve-haze`): the app's opening camera (`--start` needed) as
+    /// `OUT/start-<end>/`, it tilted up to `--horizon-tilt` (today: no lower than today's
+    /// limit) as `OUT/tilt-<end>/`, and each camera as `OUT/<camera>-<end>/`.
+    #[arg(long, value_delimiter = ',')]
+    horizons: Vec<String>,
+    #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
+    horizon_tilt: f32,
+    /// HORIZON: the opening camera zoomed out to this eye distance (voxels), `OUT/far-<end>/`
+    /// (0: none).
+    #[arg(long, default_value_t = 0.0)]
+    horizon_far: f32,
+    /// HORIZON: per land's end in `--horizons`, a real-time clip of this many seconds: from the
+    /// opening camera the view tilts up to `--horizon-tilt` over the first half, then pans
+    /// ahead `--horizon-pan` voxels: `OUT/move-<end>/%06d.png`.
+    #[arg(long, default_value_t = 0.0)]
+    horizon_move: f64,
+    #[arg(long, default_value_t = 300.0)]
+    horizon_pan: f32,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -565,6 +585,59 @@ fn found(args: &Args, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// HORIZON's stills and clips (`--horizons`).
+fn horizons(args: &Args, live: &mut Live, out: &Path, chosen: &BTreeMap<String, Shot>, size: (u32, u32),
+    shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
+    use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+    use cubarium_gpu::wgpu_backend::render_core::horizon::LandEnd;
+    let start = live.host.free_camera().context("--horizons needs the opening camera (--start)")?;
+    let mut light = cubarium::voxel::LightConfig::default();
+    for name in &args.horizons {
+        light.horizon = cubarium_voxel::registry::Horizon::from_name(name).with_context(|| format!("unknown horizon {name:?}"))?;
+        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light);
+        live.host.free_edit_look(|look| look.horizon = horizon);
+        let lowest = if horizon.end == LandEnd::Today { PITCH_MIN } else { args.horizon_tilt };
+        let tilt = args.horizon_tilt.max(lowest);
+        let tilted = CoreCamera { pitch_deg: tilt, ..start };
+        let mut shots = vec![(format!("start-{name}"), start), (format!("tilt-{name}"), tilted)];
+        if args.horizon_far > 0.0 {
+            shots.push((format!("far-{name}"), CoreCamera { zoom: args.horizon_far, ..start }));
+        }
+        shots.extend(args.cameras.iter().map(|c| (format!("{c}-{name}"), chosen[c].camera(size))));
+        for (label, cam) in shots {
+            live.aim(&cam)?;
+            let f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick}));
+        }
+        if args.horizon_move > 0.0 {
+            live.aim(&start)?;
+            live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let (secs, pan) = (args.horizon_move, args.horizon_pan);
+            let yaw = start.yaw_deg.to_radians();
+            let drawn = record(live, &out.join(format!("move-{name}")), secs, args.fps, |l, e| {
+                let k = (e / secs) as f32;
+                let up = (2.0 * k).min(1.0);
+                let ahead = (2.0 * k - 1.0).max(0.0) * pan;
+                let want = CoreCamera {
+                    pitch_deg: start.pitch_deg + (tilt - start.pitch_deg) * (up * up * (3.0 - 2.0 * up)),
+                    focus: [start.focus[0] + ahead * yaw.sin(), start.focus[1], start.focus[2] + ahead * yaw.cos()],
+                    ..start
+                };
+                if let Some(c) = l.host.free_camera() {
+                    let d = want.pitch_deg - c.pitch_deg;
+                    if d.abs() > 1e-3 { l.host.free_orbit(0.0, d); }
+                }
+                l.host.free_set_focus(want.focus);
+            })?;
+            clips.insert(format!("move-{name}"), json!({"seconds": secs, "frames_drawn": drawn, "tilt": tilt, "pan": pan}));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -813,6 +886,9 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
+    if !args.horizons.is_empty() {
+        horizons(&args, &mut live, out, &chosen, size, &mut shown, &mut clips)?;
+    }
     if args.vine_fill > 0. {
         let cam = chosen[&args.orbit_camera].camera(size);
         live.host.set_vine_fine(false);

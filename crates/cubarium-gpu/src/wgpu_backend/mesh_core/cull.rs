@@ -77,8 +77,8 @@ impl Cull {
             let entry = lap_entry(wrap_z, lap, lz);
             let (first, gfirst) = (out.args.len(), gargs.len());
             for (b, visible) in self.bounds.iter().zip(&mut self.visible) {
-                *visible = in_view(
-                    &view.view_proj,
+                *visible = super::in_view_of(
+                    view,
                     [dx + b.lo[0], b.lo[1], dz + b.lo[2]],
                     [dx + b.hi[0], b.hi[1], dz + b.hi[2]],
                 );
@@ -95,7 +95,7 @@ impl Cull {
                     for cx in gx * SIDE..((gx + 1) * SIDE).min(c[0]) {
                         let x0 = dx + (cx * CHUNK) as f32;
                         let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
-                        if !in_view(&view.view_proj, [x0, 0.0, z0], [x1, top as f32, z1]) {
+                        if !super::in_view_of(view, [x0, 0.0, z0], [x1, top as f32, z1]) {
                             continue;
                         }
                         for cy in 0..levels {

@@ -1183,7 +1183,7 @@ impl FinePass {
                 .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
                 .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
-                    super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
+                    crate::wgpu_backend::mesh_core::in_view_of(view, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }).collect();
             let meadow_scale = |dx: f32, dz: f32| {
                 let px = px_per_voxel(view, lod_size, [centre[0] + dx, centre[1], centre[2] + dz]);
@@ -1202,7 +1202,7 @@ impl FinePass {
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
                 let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
                 let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
-                super::super::mesh_core::in_view(&view.view_proj, lo, hi)
+                crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
             }));
             if in_laps.is_empty() {
                 // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts

@@ -1367,7 +1367,10 @@ fn motion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let depth = textureLoad(depthIn, p, 0).r;
     var prev: vec4<f32>;
     if (depth < SKY_DEPTH * 0.5) {
-        prev = cam.prevVP * vec4(o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6)), 1.0);
+        // HORIZON: the point drawn here, as last frame's bend drew it.
+        var w = o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6));
+        w.y += rcBendDrop(cam.bend, w) - rcBendDrop(cam.bendPrev, w);
+        prev = cam.prevVP * vec4(w, 1.0);
     } else {
         prev = cam.prevVP * vec4(d, 0.0);
     }

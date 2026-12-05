@@ -9,8 +9,12 @@
 #![forbid(unsafe_code)]
 
 /// The lowest and highest tilt, degrees below the horizon. 90 looks straight down.
+/// HORIZON: [`CoreCamera::orbit_within`] takes a lower one, down to [`PITCH_FLOOR`] (the app's
+/// `[light] camera_pitch_min_deg`); [`PITCH_MIN`] is the limit everywhere else, as before.
 pub const PITCH_MIN: f32 = 5.0;
 pub const PITCH_MAX: f32 = 90.0;
+/// HORIZON: the lowest tilt any setting may ask, degrees below the horizon (30 above it).
+pub const PITCH_FLOOR: f32 = -30.0;
 /// The nearest and farthest zoom: the eye's distance (perspective) or the picture's height
 /// (orthographic), voxels.
 pub const ZOOM_MIN: f32 = 4.0;
@@ -147,8 +151,22 @@ impl CoreCamera {
 
     /// Turn by `dyaw` (kept in [0, 360)) and tilt by `dpitch` (held in its range), degrees.
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
+        self.orbit_within(dyaw, dpitch, PITCH_MIN);
+    }
+
+    /// HORIZON: [`Self::orbit`] with the lowest tilt `lowest` (held in [`PITCH_FLOOR`],
+    /// [`PITCH_MAX`]) instead of [`PITCH_MIN`]: negative looks above the horizon.
+    pub fn orbit_within(&mut self, dyaw: f32, dpitch: f32, lowest: f32) {
+        let lowest = lowest.clamp(PITCH_FLOOR, PITCH_MAX);
         self.yaw_deg = (self.yaw_deg + dyaw).rem_euclid(360.0);
-        self.pitch_deg = (self.pitch_deg + dpitch).clamp(PITCH_MIN, PITCH_MAX);
+        self.pitch_deg = (self.pitch_deg + dpitch).clamp(lowest, PITCH_MAX);
+    }
+
+    /// HORIZON: [`Self::orbit_about`] with the lowest tilt `lowest` ([`Self::orbit_within`]).
+    pub fn orbit_about_within(&mut self, pivot: Vec3, dyaw: f32, dpitch: f32, lowest: f32) {
+        let rel = self.focus_from(pivot);
+        self.orbit_within(dyaw, dpitch, lowest);
+        self.set_focus_from(pivot, rel);
     }
 
     /// ORBIT-PIVOT (Wrysk, 2026-11-02: "when you right click, a ray is cast to whatever terrain
@@ -273,7 +291,8 @@ impl CoreCamera {
     /// cursor.
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
         let per_px = self.picture_height() / size.1 as f32;
-        let tilt = self.pitch_deg.to_radians().sin().max(0.05);
+        // HORIZON: level or looking up, a drag pans as at today's lowest tilt.
+        let tilt = self.pitch_deg.max(PITCH_MIN).to_radians().sin().max(0.05);
         self.pan(-dx * per_px, dy * per_px / tilt);
     }
 
@@ -415,6 +434,7 @@ impl CoreCamera {
                     slice: self.slice,
                     haze_full: 0.0,
                     camera_focus_depth: None,
+                    bend: 0.0,
                 }
             }
             Projection::Orthographic => {
@@ -486,6 +506,23 @@ pub struct CoreView {
     /// The free camera's eye-to-focus view depth, voxels; used by sky/weather framing.
     /// Parallel views without a camera leave this absent for the strip-based fallback.
     pub camera_focus_depth: Option<f32>,
+    /// HORIZON's bend (`render_core::horizon`): every rastered point is drawn `bend d^2`
+    /// voxels lower, `d` its ground distance from [`Self::eye`]. Zero (the default) is flat.
+    pub bend: f32,
+}
+
+impl CoreView {
+    /// HORIZON: the box `lo..hi` widened down by the most the bend can lower any point of it
+    /// (the drop is largest at a corner of its ground rectangle): what a cull of bent
+    /// geometry must test. Unchanged when flat.
+    pub fn bent_box(&self, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+        if self.bend <= 0.0 {
+            return (lo, hi);
+        }
+        let dx = (lo[0] - self.eye[0]).abs().max((hi[0] - self.eye[0]).abs());
+        let dz = (lo[2] - self.eye[2]).abs().max((hi[2] - self.eye[2]).abs());
+        ([lo[0], lo[1] - self.bend * (dx * dx + dz * dz), lo[2]], hi)
+    }
 }
 
 impl CoreView {
@@ -517,6 +554,7 @@ impl CoreView {
             slice,
             haze_full: 0.0,
             camera_focus_depth: None,
+            bend: 0.0,
         }
     }
 

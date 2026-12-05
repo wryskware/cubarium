@@ -55,6 +55,7 @@ pub mod plan_marks;
 pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
+pub mod horizon;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -182,6 +183,9 @@ pub struct CoreLook {
     pub far_cover: Option<life::plant_far::FarSettings>,
     /// Today's haze by world z.
     pub haze: bool,
+    /// HORIZON: where a torus's copies stop and how the land ends there ([`horizon`]);
+    /// `Today` (the default) is the torus haze alone, as before. Rings ignore it.
+    pub horizon: horizon::Horizon,
     pub aa: Antialias,
     /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
     pub skip: bool,
@@ -357,6 +361,7 @@ impl CoreLook {
             vine_limits: None,
             far_cover: None,
             haze: true,
+            horizon: horizon::Horizon::TODAY,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
             water: true,
@@ -854,6 +859,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    /// HORIZON: last frame's eye and bend, in this frame's coordinates (the motion's).
+    prev_bend: Option<([f32; 3], f32)>,
     temporal_pipes: temporal::Pipelines,
     fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
@@ -1002,7 +1009,7 @@ enum MeshStale {
 /// `rcore.wgsl`'s `CoreCam` block, bytes: the one size every primary binds and writes (the
 /// mesh primary's own camera buffer too; `core_cam_matches_the_shader` checks it against the
 /// shader's struct).
-pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
+pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16 + 2 * 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
@@ -1789,6 +1796,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            prev_bend: None,
             temporal_pipes,
             fit_plant_cap: None,
             temporal: None,
@@ -2178,9 +2186,25 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
-    fn haze_full(&self) -> f32 {
-        sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds).1
+    /// The torus fade's start and full ground distances from the eye (voxels) under
+    /// `horizon` (`CoreLook::horizon`); zeros on a ring (and with the torus haze off, under
+    /// `Today`).
+    pub fn torus_depths(&self, horizon: horizon::Horizon) -> (f32, f32) {
+        let today = sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds);
+        if !self.wrap_z {
+            return today;
+        }
+        horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
+    }
+
+    /// HORIZON's bend under `horizon` (`k`, voxels^-1; zero flat): a torus only.
+    pub fn bend(&self, horizon: horizon::Horizon) -> f32 {
+        if self.wrap_z { horizon.bend(self.world_size.0.max(self.world_size.2) as f32) } else { 0.0 }
+    }
+
+    fn haze_full(&self, look: &CoreLook) -> f32 {
+        self.torus_depths(look.horizon).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
@@ -2192,7 +2216,7 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: haze_cull_depth(look, self.cull_haze_laps && self.sky_look.on, self.haze_full()),
+            haze_full: haze_cull_depth(look, self.cull_haze_laps && self.sky_look.on, self.haze_full(&look)),
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -2957,6 +2981,7 @@ impl RenderCore {
     pub fn reset_history(&mut self) {
         self.temporal = None;
         self.prev_view_proj = None;
+        self.prev_bend = None;
     }
 
     /// The camera's focus moved by `-shift` voxels in x (`CoreCamera::wrap`): carry last
@@ -2964,6 +2989,9 @@ impl RenderCore {
     pub fn shift_history(&mut self, shift: f32) {
         if let Some(m) = &mut self.prev_view_proj {
             *m = camera::shifted_x(m, shift);
+        }
+        if let Some((eye, _)) = &mut self.prev_bend {
+            eye[0] -= shift;
         }
     }
 
@@ -3209,10 +3237,7 @@ impl RenderCore {
         let normal_sky = sky.on && !plan_only;
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
-        let (torus_start, torus_full) = sky::torus_haze_depths(
-            self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds,
-        );
+        let (torus_start, torus_full) = self.torus_depths(look.horizon);
         let full_haze = if look.haze && self.sky_look.on {
             torus_full
         } else {
@@ -3220,6 +3245,7 @@ impl RenderCore {
         };
         let haze_view = CoreView {
             haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
+            bend: self.bend(look.horizon),
             ..*view
         };
         let view = &haze_view;
@@ -3311,6 +3337,11 @@ impl RenderCore {
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        // HORIZON: this frame's bend and last frame's, for the motion (`CoreCam::bend`).
+        let (prev_eye, prev_bend) = self.prev_bend.unwrap_or((view.eye, view.bend));
+        for x in [view.eye[0], view.eye[2], view.bend, 0.0, prev_eye[0], prev_eye[2], prev_bend, 0.0] {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         if let Some((_, c)) = &temporal {
@@ -3343,6 +3374,7 @@ impl RenderCore {
             gpu.queue.write_buffer(&ray.list, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
         }
         self.prev_view_proj = Some(view.view_proj);
+        self.prev_bend = Some((view.eye, view.bend));
 
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(f) = timing {

@@ -43,6 +43,15 @@ struct CullParams {
     farPx: f32,
     farBand: f32,
     farHeight: f32,
+    // HORIZON: the eye's x and z, the bend k (cells drawn k d^2 lower; 0 flat); -
+    bend: vec4<f32>,
+}
+
+// HORIZON: the box's floor as low as the bend draws any of it (largest at a ground corner).
+fn bentLo(lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
+    let dx = max(abs(lo.x - cp.bend.x), abs(hi.x - cp.bend.x));
+    let dz = max(abs(lo.z - cp.bend.y), abs(hi.z - cp.bend.y));
+    return vec3(lo.x, lo.y - cp.bend.z * (dx * dx + dz * dz), lo.z);
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -127,7 +136,8 @@ fn cullScale(c: vec4<u32>) -> f32 {
 }
 
 // Whether any of the bounds `lo..hi` can be in the view's clip volume.
-fn inView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+fn inView(flatLo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let lo = bentLo(flatLo, hi);
     var allOut = 63u;
     for (var i = 0u; i < 8u; i++) {
         let p = vec3(
@@ -201,7 +211,8 @@ struct ChunkClip {
     depth: vec2<f32>,
 }
 
-fn projectChunk(lo: vec3<f32>, hi: vec3<f32>) -> ChunkClip {
+fn projectChunk(flatLo: vec3<f32>, hi: vec3<f32>) -> ChunkClip {
+    let lo = bentLo(flatLo, hi);
     var clipLo = vec4(3.4028234e38);
     var clipHi = -clipLo;
     for (var i = 0u; i < 8u; i++) {
