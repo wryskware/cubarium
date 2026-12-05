@@ -395,6 +395,11 @@ pub struct Stands {
     vine_cells: bool,
     /// Covered faces to draw instead of the flora's own: a fixture posing spur phases.
     cover_override: Option<Vec<FaceDraw>>,
+    /// SEED-MARKS: the faces ground cover grows on that a view whose field was drawn as
+    /// tufts no longer shows ([`Stands::set_covered_faces`]), sorted; no seed mark draws there.
+    covered_faces: Option<std::sync::Arc<Vec<Site>>>,
+    /// The covered faces changed since the last marks pass: the next walks every site.
+    covered_moved: bool,
     /// Which flora stand (its index in `FloraView::stands`, plus one) placed each cell,
     /// 0 for a ground mark, a log or a vine; empty unless [`Stands::track_owners`] asked.
     /// The GPU renderer's lit tier reads it: the model never lets a stand shade itself.
@@ -613,6 +618,23 @@ pub fn cap_wood(stand: &Stand, sc: &cubarium_voxel_flora::SpeciesConfig) -> Opti
     (wood >= sc.alive_min && wood > 0.0).then_some(wood.min(stand.wood.max(0.0)))
 }
 
+/// **The seed mark `g` draws** (SEED-MARKS): [`FloraView::seed_mark_shown`], which hides it
+/// on a face the view's stands or field cover, and none on a face of `covered` (sorted: the
+/// field's covered faces a tufted view no longer shows, [`Stands::set_covered_faces`]).
+pub(crate) fn seed_mark_drawn(g: &cubarium_voxel_flora::Ground, flora: &FloraView<'_>, covered: &[Site]) -> Option<Species> {
+    flora.seed_mark_shown(g).filter(|_| covered.binary_search(&g.site).is_err())
+}
+
+/// The legacy ground marks the stand rebuild compares ([`cubarium_session::view_state::ground_marks`]),
+/// the seed's with [`seed_mark_drawn`]'s `covered` faces as well.
+pub(crate) fn ground_marks_drawn(g: &cubarium_voxel_flora::Ground, flora: &FloraView<'_>, covered: &[Site]) -> [u8; 4] {
+    let mut marks = cubarium_session::view_state::ground_marks(g, flora);
+    if marks[3] != 0 && covered.binary_search(&g.site).is_ok() {
+        marks[3] = 0;
+    }
+    marks
+}
+
 /// `stand` as it is drawn: on the face [`drawn_site`] picks, and a saprotroph at the size of
 /// its caps ([`cap_wood`]) or not at all.
 pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Drawn {
@@ -758,6 +780,8 @@ impl Stands {
             model_tags: Vec::new(),
             vine_cells: true,
             cover_override: None,
+            covered_faces: None,
+            covered_moved: false,
             owner: SparseGrid::new(0, 0),
             placing: 0,
             stand_ids: Vec::new(),
@@ -1034,6 +1058,7 @@ impl Stands {
         if (self.width, self.height, self.depth) != (c.width, c.height, c.depth) {
             let stand_ids = std::mem::take(&mut self.stand_ids);
             let (vine_cells, cover_override) = (self.vine_cells, self.cover_override.take());
+            let covered_faces = self.covered_faces.take();
             let owners = !self.owner.is_empty();
             let emission = self.emission;
             let (incremental, film_now) = (self.inc.is_some(), self.film_now);
@@ -1046,6 +1071,7 @@ impl Stands {
             self.vine_cells = vine_cells;
             self.emission = emission;
             self.cover_override = cover_override;
+            self.covered_faces = covered_faces;
             self.film_now = film_now;
             self.set_incremental(incremental);
             self.set_film_every(film_every);
@@ -1153,7 +1179,7 @@ impl Stands {
         // bank that is only waiting draws nothing, nor does a face ground cover holds
         // ([`FloraView::seed_mark_shown`]).
         for g in flora.ground {
-            let Some(species) = flora.seed_mark_shown(g) else {
+            let Some(species) = seed_mark_drawn(g, &flora, self.covered()) else {
                 continue;
             };
             let Some(style) = self.new_style(StyleId::Seed(species.index() as u8), seed_style(species)) else {
@@ -1185,6 +1211,28 @@ impl Stands {
     /// Draw these covered faces instead of the flora's own; `None` goes back to them.
     pub fn set_cover_draws(&mut self, draws: Option<Vec<FaceDraw>>) {
         self.cover_override = draws;
+    }
+
+    /// **The faces ground cover grows on beyond what the view shows** (SEED-MARKS): with
+    /// the field drawn as tufts, the views the renderer reads have no field, and a tuft
+    /// stands on only some covered faces, so the field's covered faces come beside the
+    /// view ([`crate::voxel::tufts::Tufts::covered`]), sorted by site. No seed mark draws
+    /// on them. `None`: the view's own stands and field say it all.
+    pub fn set_covered_faces(&mut self, covered: Option<std::sync::Arc<Vec<Site>>>) {
+        let same = match (&self.covered_faces, &covered) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.covered_moved = true;
+            self.covered_faces = covered;
+        }
+    }
+
+    /// [`Stands::set_covered_faces`]' faces, empty when none were given.
+    pub(crate) fn covered(&self) -> &[Site] {
+        self.covered_faces.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// The latticevine's covered faces as plain voxel cells, last: each is a crown cell

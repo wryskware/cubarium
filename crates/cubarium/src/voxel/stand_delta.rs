@@ -456,7 +456,9 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     inc.changed.clear();
     // A rebuild from nothing restamps everything anyway.
     let touch = inc.touch.take().filter(|_| !inc.reset && inc.started);
-    let sites = sites.filter(|_| inc.started && !inc.reset && flora.tick >= inc.ground_tick);
+    // SEED-MARKS: covered faces that moved may hide or show a mark at any site.
+    let sites = sites.filter(|_| inc.started && !inc.reset && flora.tick >= inc.ground_tick && !s.covered_moved);
+    s.covered_moved = false;
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
@@ -992,7 +994,7 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             (ground_at, marks_at, drawn_at) = (0, 0, 0);
         }
         let g = seek_ground(flora.ground, &mut ground_at, site);
-        let now = g.map(|g| cubarium_session::view_state::ground_marks(g, &flora));
+        let now = g.map(|g| super::ground_marks_drawn(g, &flora, s.covered()));
         let was = patch_site_from(&mut inc(s).ground, &mut marks_at, site, now).unwrap_or_default();
         let now = now.unwrap_or_default();
         let force = touch.is_some_and(|t| t.over(s.width, site));
@@ -1058,7 +1060,7 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     inc(s).seed_expiries.clear();
     crate::sink::gpu::pack_timer::count!("#mark sites", flora.ground.len());
     for g in flora.ground {
-        let value = cubarium_session::view_state::ground_marks(g, &flora);
+        let value = super::ground_marks_drawn(g, &flora, s.covered());
         if let Some(at) = seed_expiry(g, value, flora) { inc(s).seed_expiries.insert((at, g.site)); }
         new.push((g.site, value));
     }

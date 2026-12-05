@@ -1354,6 +1354,7 @@ impl Encoder {
         };
         let tag = d.map(|d| FloraTag { generation: d.generation, base: d.base, end: d.end });
         let (view, flora, fauna) = snap.scene_views();
+        self.stands.set_covered_faces(snap.covered_faces());
         let same;
         let changes = match since {
             FloraSince::Whole => None,
@@ -2821,6 +2822,11 @@ mod changes_tests;
 #[cfg(test)]
 #[path = "tests/cover_wire_stands.rs"]
 mod cover_wire_stands;
+
+/// SEED-MARKS: no seed mark on field or stand cover, through the copier into the encoder.
+#[cfg(test)]
+#[path = "tests/seed_marks_field.rs"]
+mod seed_marks_field;
 
 /// SEED-MARKS: the change-only mark pass revisits the faces of listed stands.
 #[cfg(test)]

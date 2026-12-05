@@ -5874,19 +5874,19 @@ impl<'a> FloraView<'a> {
             .map(|i| &self.ground[i])
     }
 
-    /// **Whether living ground cover grows on `site`'s face** (Wrysk 2026-12-02, "No seed
-    /// marks on ground cover"): a [`SpeciesConfig::ground_cover`] stand on the face with
-    /// foliage (a carpet stand, or a tuft the snapshot merged in from the field), or a field
-    /// cell on the face holding a stock with cover and foliage. A cover grazed to bare stems
-    /// or gone counts as bare ground. Two binary searches at most.
+    /// **Whether ground cover grows on `site`'s face** (Wrysk 2026-12-03, "No seed marks on
+    /// ground cover"), judged by what is drawn there: a [`SpeciesConfig::ground_cover`] stand
+    /// on the face with base tissue (a carpet stand, or a tuft the snapshot merged in from the
+    /// field), or a field cell on the face that grows cover ([`groundcover::FieldCell::grows_cover`]).
+    /// A cover grazed to its stubble still draws and still counts; one whose tissue is gone
+    /// (dead) counts as bare ground. Two binary searches at most. A view whose field was
+    /// drawn as tufts (no field) knows only the tufts: the renderer carries the field's
+    /// covered faces beside it (`crate::voxel::tufts::Tufts::covered` in the app).
     pub fn ground_covered(&self, site: Site) -> bool {
         self.stands_on(site)
             .iter()
-            .any(|s| s.foliage > 0.0 && self.config.species(s.species).ground_cover)
-            || self
-                .field
-                .cell_at(site)
-                .is_some_and(|c| c.stocks.iter().any(|s| s.cover > 0.0 && s.foliage > 0.0))
+            .any(|s| s.wood > 0.0 && self.config.species(s.species).ground_cover)
+            || self.field.cell_at(site).is_some_and(|c| c.grows_cover(self.config))
     }
 
     /// The seed mark `g` draws ([`Ground::seed_mark`]), except on a face ground cover holds

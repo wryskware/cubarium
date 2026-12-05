@@ -1,7 +1,8 @@
 //! SEED-MARKS: a seed mark draws on bare ground only (Wrysk 2026-12-02, design/direction.md
 //! "No seed marks on ground cover"). A face ground cover holds draws no mark, whether the
 //! cover lives as a carpet stand (or a tuft merged into the stand list) or as the field's
-//! cell; grazed to bare stems or gone, the mark comes back. Checked through the full rebuild,
+//! cell; grazed to stubble the cover still draws and still hides it (SEED-MARKS, 2026-12-04:
+//! "if the cover on a face draws anything, the mark is hidden"); gone, the mark comes back. Checked through the full rebuild,
 //! the change-only rebuild and the legacy surface marks the Godot feed reads.
 #![forbid(unsafe_code)]
 
@@ -131,22 +132,22 @@ fn a_qualifying_bank_on_bare_ground_draws_its_mark() {
 }
 
 #[test]
-fn a_carpet_stand_on_the_face_hides_the_mark_and_grazing_or_death_brings_it_back() {
+fn a_carpet_stand_on_the_face_hides_the_mark_and_death_brings_it_back() {
     let mut r = Rig::new();
     assert_eq!(r.draw(&Cover::Bare), [SHOWN, SHOWN]);
     assert_eq!(r.draw(&Cover::Stand(turf(0.8, 0.4))), [HIDDEN, SHOWN], "turf on site 2 only");
-    assert_eq!(r.draw(&Cover::Stand(turf(0.8, 0.0))), [SHOWN, SHOWN], "grazed to bare stems");
+    assert_eq!(r.draw(&Cover::Stand(turf(0.8, 0.0))), [HIDDEN, SHOWN], "grazed to bare stems: still drawn");
     assert_eq!(r.draw(&Cover::Stand(turf(0.8, 0.4))), [HIDDEN, SHOWN], "grown back");
     assert_eq!(r.draw(&Cover::Bare), [SHOWN, SHOWN], "the stand dead and gone");
 }
 
 #[test]
-fn a_field_cell_with_cover_hides_the_mark_and_grazing_or_death_brings_it_back() {
+fn a_field_cell_with_cover_hides_the_mark_and_death_brings_it_back() {
     let mut r = Rig::new();
     assert_eq!(r.draw(&Cover::Bare), [SHOWN, SHOWN]);
     // A thin cover still counts: the face is grass, even where no tuft happens to stand.
     assert_eq!(r.draw(&Cover::Field(turf(0.05, 0.02))), [HIDDEN, SHOWN], "turf cover on site 2 only");
-    assert_eq!(r.draw(&Cover::Field(turf(0.8, 0.0))), [SHOWN, SHOWN], "grazed to bare stems");
+    assert_eq!(r.draw(&Cover::Field(turf(0.8, 0.0))), [HIDDEN, SHOWN], "grazed to stubble: still drawn");
     assert_eq!(r.draw(&Cover::Field(turf(0.8, 0.4))), [HIDDEN, SHOWN], "grown back");
     assert_eq!(r.draw(&Cover::Bare), [SHOWN, SHOWN], "the cover dead and its cell gone");
 }
@@ -163,4 +164,13 @@ fn a_stand_that_is_not_ground_cover_leaves_the_mark() {
     let fv = FloraView { ground: &ground, stands: std::slice::from_ref(&tree), field: &empty, tick: TICK, config: &cfg, ..r.flora.view() };
     assert!(!fv.ground_covered(site(2)));
     assert_eq!(fv.seed_mark_shown(&ground[0]), Some(Species::Springturf));
+}
+
+#[test]
+fn a_field_stock_with_no_tissue_or_no_cover_draws_nothing_and_leaves_the_mark() {
+    let mut r = Rig::new();
+    let mut dead = turf(0.8, 0.0);
+    dead.wood = 0.0;
+    assert_eq!(r.draw(&Cover::Field(dead)), [SHOWN, SHOWN], "no base tissue");
+    assert_eq!(r.draw(&Cover::Field(turf(0.0, 0.0))), [SHOWN, SHOWN], "no cover");
 }
