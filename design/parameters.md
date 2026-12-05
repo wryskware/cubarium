@@ -800,7 +800,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1272 rows)
+**`flora.*`** (1271 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2045,7 +2045,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
 | `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
 | `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
-| `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
