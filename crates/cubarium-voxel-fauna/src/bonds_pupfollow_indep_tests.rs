@@ -13,7 +13,8 @@
 //! 4. A packmate standing at the den is not followed; nor one walking toward the den.
 //! 5. Following a carer who walks on past `pup_kill_m`, the pup never goes beyond `pup_kill_m`
 //!    (plus a small tolerance) and comes home; two `pup_kill_m` values.
-//! 6. When the carer breaks into a run, the pup stops following and comes home.
+//! 6. When the carer breaks into a run, the pup stops following and comes home: a scripted
+//!    run, and a real chase (she rushes a calf by her own rules).
 //! 7. A pup that loses its carer gives up after `pup_follow_lost_s` and comes home; with a longer
 //!    hold it stays out toward her last sensed point for longer. Two holds.
 //! 8. A grown hound of another pack walking out is not followed; a grown packmate (not the
@@ -32,10 +33,14 @@
 //! Fixture fact (brief): the hound rules run in id order and a pup reads its carer's movement
 //! COMMAND, so the pup is founded FIRST here and every grown hound after it. A carer "walked by
 //! script" runs a fixed controller (no tactic runs over it) that holds one forward command and
-//! a fixed heading; in case 1 the mother walks to the kill by her own rules. A child of
-//! `tactics_tests`.
+//! a fixed heading; where the command itself is the point (case 4, and the run in case 6) she
+//! is instead HELD: her pose and held command set before every tick, her own rules running
+//! after the pup has read them (a fixed controller's answer is clamped to at most 1, so it
+//! cannot run, and its hungry roaming layer may override it). In case 1 the mother walks to the
+//! kill by her own rules, and case 6 also has a real chase: she stalks and rushes a calf by her
+//! own rules. A child of `tactics_tests`.
 
-use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, drive};
+use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, drive, introduce};
 use crate::bonds::BondKind;
 use crate::test_social::{make_dependent, tie};
 use crate::{Activity, Command, Fauna, FaunaConfig, Founder, StartingStores};
@@ -429,47 +434,57 @@ fn bonds_pupfollow_indep_a_pup_that_is_not_hungry_does_not_follow() {
 
 // ------------------------------------------------------------------ 4. who is not followed
 
-/// The family in the scripted scene (sight [`SIGHT_M`]), the mother walked by script at `fwd`
-/// from `start` facing `heading`; she is stopped (forward 0) once `stop(scene, mother)` holds.
-/// Held hungry every tick. Watched `secs`; returns the farthest the pup got from the den.
-fn scripted_far(start: (f64, f64), heading: f64, walk: bool, stop: impl Fn(&Scene, u64) -> bool, secs: f64) -> f64 {
+/// Hound `id` HELD this tick, before the step: at `at`, facing `heading_rad`, its held
+/// movement command `forward` (0: it stands), hungry. Its own heuristic and rules stay on and
+/// run after the pup (a higher id), so they overwrite this only once the pup has read it; the
+/// next hold puts it back. (A fixed controller is not enough: its Brain-layer answer is
+/// clamped to at most 1 and its hungry roaming layer may override it.)
+fn hold(f: &mut Fauna, id: u64, at: (f64, f64), heading_rad: f64, forward: f64) {
+    place(f, id, at, heading_rad);
+    hungry(f, id, 1.0);
+    f.body_mut(id).founder_state.held = crate::controller::Actions { forward, turn: 0.0, feed: 0.0 };
+}
+
+/// The point `d` metres from `from` along `heading_rad` (x by its sine, z by its cosine).
+fn along((x, z): (f64, f64), heading_rad: f64, d: f64) -> (f64, f64) {
+    (x + d * heading_rad.sin(), z + d * heading_rad.cos())
+}
+
+/// The family in the scripted scene (sight [`SIGHT_M`]), the mother held ([`hold`]) on a
+/// straight walk from `start` facing `heading`: `walk_m` metres at [`pace`] (the matching
+/// speed, `pace` of the lineage's cruise), then standing there; `walk_m` 0: she stands at
+/// `start` the whole time. Watched `secs`; returns the farthest the pup got from the den.
+fn scripted_far(start: (f64, f64), heading: f64, walk_m: f64, secs: f64) -> f64 {
     let mut s = scene(BASE, |_| {});
     let (b, p) = family(&mut s, TRAVEL_AGE_S);
-    let fwd = if walk { pace(&s, b, p) } else { 0.0 };
-    script(&mut s, b, fwd);
-    place(&mut s.f, b, start, heading);
-    let mut stopped = !walk;
+    let fwd = pace(&s, b, p);
+    let speed = fwd * s.f.config.manifest(VH).cruise_m_per_s;
+    assert!(speed > 0.0, "fixture: a walking speed");
     let mut far = 0.0f64;
     for t in 0..ticks(secs) {
+        let d = (speed * t as f64 * DT).min(walk_m);
+        hold(&mut s.f, b, along(start, heading, d), heading, if d < walk_m { fwd } else { 0.0 });
         s.step();
-        hungry(&mut s.f, b, 1.0);
-        if t == 0 && walk {
-            assert!((held_forward(&s.f, b) - fwd).abs() < 1e-6, "fixture: the scripted command is held ({} against {fwd})", held_forward(&s.f, b));
-        }
-        if !stopped && stop(&s, b) {
-            script(&mut s, b, 0.0);
-            stopped = true;
-        }
         far = far.max(s.from_den(p));
     }
     far
 }
 
-/// **Requirement 4.** Control: the mother walking out east from the den is followed (the pup
-/// goes beyond the den radius by half a metre within 15 s). The mother standing at the den
+/// **Requirement 4.** Control: the mother walking out east from the den (6 m) is followed (the
+/// pup goes beyond the den radius by half a metre within 15 s). The mother standing at the den
 /// (hungry, forward 0) for 15 s: the pup never leaves the den radius. The mother walking toward
 /// the den from 3 m east of it, stopped 0.6 m short of its centre: the pup never leaves the den
-/// radius.
+/// radius. All three by the same hold, so the control shows the pup reads it.
 #[test]
 fn bonds_pupfollow_indep_a_packmate_standing_at_the_den_or_walking_toward_it_is_not_followed() {
     let (cx, cz) = den_centre();
-    let far = scripted_far(carer_spot(), EAST, true, |s, b| s.from_den(b) >= 6.0, 15.0);
+    let far = scripted_far(carer_spot(), EAST, 6.0, 15.0);
     assert!(far > DEN_R + 0.5, "control: a mother walking out from the den is followed ({far:.2} m)");
 
-    let far = scripted_far(carer_spot(), EAST, false, |_, _| false, 15.0);
+    let far = scripted_far(carer_spot(), EAST, 0.0, 15.0);
     assert!(far <= DEN_R, "a mother standing at the den is not followed ({far:.2} m)");
 
-    let far = scripted_far((cx + 3.0, cz - 0.3), WEST, true, |s, b| s.at(b).0 <= cx + 0.6, 15.0);
+    let far = scripted_far((cx + 3.0, cz - 0.3), WEST, 2.4, 15.0);
     assert!(far <= DEN_R, "a mother walking toward the den is not followed ({far:.2} m)");
 }
 
@@ -486,7 +501,7 @@ struct TrailSeen {
     event: bool,
     /// Within the den radius at the end.
     home_at_end: bool,
-    /// The carer's highest held forward on the ticks after the event.
+    /// The carer's highest held forward, as the pup reads it, on the ticks after the event.
     carer_fwd_after: f64,
     /// The farthest the pup got west of the den centre (toward the decoy), over the watch.
     west_m: f64,
@@ -495,7 +510,8 @@ struct TrailSeen {
 #[derive(Clone, Copy, PartialEq)]
 enum Event {
     None,
-    /// The carer breaks into a run (her sprint forward, by script).
+    /// The carer breaks into a run: from then on held ([`hold`]) at her sprint forward, moving
+    /// east at its speed (by script).
     Run,
     /// The layer is saved and loaded (controllers reinstalled, as a driver does); a grown
     /// packmate stands still 2.5 m west of the den as a decoy.
@@ -522,10 +538,20 @@ fn trail(k: Knobs, stop_m: f64, event: Event, secs: f64) -> TrailSeen {
     script(&mut s, b, fwd);
     let mut seen = TrailSeen::default();
     let mut stopped = false;
+    // The run, once begun: where she broke into it, her sprint forward, its speed, ticks run.
+    let mut run: Option<((f64, f64), f64, f64, usize)> = None;
     for _ in 0..ticks(secs) {
+        if let Some((from, top, speed, k)) = run.as_mut() {
+            // Run on east to 15 m from the den, then stand.
+            let left = (15.0 - (from.0 - den_centre().0)).max(0.0);
+            let d = (*speed * *k as f64 * DT).min(left);
+            hold(&mut s.f, b, along(*from, EAST, d), EAST, if d < left { *top } else { 0.0 });
+            *k += 1;
+            seen.carer_fwd_after = seen.carer_fwd_after.max(held_forward(&s.f, b));
+        }
         s.step();
         hungry(&mut s.f, b, 1.0);
-        if !stopped && s.from_den(b) >= stop_m {
+        if run.is_none() && !stopped && s.from_den(b) >= stop_m {
             script(&mut s, b, 0.0);
             stopped = true;
         }
@@ -535,14 +561,17 @@ fn trail(k: Knobs, stop_m: f64, event: Event, secs: f64) -> TrailSeen {
         seen.west_m = seen.west_m.max(-dx);
         if seen.event {
             seen.far_after_m = seen.far_after_m.max(d);
-            seen.carer_fwd_after = seen.carer_fwd_after.max(held_forward(&s.f, b));
         } else if event != Event::None && d >= 2.0 {
             seen.event = true;
             seen.at_event_m = d;
             match event {
                 Event::Run => {
+                    // Her own heuristic back on (no fixed controller to clamp the command);
+                    // from the next tick she is held at her sprint, the pup reading it first.
+                    own_heuristic(&mut s.f, b);
                     let top = crate::gait::sprint_forward(&s.f.config, VH);
-                    script(&mut s, b, top);
+                    let speed = top * s.f.config.manifest(VH).cruise_m_per_s;
+                    run = Some((s.at(b), top, speed, 1));
                 }
                 Event::SaveLoad => {
                     let bytes = crate::snapshot::encode(&s.f);
@@ -580,10 +609,11 @@ fn bonds_pupfollow_indep_a_trailing_pup_keeps_within_pup_kill_m_of_its_den_and_c
     }
 }
 
-/// **Requirement 6.** `pup_kill_m` 8 m, the hold 10 s. Control: with no run the pup follows its
-/// walking mother past 3.5 m. With the mother breaking into a run once the pup is 2 m out (and
-/// stopping 15 m out, so she does not run round the ring), the pup gets no more than [`TOL_M`]
-/// farther from the den than it was then, and is home at the end.
+/// **Requirement 6, scripted.** `pup_kill_m` 8 m, the hold 10 s. Control: with no run the pup
+/// follows its walking mother past 3.5 m. With the mother breaking into a run once the pup is 2 m
+/// out (held at her sprint forward and moving at its speed, stopping 15 m out so she does not
+/// run round the ring), the pup gets no more than [`TOL_M`] farther from the den than it was
+/// then, and is home at the end.
 #[test]
 fn bonds_pupfollow_indep_a_pup_stops_following_when_its_carer_breaks_into_a_run() {
     let k = Knobs { kill_m: 8.0, follow_lost_s: 10.0, ..BASE };
@@ -593,6 +623,100 @@ fn bonds_pupfollow_indep_a_pup_stops_following_when_its_carer_breaks_into_a_run(
     assert!(run.carer_fwd_after > 1.0, "fixture: the mother runs ({run:?})");
     assert!(run.far_after_m <= run.at_event_m + TOL_M, "the pup stops following when its mother runs ({run:?})");
     assert!(run.home_at_end, "the pup comes home ({run:?})");
+}
+
+/// The calf in the real chase lies this far east of the den centre: beyond the chase's
+/// `pup_kill_m` ([`CHASE_KILL_M`]), so a kill made there is not one the pup may walk out to, and
+/// the rush ([`COMMIT_M`] short of it) comes inside the leash.
+const CALF_DX: f64 = 8.5;
+const CHASE_KILL_M: f64 = 7.0;
+const COMMIT_M: f64 = 2.5;
+
+/// What the real chase saw.
+#[derive(Debug, Default)]
+struct ChaseSeen {
+    /// The tick the mother's own rules first held a forward above 1 (the rush), and the pup's
+    /// and her distances from the den then.
+    rush_at: Option<usize>,
+    pup_at_rush_m: f64,
+    mother_at_rush_m: f64,
+    /// The pup's farthest from the den after the rush.
+    far_after_m: f64,
+    /// Seconds after the rush at which the pup was first back within the den radius.
+    home_s: Option<f64>,
+    /// The calf wounded (struck) at some point.
+    calf_struck: bool,
+}
+
+/// **Requirement 6, a real chase.** The family at the den (sight [`SIGHT_M`], `pup_kill_m`
+/// [`CHASE_KILL_M`]), the mother hungry on her own heuristic and rules, nothing scripted for her;
+/// a standing loftstrider calf (a fifth of the grown body, no vigilance, no controller of its
+/// own) [`CALF_DX`] east of the den. The hunt knobs are set so she takes it: no value floor, the
+/// stalk on (`stalk_margin` > 0) but never slower than her asked walk, no freeze, the rush at
+/// [`COMMIT_M`] and the close-in inside that (1 m). She walks out to it (her own walk, which the
+/// pup follows) and breaks into a run at the rush. From the rush on the pup gets no more than
+/// [`TOL_M`] farther from the den than it was then, and it is back within the den radius within
+/// 20 s of the rush.
+#[test]
+fn bonds_pupfollow_indep_a_pup_turns_home_when_its_carer_breaks_into_a_real_chase() {
+    let k = Knobs { kill_m: CHASE_KILL_M, follow_lost_s: 10.0, ..BASE };
+    let mut s = scene(k, |c| {
+        let ls = &mut c.founders[PREY.index()];
+        ls.active = Activity::Always;
+        ls.agility = 0.0;
+        ls.vigilance.mode = crate::VigilMode::None;
+        let pk = c.founders[VH.index()].pack.as_mut().expect("the Veilhound's pack table");
+        pk.stalk_margin = 1e6;
+        pk.commit_m = COMMIT_M;
+        pk.close_in_m = 1.0;
+        pk.stalk_freeze = false;
+        pk.tactics.commit_value = f64::MIN;
+        pk.tactics.test_floor = f64::MIN;
+        pk.tactics.give_up_value = f64::MIN;
+    });
+    let (b, p) = family(&mut s, TRAVEL_AGE_S);
+    hungry(&mut s.f, b, 0.6);
+    let calf = introduce(&mut s.f, &s.w, PREY, StartingStores::FULL);
+    let max = s.f.config.founder(PREY).core.body_max;
+    s.f.body_mut(calf).body = 0.2 * max;
+    let (cx, cz) = den_centre();
+    let calf_at = (cx + CALF_DX, cz);
+    place(&mut s.f, calf, calf_at, EAST);
+    drive(&mut s.f, calf, 0.0, false);
+    assert!(CALF_DX > CHASE_KILL_M + 1.0, "fixture: a kill at the calf is beyond the pup's reach");
+    assert!(CALF_DX - COMMIT_M < CHASE_KILL_M - FOLLOW_M, "fixture: the rush comes inside the leash");
+
+    let mut seen = ChaseSeen::default();
+    for t in 0..ticks(45.0) {
+        s.step();
+        hungry(&mut s.f, b, 0.6);
+        let d = s.from_den(p);
+        seen.calf_struck |= s.f.view().animal(calf).is_none_or(|a| a.wound > 0.0);
+        match seen.rush_at {
+            None => {
+                if held_forward(&s.f, b) > 1.0 {
+                    seen.rush_at = Some(t);
+                    seen.pup_at_rush_m = d;
+                    seen.mother_at_rush_m = s.from_den(b);
+                }
+            }
+            Some(t0) => {
+                seen.far_after_m = seen.far_after_m.max(d);
+                if seen.home_s.is_none() && d <= DEN_R {
+                    seen.home_s = Some((t - t0) as f64 * DT);
+                }
+            }
+        }
+    }
+    let rush = seen.rush_at.unwrap_or_else(|| panic!("fixture: the mother breaks into a run on the calf by her own rules ({seen:?})"));
+    assert!(rush <= ticks(25.0), "fixture: the rush comes early enough to watch 20 s after it ({seen:?})");
+    assert!(
+        seen.pup_at_rush_m > DEN_R + 0.5,
+        "fixture (and requirement 1): the pup follows its mother's walk out to the calf before the rush ({seen:?})"
+    );
+    assert!(seen.far_after_m <= seen.pup_at_rush_m + TOL_M, "the pup stops following when its mother breaks into the chase ({seen:?})");
+    let home = seen.home_s.unwrap_or_else(|| panic!("the pup comes home after the chase starts ({seen:?})"));
+    assert!(home <= 20.0, "the pup comes home soon after the chase starts ({seen:?})");
 }
 
 /// **Requirement 10, the save.** `pup_kill_m` 6 m. Once the pup is 2 m out following its mother,
