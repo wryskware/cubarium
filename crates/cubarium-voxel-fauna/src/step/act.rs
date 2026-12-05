@@ -178,8 +178,6 @@ pub(super) fn act(
                 colony_strike(fauna, i, view, prey);
             }
         }
-        // VH-DRAG: the carcasses hounds drag, moved in id order after every bite.
-        crate::pack::tactics::drag_carcasses(fauna, view);
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
@@ -2401,7 +2399,7 @@ pub(crate) fn corpse_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, a:
 }
 
 /// [`corpse_faces`] for a body of lineage `founder` and size `body` lying at `pose` on `site`
-/// (a remains record, wherever a drag left it).
+/// (a remains record, where it lies).
 pub(crate) fn body_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, founder: Option<Founder>, body: f64, pose: crate::Pose, site: Site) -> Vec<Site> {
     let mut faces = vec![site];
     let Some(f) = founder else { return faces };
@@ -2466,7 +2464,6 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
         held: at_death,
         at_death,
         rot: 0.0,
-        judged: false,
     };
     if let Some(i) = eater.and_then(|id| fauna.animals.binary_search_by_key(&id, |a| a.id).ok()) {
         let f = fauna.animals[i].founder.expect("a corpse eater");

@@ -350,24 +350,3 @@ fn a_body_nothing_holds_keeps_its_stock_until_the_ground_holds_it_again() {
     boundary_agrees(&fauna, &flora, "after the end");
     flora_closes(&flora, "after the end");
 }
-
-/// **A drag to where nothing holds the body is refused** (REMAINS-FIX, defect 3): the record
-/// is unmoved and the call says so; a drag to a support face moves it.
-#[test]
-fn a_drag_to_an_unsupported_place_is_refused() {
-    let (mut world, mut flora, mut fauna) = scene();
-    let id = add(&mut fauna, &world, Founder::Browser, 8, 6);
-    die(&mut fauna, &world, &mut flora, id, Departure::Aged);
-    let before = record(&fauna, id);
-    let hole = Site { x: 20, y: SURFACE_Y, z: 6 };
-    fill(&mut world, (20, 20), (6, 6), (SURFACE_Y, SURFACE_Y), cubarium_voxel::Material::Air);
-    let open = Site { x: 30, y: SURFACE_Y, z: 6 };
-    let config = fauna.config.clone();
-    let to = |s: Site| ((f64::from(s.x) + 0.5) * VOXEL_M, (f64::from(s.z) + 0.5) * VOXEL_M);
-    let refused = fauna.lane(|cx| crate::remains::drag_to(crate::remains::find_mut(&mut cx.remains, id).unwrap(), &world.view(), &config, to(hole), hole));
-    assert!(!refused, "no support at the hole");
-    assert_eq!(record(&fauna, id), before, "the body stayed");
-    let moved = fauna.lane(|cx| crate::remains::drag_to(crate::remains::find_mut(&mut cx.remains, id).unwrap(), &world.view(), &config, to(open), open));
-    assert!(moved);
-    assert_eq!(record(&fauna, id).site, open);
-}

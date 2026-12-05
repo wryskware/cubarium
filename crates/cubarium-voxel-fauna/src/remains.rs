@@ -2,7 +2,8 @@
 //! and "A dead body stays a body", 2026-12-02/03). Every death that leaves a corpse leaves a
 //! [`Remains`] record on this layer, whatever the cause: it holds the body's organic matter,
 //! mineral and energy, with its lineage, size, pose, time of death and how far it has rotted.
-//! Mouths take from it, colonists butcher it, a Veilhound drags it (a pose change), and it
+//! Mouths take from it, colonists butcher it, it lies where it fell (BONDS-EAT: nothing
+//! drags it), and it
 //! decomposes on the ground's carrion rule: organic matter respired out of the system, its
 //! mineral shed to the supported faces under its footprint at the same fraction, its energy
 //! leaving as heat at the stock's density. At the spent threshold whatever is left goes to
@@ -52,8 +53,7 @@ pub struct Remains {
     pub lineage: Option<Founder>,
     /// Its body size when it died ([`crate::Animal::body`]).
     pub body: f64,
-    /// Where it lies and which way: the dead animal's pose, its height on its face. A drag
-    /// moves it.
+    /// Where it lies and which way: the dead animal's pose, its height on its face.
     pub pose: Pose,
     /// The support face it lies on.
     pub site: Site,
@@ -72,11 +72,6 @@ pub struct Remains {
     /// How far it has rotted: its decay steps so far kept `exp(-rot)` of its tissue, whatever
     /// mouths took meanwhile (at small steps, the decomposition rate times its time dead).
     pub rot: f64,
-    /// **Judged** (BONDS stage 1, VH-DRAG): a hound has made the first judgment of this kill
-    /// (drag it home, or leave it), which the pack record's feast held before. By name; a save
-    /// without it reads unjudged.
-    #[serde(default)]
-    pub judged: bool,
 }
 
 impl Remains {
@@ -205,26 +200,6 @@ pub(crate) fn settle(fauna: &mut crate::live::Cx<'_>, view: &cubarium_voxel::Vox
         r.faces = faces;
     }
     fauna.remains_ground = key;
-}
-
-/// **A dead body dragged** (VH-DRAG): a pose change. Record `r` comes to lie at `(x, z)` on
-/// face `site` (on that face, its heading kept), and the faces under its footprint are read
-/// again where it lies now ([`lie`]), so its decomposition sheds there. Everything it holds
-/// moves with it: matter, rot and the time of death. **Refused** (`false`, the record
-/// unmoved) when `site` is not a support face: a body is never carried to where nothing
-/// holds it (the old ground carcass's move refused a bad destination too).
-pub(crate) fn drag_to(r: &mut Remains, view: &cubarium_voxel::VoxelView<'_>, config: &crate::FaunaConfig, (x, z): (f64, f64), site: Site) -> bool {
-    if !(x.is_finite() && z.is_finite()) || !view.is_support(i64::from(site.x), site.y, site.z) {
-        return false;
-    }
-    let v = view.config.voxel_m;
-    let pose = Pose { x, z, y_m: crate::surface_m(site.y, v), heading_rad: r.pose.heading_rad };
-    let (lies, faces) = lie(view, config, r.lineage, r.body, pose, site);
-    debug_assert_eq!(lies, site, "a supported face holds the body where it is");
-    r.pose = pose;
-    r.site = site;
-    r.faces = faces;
-    true
 }
 
 /// `want` organic matter off record `r`, with its mineral and energy pro rata, never more
@@ -365,7 +340,6 @@ impl crate::Fauna {
                 held,
                 at_death: held,
                 rot: 0.0,
-                judged: false,
             };
             insert(&mut cx.remains, r);
             // Laid without the ground at hand: the next settle reads it where it lies.

@@ -841,20 +841,18 @@ pub struct Pack {
     /// packmate feeding there. Defaults to the founding territory radius (10 m).
     #[serde(default = "pack_pup_feast_m")]
     pub pup_feast_m: f64,
-    /// **VH-DRAG** (Wrysk 2026-10-26): a kill lying farther than this from the den, metres, is
-    /// dragged until it lies within it. 0 drags nothing. Defaults to `pup_feast_m` (10 m), so a
-    /// dragged kill is one the pups may come out to.
-    #[serde(default = "pack_drag_home_m")]
-    pub drag_home_m: f64,
-    /// A hound drags a carcass whose carrion is at most this times its own body (structure,
-    /// org-units); one hound drags at a time, with no pooled strength. 1.5: about what a big
-    /// carnivore hauls. A frondgrazer or a young loftstrider moves; an adult loftstrider
-    /// stays where it fell.
-    #[serde(default = "pack_drag_max_body_ratio")]
-    pub drag_max_body_ratio: f64,
-    /// A hound dragging a carcass walks at this fraction of its cruise. 0.3.
-    #[serde(default = "pack_drag_speed_fraction")]
-    pub drag_speed_fraction: f64,
+    /// **BONDS-EAT** (Wrysk 2026-12-05: "pups can come out of the den to eat at the kill"): a
+    /// dependent pup at least this share of `independence_age_s` old travels: hungry, it goes
+    /// out to a kill within `pup_kill_m` of its den ([`crate::pack::tactics`]). A younger one
+    /// keeps to `pup_feast_m` and is fed at the den. 0.5: wolves lead pups to kills from about
+    /// three months, half their six of dependence (a placeholder).
+    #[serde(default = "pack_pup_travel_age_fraction")]
+    pub pup_travel_age_fraction: f64,
+    /// **BONDS-EAT**: metres from the den a pup old enough to travel goes to a kill — one a
+    /// grown packmate it sees feeds at, or where a regroup howl of its pack came from. 30 (a
+    /// placeholder: past the 20-25 m a pack's kills lie from its den in the scenes).
+    #[serde(default = "pack_pup_kill_m")]
+    pub pup_kill_m: f64,
     /// Young in one litter: 2 up to this. 4.
     pub litter_size_max: u32,
     /// The breeder's litters are at least this far apart, seconds. 3 clock-days (the
@@ -1064,16 +1062,12 @@ fn pack_pup_feast_m() -> f64 {
     Pack::CHORISTER.pup_feast_m
 }
 
-fn pack_drag_home_m() -> f64 {
-    Pack::CHORISTER.drag_home_m
+fn pack_pup_travel_age_fraction() -> f64 {
+    Pack::CHORISTER.pup_travel_age_fraction
 }
 
-fn pack_drag_max_body_ratio() -> f64 {
-    Pack::CHORISTER.drag_max_body_ratio
-}
-
-fn pack_drag_speed_fraction() -> f64 {
-    Pack::CHORISTER.drag_speed_fraction
+fn pack_pup_kill_m() -> f64 {
+    Pack::CHORISTER.pup_kill_m
 }
 
 impl Pack {
@@ -1105,9 +1099,8 @@ impl Pack {
         den_cover_m: 3.0,
         den_radius_m: 4.0,
         pup_feast_m: 10.0,
-        drag_home_m: 10.0,
-        drag_max_body_ratio: 1.5,
-        drag_speed_fraction: 0.3,
+        pup_travel_age_fraction: 0.5,
+        pup_kill_m: 30.0,
         litter_size_max: 4,
         litter_interval_s: 0.10 * YEAR_S,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
@@ -1965,8 +1958,8 @@ pub struct Hunter {
     #[serde(default)]
     pub lunge_blocks: bool,
     /// **It leaves its own lineage's dead** (BONDS stage 1, Wrysk 2026-12-04: "hounds dont eat
-    /// hounds"; a switch): a dead body of its own lineage is no meal, no carcass it knows, no
-    /// kill it drags and nothing it caches ([`FounderPhysiology::dead_left`]). The body stays
+    /// hounds"; a switch): a dead body of its own lineage is no meal, no carcass it knows and
+    /// nothing it caches ([`FounderPhysiology::dead_left`]). The body stays
     /// ordinary remains for every other eater. On for the Veilhound; off for the rest.
     #[serde(default)]
     pub leaves_own_dead: bool,
@@ -2256,7 +2249,7 @@ impl FounderPhysiology {
     /// **The lineage whose dead it leaves** (BONDS stage 1, [`Hunter::leaves_own_dead`]):
     /// `own` (this table's lineage) when its hunter table leaves its own dead, else `None`.
     /// Every rule that chooses a dead body for a mouth of this lineage (the mouth's meal, the
-    /// carcasses it knows, and through those a kill it judges, drags or remembers) skips
+    /// carcasses it knows, and through those a kill it remembers) skips
     /// remains of that lineage ([`crate::Remains::left_by`]).
     pub fn dead_left(&self, own: Founder) -> Option<Founder> {
         self.hunter.filter(|h| h.leaves_own_dead).map(|_| own)

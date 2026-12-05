@@ -2528,11 +2528,6 @@ fn print_header() {
     // SCENT-CARRION (2026-10-22), cumulative since the load: hunters' samples on a carrion
     // trail, trails that found a carcass, trails given up.
     header.push_str(",carrion_trail_samples,carrion_trail_finds,carrion_trail_give_ups");
-    // VH-DRAG (2026-10-26), saved with the world: Veilhound kills judged in the den's drag
-    // radius, due a drag (and their carrion), left too big (and their carrion); then drags
-    // home, metres dragged and ticks from kill to home (`FaunaLedger::hound_kills_*`).
-    header.push_str(",hound_kills_home,hound_kills_drag,hound_kills_drag_organic,hound_kills_left,hound_kills_left_organic");
-    header.push_str(",hound_drags_home,hound_drag_m,hound_drag_ticks");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -3096,14 +3091,6 @@ fn print_row(
         row.push(l.carrion_trail_samples.to_string());
         row.push(l.carrion_trail_finds.to_string());
         row.push(l.carrion_trail_give_ups.to_string());
-        row.push(l.hound_kills_home.to_string());
-        row.push(l.hound_kills_drag.to_string());
-        row.push(format!("{:.6}", l.hound_kills_drag_organic));
-        row.push(l.hound_kills_left.to_string());
-        row.push(format!("{:.6}", l.hound_kills_left_organic));
-        row.push(l.hound_drags_home.to_string());
-        row.push(format!("{:.6}", l.hound_drag_m));
-        row.push(l.hound_drag_ticks.to_string());
     }
     {
         let av = sim.fauna().view();
