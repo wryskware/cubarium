@@ -40,6 +40,8 @@ const VH: Founder = Founder::Chorister;
 const EAT_M: f64 = 2.0;
 /// A hungry hound farther than this from its group's edible kill is "away from the meat".
 const NEAR_M: f64 = 3.0;
+/// A hound whose stomach has not risen for this long is not eating.
+const IDLE_S: f64 = 5.0;
 
 /// The branch's own reading of groups, dens and dependents (bonds: the bonds read-out).
 mod branch {
@@ -146,6 +148,7 @@ struct Hound {
     hungry_away_m: f64,
     hungry_near_idle: u64,
     blind: u64,
+    last_rise: u64,
     target: u64,
     dragging: u64,
     fullness_sum: f64,
@@ -459,6 +462,7 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
             let s = a.stomach.organic();
             if s > h.stomach {
                 h.gross += s - h.stomach;
+                h.last_rise = now;
             }
             h.stomach = s;
             let pos = (a.pose.x, a.pose.z);
@@ -533,9 +537,10 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64) {
                     h.hungry_away += 1;
                     h.hungry_away_m += d;
                 }
-                // Near its group's edible kill and not biting: and is that kill on a place its
-                // hunt memory holds fruitless (the meal step's own exclusion)?
-                if a.state != State::Cropping {
+                // Near its group's edible kill and not eating (no stomach rise for `IDLE_S`):
+                // and is that kill on a place its hunt memory holds fruitless (the meal step's
+                // own exclusion)?
+                if now.saturating_sub(h.last_rise) > (IDLE_S * hz as f64) as u64 {
                     let near_kills: Vec<(f64, f64)> = kills
                         .values()
                         .filter(|k| k.gone_min.is_none() && k.last_org > 0.0 && (k.killer == Some(a.id) || (mine.is_some() && k.group == mine)))
