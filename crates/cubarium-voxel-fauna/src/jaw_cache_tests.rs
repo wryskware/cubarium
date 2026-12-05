@@ -6,9 +6,8 @@
 //! [`RouteGraph::distances_oracle`] (the plain search kept from before PATH-S7), or the
 //! decision with every memory dropped, not the code under test.
 
-use super::lazy_route_tests::{Rng, scene, state};
+use super::lazy_route_tests::Rng;
 use super::*;
-use crate::own::Rules as _;
 use crate::{FaunaConfig, Founder};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
@@ -240,60 +239,5 @@ fn the_memory_holds_at_most_its_slots_oldest_first() {
     let want: Vec<FlowerAt> = (n - AMBUSH_MEMO_SLOTS..n).map(|k| at_bits((k as f64, 0.0))).collect();
     assert_eq!(m.dead, want);
 }
-
-/// **The decision off the memory is the decision with none**, and **the world does not depend
-/// on the thread count**: lanternjaws among flowers, some up a shelf off their ground and some
-/// beyond a short walk (the walk's give-up time cut so it reaches about 12 voxels), stepped at
-/// one thread and at four; each tick the two worlds are the same, and each lanternjaw's flower
-/// ambush on its memory as it stands decides as it does with every memory dropped.
-#[test]
-fn the_memory_changes_no_decision_and_no_thread_count_changes_the_world() {
-    for seed in [2_u64, 31] {
-        // The same scene twice (it is made from its seed alone), one for each thread count.
-        let (mut world, mut flora, mut one) = scene(seed);
-        let (mut world4, mut flora4, mut four) = scene(seed);
-        let cruise = one.config.manifest(Founder::Lanternjaw).cruise_m_per_s;
-        for f in [&mut one, &mut four] {
-            f.config_mut().hunt.patrol_give_up_s = 12.0 * 0.25 / cruise;
-        }
-        let mut remembered = 0;
-        for tick in 0..60 {
-            world.step();
-            flora.step(&mut world);
-            world4.step();
-            flora4.step(&mut world4);
-            {
-                let full = one.config.scent.nectar_full;
-                one.beacons.refresh(&world.view(), &flora.view(), full);
-                four.beacons.refresh(&world4.view(), &flora4.view(), full);
-            }
-            let view = world.view();
-            for i in 0..one.animals().len() {
-                let (mut kept, mut none) = (one.clone(), one.clone());
-                let ids: Vec<u64> = none.animals().iter().map(|a| a.id).collect();
-                none.lane(|cx| {
-                    for &id in &ids {
-                        cx.set_ambush_memo(id, None);
-                    }
-                });
-                let got = kept.lane(|cx| flower_ambush(cx, i, &view));
-                let want = none.lane(|cx| flower_ambush(cx, i, &view));
-                assert_eq!(got, want, "seed {seed} tick {tick}: body {} actions", one.animals()[i].id);
-                assert_eq!(state(&kept), state(&none), "seed {seed} tick {tick}: body {} state", one.animals()[i].id);
-            }
-            one.step_with(&world, &mut flora, 1);
-            four.step_with(&world4, &mut flora4, 4);
-            assert_eq!(state(&one), state(&four), "seed {seed} tick {tick}: one thread and four");
-            assert_eq!(format!("{:?}", sorted(&one)), format!("{:?}", sorted(&four)), "seed {seed} tick {tick}: the memories");
-            remembered = remembered.max(one.side().ambush_memo.len());
-        }
-        assert!(remembered > 0, "seed {seed}: no lanternjaw remembered a flower (the fixture must exercise the memory)");
-    }
-}
-
-/// Every body's memory, by id.
-fn sorted(f: &crate::Fauna) -> Vec<(u64, String)> {
-    let mut v: Vec<(u64, String)> = f.animals().iter().filter_map(|a| f.side().ambush_memo.get(&a.id).map(|m| (a.id, format!("{:?}", m.dead)))).collect();
-    v.sort();
-    v
-}
+// The thread-count and "memory changes no decision" law is tested in jaw_cache_indep_tests.rs
+// (`running()` scene): the fixture that stood here never formed a memory, so its guard failed.
