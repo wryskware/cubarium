@@ -648,7 +648,7 @@ pub enum MeetPhase {
     Display,
     /// Running at the other, anywhere, within `chase_max_m` of where the chase began.
     Chase,
-    /// In touch after the display (the other fleeing or not): striking it.
+    /// In touch after the display, the other facing it or caught in the chase: striking it.
     Fight,
     /// Breaking off home.
     Yield,
@@ -2814,17 +2814,20 @@ pub(crate) fn tactic(
 /// - **The other side**: per grown opponent it senses, `resolve_ally` (+ `resolve_old` when
 ///   that one is old), × that one's length over its own (their apparent number, age and size).
 /// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
-///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]); with
-///   the other out of its senses (turned away), on until `meet_m` from where it last sensed it.
+///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]) at its
+///   sprint while it senses the other; with the other out of its senses (turned away), on at
+///   a walk until `meet_m` from where it last sensed it.
 /// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
 ///   howl as it starts.
-/// - **Fight**: after the display, the other within `close_in_m` (touch), the other fleeing
-///   or not: it closes and strikes ([`close_in`]); the strike rule lets it strike only that
-///   body ([`strike_rule`], [`contest_rival`]) and the strike and its wound go the normal path.
-/// - **Chase**: after the display, out of touch, anywhere, until it is `chase_max_m` from
-///   where its chase began: it runs at the other (and strikes it in touch, above). The chase
-///   begins once a meeting; it goes on through a fight, and ends for the meeting when it
-///   stands again (the limit reached).
+/// - **Fight**: after the display, the other within `close_in_m` (touch) and not seen
+///   breaking off (turned away from it), or caught in the chase: it closes and strikes
+///   ([`close_in`]); the strike rule lets it strike only that body ([`strike_rule`],
+///   [`contest_rival`]) and the strike and its wound go the normal path.
+/// - **Chase**: begins once a meeting, after the display, with the other out of touch or seen
+///   breaking off; anywhere, until it is `chase_max_m` from where it began: it runs at the
+///   other out of touch and strikes it in touch (a catch). It goes on through a catch, and
+///   ends for the meeting when it stands again (the limit reached): past it, it lets one
+///   breaking off go unstruck.
 /// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
 ///   that did not yield and last saw the other turned away from it, or saw its dead body,
 ///   writes it as a rival it beat.
@@ -2897,7 +2900,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
         {
             drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
-            return Some(yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen));
+            return Some(yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen, 1.0));
         }
         None => {
             // Over: the other went, seen turned away or dead, and it did not yield: a rival it
@@ -2954,12 +2957,29 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         }
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
-        return Some(yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z]));
+        // BONDS-RESOLVE-FINISH (OPEN: the decisions do not say how a yielder leaves): it
+        // breaks off at its sprint while it senses the one it yielded to, so a hound that
+        // yields unhurt is not caught by a chaser at the same top speed; a wounded one is
+        // slower (`wound_slow`) and may be.
+        let top = crate::gait::sprint_forward(&fauna.config, founder);
+        return Some(yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z], top));
     }
     let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
-    // Fight: in touch after the display, the other fleeing or not (a chaser that catches the
-    // one breaking off strikes it).
-    if shown && d <= pk.close_in_m {
+    // The chase (BONDS-RESOLVE-FINISH: "the winner chases anywhere up to `chase_max_m` and
+    // strikes a hound it catches"): it begins, once a meeting, after the display with the
+    // other out of touch or seen breaking off (turned away from it); it lasts while it is
+    // within `chase_max_m` of where it began. A hound breaking off is struck only as a catch
+    // inside that chase: past the limit the winner stands and lets it go.
+    let began = shown && !mem.meet.chased && (d > pk.close_in_m || mem.meet.away);
+    if began {
+        mem.meet.chased = true;
+        mem.meet.chase_from = [a.pose.x, a.pose.z];
+        fauna.ledger_mut().meeting_chases += 1;
+    }
+    let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
+    let chase_on = mem.meet.chased && far <= tac.chase_max_m && (began || matches!(mem.meet.phase, MeetPhase::Chase | MeetPhase::Fight));
+    // Fight: in touch after the display, the other facing it, or caught in the chase.
+    if shown && d <= pk.close_in_m && (!mem.meet.away || chase_on) {
         if !mem.meet.fought {
             mem.meet.fought = true;
             fauna.ledger_mut().meeting_fights += 1;
@@ -2969,26 +2989,18 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         return Some(close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0)));
     }
-    // Chase, anywhere, once, as far as `chase_max_m`: through a fight it goes on; once it
-    // stood again (the limit reached) it is over for this meeting.
-    if shown && (!mem.meet.chased || matches!(mem.meet.phase, MeetPhase::Chase | MeetPhase::Fight)) {
-        if !mem.meet.chased {
-            mem.meet.chased = true;
-            mem.meet.chase_from = [a.pose.x, a.pose.z];
-            fauna.ledger_mut().meeting_chases += 1;
-        }
-        let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
-        if far <= tac.chase_max_m {
-            mem.meet.phase = MeetPhase::Chase;
-            fauna.side.hounds.insert(id, mem);
-            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
-            let cruise = fauna.config.manifest(founder).cruise_m_per_s;
-            let act = match route_step(fauna, view, founder, id, pk, cruise, &a, &t, geometry, h, (t.x, t.z)) {
-                Some(p) => route_go(fauna, view, &a, founder, p, ring, 0.0),
-                None => go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0),
-            };
-            return Some(act);
-        }
+    // Chase, out of touch, while it lasts: through a catch it goes on; once it stood again
+    // (the limit reached) it is over for this meeting.
+    if shown && chase_on && d > pk.close_in_m {
+        mem.meet.phase = MeetPhase::Chase;
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        let cruise = fauna.config.manifest(founder).cruise_m_per_s;
+        let act = match route_step(fauna, view, founder, id, pk, cruise, &a, &t, geometry, h, (t.x, t.z)) {
+            Some(p) => route_go(fauna, view, &a, founder, p, ring, 0.0),
+            None => go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0),
+        };
+        return Some(act);
     }
     // Display: stand facing it; a regroup howl as it starts.
     mem.meet.phase = MeetPhase::Display;
@@ -3013,25 +3025,27 @@ fn old_hound(pk: &Pack, tac: &Tactics, b: &Animal) -> bool {
 
 /// **A yield** ([`meeting`]): home to its den by its way home, else (no den, or at it) off the
 /// point `from` (where it sensed the other) along its route graph ([`walk_off`]), else
-/// straight away from it.
+/// straight away from it; at `top` times its walk (1: the walk; its sprint while it still
+/// senses the one it yielded to).
 #[allow(clippy::too_many_arguments)]
-fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, from: [f64; 2]) -> Actions {
+fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, from: [f64; 2], top: f64) -> Actions {
     let a = fauna.animals[i];
     let founder = a.founder.expect("a pack lineage");
     let ring = view.config.wrap_m();
+    let pace = |act: Actions| Actions { forward: act.forward * top.max(1.0), ..act };
     if let Some(den) = den {
         let (x, z) = centre(den, view.config.voxel_m);
         if gap(a.pose.x, a.pose.z, x, z, ring).2 > pk.den_radius_m {
             let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
-            return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+            return if routed { route_run(fauna, view, &a, founder, to, ring, top, 0.0) } else { pace(go_to(&a, to.0, to.1, ring, 0.0, 0.0)) };
         }
     }
     if let Some(act) = walk_off(fauna, view, founder, &a, from, ring) {
-        return act;
+        return pace(act);
     }
     let (dx, dz, d) = gap(from[0], from[1], a.pose.x, a.pose.z, ring);
     let (ux, uz) = if d > 1e-9 { (dx / d, dz / d) } else { (a.pose.heading_rad.sin(), a.pose.heading_rad.cos()) };
-    go_to(&a, a.pose.x + ux * pk.den_radius_m.max(1.0), a.pose.z + uz * pk.den_radius_m.max(1.0), ring, 0.0, 0.0)
+    pace(go_to(&a, a.pose.x + ux * pk.den_radius_m.max(1.0), a.pose.z + uz * pk.den_radius_m.max(1.0), ring, 0.0, 0.0))
 }
 
 /// **The grown hound a contest lets body `i` strike** (BONDS P4): the one its meeting holds

@@ -179,9 +179,11 @@ fn one_old_hound_against_one_young_of_the_same_size_the_young_yields() {
 
 /// **The chase runs off the winner's ground and stops at the limit.** The old hound of the case
 /// above (weighs 2) at 5.125 m facing east, its own marks on `[0, 6)` only; a young one (weighs
-/// 1) 2 m east on unmarked ground, facing it. Met from 4 m with a 0.5 s display (so the one
-/// breaking off is still in the meeting when it ends); the young yields at once and walks off
-/// east, away from the winner. Both sated (nobody patrols). Stepped 30 s: the winner chases;
+/// 1) 4.5 m east on unmarked ground, facing it: out of touch (2.5 m), so the winner's display
+/// does not end with the one breaking off still turning within reach of it. Met from 5 m with a
+/// 0.5 s display (so the one breaking off is still in the meeting when it ends); the young
+/// yields at once and breaks off east, away from the winner. Both sated (nobody patrols).
+/// Stepped 30 s: the winner chases;
 /// a chasing pose lies east of 6.25 m (off its own ground); while chasing it is never farther
 /// from where the chase began than 3 m plus two ticks of its own largest step (the decision is
 /// taken before the tick's move); and once the chase has ended it does not chase again in the
@@ -191,10 +193,10 @@ fn the_chase_runs_off_the_winners_ground_and_stops_at_the_limit() {
     let w = clock_off(521);
     let mut f = fauna(config(|t| {
         t.display_s = 0.5;
-        t.meet_m = 4.0;
+        t.meet_m = 5.0;
     }));
     let winner = hound(&mut f, &w, 5.125, LANE_Z, EAST, 2200.0);
-    let loser = hound(&mut f, &w, 7.125, LANE_Z, WEST, 0.0);
+    let loser = hound(&mut f, &w, 9.625, LANE_Z, WEST, 0.0);
     sate(&mut f, winner);
     sate(&mut f, loser);
     let cell = f.config().founder(VH).social.expect("social").mark_cell_m;

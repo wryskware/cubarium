@@ -395,10 +395,11 @@ fn a_hound_that_lost_yields_to_that_rival_sooner_and_the_winner_holds() {
 
 // ------------------------------------------------------------------ 3. the chase
 
-/// A resident at its den (den 1 + itself 1 = 2) and a lone stranger 2 m east (itself 1); yields
-/// under 1.5 × the other side, so the stranger yields at once and walks off east, away from
-/// it, and the resident holds; met from 4 m with a 0.5 s display (so the one breaking off is
-/// still in the meeting when the display ends). The ground: `marks` lays the resident's marks
+/// A resident at its den (den 1 + itself 1 = 2) and a lone stranger 4.5 m east (itself 1), out of
+/// touch (2.5 m), so the resident's display does not end with the stranger still turning within
+/// reach of it; yields under 1.5 × the other side, so the stranger yields at once and breaks off
+/// east, away from it, and the resident holds; met from 5 m with a 0.5 s display (so the one
+/// breaking off is still in the meeting when the display ends). The ground: `marks` lays the resident's marks
 /// on `[0, 6)` (its ground ends 0.875 m east of it) or, with `false`, an absent hound's over
 /// the whole ring (foreign to both). Stepped 30 s; per tick the resident's phase, meeting start
 /// and position.
@@ -408,13 +409,13 @@ fn chase_run(seed: u64, marks: bool) -> (Vec<(MeetPhase, u64, (f64, f64))>, u64,
         t.resolve_den = 1.0;
         t.yield_ratio = 1.5;
         t.display_s = 0.5;
-        t.meet_m = 4.0;
+        t.meet_m = 5.0;
         // Mark cells 2 m wide: the resident's marks on `[0, 6)` end at 6 m.
         so.mark_cell_m = 2.0;
     }));
     let res = hound(&mut f, &w, 5.125, EAST);
     set_den(&mut f, res, Some(site_at(5.125)));
-    let stranger = hound(&mut f, &w, 7.125, WEST);
+    let stranger = hound(&mut f, &w, 9.625, WEST);
     // BONDS-PATROL: the resident sated, so it holds its den rather than patrolling (hungry)
     // off the marked lane onto ground it would mark its own.
     sate(&mut f, res);
