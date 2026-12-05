@@ -216,7 +216,8 @@ pub(crate) fn upkeep(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
 /// litter (an open gestation) within `den_radius_m` that is hungry ([`hungry`]: its eating
 /// latch on, or its stomach at or under the line the latch goes on at) is a receiver of the
 /// wounded's rank: after the begging pups, with the wounded, the hungriest (lowest reserve
-/// fraction) first, under the same giver floors and ration. A sated carrier is never fed.
+/// fraction) first, under the same giver floors and ration. A sated carrier is never fed,
+/// nor one whose reserve fraction is not below the giver's.
 /// What it takes it pays its instalments from as from its own meals; the instalment rule is
 /// unchanged. Booked `carrier_feeds` and `carrier_fed_organic`.
 fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
@@ -263,6 +264,9 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                     && !pup
                     && p.reproduction.escrow.is_some()
                     && hungry(&fauna.config, p)
+                    // Only a carrier leaner than the giver (Wrysk 2026-12-04): a hound never
+                    // drains itself for a better-off carrier.
+                    && reserve_fraction(fauna, p) < reserve_fraction(fauna, &giver)
                     && packmate(fauna, giver.id, p.id);
                 if !(pup || laid_up || carrier)
                     || (!sated_too && !p.eating && !carrier)

@@ -285,6 +285,27 @@ fn assert_unfed(f: &Fauna, g: u64, c: u64, before: (crate::Animal, crate::Animal
     assert_eq!(f.ledger.carrier_feeds, 0, "{why}: no feeding booked");
 }
 
+/// **Leaner only** (Wrysk 2026-12-04): by either path a hungry carrier whose reserve fraction
+/// is above the giver's, or equal to it, gets nothing; the same carrier below the giver's is fed.
+#[test]
+fn a_carrier_is_fed_only_while_leaner_than_the_giver() {
+    for path in [Path::Regurgitate, Path::Reserve] {
+        for (share, fed) in [(0.8, false), (0.6, false), (0.4, true)] {
+            let Den { w, mut f, g, c, .. } = den_scene(path, true, 0.6);
+            let (cg, cc) = (cap(&f, g), cap(&f, c));
+            animal_mut(&mut f, g).reserve = 0.6 * cg;
+            animal_mut(&mut f, c).reserve = share * cc;
+            let before = (animal(&f, g), animal(&f, c));
+            provision_once(&mut f, &w);
+            if fed {
+                assert_eq!(f.ledger.carrier_feeds, 1, "a carrier at {share} beside a giver at 0.6 is fed");
+            } else {
+                assert_unfed(&f, g, c, before, &format!("a carrier at {share} beside a giver at 0.6"));
+            }
+        }
+    }
+}
+
 /// **Requirement 2**: by either path, each case one change from the fed scene: a carrier
 /// the giver holds no tie to (the carrier's own tie to the giver does not count); a hungry
 /// packmate (latch on, stomach empty) neither wounded nor carrying; a carrier 0.25 m beyond
