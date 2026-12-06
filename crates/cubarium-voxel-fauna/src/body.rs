@@ -122,7 +122,7 @@ const FULL_TOLERANCE: f64 = 0.98;
 const REFILL_GAP: f64 = 0.1;
 /// The ecological day the daily needs and lifespans below are written in, seconds
 /// ([`crate::LifeConfig::ecological_day_s`]'s default): a unit for stating defaults.
-const DAY_S: f64 = 7200.0;
+pub(crate) const DAY_S: f64 = 7200.0;
 /// The reference dry-season year (five ecological days), seconds: a unit for
 /// stating config defaults, rather than a separate runtime calendar.
 ///
@@ -865,6 +865,10 @@ pub struct FounderPhysiology {
     /// the inheritance knobs. Every lineage ships the same calls.
     #[serde(default)]
     pub temperament: crate::TemperamentTable,
+    /// **Its nectar pigment uptake** (BELLWING-PIGMENT, [`crate::pigment::PigmentUptake`]): the
+    /// bellwing's gain and fade; off (no pigment) for every other lineage.
+    #[serde(default)]
+    pub pigment: crate::pigment::PigmentUptake,
 }
 
 /// A pack lineage's table ([`FounderPhysiology::pack`], roster R3; the chorister's numbers
@@ -2438,6 +2442,7 @@ impl FounderPhysiology {
         p.wade = crate::step::jump::wade_of(founder);
         p.rhythm = crate::rhythm::rhythm_of(founder);
         p.cadence = crate::rhythm::cadence_of(founder);
+        p.pigment = crate::pigment::uptake_of(founder);
         p
     }
 
@@ -2604,6 +2609,7 @@ impl FounderPhysiology {
                 cadence: crate::Cadence::default(),
                 pack: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             },
             Founder::Browser => FounderPhysiology {
                 fruit_bite_half_stock: None,
@@ -2719,6 +2725,7 @@ impl FounderPhysiology {
                 cadence: crate::Cadence::default(),
                 pack: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             },
             // The lanternjaw (`design/predation-and-flight-2026-09-28.md` §2.12): a slim
             // scorpid ambusher, 1.0 × 0.25 × 0.45 m, its daily need two thirds of the grazer's (the minimal gut).
@@ -2889,6 +2896,7 @@ impl FounderPhysiology {
                 cadence: crate::Cadence::default(),
                 pack: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             },
             // The capgnawer (roster R1, `design/handoffs/voxel-roster-2026-10-01.md`): the
             // glowcap's grazer, built from the littershredder by **body volume**, the way

@@ -123,7 +123,7 @@ impl ModelBounds {
     pub fn fine(level: &Level) -> Self {
         let mut model = Self::new();
         for (i, &[word, flags]) in level.faces.iter().enumerate() {
-            let lo = [0, 8, 16].map(|s| ((word >> s) & 255u32) as f32);
+            let lo = crate::fine::word_voxel(word).map(|v| v as f32);
             let lo = std::array::from_fn(|k| level.origin[k] + lo[k] * level.size);
             let b = Bounds {
                 lo,

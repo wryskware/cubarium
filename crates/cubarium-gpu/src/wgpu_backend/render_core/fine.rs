@@ -67,7 +67,10 @@ pub enum FinePlace {
     /// The figure is not drawn while a fine instance follows it. `pose`: its own skinning
     /// rows (`count` from row `first` of [`FinePass::set_poses`], as [`FinePlace::Posed`]'s) in
     /// place of the figure's bones (FINE-SKIN-APP: a rigged model posed from the sim).
-    Figure { id: u64, pose: Option<(u32, u32)> },
+    /// BELLWING-LOOK: `tint` is where its colours start in its model's palette (a row of
+    /// `cubarium_gpu::fine_tint`; 0 the model's own colours, and so for an offset past the
+    /// palette).
+    Figure { id: u64, pose: Option<(u32, u32)>, tint: u32 },
     /// A plant whose root cell's low corner is `root` (world voxels), turned by `quarter`
     /// quarter turns as today's stamp turns its model (`cubarium::voxel::model::turn`, about the
     /// root cell's middle): it sways along +x with plant `plant` of the plant pass's list (its
@@ -890,6 +893,33 @@ fn unit(a: [f32; 3]) -> Option<[f32; 3]> {
     (l > 1e-6).then(|| [a[0] / l, a[1] / l, a[2] / l])
 }
 
+/// FINE-SEAM: the shift (x, z) that brings `pos` into the ring's base lap: x into
+/// `0..period.0`, z into `0..period.1` where the map wraps on z.
+fn base_shift(pos: [f32; 3], period: (f32, f32), wrap_z: bool) -> [f32; 2] {
+    let x = -(pos[0] / period.0).floor() * period.0;
+    let z = if wrap_z { -(pos[2] / period.1).floor() * period.1 } else { 0.0 };
+    [x, z]
+}
+
+/// FINE-SEAM: (lap index, shift x, shift z) of each copy of an instance at `pos` drawn round
+/// the ring's `laps`.
+fn copy_shifts(pos: [f32; 3], period: (f32, f32), wrap_z: bool, laps: &[(i32, i32)]) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
+    let [x0, z0] = base_shift(pos, period, wrap_z);
+    laps.iter().enumerate().map(move |(i, &(x, z))| (i, x0 + x as f32 * period.0, z0 + z as f32 * period.1))
+}
+
+/// FINE-SEAM: where the viewer sees an instance at `pos` drawn at `shifts` (x, z): the copy
+/// with the most pixels a voxel, and those pixels; with no copy, `pos` itself.
+fn seen_copy(view: &CoreView, size: (u32, u32), pos: [f32; 3], shifts: impl Iterator<Item = (f32, f32)>) -> ([f32; 3], f32) {
+    shifts
+        .map(|(dx, dz)| {
+            let q = [pos[0] + dx, pos[1], pos[2] + dz];
+            (q, px_per_voxel(view, size, q))
+        })
+        .reduce(|best, c| if c.1 > best.1 { c } else { best })
+        .unwrap_or_else(|| (pos, px_per_voxel(view, size, pos)))
+}
+
 /// Pixels one world voxel spans at world point `p` across the view (perpendicular to its
 /// forward direction): 0 behind the camera.
 pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
@@ -1468,9 +1498,11 @@ impl FinePass {
             let levels = model.levels.len().min(255) as u8;
             let mut posed: Option<(u32, u32)> = None;
             let mut building = false;
+            let mut tint = 0u32;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
-                FinePlace::Figure { id, pose } => {
+                FinePlace::Figure { id, pose, tint: t } => {
                     posed = pose;
+                    tint = t;
                     let Some(&fi) = by_id.get(&id) else {
                         // Not drawn this frame: like an instance out of sight, it takes the style
                         // asked for at once, so it never fades in on its return.
@@ -1518,6 +1550,11 @@ impl FinePass {
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
             };
+            // BELLWING-LOOK: its colour row, in each model that holds it.
+            let pal = |m: usize| -> i32 {
+                let within = (tint as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
+                pal_of[m] + if within { tint as i32 } else { 0 }
+            };
             // MODELS-WORLD: a building eases in from the frame its key is first seen.
             let appear_w = if building {
                 let since = *self.appeared.entry(inst.key).or_insert(if forgot { f64::NEG_INFINITY } else { now });
@@ -1535,24 +1572,9 @@ impl FinePass {
             let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(asked)));
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
             let swap_fading = swap.fading(now, &look);
-            // The level, from the voxel the instance's anchor sees; held while a switch fades.
             // PIC-FINE: a layered instance takes no level (it draws every level its distance
-            // shows), so its pick is made only once it is in view (for `picks` alone).
+            // shows).
             let layered = matches!(inst.place, FinePlace::Meadow { layered: true, .. });
-            let level_pick = |pos: [f32; 3]| {
-                let px = px_per_voxel(view, lod_size, pos);
-                (px, ideal_level(px, model.finest, look.target_px))
-            };
-            let (anchor_px, ideal) = if layered { (0.0, 0.0) } else { level_pick(pos) };
-            let (a, b) = match self.scene.level {
-                _ if layered => (0, None),
-                Some(l) => (l.min(levels.saturating_sub(1)), None),
-                None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
-                None => {
-                    let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
-                    s.draw(now, &look)
-                }
-            };
             // Its sphere, round the ring's laps in view: round both models while one switches.
             let world_of = |m: &Model| [0, 1, 2].map(|k| pos[k] + axes[0][k] * m.centre[0] + axes[1][k] * m.centre[1] + axes[2][k] * m.centre[2]);
             let centre = world_of(model);
@@ -1560,14 +1582,11 @@ impl FinePass {
             let to = world_of(arriving);
             let apart = ((to[0] - centre[0]).powi(2) + (to[1] - centre[1]).powi(2) + (to[2] - centre[2]).powi(2)).sqrt();
             let r = model.radius.max(apart + arriving.radius) + CULL_MARGIN;
-            let base_x = pos[0] - wf * (pos[0] / wf).floor();
-            let shift0 = base_x - pos[0];
-            let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
+            let [shift0, shift_z] = base_shift(pos, (wf, d as f32), p.wrap_z);
             // (lap index, shift x, shift z) of the laps in view.
             let in_laps = &mut lap_buf;
             in_laps.clear();
-            in_laps.extend(laps.iter().enumerate()
-                .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
+            in_laps.extend(copy_shifts(pos, (wf, d as f32), p.wrap_z, &laps)
                 .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
                     crate::wgpu_backend::mesh_core::in_view_of(view, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
@@ -1579,6 +1598,25 @@ impl FinePass {
             if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
                 in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
             }
+            // The level, from the voxel the instance's anchor sees; held while a switch fades.
+            // FINE-SEAM: seen on the copy the viewer sees nearest (the lap in view with the most
+            // pixels a voxel), not at its stored position, which across the ring's seam from the
+            // camera is the far copy. Out of view, its nearest copy round the ring.
+            let (seen_at, anchor_px) = if in_laps.is_empty() {
+                seen_copy(view, lod_size, pos, copy_shifts(pos, (wf, d as f32), p.wrap_z, &laps).map(|(_, dx, dz)| (dx, dz)))
+            } else {
+                seen_copy(view, lod_size, pos, in_laps.iter().map(|&(_, dx, dz)| (dx, dz)))
+            };
+            let ideal = ideal_level(anchor_px, model.finest, look.target_px);
+            let (a, b) = match self.scene.level {
+                _ if layered => (0, None),
+                Some(l) => (l.min(levels.saturating_sub(1)), None),
+                None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
+                None => {
+                    let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
+                    s.draw(now, &look)
+                }
+            };
 
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
@@ -1618,7 +1656,7 @@ impl FinePass {
                         };
                         let c = world_of(lm);
                         let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
                         casters += 1;
                         if raster.is_some() && frame_index >= 0 {
                             hidden[frame_index as usize] = true;
@@ -1637,7 +1675,6 @@ impl FinePass {
                 }
                 continue;
             }
-            let (anchor_px, ideal) = if layered { level_pick(pos) } else { (anchor_px, ideal) };
             if let Some(s) = &mut style {
                 s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
@@ -1683,7 +1720,7 @@ impl FinePass {
             if !layered {
                 stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
             }
-            let ndc = transform(&view.view_proj, pos, 1.0);
+            let ndc = transform(&view.view_proj, seen_at, 1.0);
             self.picks.push(FinePick {
                 key: inst.key, model: model_a, level: layers.last().map_or(a, |l| l.1), ideal, px: anchor_px,
                 ndc: if ndc[3] > 1e-6 { [ndc[0] / ndc[3], ndc[1] / ndc[3]] } else { [f32::NAN; 2] },
@@ -1819,7 +1856,7 @@ impl FinePass {
                     // Its own model's sphere: a switch's arriving model joins the window only
                     // once it draws a share.
                     let r = lm.radius + if bone_span.is_some() || posed.is_some() || sway[2] > 0.5 { CULL_MARGIN } else { 1.0 };
-                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal_of[m], 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
+                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
@@ -1881,7 +1918,7 @@ impl FinePass {
                             az: v(axes[2], 0.0),
                             origin: v(lv.origin, lm.top),
                             sway,
-                            k: [bone_base, local, self.models[m].palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                            k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: [0.0; 4],
                         },
                         eye_dist2(at),
@@ -2111,6 +2148,46 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
+
+    /// FINE-SEAM: an instance just across the ring's seam from the camera takes its level from
+    /// the copy the viewer sees, the same as at the same offset from the camera with no seam
+    /// between; on x, and on z where the map wraps on z.
+    #[test]
+    fn across_the_seam_the_level_is_the_seen_copys() {
+        let size = (1920, 1080);
+        let (w, h, d) = (256u32, 64u32, 256u32);
+        let period = (w as f32, d as f32);
+        let finest = 0.125;
+        let target = 2.0;
+        // The ideal level of an instance at `pos` with the camera's focus at `focus`, as the
+        // frame picks it (the copies in view, the most pixels a voxel), and the pixels at its
+        // stored position.
+        let pick = |focus: [f32; 3], pos: [f32; 3]| {
+            let view = CoreCamera::perspective(focus, 30.0, 35.0, 35.0, 40.0).view(size);
+            let laps = life::life_laps(&view, (w, h, d), true, 48.0);
+            let seen: Vec<(f32, f32)> = copy_shifts(pos, period, true, &laps)
+                .map(|(_, dx, dz)| (dx, dz))
+                .filter(|&(dx, dz)| crate::wgpu_backend::mesh_core::in_view_of(&view,
+                    [pos[0] + dx - 1.0, pos[1] - 1.0, pos[2] + dz - 1.0], [pos[0] + dx + 1.0, pos[1] + 1.0, pos[2] + dz + 1.0]))
+                .collect();
+            assert!(!seen.is_empty(), "the instance is in view");
+            let (_, px) = seen_copy(&view, size, pos, seen.into_iter());
+            (ideal_level(px, finest, target), px_per_voxel(&view, size, pos))
+        };
+        let off = [-10.0, 0.0, -6.0];
+        let at = |focus: [f32; 3]| [focus[0] + off[0], focus[1] + off[1], focus[2] + off[2]];
+        let wrapped = |q: [f32; 3]| [q[0].rem_euclid(period.0), q[1], q[2].rem_euclid(period.1)];
+        let mid = [128.0, 20.0, 128.0];
+        let (plain, _) = pick(mid, at(mid));
+        for focus in [[4.0, 20.0, 128.0], [128.0, 20.0, 3.0], [4.0, 20.0, 3.0]] {
+            let pos = wrapped(at(focus));
+            assert!(pos != at(focus), "{pos:?}: stored across the seam from the camera");
+            let (level, stored_px) = pick(focus, pos);
+            assert!((level - plain).abs() < 0.01, "focus {focus:?}: level {level} across the seam, {plain} with none");
+            // The stored position is the far copy: picked there, it would be coarser.
+            assert!(ideal_level(stored_px, finest, target) > plain + 1.0, "focus {focus:?}: the far copy is far");
+        }
     }
 
     #[test]

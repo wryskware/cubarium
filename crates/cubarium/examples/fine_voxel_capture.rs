@@ -429,7 +429,7 @@ fn instances(scene: &Scene, sink: &VoxelGpuSink, arm: Arm) -> (Vec<FineInstance>
         return (out, Some(u8::MAX), false);
     }
     for a in scene.animals.iter().filter(|a| a.founder == Some(Founder::Browser)) {
-        out.push(FineInstance { key: 2 << 40 | a.id, model: FROND, place: FinePlace::Figure { id: a.id, pose: None } });
+        out.push(FineInstance { key: 2 << 40 | a.id, model: FROND, place: FinePlace::Figure { id: a.id, pose: None, tint: 0 } });
     }
     for s in sink.plant_slots().into_iter().filter(|s| scene.seeded.contains(&s.stand)) {
         let quarter = if scene.turn { model::plant_quarter(s.stand) } else { 0 };

@@ -36,6 +36,8 @@ pub mod fine_live;
 pub mod frig;
 // FINE-SKIN-APP: rigged fine animals' poses from the sim (rest, walk, graze), for any drawing.
 pub mod fine_pose;
+// BELLWING-LOOK: a fine model's colour rows, one per amount of two pigments.
+pub mod fine_tint;
 pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]

@@ -592,8 +592,8 @@ pub fn skin_voxel(bones: &[Rows], rec: &SkinRecord, c: [f32; 3], size: f32) -> S
 /// (unskinned, as the pass draws an instance with no bones).
 pub fn face_corners(level: &Level, i: usize, bones: &[Rows]) -> ([[f32; 3]; 4], [f32; 3]) {
     let w = level.faces[i];
-    let f = ((w[0] >> 24) & 7) as usize;
-    let c = [(w[0] & 255) as f32, ((w[0] >> 8) & 255) as f32, ((w[0] >> 16) & 255) as f32];
+    let f = crate::fine::word_face(w[0]) as usize;
+    let c = crate::fine::word_voxel(w[0]).map(|v| v as f32);
     let s = level.size;
     let rest = |ab: [f32; 2]| -> [f32; 3] { std::array::from_fn(|k| level.origin[k] + (c[k] + FV_O[f][k] + ab[0] * FV_U[f][k] + ab[1] * FV_V[f][k]) * s) };
     let abs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -635,7 +635,7 @@ mod tests {
 
     fn mid(level: &Level, i: usize) -> [f32; 3] {
         let w = level.faces[i][0];
-        let c = [(w & 255) as f32, ((w >> 8) & 255) as f32, ((w >> 16) & 255) as f32];
+        let c = crate::fine::word_voxel(w).map(|v| v as f32);
         std::array::from_fn(|k| level.origin[k] + (c[k] + 0.5) * level.size)
     }
 
@@ -643,7 +643,7 @@ mod tests {
     fn voxels(level: &Level) -> Vec<([f32; 3], SkinRecord)> {
         let mut seen = std::collections::HashSet::new();
         (0..level.faces.len())
-            .filter(|&i| seen.insert(level.faces[i][0] & 0xFF_FFFF))
+            .filter(|&i| seen.insert(level.faces[i][0] & crate::fine::VOXEL_MASK))
             .map(|i| (mid(level, i), SkinRecord::unpack(level.skin[i])))
             .collect()
     }

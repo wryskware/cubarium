@@ -381,7 +381,7 @@ fn vanish_device_pose_batch_stages_models_and_uses_the_last_samples_lists() {
     let mut still = initial.clone();
     still.sequence = 2;
     still.still = true;
-    still.fine = vec![FineAnimal { id: 80, founder: Founder::Browser, eating: false }];
+    still.fine = vec![FineAnimal::plain(80, Founder::Browser, false)];
     still.emitters = Arc::from([([1, 2, 3], [0.5, 0.25, 0.125])]);
     let mut running = initial;
     running.sequence = 3;

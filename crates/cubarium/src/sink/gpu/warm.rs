@@ -219,6 +219,7 @@ fn clear_stores() {
     let mut core = CORE.lock().unwrap_or_else(|e| e.into_inner());
     core.ready.clear();
     core.failed.clear();
+    core.why.clear();
     #[cfg(feature = "rtx")]
     {
         let mut rtx = RTX.lock().unwrap_or_else(|e| e.into_inner());
@@ -661,12 +662,15 @@ struct CoreStore {
     ready: Vec<CorePipelines>,
     building: Vec<CoreKey>,
     failed: Vec<CoreKey>,
+    /// LOAD-FAIL: why each failed build failed (the renderer's error, one line), for the
+    /// player ([`core_failure`]).
+    why: Vec<(CoreKey, String)>,
 }
 
 /// The render core's pipelines compiled in this process, by world layout and effect set:
 /// the free camera's first frame takes them from here instead of compiling on the frame
 /// path (a cold driver cache took the driver over a minute, 2026-10-20).
-static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+static CORE: Mutex<CoreStore> = Mutex::new(CoreStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new(), why: Vec::new() });
 
 fn core_key(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> CoreKey {
     (layout.clone(), CorePipelines::spec_of(params), CorePipelines::plant_models_of(params), params.wrap_z)
@@ -689,6 +693,30 @@ pub(crate) fn core_for(renderer: &VoxelRenderer) -> CoreWarm {
         CoreWarm::Failed
     } else {
         CoreWarm::Missing
+    }
+}
+
+/// LOAD-FAIL: why `renderer`'s render core build failed (the renderer's error, one line),
+/// or None when no build of its core has failed. Never blocks on a build.
+pub(crate) fn core_failure(renderer: &VoxelRenderer) -> Option<String> {
+    core_failure_of(renderer.world_layout(), &renderer.params())
+}
+
+/// [`core_failure`] for the core of `layout` and `params`.
+fn core_failure_of(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Option<String> {
+    let key = core_key(layout, params);
+    let store = CORE.lock().unwrap_or_else(|e| e.into_inner());
+    store.why.iter().find(|(k, _)| *k == key).map(|(_, why)| why.clone())
+}
+
+/// The first line of an error's chain, for the player: no newlines, at most `MAX` chars.
+fn one_line(text: &str) -> String {
+    const MAX: usize = 240;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
+    if line.chars().count() > MAX {
+        format!("{}…", line.chars().take(MAX).collect::<String>())
+    } else {
+        line.to_owned()
     }
 }
 
@@ -748,6 +776,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
             if let Some((key, label)) = self.0.take() {
                 let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
                 store.building.retain(|k| *k != key);
+                store.why.push((key.clone(), "the shader build crashed".to_owned()));
                 store.failed.push(key);
                 drop(store);
                 note(format!("render core build for {label} panicked: the free camera compiles for itself and reports the error"));
@@ -778,6 +807,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
             (Some(p), format!("render core build for {label} finished in {:.1} s", ms / 1e3))
         }
         Err(e) => {
+            store.why.push((key.clone(), one_line(&format!("{e:#}"))));
             store.failed.push(key);
             (None, format!("render core build for {label} FAILED after {:.1} s: {e:#}", ms / 1e3))
         }

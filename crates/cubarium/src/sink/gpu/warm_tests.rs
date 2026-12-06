@@ -121,6 +121,32 @@ fn warm_a_failed_build_is_failed_never_ready_and_not_claimed_again() {
     let _ = gpu.take_errors();
 }
 
+/// LOAD-FAIL: **a failed build keeps the renderer's reason, one line, for the player**; a
+/// key not built has none. Same real failure as above (an empty world layout).
+#[test]
+fn warm_a_failed_build_keeps_its_reason_in_one_line() {
+    let Some(gpu) = gpu() else { return };
+    let layout = own_layout(&gpu, "load-fail empty world");
+    let p = lit(false);
+    assert_eq!(core_failure_of(&layout, &p), None, "nothing built yet: no reason");
+    assert!(claim_core(&layout, &p));
+    assert_eq!(core_failure_of(&layout, &p), None, "claimed, not failed: no reason");
+    build_core(&gpu, &layout, &p);
+    let why = core_failure_of(&layout, &p).expect("a failed build has a reason");
+    assert!(!why.trim().is_empty() && !why.contains('\n'), "one non-empty line: {why:?}");
+    assert_eq!(core_failure_of(&layout, &lit(true)), None, "another key has no reason");
+    let _ = gpu.take_errors();
+}
+
+#[test]
+fn one_line_takes_the_first_non_empty_line_and_bounds_it() {
+    assert_eq!(one_line("\n  shader: bad binding  \nmore"), "shader: bad binding");
+    assert_eq!(one_line(""), "no reason given");
+    let long = "x".repeat(1000);
+    let cut = one_line(&long);
+    assert!(cut.chars().count() <= 241 && cut.ends_with('…'), "bounded: {} chars", cut.chars().count());
+}
+
 /// **A renderer whose key failed is told `Failed`** (its first free frame then compiles for
 /// itself), not `Building` (the free camera would wait for ever) nor `Ready`; the same
 /// world drawing plants as models is another key and stays `Missing`. The failure is put
