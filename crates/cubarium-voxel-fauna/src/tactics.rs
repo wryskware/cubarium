@@ -3852,9 +3852,30 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
 /// A lineage with no social table never reads foreign ground.
 pub(crate) fn keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
     let see = fauna.see();
+    minds_borders(&see, view, a, tac, den) && crate::pack::foreign_to(&see, a, a.site, view)
+}
+
+/// **Whether searching hound `a` minds other packs' ground** ([`keeps_off`] but for where it
+/// stands): its reserve, less what it holds back, at or above `border_cross_reserve` of its
+/// cap, and its den's face (`den`) not foreign to it.
+fn minds_borders(see: &crate::live::See<'_>, view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
     let Some(f) = a.founder else { return false };
     let stocked = 1.0 - crate::step::hunger(a, &see.config.founder(f).core);
-    stocked >= tac.border_cross_reserve && crate::pack::foreign_to(&see, a, a.site, view) && !crate::pack::foreign_to(&see, a, den, view)
+    stocked >= tac.border_cross_reserve && !crate::pack::foreign_to(see, a, den, view)
+}
+
+/// **BONDS-BATCH3, whether the patrol of body `a` passes over foreign places** (Wrysk
+/// 2026-12-05: "1, keep off unless in real need like wolves do"): for a body of a pack lineage
+/// that minds borders as [`keeps_off`] reads it (its own tactics at its dials; its den, or its
+/// own face with none), `crate::hunt::choose_patch` does not choose a place that reads foreign
+/// to it ([`crate::pack::foreign_at`]). `Some(its den)` when it does, `None` otherwise (in real
+/// need, a den on foreign ground, no pack table). Read off the frozen layer and its own body
+/// and bonds.
+pub(crate) fn patrol_keeps_off(see: &crate::live::See<'_>, view: &VoxelView<'_>, a: &Animal) -> Option<Site> {
+    let pk = see.config.founder(a.founder?).pack?;
+    let tac = crate::temperament::Dials::of(&see.config, a).tactics(&pk.tactics);
+    let den = crate::pack::den_of(see, a.id).unwrap_or(a.site);
+    minds_borders(see, view, a, &tac, den).then_some(den)
 }
 
 // ------------------------------------------------------------------ strikes and couplings

@@ -957,10 +957,15 @@ pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), v
 /// fresh marks of others there and none of its own or its packmates', read through its own
 /// bonds. Never for a lineage with no social table.
 pub(crate) fn foreign_to(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, s: Site, view: &VoxelView<'_>) -> bool {
+    foreign_at(fauna, a, centre(s, view.config.voxel_m), view)
+}
+
+/// **Whether the point `(x, z)` is foreign ground to body `a`**: [`foreign_to`] read at the mark
+/// cell holding the point (BONDS-BATCH3: the patrol's candidate places, which are points).
+pub(crate) fn foreign_at(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, (x, z): (f64, f64), view: &VoxelView<'_>) -> bool {
     let fauna = &fauna.see();
     let Some(r) = crate::bonds::Rules::of_body(&fauna.config, a) else { return false };
     let v = view.config.voxel_m;
-    let (x, z) = centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
     fauna.marks.classify(&r, cell, fauna.tick, a.id, fauna.side.bonds().get(&a.id)).is_foreign()
 }
