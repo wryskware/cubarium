@@ -1441,6 +1441,40 @@ impl FineAnimalDraw {
     }
 }
 
+/// BELLWING-PERCH: **what a landed bellwing looks like** (perched, resting or asleep), options
+/// built for the owner to pick from; `hover` is the look before and the default until they do.
+/// On a wall each keeps the bell upright at the body's own height, hugging the wall no nearer
+/// than the sim holds it; under a roof `folded` and `idle` hang the bell's crown from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BellwingPerch {
+    /// The hovering pose held still, standing on the siphon's tip (the bell a siphon's length
+    /// above what it is perched on).
+    #[default]
+    Hover,
+    /// The bell settled on what it is perched on, the siphon drawn up into it and the four
+    /// vanes folded down along it; it folds as it lands and unfolds as it takes off.
+    Folded,
+    /// The bell settled the same way, the vanes left spread and drifting slowly.
+    Idle,
+}
+
+impl BellwingPerch {
+    pub const ALL: [BellwingPerch; 3] = [BellwingPerch::Hover, BellwingPerch::Folded, BellwingPerch::Idle];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BellwingPerch::Hover => "hover",
+            BellwingPerch::Folded => "folded",
+            BellwingPerch::Idle => "idle",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<BellwingPerch> {
+        BellwingPerch::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 /// The frame height the detail's pixels are counted at.
 pub const FINE_REFERENCE_ROWS: f32 = 1080.0;
 
@@ -1483,6 +1517,13 @@ pub struct FineConfig {
     /// own. `None` (the app): each body's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pigment_override: Option<[f32; 2]>,
+    /// BELLWING-PERCH: what a landed bellwing looks like ([`BellwingPerch`]).
+    pub bellwing_perch: BellwingPerch,
+    /// Seconds a bellwing takes to fold and settle as it lands, and to unfold before it takes
+    /// off (`folded`, `idle`).
+    pub bellwing_perch_fold_s: f64,
+    /// Seconds one drift of a landed bellwing's spread vanes takes (`idle`).
+    pub bellwing_perch_idle_s: f64,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1504,6 +1545,9 @@ impl Default for FineConfig {
             walk_min_bl_s: 0.05,
             speed_smooth_s: 0.25,
             pigment_override: None,
+            bellwing_perch: BellwingPerch::Hover,
+            bellwing_perch_fold_s: 0.35,
+            bellwing_perch_idle_s: 4.0,
         }
     }
 }
@@ -1623,12 +1667,13 @@ impl FineRig {
     ///   tip), set on the figure's anchor as the coarse model's lowest cells are.
     /// - **Clips**: `hover`, its wing beat, while it flies (moving or not) at its own rate (the
     ///   rate held at 1); `feed`, the sipping pose beating, while it eats. Landed it holds the
-    ///   rig's rest pose (hovering, still).
+    ///   rig's rest pose (hovering, still), or what `render.fine.bellwing_perch` names
+    ///   (BELLWING-PERCH: the rig's `perch`, `settle` and `idle` clips).
     /// - **Colour**: its folder's `tints.json` (`cubarium_gpu::fine_tint`): each body drawn in
     ///   the row of its own nectar pigment.
     pub fn bellwing() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/bellwing-rig-2026-12-06/rig".into(),
+            dir: "art/gen/runs/bellwing-rig-2026-12-06-perch/rig".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -1702,6 +1747,9 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
         Row::new("render.fine.speed_smooth_s", "s", Range::positive(), "the drawn ground speed's smoothing time before walking is decided"),
+        Row::new("render.fine.bellwing_perch", "mode (hover, folded, idle)", Range::any(), "a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle)"),
+        Row::new("render.fine.bellwing_perch_fold_s", "s", Range::positive(), "folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off"),
+        Row::new("render.fine.bellwing_perch_idle_s", "s", Range::positive(), "idle: one drift of a landed bellwing's spread vanes"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -1776,6 +1824,35 @@ mod fine_detail_tests {
         let dump = table.dump(&wrapped).unwrap();
         assert!(dump.iter().any(|d| d.path == "render.fine.detail" && d.value == "\"fine\""), "{:?}", dump.iter().map(|d| (&d.path, &d.value)).collect::<Vec<_>>());
         assert_eq!(FineDetail::from_name(FineDetail::Fine.name()), Some(FineDetail::Fine));
+    }
+
+    /// BELLWING-PERCH: every landed look reads by its name and writes back the same; a name
+    /// that is none of them is refused; the times must be positive.
+    #[test]
+    fn the_bellwings_landed_look_round_trips_and_refuses_unknown_names() {
+        for perch in BellwingPerch::ALL {
+            let doc = format!("bellwing_perch = \"{}\"\nbellwing_perch_fold_s = 0.5\nbellwing_perch_idle_s = 7.0", perch.name()).parse::<toml::Table>().unwrap();
+            let cfg: FineConfig = from_value(Value::Table(doc)).unwrap();
+            assert_eq!((cfg.bellwing_perch, cfg.bellwing_perch_fold_s, cfg.bellwing_perch_idle_s), (perch, 0.5, 7.0));
+            let text = toml::to_string(&cfg).unwrap();
+            let back: FineConfig = from_value(Value::Table(text.parse::<toml::Table>().unwrap())).unwrap();
+            assert_eq!(back, cfg, "{text}");
+            assert_eq!(BellwingPerch::from_name(perch.name()), Some(perch));
+            let wrapped = std::collections::BTreeMap::from([("fine", cfg)]);
+            fine_render().check(&wrapped).unwrap();
+            let dump = fine_render().dump(&wrapped).unwrap();
+            assert!(dump.iter().any(|d| d.path == "render.fine.bellwing_perch" && d.value == format!("\"{}\"", perch.name())));
+        }
+        for bad in ["bellwing_perch = \"asleep\"", "bellwing_perch = \"Folded\"", "bellwing_perch = 1"] {
+            let got: Result<FineConfig, _> = from_value(Value::Table(bad.parse::<toml::Table>().unwrap()));
+            assert!(got.is_err(), "{bad} was read as {:?}", got.map(|c| c.bellwing_perch));
+        }
+        assert_eq!(BellwingPerch::from_name("asleep"), None);
+        for bad in ["bellwing_perch_fold_s = 0.0", "bellwing_perch_idle_s = -1.0"] {
+            let cfg: FineConfig = from_value(Value::Table(bad.parse::<toml::Table>().unwrap())).unwrap();
+            let err = fine_render().check(&std::collections::BTreeMap::from([("fine", cfg)])).unwrap_err();
+            assert!(err.contains(bad.split(' ').next().unwrap()), "{err}");
+        }
     }
 }
 

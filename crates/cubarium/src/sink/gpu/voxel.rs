@@ -1056,6 +1056,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.pigment_override = amounts;
     }
 
+    /// BELLWING-PERCH: what a landed bellwing looks like from the next frame on
+    /// (`render.fine.bellwing_perch` and its two times); every bellwing's pose starts afresh,
+    /// the models stay. `Err`: the loaded rig lacks the clips (the setting is kept, the
+    /// bellwings hold the hovering pose).
+    pub fn set_fine_bellwing_perch(&mut self, perch: crate::voxel::BellwingPerch, fold_s: f64, idle_s: f64) -> Result<()> {
+        self.fine_config.bellwing_perch = perch;
+        self.fine_config.bellwing_perch_fold_s = fold_s;
+        self.fine_config.bellwing_perch_idle_s = idle_s;
+        let clips = crate::voxel::fine::bellwing_perch(&self.fine_config);
+        for r in self.fine_rigged.iter_mut().filter(|r| r.founder == cubarium_voxel_fauna::Founder::Bellwing) {
+            r.driver.set_perch(clips.as_ref()).map_err(|e| anyhow::anyhow!("render.fine.bellwing_perch {:?}: {e}", perch.name()))?;
+        }
+        Ok(())
+    }
+
     /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
     /// fine models reload and the pass starts afresh; the old form's fields are dropped).
     pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
@@ -3214,12 +3229,15 @@ pub struct FineAnimal {
     /// BELLWING-LOOK: its nectar pigment (`Animal::pigment`: magenta, amber), each 0..255 for
     /// 0..1: which colour row a tinted rig draws it in.
     pub pigment: [u8; 2],
+    /// BELLWING-PERCH: perched under a roof (a crown's underside, an overhang): the roof's
+    /// height above its anchor, millimetres (its sim body's height: it hangs with its top there).
+    pub hang_mm: Option<u16>,
 }
 
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2] }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], hang_mm: None }
     }
 }
 
@@ -3244,6 +3262,9 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0,
                     airborne: a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Fly,
                     pigment: a.pigment.map(|p| (p.clamp(0.0, 1.0) * 255.0).round() as u8),
+                    hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
+                        && a.mobility.perch.is_some_and(|p| p.kind == cubarium_voxel_fauna::PerchKind::Underside))
+                        .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
                 })
         }));
 }
@@ -3268,7 +3289,8 @@ fn pose_fine_animals(
             .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
             .collect();
         let flying: std::collections::HashSet<u64> = animals.iter().filter(|a| a.founder == r.founder && a.airborne).map(|a| a.id).collect();
-        r.driver.step_flying(now, &mine, &flying, look);
+        let hanging: std::collections::HashMap<u64, f32> = animals.iter().filter(|a| a.founder == r.founder).filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect();
+        r.driver.step_aloft(now, &mine, &flying, &hanging, look);
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {

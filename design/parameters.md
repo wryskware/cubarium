@@ -8470,6 +8470,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `render.fine.enabled` | false | bool | false or true | draw the fine model trial in the free camera |
+| `render.fine.bellwing_perch_fold_s` | 0.35 | s | (0, inf) | folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off |
+| `render.fine.bellwing_perch_idle_s` | 4.0 | s | (0, inf) | idle: one drift of a landed bellwing's spread vanes |
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
@@ -8508,6 +8510,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
+| `render.fine.bellwing_perch` | "hover" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
