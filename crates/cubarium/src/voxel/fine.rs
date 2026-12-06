@@ -1143,4 +1143,69 @@ mod tests {
         }
         eprintln!("rig length {:.3} m", l.rig.length_m);
     }
+
+    /// The lowest point of `rig`'s mesh posed by `rows` (model frame, world voxels): the
+    /// rows' blend of each vertex, as the skinned voxels are moved.
+    fn mesh_low(rig: &cubarium_gpu::frig::Rig, rows: &[cubarium_gpu::frig::Rows], unit: f32) -> f32 {
+        let mesh = &rig.meshes[0];
+        let mut low = f32::MAX;
+        for v in 0..mesh.positions.len() {
+            let w = mesh.weights[v];
+            let p = mesh.positions[v].map(|x| x / unit);
+            let y: f32 = (0..4).map(|k| f32::from(w[k]) / 255.0 * { let r = &rows[usize::from(mesh.joints[v][k])][1]; r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] }).sum();
+            low = low.min(y);
+        }
+        low
+    }
+
+    /// The lowest drawn corner of each level of `m` posed by `rows` (model frame).
+    fn drawn_lows(m: &cubarium_gpu::fine::Model, rows: &[cubarium_gpu::frig::Rows]) -> Vec<f32> {
+        m.levels
+            .iter()
+            .map(|level| (0..level.faces.len()).flat_map(|i| cubarium_gpu::fine_skin::face_corners(level, i, rows).0).map(|c| c[1]).fold(f32::MAX, f32::min))
+            .collect()
+    }
+
+    /// VEILHOUND-FEET on the Veilhound's own rig (not in git, as above): where its feet stand
+    /// against the ground its anchor is on (the support face's top, the model frame's y = 0,
+    /// `crate::voxel::figure::feet`), per clip a planted body plays: over every frame, the
+    /// lowest point of the posed mesh and the lowest drawn corner of each level, millimetres,
+    /// printed; at the finest level a planted clip's lowest point is within a fine voxel of the
+    /// ground in every frame.
+    #[test]
+    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    fn the_veilhounds_feet_against_the_ground() {
+        use super::super::FineRig;
+        let entry = real_rig(FineRig::veilhound());
+        let unit = 0.125f32;
+        let l = super::load_rig("chorister", &entry, f64::from(unit)).expect("the rig loads");
+        let nb = l.rig.bones.len();
+        let mm = |v: f32| v * unit * 1000.0;
+        for name in ["rest", "walk", "graze", "upright", "run", "asleep"] {
+            let c = l.rig.clip(name).unwrap();
+            let (mut mesh, mut drawn) = ((f32::MAX, f32::MIN), vec![(f32::MAX, f32::MIN); l.model.levels.len()]);
+            for f in 0..c.frames {
+                let mut rows = c.rows_at(f as f64 / f64::from(c.fps), nb, unit);
+                super::shift_rows(&mut rows, l.offset);
+                let m = mesh_low(&l.rig, &rows, unit) + l.offset[1];
+                mesh = (mesh.0.min(m), mesh.1.max(m));
+                for (k, d) in drawn_lows(&l.model, &rows).into_iter().enumerate() {
+                    drawn[k] = (drawn[k].0.min(d), drawn[k].1.max(d));
+                }
+            }
+            eprintln!("{name} ({} frames): mesh's lowest point {:.1} .. {:.1} mm", c.frames, mm(mesh.0), mm(mesh.1));
+            for (k, (lo, hi)) in drawn.iter().enumerate() {
+                eprintln!("  level {k} (voxel {:.1} mm): lowest drawn corner {:.1} .. {:.1} mm", mm(l.model.levels[k].size), mm(*lo), mm(*hi));
+            }
+            // A body planted on its feet (all but the run's flight and the curled sleep) meets
+            // the ground at the finest level in every frame: within a fine voxel, neither
+            // floating nor sunk.
+            if name != "run" && name != "asleep" {
+                let fine = 1.0 / entry.per_world as f32;
+                assert!(drawn[0].0 >= -fine && drawn[0].1 <= fine, "{name}: the finest level's lowest point {:.1} .. {:.1} mm, more than a fine voxel off the ground", mm(drawn[0].0), mm(drawn[0].1));
+            }
+        }
+        let rest = drawn_lows(&l.model, &[]);
+        eprintln!("rig rest pose (unskinned): mesh lowest {:.1} mm; drawn {:?} mm", mm(mesh_low(&l.rig, &vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; nb], unit)), rest.iter().map(|&v| mm(v)).collect::<Vec<_>>());
+    }
 }

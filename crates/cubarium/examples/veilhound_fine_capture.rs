@@ -2,7 +2,7 @@
 //! (never a window). Built with `--features rtx`.
 //!
 //! ```text
-//! veilhound_fine_capture stills|film|smoke OUT --config TOML --arm new|today [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD]
+//! veilhound_fine_capture stills|film|smoke OUT --config TOML --arm new|today [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]
 //! ```
 //!
 //! The fixture: the config's world founded small (160 x 160 unless `--size`, seed 53, 11:00),
@@ -45,13 +45,22 @@ use cubarium_voxel_sim::Sim;
 
 const FPS: u32 = 60;
 const HZ: f64 = cubarium_voxel::TICK_HZ as f64;
-const PITCH: f32 = 45.0;
-const YAW: f32 = 25.0;
-/// Voxels across the close and the play-distance pictures, and how far above the hound's
-/// anchor the camera aims (about half its height).
-const CLOSE: f32 = 32.0;
+/// The camera: the game's 45-degree pitch unless `--pitch DEG` (VEILHOUND-FEET: near 0 for a
+/// low side view), yaw 25 degrees unless `--yaw DEG`; voxels across the close picture
+/// (`--across N`, default 32) and the play-distance one (64), and how far above the hound's
+/// anchor it aims (`--lift N`, default 3.5, about half its height).
+struct Cam {
+    pitch: f32,
+    yaw: f32,
+    close: f32,
+    lift: f32,
+}
+static STATES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+static CAM: std::sync::OnceLock<Cam> = std::sync::OnceLock::new();
+fn cam() -> &'static Cam {
+    CAM.get_or_init(|| Cam { pitch: 45.0, yaw: 25.0, close: 32.0, lift: 3.5 })
+}
 const PLAY: f32 = 64.0;
-const LIFT: f32 = 3.5;
 /// Half the side of the flat patch the hound is put on, voxels.
 const PATCH: i64 = 5;
 
@@ -213,7 +222,7 @@ fn ticks(f: &Fixture, segments: &[(Doing, f64)], old: bool) -> Vec<Vec<Animal>> 
 fn hound_at(f: &Fixture, animals: &[Animal]) -> [f32; 3] {
     let v = f.sim.world().config().voxel_m;
     let a = animals.iter().find(|a| a.id == f.hound).expect("the hound");
-    [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32 + LIFT, (a.pose.z / v) as f32]
+    [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32 + cam().lift, (a.pose.z / v) as f32]
 }
 
 // --- drawing ----------------------------------------------------------------------------
@@ -265,7 +274,7 @@ fn play<T: SinkTarget>(
         sink.set_clock(tick, f64::from(w));
         let (a, b) = (hound_at(f, &ticks[k]), hound_at(f, &ticks[k + 1]));
         let focus: [f32; 3] = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * w);
-        let view: CoreView = CoreCamera::framing(focus, YAW, PITCH, free_cam::FOV_Y_DEG, across, size).view(size);
+        let view: CoreView = CoreCamera::framing(focus, cam().yaw, cam().pitch, free_cam::FOV_Y_DEG, across, size).view(size);
         let fr = sink.free_frame(&view, free_cam::app_look(), size, upload)?;
         each(&fr)?;
         last = Some(fr);
@@ -276,7 +285,7 @@ fn play<T: SinkTarget>(
 fn warm<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, run: &mut Run) -> Result<()> {
     let tiny = (160u32, 90u32);
     let at = hound_at(f, &f.base);
-    let view = CoreCamera::framing(at, YAW, PITCH, free_cam::FOV_Y_DEG, 40.0, tiny).view(tiny);
+    let view = CoreCamera::framing(at, cam().yaw, cam().pitch, free_cam::FOV_Y_DEG, 40.0, tiny).view(tiny);
     stage(sink, f, &f.base, run.tick)?;
     run.tick += 10;
     let t = Instant::now();
@@ -356,13 +365,16 @@ fn stills_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, 
     std::fs::create_dir_all(&dir)?;
     let film0 = Instant::now();
     let mut clock = (0.0, run.tick, None);
-    let states = if smoke { vec![Doing::Walk] } else { vec![Doing::Rest, Doing::Walk, Doing::Run, Doing::Eat, Doing::Asleep, Doing::Upright] };
+    let mut states = if smoke { vec![Doing::Walk] } else { vec![Doing::Rest, Doing::Walk, Doing::Run, Doing::Eat, Doing::Asleep, Doing::Upright] };
+    if let Some(only) = STATES.get() {
+        states.retain(|d| only.iter().any(|o| o == d.name()));
+    }
     let ages: &[bool] = if arm == "new" && !smoke { &[false, true] } else { &[false] };
     for &old in ages {
         for &doing in &states {
             let ticks = ticks(f, &[(doing, 2.5)], old);
             let age = if old { "old" } else { "young" };
-            let close = play(sink, f, &ticks, 0.0, 1.5, CLOSE, size, film0, &mut clock, |_| Ok(()))?;
+            let close = play(sink, f, &ticks, 0.0, 1.5, cam().close, size, film0, &mut clock, |_| Ok(()))?;
             let lc = hound_level(sink, f);
             let far = play(sink, f, &ticks, 1.5, 0.5, PLAY, size, film0, &mut clock, |_| Ok(()))?;
             let lf = hound_level(sink, f);
@@ -408,10 +420,10 @@ fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, wh
     let mut clock = (0.0, run.tick, None);
     let mut n = 0usize;
     // A second of the first state before the film, so the pass and the pose have settled.
-    play(sink, f, &ticks, 0.0, 1.0, CLOSE, size, Instant::now(), &mut clock, |_| Ok(()))?;
+    play(sink, f, &ticks, 0.0, 1.0, cam().close, size, Instant::now(), &mut clock, |_| Ok(()))?;
     clock.1 += ticks.len() as u64 + 10;
     let film0 = Instant::now();
-    play(sink, f, &ticks, 0.0, seconds, CLOSE, size, film0, &mut clock, |fr| {
+    play(sink, f, &ticks, 0.0, seconds, cam().close, size, film0, &mut clock, |fr| {
         n += 1;
         pipe.put(&fr.rgba)
     })?;
@@ -425,7 +437,7 @@ fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, wh
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "veilhound_fine_capture stills|film|all|smoke OUT --config TOML [--arm new|today] [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD]";
+    let usage = "veilhound_fine_capture stills|film|all|smoke OUT --config TOML [--arm new|today] [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -444,6 +456,12 @@ fn main() -> Result<()> {
     let arm = flag("--arm").unwrap_or_else(|| "new".into());
     ensure!(arm == "new" || arm == "today", "{usage}");
     let heading: f64 = flag("--heading").map_or(Ok(2.0), |s| s.parse())?;
+    let num = |k: &str, d: f32| -> Result<f32> { Ok(flag(k).map_or(Ok(d), |s| s.parse())?) };
+    let _ = CAM.set(Cam { pitch: num("--pitch", 45.0)?, yaw: num("--yaw", 25.0)?, close: num("--across", 32.0)?, lift: num("--lift", 3.5)? });
+    // `--states rest,walk,...`: only those states' stills (default every state).
+    if let Some(s) = flag("--states") {
+        let _ = STATES.set(s.split(',').map(str::to_owned).collect());
+    }
     // The rig folders' relative paths are the main checkout's (`art/gen/runs/` is not in git):
     // `--root` (default the main checkout) roots them, as the other capture examples do.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
