@@ -436,10 +436,11 @@ impl MeadowGrid {
         grid
     }
 
-    /// Whether each tile is in view on some lap (`shifts`: the laps' x and z).
-    fn seen(&self, view_proj: &super::camera::Mat4, shifts: &[(f32, f32)]) -> Vec<bool> {
+    /// Whether each tile is in view on some lap (`shifts`: the laps' x and z), drawn under
+    /// the view's HORIZON bend (as the instances' own test, `in_view_of`).
+    fn seen(&self, view: &CoreView, shifts: &[(f32, f32)]) -> Vec<bool> {
         self.boxes.iter().map(|&(lo, hi)| shifts.iter().any(|&(x, z)| {
-            super::super::mesh_core::in_view(view_proj, [lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z])
+            super::super::mesh_core::in_view_of(view, [lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z])
         })).collect()
     }
 }
@@ -1438,7 +1439,7 @@ impl FinePass {
         let period = [Some(wf), p.wrap_z.then_some(d as f32)];
         let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
         let grid = self.meadow_grid.take().unwrap_or_else(|| MeadowGrid::new(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile));
-        let tile_seen = grid.seen(&view.view_proj, &lap_shifts);
+        let tile_seen = grid.seen(view, &lap_shifts);
         for &index in &order {
             let inst = &self.scene.instances[index];
             if self.scene.models.get(inst.model).is_none() {
@@ -1569,7 +1570,7 @@ impl FinePass {
                 .map(|(i, &(x, z))| (i, shift0 + x as f32 * wf, shift_z + z as f32 * d as f32))
                 .filter(|&(_, dx, dz)| {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
-                    super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
+                    crate::wgpu_backend::mesh_core::in_view_of(view, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }));
             let meadow_scale = |dx: f32, dz: f32| {
                 let px = px_per_voxel(view, lod_size, [centre[0] + dx, centre[1], centre[2] + dz]);
@@ -1588,7 +1589,7 @@ impl FinePass {
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
                 let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
                 let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
-                super::super::mesh_core::in_view(&view.view_proj, lo, hi)
+                crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
             }));
             if in_laps.is_empty() {
                 // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts

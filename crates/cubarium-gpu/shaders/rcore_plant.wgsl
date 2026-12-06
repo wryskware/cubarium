@@ -120,6 +120,12 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
 
 // A witness must actually be in this lap's draw. The adjacent volume texel alone
 // cannot prove that: it loses overlapping slots, fine replacements and live scale.
+// The witness test's clip position: the camera's, bent as the plant is drawn
+// (`lifeCamClip`); a sun caster's test keeps the camera's plain projection, as before.
+fn plantWitnessClip(p: vec3<f32>) -> vec4<f32> {
+    if (SUN_CASTER == 0u) { return lifeCamClip(p); }
+    return life.viewProj * vec4(p, 1.0);
+}
 fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h: f32) -> bool {
     if (!FEED_LIFE || instance == 0u || life.lod.w == 0.0) { return false; }
     let j = lifeCellOf(instance - 1u) & 0x7fffffffu;
@@ -154,8 +160,9 @@ fn coveredPlantFace(instance: u32, c: vec4<u32>, ni: vec3<i32>, fc: vec3<f32>, h
     for (var i = 0u; i < 4u; i++) {
         let a = select(-1.0, 1.0, i == 1u || i == 2u);
         let b = select(1.0, -1.0, i >= 2u);
-        let ca = life.viewProj * vec4(fc + uAxis * (a * 0.5) * 2.0 * h + vAxis * (b * 0.5) * 2.0 * h, 1.0);
-        let cb = life.viewProj * vec4(front + uAxis * (a * 0.5) * 2.0 * radius + vAxis * (b * 0.5) * 2.0 * radius, 1.0);
+        // HORIZON: both faces as the camera draws them (`lifeCamClip`, bent).
+        let ca = plantWitnessClip(fc + uAxis * (a * 0.5) * 2.0 * h + vAxis * (b * 0.5) * 2.0 * h);
+        let cb = plantWitnessClip(front + uAxis * (a * 0.5) * 2.0 * radius + vAxis * (b * 0.5) * 2.0 * radius);
         inside = inside && ca.w > 0.0 && cb.w > 0.0 && ca.z > 0.0 && cb.z > 0.0 &&
             ca.z < ca.w && cb.z < cb.w && all(abs(cb.xy) < vec2(cb.w));
         same = same && all(ca.xyw == cb.xyw);

@@ -119,8 +119,9 @@ fn mwsRipple(w: vec2<f32>) -> vec4<f32> {
 }
 
 // Where world point `q` lands on the picture (pixels) and its clip w (<= 0: behind the eye).
+// HORIZON: `q` is a world point; it lands where it is drawn (`rcBent`).
 fn mwsScreen(q: vec3<f32>) -> vec3<f32> {
-    let c = mwc.vp * vec4(q, 1.0);
+    let c = mwc.vp * vec4(rcBent(q), 1.0);
     if (c.w <= 1e-6) { return vec3(0.0, 0.0, -1.0); }
     let ndc = c.xy / c.w;
     let size = vec2<f32>(rcSize());
@@ -128,7 +129,7 @@ fn mwsScreen(q: vec3<f32>) -> vec3<f32> {
 }
 
 // The core's view depth of world point `q` (its depth image's rule).
-fn mwsDepth(q: vec3<f32>) -> f32 { return dot(q - cam.origin.xyz, cam.fwd.xyz); }
+fn mwsDepth(q: vec3<f32>) -> f32 { return dot(rcBent(q) - cam.origin.xyz, cam.fwd.xyz); }
 
 // The frame's depth at pixel `q` (the surface after the life passes; SKY_DEPTH for the sky).
 fn mwsSceneDepth(q: vec2<i32>) -> f32 {
@@ -151,8 +152,8 @@ fn mwsMarch(o: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     var len = mwc.ws[2].y;
     if (len <= 0.0) { return vec4(0.0); }
     // Kept in front of the eye.
-    let w0 = (mwc.vp * vec4(o, 1.0)).w;
-    let w1 = (mwc.vp * vec4(o + r * len, 1.0)).w;
+    let w0 = (mwc.vp * vec4(rcBent(o), 1.0)).w;
+    let w1 = (mwc.vp * vec4(rcBent(o + r * len), 1.0)).w;
     if (w1 < 1e-3 && w1 < w0) { len = len * max(w0 - 1e-3, 0.0) / (w0 - w1); }
     if (len <= 1e-3) { return vec4(0.0); }
     let e = o + r * len;

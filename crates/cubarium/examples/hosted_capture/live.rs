@@ -100,11 +100,14 @@ impl FigureSunArg {
 impl Shot {
     /// The camera this shot asks of a picture of `size`: as `feed_capture` frames it.
     pub fn camera(&self, size: (u32, u32)) -> CoreCamera {
-        if self.perspective {
+        let mut c = if self.perspective {
             CoreCamera::framing(self.focus, self.yaw_deg, self.pitch_deg, FOV_Y_DEG, self.across, size)
         } else {
             CoreCamera::orthographic(self.focus, self.yaw_deg, self.pitch_deg, self.across * size.1 as f32 / size.0 as f32)
-        }
+        };
+        // HORIZON: a shot may look level or up (the constructors hold today's lowest tilt).
+        c.pitch_deg = self.pitch_deg.max(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_FLOOR);
+        c
     }
 }
 

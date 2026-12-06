@@ -54,6 +54,7 @@ use cubarium_voxel::World;
 use cubarium_voxel_fauna::Fauna;
 use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
+use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
 mod vine_wall;
 use serde_json::json;
 
@@ -150,6 +151,30 @@ struct Args {
     /// (`pick ...` lines).
     #[arg(long, value_delimiter = ',')]
     sampling: Vec<String>,
+    /// HORIZON: after the cameras, each land's end in turn (`today`, `haze`, `curve`,
+    /// `curve-deep`, `curve-haze`): the app's opening camera (the one `--start` pictured,
+    /// needed) as `OUT/start-<end>/`, it tilted to level as `OUT/level-<end>/` and up to
+    /// `--horizon-tilt` as `OUT/tilt-<end>/`.
+    #[arg(long, value_delimiter = ',')]
+    horizons: Vec<String>,
+    /// HORIZON: per land's end, also the tilted view at night (`OUT/night-<end>/`): the save's
+    /// world as it is, drawn under the night sky the capture's `--light night` would reach
+    /// (the sky's day phase set for the picture, `capture_day`; no tick is run).
+    #[arg(long)]
+    horizon_night: bool,
+    #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
+    horizon_tilt: f32,
+    /// HORIZON: the opening camera zoomed out to this eye distance (voxels), `OUT/far-<end>/`
+    /// (0: none).
+    #[arg(long, default_value_t = 0.0)]
+    horizon_far: f32,
+    /// HORIZON: per land's end in `--horizons`, a real-time clip of this many seconds: from the
+    /// opening camera the view tilts up to `--horizon-tilt` over the first half, then pans
+    /// ahead `--horizon-pan` voxels: `OUT/move-<end>/%06d.png`.
+    #[arg(long, default_value_t = 0.0)]
+    horizon_move: f64,
+    #[arg(long, default_value_t = 300.0)]
+    horizon_pan: f32,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -577,6 +602,113 @@ fn found(args: &Args, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// HORIZON's stills and clips (`--horizons`).
+/// HORIZON-CURVE: markers far from the focus. The pointer goes to the picture's middle column
+/// at a fifth, three tenths, two fifths and half of its height; the app's pick names the cell
+/// drawn there, and the app's marker projection (`free_world_screen`, what the Godot view's
+/// labels and orders use) puts that cell's picked face back on the picture. Each mark: the
+/// pointer, the cell, where the marker lands, and how far the cell lies from the focus. A
+/// marker that does not follow the curve lands far from its pointer (by the drop, tens of
+/// pixels) out there; one that does lands within about a voxel's pixels.
+fn horizon_marks(args: &Args, live: &mut Live) -> Result<Vec<serde_json::Value>> {
+    let mut marks = Vec::new();
+    for frac in [0.2f32, 0.3, 0.4, 0.5] {
+        let at = (args.width / 2, (args.height as f32 * frac) as u32);
+        live.host.free_set_pointer(Some(at), 0.0);
+        let mut pick = None;
+        for _ in 0..12 {
+            live.settled(Duration::from_millis(150), Duration::from_millis(100), Duration::from_secs(4))?;
+            if let Some(p) = live.host.free_pick().filter(|p| p.at == at) {
+                pick = Some(p);
+                break;
+            }
+        }
+        let Some(p) = pick else {
+            marks.push(json!({"at": [at.0, at.1], "pick": "none landed"}));
+            continue;
+        };
+        let Some(h) = p.hit else {
+            marks.push(json!({"at": [at.0, at.1], "sky": true}));
+            continue;
+        };
+        let n: [f32; 3] = match h.face { 0 => [0., 0., -1.], 1 => [0., 1., 0.], 2 => [0., 0., 1.], 3 => [-1., 0., 0.], 4 => [1., 0., 0.], _ => [0., -1., 0.] };
+        let q = std::array::from_fn(|i| h.cell[i] as f32 + 0.5 + 0.5 * n[i]);
+        let screen = live.host.free_world_screen(q);
+        let f = p.cam.focus;
+        let wrap = |d: f32, w: f32| d - w * (d / w).round();
+        // Ground distance from the focus on the nearest lap (World 5 is 512 square).
+        let ground = wrap(q[0] - f[0], 512.0).hypot(wrap(q[2] - f[2], 512.0));
+        marks.push(json!({"at": [at.0, at.1], "cell": h.cell, "face": h.face, "marker": screen.map(|s| [s.0, s.1]),
+            "from_focus": ground}));
+    }
+    live.host.free_set_pointer(None, 0.0);
+    Ok(marks)
+}
+
+fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
+    shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
+    // The opening camera as `--start` pictured it, before any `--cameras` was aimed.
+    let start = start.context("--horizons needs the opening camera (--start)")?;
+    let mut light = cubarium::voxel::LightConfig::default();
+    // Every end at the same tilts: the camera's limit is its own setting, the same under each.
+    let tilt = args.horizon_tilt;
+    for name in &args.horizons {
+        light.horizon = cubarium_voxel::registry::Horizon::from_name(name).with_context(|| format!("unknown horizon {name:?}"))?;
+        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light);
+        live.host.free_edit_look(|look| look.horizon = horizon);
+        let tilted = CoreCamera { pitch_deg: tilt, ..start };
+        let mut shots = vec![(format!("start-{name}"), start, None), (format!("level-{name}"), CoreCamera { pitch_deg: 0.0, ..start }, None),
+            (format!("tilt-{name}"), tilted, None)];
+        if args.horizon_far > 0.0 {
+            shots.push((format!("far-{name}"), CoreCamera { zoom: args.horizon_far, ..start }, None));
+        }
+        if night.is_some() {
+            shots.push((format!("night-{name}"), tilted, night));
+        }
+        for (label, cam, day) in shots {
+            live.host.free_edit_look(|look| look.capture_day = day);
+            live.aim(&cam)?;
+            let mut f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            // A night still is a frame drawn under the asked sky (its sun bound), not before.
+            for _ in 0..20 {
+                if f.capture_day == day { break; }
+                f = live.settled(Duration::from_millis(500), Duration::from_millis(500), Duration::from_secs(8))?;
+            }
+            ensure!(f.capture_day == day, "{label}: no frame drawn under the asked sky {day:?}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            let marks = if day.is_none() { horizon_marks(args, live)? } else { Vec::new() };
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick,
+                "capture_day": day, "marks": marks}));
+        }
+        live.host.free_edit_look(|look| look.capture_day = None);
+        if args.horizon_move > 0.0 {
+            live.aim(&start)?;
+            live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let (secs, pan) = (args.horizon_move, args.horizon_pan);
+            let yaw = start.yaw_deg.to_radians();
+            let drawn = record(live, &out.join(format!("move-{name}")), secs, args.fps, |l, e| {
+                let k = (e / secs) as f32;
+                let up = (2.0 * k).min(1.0);
+                let ahead = (2.0 * k - 1.0).max(0.0) * pan;
+                let want = CoreCamera {
+                    pitch_deg: start.pitch_deg + (tilt - start.pitch_deg) * (up * up * (3.0 - 2.0 * up)),
+                    focus: [start.focus[0] + ahead * yaw.sin(), start.focus[1], start.focus[2] + ahead * yaw.cos()],
+                    ..start
+                };
+                if let Some(c) = l.host.free_camera() {
+                    let d = want.pitch_deg - c.pitch_deg;
+                    if d.abs() > 1e-3 { l.host.free_orbit(0.0, d); }
+                }
+                l.host.free_set_focus(want.focus);
+            })?;
+            clips.insert(format!("move-{name}"), json!({"seconds": secs, "frames_drawn": drawn, "tilt": tilt, "pan": pan}));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -640,6 +772,12 @@ fn main() -> Result<()> {
         }
         cells
     };
+    // HORIZON: the night sky `--light night` would reach, for `--horizon-night`'s stills.
+    let night_sky = args.horizon_night.then(|| {
+        let (wall, at) = light_at(&world, true);
+        let sun = world.config().day.sun(at.unwrap_or(world.tick()), wall);
+        [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
+    });
     let config = root.join(&args.config);
     let size = (args.width, args.height);
     std::fs::create_dir_all(out)?;
@@ -674,8 +812,10 @@ fn main() -> Result<()> {
         weather_mode = Some(format!("{mode:?}"));
     }
     let mut shown = BTreeMap::new();
+    let mut opening = None;
     if args.start {
         let f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        opening = live.host.free_camera();
         let dir = out.join("start");
         std::fs::create_dir_all(&dir)?;
         png(&dir.join("000000.png"), &f)?;
@@ -827,6 +967,9 @@ fn main() -> Result<()> {
         }
     }
     let mut clips = BTreeMap::new();
+    if !args.horizons.is_empty() {
+        horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+    }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();
     for spec in &args.rock_looks {

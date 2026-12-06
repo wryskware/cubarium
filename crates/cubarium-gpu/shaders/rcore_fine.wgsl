@@ -309,7 +309,7 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     let w = fc.w;
     let ab = fc.ab;
     var out: FineV;
-    out.position = life.viewProj * vec4(q, 1.0);
+    out.position = lifeCamClip(q);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);

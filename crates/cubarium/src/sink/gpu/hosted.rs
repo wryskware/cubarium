@@ -80,7 +80,7 @@ use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, plan::PlanTreatment};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, horizon::Bend, plan::PlanTreatment};
 
 #[path = "animal_poses.rs"]
 mod animal_poses;
@@ -550,13 +550,20 @@ impl PickMap {
         cubarium_gpu::wgpu_backend::render_core::camera::first_solid(o, d, reach, self.height, |x, y, z| self.solid_at(x, y, z)).0
     }
 
+    /// HORIZON: [`Self::march`] for a camera ray drawn under `bend`: how far along the drawn
+    /// ray it first meets the terrain as drawn (flat, the same as [`Self::march`]).
+    pub fn march_bent(&self, o: [f32; 3], d: [f32; 3], reach: f32, bend: Bend) -> Option<f32> {
+        cubarium_gpu::wgpu_backend::render_core::camera::first_solid_bent(o, d, reach, self.height, bend, |x, y, z| self.solid_at(x, y, z)).0
+    }
+
     /// Terrain depth along the perspective camera's centre line, including slice
-    /// cuts. A ray leaving a ring's strip cannot land on its implicit floor.
-    fn middle_ground(&self, cam: CoreCamera, size: (u32, u32)) -> Option<f32> {
+    /// cuts. A ray leaving a ring's strip cannot land on its implicit floor. HORIZON: the
+    /// terrain as drawn under `bend` (the shown frame's).
+    fn middle_ground(&self, cam: CoreCamera, size: (u32, u32), bend: Bend) -> Option<f32> {
         let view = cam.view(size);
         let (o, d) = (view.eye, view.forward);
-        let (hit, _) = cubarium_gpu::wgpu_backend::render_core::camera::first_solid(
-            o, d, view.rays.reach, view.visible_top(self.height) as u32, |x, y, z| self.solid_at(x, y, z));
+        let (hit, _) = cubarium_gpu::wgpu_backend::render_core::camera::first_solid_bent(
+            o, d, view.rays.reach, view.visible_top(self.height) as u32, bend, |x, y, z| self.solid_at(x, y, z));
         let t = hit?;
         let z = o[2] + t * d[2];
         (self.wrap_z || (0.0..self.depth as f32).contains(&z) || o[1] + t * d[1] > 1e-3).then_some(t)
@@ -1467,6 +1474,9 @@ struct Shared {
     /// asked for, never a newer one of the same frame.
     pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// HORIZON: the newest shown free frame's bend (its strength and play area; flat on a
+    /// ring or a flat horizon): [`Shared::bend_for`] measures it from a camera's focus.
+    free_bend: Mutex<Bend>,
     /// Delivered camera and raster size only when its centre texel has a surface.
     wheel_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// CAM-COLLIDE: how far in front of that picture's eye its middle shows a plant or an
@@ -1600,6 +1610,12 @@ impl CoreWait {
 }
 
 impl Shared {
+    /// HORIZON: the bend of the newest shown free frame measured from `cam`'s focus: how the
+    /// land is drawn under that camera ([`Bend::bent`] world to drawn, [`Bend::unbent`] back).
+    fn bend_for(&self, cam: &CoreCamera) -> Bend {
+        self.free_bend.lock().map_or(Bend::default(), |b| b.centred([cam.focus[0], cam.focus[2]]))
+    }
+
     fn fail(&self, e: anyhow::Error) {
         let text = format!("{e:#}");
         // VRAM-FIT-3: an error that persists (the presenter fails every pass) is printed
@@ -2103,6 +2119,7 @@ impl Shared {
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
+        look.horizon = crate::sink::gpu::voxel::horizon_of(&self.cfg.light);
         look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
@@ -2589,6 +2606,12 @@ impl Shared {
             }
             if let Ok(mut s) = self.free_shown.lock() {
                 *s = Some((meta.cam, meta.size));
+            }
+            // HORIZON: the bend that frame was drawn under (the render core's own rule,
+            // `RenderCore::bend`: a torus only, its larger side, from the drawn focus).
+            let side = self.pick.lock().ok().and_then(|m| m.as_ref().filter(|m| m.wrap_z).map(|m| m.width.max(m.depth)));
+            if let Ok(mut b) = self.free_bend.lock() {
+                *b = side.map_or(Bend::default(), |side| meta.look.horizon.bend(side as f32, [meta.cam.focus[0], meta.cam.focus[2]]));
             }
             st.last_free_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
@@ -3098,9 +3121,15 @@ impl Shared {
                 Some(_) => {}
             }
         }
-        let view = cam.view(size);
+        // HORIZON: figures are drawn where the bend puts them; their depths and pixels are the
+        // drawn points' (the surface depth is the drawn surface's).
+        let bend = self.bend_for(cam);
+        let view = cam.view(size).with_bend(bend);
         let (eye, fwd) = (cam.eye(), view.forward);
-        let depth = |p: [f32; 3]| (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+        let depth = |p: [f32; 3]| {
+            let p = bend.bent(p);
+            (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2]
+        };
         // A voxel's size in pixels at depth `d`.
         let voxel_px = |d: f32| {
             size.1 as f32 / cam.picture_height()
@@ -3117,7 +3146,8 @@ impl Shared {
         let k = size.1 as f32 / cam.picture_height();
         let perspective = matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. });
         let may_reach = |c: [f32; 3], r: f32| {
-            let v = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+            let b = bend.bent(c);
+            let v = [b[0] - o[0], b[1] - o[1], b[2] - o[2]];
             let along = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
             let perp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - along * along).max(0.0).sqrt();
             let px_vox = if perspective { (depth(c) + r).max(0.25) / (k * cam.zoom) } else { 1.0 / k };
@@ -3128,7 +3158,7 @@ impl Shared {
             cam.focus,
             z_period,
             q,
-            |p| view.project(p, size).map(|s| ([s[0], s[1]], depth(p))),
+            |p| view.project_drawn(p, size).map(|s| ([s[0], s[1]], depth(p))),
             |d| radius + 0.5 * voxel_px(d),
             |d| surface.is_none_or(|s| d <= s + FIGURE_FRONT_SLACK),
             may_reach,
@@ -3334,6 +3364,7 @@ impl Hosted {
             free_pick: Mutex::new(None),
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
+            free_bend: Mutex::new(Bend::default()),
             wheel_shown: Mutex::new(None),
             wheel_seen: Mutex::new(None),
             wheel_sees: AtomicBool::new(true),
@@ -3635,10 +3666,12 @@ impl Hosted {
     pub fn free_orbit_begin(&self, at: Option<(u32, u32)>) {
         let pick = self.free_pick();
         let wraps = self.free_wraps();
+        let bend = self.free_bend();
         self.with_free(|fs| {
             fs.grab = None;
             let fixed = fs.follow.is_some() || wraps.is_none();
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = bend;
             let found = match at {
                 Some(at) if !fixed && r.lock.is_none() => pick.and_then(|p| p.pivot_for(at)),
                 _ => Some(None),
@@ -3670,9 +3703,11 @@ impl Hosted {
     fn settle_grab(&self, turn: (f32, f32), last: bool) {
         let pick = self.free_pick();
         let wraps = self.free_wraps();
+        let bend = self.free_bend();
         self.with_free(|fs| {
             let fixed = fs.follow.is_some() || wraps.is_none();
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = bend;
             let Some(mut g) = fs.grab.take() else {
                 r.drag_orbit(turn.0, turn.1);
                 return;
@@ -3688,6 +3723,12 @@ impl Hosted {
                 None => fs.grab = Some(g),
             }
         });
+    }
+
+    /// HORIZON: the bend the newest free frame was drawn under (its strength; flat before
+    /// one, on a ring, or with a flat horizon).
+    fn free_bend(&self) -> Bend {
+        self.shared.free_bend.lock().map_or(Bend::default(), |b| *b)
     }
 
     /// The ways the world shown repeats (`None` before one is shown).
@@ -3712,13 +3753,15 @@ impl Hosted {
         let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
         let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s).filter(|_| self.shared.wheel_sees.load(Ordering::Relaxed));
         let map = self.pick_map();
+        let shape = self.free_bend();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = shape;
             if fs.follow.is_none() && r.lock.is_none() && fs.perspective
                 && let Some((cam, size)) = shown
                 && matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. })
                 && let Some(m) = map
-                && let Some(distance) = match (m.middle_ground(cam, size), seen) {
+                && let Some(distance) = match (m.middle_ground(cam, size, self.shared.bend_for(&cam)), seen) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }
@@ -3780,18 +3823,23 @@ impl Hosted {
         let pick = self.free_pick();
         let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
         let wraps = map.as_ref().map(|m| m.wraps()).unwrap_or_default();
+        let shape = self.free_bend();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = shape;
             let (cam, size) = shown.unwrap_or_else(|| (r.camera(), fs.drawn));
             let q = [at.0, at.1];
             let px = (at.0 >= 0.0 && at.1 >= 0.0).then(|| (at.0 as u32, at.1 as u32));
-            let surface = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
+            // HORIZON: the point drawn under the press, as the world point it is of.
+            let bend = shape.centred([cam.focus[0], cam.focus[2]]);
+            let drawn = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
                 Some(p) => p.surface_point(),
                 None => map.as_ref().and_then(|m| {
                     let (o, d, reach) = cam.ray(q, size);
-                    m.march(o, d, reach).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
+                    m.march_bent(o, d, reach, bend).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
                 }),
             };
+            let surface = drawn.map(|p| bend.unbent(p));
             r.pan_grab_from(cam, q, surface, size, wraps);
         });
     }
@@ -3800,10 +3848,12 @@ impl Hosted {
     /// goes under it. Stops following.
     pub fn free_pan_to(&self, at: (f32, f32)) {
         if at.0.is_finite() && at.1.is_finite() {
+            let bend = self.free_bend();
             self.with_free(|fs| {
                 fs.follow = None;
                 let size = fs.drawn;
                 if let Some(r) = fs.rig.as_mut() {
+                    r.bend = bend;
                     r.pan_to([at.0, at.1], size);
                 }
             });
@@ -3838,9 +3888,11 @@ impl Hosted {
             return;
         }
         let mut ray = None;
-        self.with_rig(|r, size| ray = Some(r.middle_ray(size)));
+        self.with_rig(|r, size| ray = Some((r.middle_ray(size), r.target.focus)));
         let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
-        let depth = ray.zip(map).and_then(|((o, d, reach), m)| m.march(o, d, reach));
+        // HORIZON: the surface the middle shows as drawn (its distance along the drawn ray).
+        let shape = self.free_bend();
+        let depth = ray.zip(map).and_then(|(((o, d, reach), f), m)| m.march_bent(o, d, reach, shape.centred([f[0], f[2]])));
         self.with_free(|fs| {
             fs.follow = None;
             if let Some(r) = fs.rig.as_mut() {
@@ -4036,7 +4088,7 @@ impl Hosted {
         // The animal's lap nearest the focus (x always, z on a torus).
         let p = wraps.nearest(cam.focus, p);
         let p = [p[0], p[1] + 0.5, p[2]];
-        let s = cam.view(size).project(p, size)?;
+        let s = cam.view(size).with_bend(self.shared.bend_for(&cam)).project_drawn(p, size)?;
         Some((s[0], s[1]))
     }
 
@@ -4050,12 +4102,14 @@ impl Hosted {
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
         let wraps = self.shared.pick.lock().ok()?.as_ref()?.wraps();
         let p = wraps.nearest(cam.focus, p);
-        let view = cam.view(size);
-        let depth: f32 = (0..3).map(|i| (p[i] - view.rays.origin[i]) * view.forward[i]).sum();
+        // HORIZON: where the point is drawn, so a marker sits on the land drawn under it.
+        let view = cam.view(size).with_bend(self.shared.bend_for(&cam));
+        let drawn = view.bend.bent(p);
+        let depth: f32 = (0..3).map(|i| (drawn[i] - view.rays.origin[i]) * view.forward[i]).sum();
         if depth <= 0.0 {
             return None;
         }
-        let s = view.project(p, size)?;
+        let s = view.project_drawn(p, size)?;
         Some((s[0], s[1]))
     }
 

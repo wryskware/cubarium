@@ -250,7 +250,20 @@ pub(super) struct Judged {
 /// Without a pose (no usable camera frame) the margin is zero: tested again every frame.
 pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32; 3], top: Option<i32>) -> Judged {
     let below = top.is_none_or(|t| lo[1] < t as f32);
-    let framed = in_view(&view.view_proj, lo, hi);
+    // HORIZON: vines are drawn under the view's bend, so the frustum judges the box widened
+    // down by its drop (`mesh_core::in_view_of`); the drop moves with the focus at most
+    // `2 k e` voxels a voxel (`e` the box's farthest reach past the flat play area), so
+    // the frustum's margins shrink by that.
+    let (blo, bhi) = view.bent_box(lo, hi);
+    let sink = if view.bend.is_flat() {
+        1.0
+    } else {
+        let [ax, az] = view.bend.at;
+        let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
+        let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
+        1.0 + 2.0 * f64::from(view.bend.k) * f64::from((dx.hypot(dz) - view.bend.flat).max(0.0))
+    };
+    let framed = in_view(&view.view_proj, blo, bhi);
     let hazed = haze_reach(view, lo, hi);
     let visible = below && framed && hazed;
     let Some(pose) = pose else { return Judged { visible, margin: 0.0, reach: 0.0 } };
@@ -264,14 +277,14 @@ pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32
         if d.is_finite() { (f64::from(view.haze_full) - d).abs() } else { f64::INFINITY }
     };
     let margin = if visible {
-        pose.view_margin(lo, hi, true, reach).min(haze())
+        (pose.view_margin(blo, bhi, true, reach) / sink).min(haze())
     } else if !below {
         f64::INFINITY
     } else {
         // Every failing test must turn before the box can show: the latest of them.
         let mut m: f64 = 0.0;
         if !framed {
-            m = m.max(pose.view_margin(lo, hi, false, reach));
+            m = m.max(pose.view_margin(blo, bhi, false, reach) / sink);
         }
         if !hazed {
             m = m.max(haze());

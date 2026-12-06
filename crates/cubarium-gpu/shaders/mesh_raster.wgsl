@@ -24,8 +24,17 @@ struct RasterCam {
     vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
     info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
     opts: vec4<u32>,     // x: the plant pass draws the dry plant cells (bit 0)
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(0) @binding(0) var<uniform> rc: RasterCam;
+
+// HORIZON: world point `p`'s clip position `c` (`rc.vp` of it) as the bend draws it: the point
+// lowered by k max(0, d - flat)^2, d its ground distance from the focus (`horizon::Bend`; a
+// view-space bend, the cell is unmoved).
+fn msBent(c: vec4<f32>, p: vec3<f32>) -> vec4<f32> {
+    let e = max(length(p.xz - rc.bend.xy) - rc.bend.w, 0.0);
+    return c - (rc.bend.z * e * e) * rc.vp[1];
+}
 
 struct Lap {
     lap: vec4<f32>,      // x: which copy of the ring, whole laps of x; on a torus y: whole laps
@@ -47,7 +56,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) k: u32) -> VOut {
     var o: VOut;
     var p = pos + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
     if (WRAP_Z) { p.z += lapU.lap.y * rc.info.w; }
-    var c = rc.vp * vec4(p, 1.0);
+    var c = msBent(rc.vp * vec4(p, 1.0), p);
     c.z = c.w - c.z;
     o.pos = c;
     o.p = p;
@@ -231,7 +240,7 @@ fn vsVine(@location(0) packed: vec2<u32>, @builtin(vertex_index) vertex: u32) ->
     corner[(a+2)%3] += select(uv.x,uv.y,n[a] > 0) * cube;
     var out: VineVertex;
     out.p = vec3<f32>(row.xyz) + vec3<f32>(corner) * 0.125;
-    out.pos = rc.vp * vec4(out.p,1.0);
+    out.pos = msBent(rc.vp * vec4(out.p,1.0), out.p);
     out.pos.z = out.pos.w - out.pos.z;
     out.cell = row.xyz + vec3<i32>(q / 8u);
     let plane = (corner[a] - select(0u,1u,n[a]>0)) & 7u;

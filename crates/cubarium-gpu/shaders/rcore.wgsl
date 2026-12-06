@@ -67,6 +67,9 @@ struct CoreCam {
                          // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds, y the fade exponent,
                          // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (a point d voxels from the
+                         // focus over the ground is drawn k max(0, d - flat)^2 lower; k 0 flat)
+    bendPrev: vec4<f32>, // the same, last frame (in this frame's coordinates)
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -338,6 +341,16 @@ fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, radius: f32) -> f32 
     let discriminant = b * b - a * c;
     if (discriminant < 0.0) { return 0.0; }
     return max(0.0, (-b + sqrt(discriminant)) / a);
+}
+// HORIZON: how far bend `b` (`CoreCam::bend`'s layout) draws world point `p` below itself.
+fn rcBendDrop(b: vec4<f32>, p: vec3<f32>) -> f32 {
+    let e = max(length(p.xz - b.xy) - b.w, 0.0);
+    return b.z * e * e;
+}
+// HORIZON: where world point `p` is drawn this frame (`horizon::Bend::bent`). Every depth a
+// pass writes and every picture point it projects is the drawn point's, as the raster's.
+fn rcBent(p: vec3<f32>) -> vec3<f32> {
+    return vec3(p.x, p.y - rcBendDrop(cam.bend, p), p.z);
 }
 fn rcFullHaze(distance: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
