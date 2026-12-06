@@ -310,6 +310,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// scene once uploaded (`None`: owed).
     cover: crate::voxel::cover_feed::CoverBuilder,
     cover_scene: crate::voxel::cover_feed::CoverScene,
+    /// FINE-SPIKE: where the last `prepare_fine` spent its time (diagnostics, the meter).
+    pub fine_laps: FineLaps,
     /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
     /// frondgrazer or a rigged species), once loaded.
     fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
@@ -511,6 +513,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_unavailable: None,
             cover: Default::default(),
             cover_scene: Default::default(),
+            fine_laps: FineLaps::default(),
             fine_species: Vec::new(),
             fine_plant_model: None,
             fine_rigged: Vec::new(),
@@ -1195,13 +1198,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // COVER-WIRE: the newest cover build, when one came in (its paint owed to the core
         // with its models), and the next started from the packer's faces.
         let cover_log = std::env::var_os("CUBARIUM_COVER_LOG").is_some_and(|v| v == "1");
-        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref()) {
+        let mut lap = Instant::now();
+        let mut laps = FineLaps::default();
+        let mut tick = |at: &mut f64| { let now = Instant::now(); *at += (now - lap).as_secs_f64() * 1e3; lap = now; };
+        let world = core.world_size();
+        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref(), Some(world)) {
+            laps.took = true;
             // The first build of a session is said; `CUBARIUM_COVER_LOG=1` says every one.
             if !self.cover_scene.active() || cover_log {
                 eprintln!("cubarium: cover looks: {} ({} bricks built, {} kept)", built.summary(), built.rebuilt, built.reused);
             }
             self.cover_scene.take(built);
         }
+        tick(&mut laps.poll_ms);
         // With the switch off the packer carries no faces and nothing here runs.
         let cover_on = self.packer.cover_faces.is_some() || self.cover_scene.active();
         if !animals_on {
@@ -1292,13 +1301,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             m
         };
         let upload_at = Instant::now();
+        tick(&mut laps.load_ms);
         if cover_on && (self.cover_scene.paint_owed || fresh_pass) {
             // The ground paint lives with the core's fine sun table: set with each build, and
             // again on a pass made afresh (a core made again). The meadow's wind follows the
             // weather (`None`), its relief layered, as in the accepted films.
-            core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?;
+            // FINE-SPIKE: packed on the build's thread when it was for this world.
+            match &self.cover_scene.ground {
+                Some(g) if g.world == core.world_size() => core.set_ground_words(&self.gpu, g, None, true)?,
+                _ => core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?,
+            }
             self.cover_scene.paint_owed = false;
         }
+        tick(&mut laps.ground_ms);
         if fresh_pass {
             // With the cover on, the list goes up once, with the room its bricks' puts use.
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
@@ -1321,7 +1336,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 core.forget_fine_levels();
             }
         } else if cover_on {
+            tick(&mut laps.lists_ms);
             for (slot, model) in self.cover_scene.puts(COVER_PUT_BYTES) {
+                laps.puts += 1;
+                laps.put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
                 if !core.put_fine_model(&self.gpu, head + slot, (*model).clone())? {
                     // No room even grown (the device's limits; PIC-FINE: a brick that outgrows its
                     // slots takes freed ones or grows the buffers on the device): the whole list
@@ -1331,6 +1349,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 }
             }
         }
+        if laps.puts > 0 { tick(&mut laps.puts_ms) } else { tick(&mut laps.lists_ms) }
         if cover_log && (cover_whole || self.cover_scene.owed() > 0) {
             eprintln!("cubarium: cover looks: {} on the presenter in {:.1} ms ({} owed, {:.1} MB put so far)",
                 if cover_whole { "the whole fine list set" } else { "bricks put" }, upload_at.elapsed().as_secs_f64() * 1e3,
@@ -1365,6 +1384,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             core.set_fine_live_arm(arm);
         }
+        tick(&mut laps.live_ms);
         let at = self.presenter_now.unwrap_or_else(Instant::now);
         let now = at.saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
@@ -1374,6 +1394,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else {
             Vec::new()
         };
+        tick(&mut laps.animals_ms);
         // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
         // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
         // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
@@ -1406,8 +1427,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             instances.extend(list);
             self.buildings.hidden = hidden;
         }
+        tick(&mut laps.instances_ms);
         // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
         instances.extend(self.cover_scene.instances(animal_models + building_models));
+        tick(&mut laps.cover_instances_ms);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
@@ -1419,6 +1442,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // WIND-PAUSE: the meadow's wind on its own clock, held while the world is paused; the
         // animals and the fine pass's fades stay on the presenter's.
         core.set_meadow_clock(self.meadow.at(at));
+        tick(&mut laps.set_ms);
+        self.fine_laps = laps;
         Ok(())
     }
 
@@ -2347,6 +2372,27 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
 /// COVER-WIRE: the cover bricks' faces put in place on one frame, about (a plant step's
 /// changed bricks then go up over a few frames instead of in one stall).
 const COVER_PUT_BYTES: usize = 2 << 20;
+
+/// FINE-SPIKE: the parts of one `prepare_fine`, ms on the presenter (the meter's
+/// `fine_laps`): the cover build taken in (`took`), the models' loads, the ground paint, the
+/// model lists set whole, the bricks put (count and bytes), LIVE's arm, the animals' poses, the
+/// instances, the cover's instances and the core's setters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FineLaps {
+    pub took: bool,
+    pub poll_ms: f64,
+    pub load_ms: f64,
+    pub ground_ms: f64,
+    pub lists_ms: f64,
+    pub puts_ms: f64,
+    pub puts: u32,
+    pub put_bytes: usize,
+    pub live_ms: f64,
+    pub animals_ms: f64,
+    pub instances_ms: f64,
+    pub cover_instances_ms: f64,
+    pub set_ms: f64,
+}
 
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
     stager.packer.cover_faces = snap.cover_faces();

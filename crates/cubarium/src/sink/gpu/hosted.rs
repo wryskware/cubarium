@@ -2837,6 +2837,14 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // FINE-SPIKE: where the fine models' share went this picture.
+                let l = st.sink.fine_laps;
+                let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,
+                    "puts_ms":l.puts_ms,"puts":l.puts,"put_bytes":l.put_bytes,"live":l.live_ms,"animals":l.animals_ms,
+                    "instances":l.instances_ms,"cover_instances":l.cover_instances_ms,"set":l.set_ms}});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), laps) {
+                    m.extend(v);
+                }
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
                 }
