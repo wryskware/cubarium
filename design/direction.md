@@ -786,6 +786,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) hounds whose odours match are one
   pack in the census and tools, breeding pairs still from the mate memory, so the read-out counts the groups the
   hounds act on; (2) keep it by memory ties as today. Wrysk: "1, by shared odour".
+- **Only the breeding pair of a Veilhound pack scent-marks** (Wrysk 2026-12-06, a leaning, taken on the agent's
+  recommendation). The question was to be asked on its own: today every grown hound that holds a den marks; in
+  wolves the breeders mark and subordinates mostly do not (wolf note section 7). Recommended: only a hound with a
+  mate marks, so a pack with no pair holds no marked ground until a pair forms; packmates still read the pack's
+  marks as their own. Wrysk, before the options were laid out: "just do your recommendation. ive been choosing
+  what youve recommended for like evrey decision so far lol".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
