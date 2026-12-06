@@ -149,6 +149,76 @@ fn a_stranger_yields_to_a_resident_at_its_den_on_its_own_ground_after_display_wi
     assert_eq!(rival_kind(&f, res, stranger), Some(BondKind::Rival { won: true }), "the resident remembers a rival it beat");
 }
 
+/// **Once the stranger's meeting has ended, the resident's ends too** (BONDS-RIVAL-LAND, the
+/// parent's rule on Wrysk's standing go, 2026-12-06: a hound keeping off that no longer senses
+/// the one it yielded to walks on until it is `meet_m` from where it last sensed it, as a hound
+/// breaking off inside its meeting does; before it, the stranger stood 2.47 m off, turned away,
+/// and the resident displayed at it to the end). The den scene above, 40 s, the keep-off
+/// (`yield_keep_off_s`) set longer than the watch: the stranger yields and its meeting ends;
+/// within `meet_m` at the walk + `rival_keep_s` + 1 s of that the resident's meeting ends too
+/// (it ends at once on the other sensed beyond `meet_m`, or after its hold on one out of its
+/// senses); the stranger then stands at least `meet_m` from the resident, and on every tick
+/// after; the resident never again stands in a meeting naming it.
+#[test]
+fn after_the_stranger_yields_and_walks_on_the_residents_meeting_ends() {
+    let w = clock_off(81);
+    let mut c = config();
+    {
+        let t = &mut c.founders[VH.index()].pack.as_mut().expect("pack").tactics;
+        t.yield_ratio = 1.5;
+        t.yield_keep_off_s = 1000.0;
+    }
+    let (meet_m, hold_s) = {
+        let t = &c.founders[VH.index()].pack.expect("pack").tactics;
+        (t.meet_m, t.rival_keep_s)
+    };
+    let cruise = c.manifest(VH).cruise_m_per_s;
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let den = Site { x: 8, y: SURFACE_Y, z: 6 };
+    let res = f.found_group(&w, den, VH, FULL, EAST, 1)[0];
+    own_heuristic(&mut f, res);
+    place(&mut f, res, 2.125, 1.625, EAST);
+    let stranger = hound(&mut f, &w, 4.125, 1.625, WEST);
+    mark_span(&mut f, &w, stranger, 0.0, RING_M);
+    let mut flora = Flora::new(FloraConfig::default());
+    let gap = |f: &Fauna| {
+        let (p, q) = (animal(f, stranger).pose, animal(f, res).pose);
+        let (dx, dz) = w.config().wrap_m().delta((p.x, p.z), (q.x, q.z));
+        dx.hypot(dz)
+    };
+    let dt = cubarium_voxel::DT;
+    let (mut yielded, mut stranger_end, mut res_end) = (None, None, None);
+    let (mut end_gap, mut min_after, mut res_meets_after) = (f64::NAN, f64::INFINITY, 0u64);
+    for k in 0..(40.0 / dt).round() as usize {
+        f.step_with(&w, &mut flora, 1);
+        let t_s = (k + 1) as f64 * dt;
+        let (ms, mr) = (meet(&f, stranger), meet(&f, res));
+        if yielded.is_none() && ms.phase == MeetPhase::Yield {
+            yielded = Some(t_s);
+        }
+        if yielded.is_some() && stranger_end.is_none() && ms.phase == MeetPhase::None {
+            stranger_end = Some(t_s);
+        }
+        if stranger_end.is_some() && res_end.is_none() && mr.phase == MeetPhase::None {
+            res_end = Some(t_s);
+            end_gap = gap(&f);
+        } else if res_end.is_some() {
+            min_after = min_after.min(gap(&f));
+            res_meets_after += u64::from(mr.rival == Some(stranger) && mr.phase != MeetPhase::None);
+        }
+    }
+    eprintln!("BONDS-RIVAL-LAND den scene: yielded {yielded:?} s, the stranger's meeting ended {stranger_end:?} s, the resident's {res_end:?} s; gap then {end_gap} m, least after {min_after} m; the resident in a meeting with it after {res_meets_after} ticks");
+    assert!(yielded.is_some(), "fixture: the stranger yields");
+    let se = stranger_end.expect("the stranger's meeting ends after its yield");
+    let re = res_end.expect("the resident's meeting ends after the stranger's");
+    let few = meet_m / cruise + hold_s + 1.0;
+    assert!(re - se <= few, "the resident's meeting ends within {few} s of the stranger's ({se} s; the resident's {re} s)");
+    assert!(end_gap >= meet_m, "the stranger stands at least meet_m {meet_m} m from the resident when the resident's meeting ends ({end_gap} m)");
+    assert!(min_after >= meet_m, "and on every tick after (least {min_after} m)");
+    assert_eq!(res_meets_after, 0, "the resident does not display at the stranger to the end");
+}
+
 // ------------------------------------------------------------------ the weaker yields
 
 /// **The side with less resolve yields without a fight, and the den counts**: the den worth 1

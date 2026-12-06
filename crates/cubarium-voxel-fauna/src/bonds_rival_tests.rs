@@ -269,6 +269,15 @@ struct Scene {
     /// From the holder's first bite: the meeting phase the holder stood in the tick before
     /// each of its yields.
     holder_yield_from: Vec<MeetPhase>,
+    /// BONDS-RIVAL-LAND, after a one-sided yield: the first tick at or after the loser's meeting
+    /// ended at which the winner stands in no meeting, and the gap between the loser and the
+    /// winner then; from then to the end, the least gap between them on any tick (both alive),
+    /// the ticks the winner stands in a meeting naming the loser, and what the winner took in.
+    winner_meet_end_s: Option<f64>,
+    winner_end_gap: f64,
+    gap_after_winner_end_min: f64,
+    winner_meets_loser_after_end: u64,
+    winner_intake_after_end: f64,
 }
 
 fn on_unyielded(m: Meeting) -> bool {
@@ -310,7 +319,7 @@ impl Setup {
     }
 }
 
-/// Two full-size hungry hounds of different packs (each its own odour: strangers), 1.2 m apart facing each
+/// Two full-size hungry hounds of different packs (no ties: strangers), 1.2 m apart facing each
 /// other with a fresh carcass halfway between them (B `b_back_m` farther), kept hungry (latch on,
 /// half reserve; the loser in real need when [`Setup::need_after_s`] says) every tick. `old_a`:
 /// A aged a tick past `old_age` 2 × the 1000 s independence age, B aged 0, neither with a
@@ -336,7 +345,7 @@ fn carcass_scene(u: Setup) -> (Scene, u64, u64, f64) {
     hungry(&mut f, b);
     let len = crate::body_of(f.config(), &animal(&f, a)).map_or(f64::NAN, |g| g.length_m);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut s = Scene { keep_gap_min: f64::INFINITY, ..Scene::default() };
+    let mut s = Scene { keep_gap_min: f64::INFINITY, winner_end_gap: f64::NAN, gap_after_winner_end_min: f64::INFINITY, ..Scene::default() };
     let h0 = f.ledger.hits_by_founder[VH.index()];
     let (meet0, yield0, draw0) = (f.ledger.meetings, f.ledger.meeting_yields, f.ledger.meeting_draws);
     let ledger = |f: &Fauna| (f.ledger.meetings, f.ledger.meeting_yields, f.ledger.meeting_fights);
@@ -439,6 +448,20 @@ fn carcass_scene(u: Setup) -> (Scene, u64, u64, f64) {
         if s.loser_meet_end_s.is_some() && t_s < ys + u.keep_off_s && ml.phase == MeetPhase::None && mw.phase == MeetPhase::None && alive(&f, l) && alive(&f, wn) {
             s.keep_gap_min = s.keep_gap_min.min(gap(&w, pos(&f, l), pos(&f, wn)));
             s.keep_ticks += 1;
+        }
+        // BONDS-RIVAL-LAND: the winner's meeting after the loser's has ended (a one-sided yield).
+        if let Some(le) = s.loser_meet_end_s.filter(|_| !s.both_yielded) {
+            let both = alive(&f, l) && alive(&f, wn);
+            if s.winner_meet_end_s.is_none() && t_s >= le && mw.phase == MeetPhase::None {
+                s.winner_meet_end_s = Some(t_s);
+                s.winner_end_gap = if both { gap(&w, pos(&f, l), pos(&f, wn)) } else { f64::NAN };
+            } else if s.winner_meet_end_s.is_some() {
+                if both {
+                    s.gap_after_winner_end_min = s.gap_after_winner_end_min.min(gap(&w, pos(&f, l), pos(&f, wn)));
+                }
+                s.winner_meets_loser_after_end += u64::from(named(mw, l));
+                s.winner_intake_after_end += took.iter().filter(|&&(id, _)| id == wn).map(|&(_, r)| r).sum::<f64>();
+            }
         }
         if s.loser_meets_again_s.is_none() && t_s > ys && ml0.phase == MeetPhase::None && named(ml, wn) {
             s.loser_meets_again_s = Some(t_s);
@@ -576,6 +599,37 @@ fn bonds_rival_at_a_carcass_one_yields_and_leaves_and_the_other_eats() {
     let span = secs - at;
     let lone = lone_intake(5701, span);
     assert!(s.winner_intake_after >= REAL_SHARE * lone, "the winner eats a real share: {} against a lone hound's {lone} over {span} s", s.winner_intake_after);
+}
+
+/// **(a⁗) Once the loser's meeting has ended, the winner's ends too and it eats** (BONDS-RIVAL-LAND,
+/// the parent's rule on Wrysk's standing go, 2026-12-06: a hound keeping off that no longer
+/// senses the one it yielded to walks on until it is `meet_m` from where it last sensed it, as a
+/// hound breaking off inside its meeting does). The decisive scene of case (a), the keep-off
+/// longer than the watch:
+/// - one-sided (the winner never yields); the loser's meeting ends, and the winner's ends within
+///   `meet_m` at the walk (the loser's walk out) + `rival_keep_s` (the winner's hold on a rival
+///   out of its senses) + 1 s of it; the loser then stands at least `meet_m` from the winner,
+///   and on every tick after to the end;
+/// - from its meeting's end to the end of the watch the winner never again stands in a meeting
+///   with the loser (no display to the end), and takes in at least [`REAL_SHARE`] of what a lone
+///   hound at the same carcass takes in over the same span (it goes back to eating).
+#[test]
+fn bonds_rival_after_the_loser_leaves_the_winner_stops_displaying_and_eats() {
+    let secs = 90.0;
+    let u = Setup::new(5701, 0.0, Some(OLD), secs, LONG_KEEP_OFF_S);
+    let (s, a, ..) = carcass_scene(u);
+    assert!(s.yield_at.is_some() && !s.both_yielded, "fixture: one hound yields and the other does not: {s:?}");
+    let loser_end = s.loser_meet_end_s.unwrap_or_else(|| panic!("the loser's meeting ends after its yield: {s:?}"));
+    let winner_end = s.winner_meet_end_s.unwrap_or_else(|| panic!("the winner's meeting ends after the loser's: {s:?}"));
+    let cruise = FaunaConfig::default().manifest(VH).cruise_m_per_s;
+    let few = MEET_M / cruise + u.keep_s + 1.0;
+    assert!(winner_end - loser_end <= few, "the winner's meeting ends within {few} s of the loser's ({loser_end} s, the winner's {winner_end} s): {s:?}");
+    assert!(s.winner_end_gap >= MEET_M, "the loser stands at least meet_m {MEET_M} m from the winner when the winner's meeting ends ({} m): {s:?}", s.winner_end_gap);
+    assert!(s.gap_after_winner_end_min >= MEET_M, "and at least meet_m from it on every tick after (least {} m): {s:?}", s.gap_after_winner_end_min);
+    assert_eq!(s.winner_meets_loser_after_end, 0, "the winner does not display at the loser to the end: {s:?}");
+    let span = secs - winner_end;
+    let lone = lone_intake(5701, span);
+    assert!(s.winner_intake_after_end >= REAL_SHARE * lone, "the winner goes back to eating: {} after its meeting ended against a lone hound's {lone} over {span} s (A {a})", s.winner_intake_after_end);
 }
 
 /// **(a″) After a short keep-off the loser comes back and a new meeting starts.** The decisive
