@@ -379,6 +379,18 @@ pub struct Tactics {
     /// share of its cap; under it, it crosses. 0: it never crosses; 1: it crosses unless its
     /// reserve is full. Fraction.
     pub border_cross_reserve: f64,
+    /// **BONDS-ODOUR, lean parents cut grown young off kills** (Wrysk 2026-12-06, decided:
+    /// "in lean times parents cut their grown young off kills"; [`lean_warning`]): a parent at
+    /// a kill whose reserve, less what it holds back ([`crate::step::hunger`]), is under this
+    /// share of its cap warns off a grown young of its own by display, never a strike. 0: never
+    /// lean. Fraction.
+    pub lean_reserve: f64,
+    /// ...a grown young of its own (by the pedigree) within this of it is warned off. Metres.
+    pub lean_warn_m: f64,
+    /// ...a warned young keeps off, standing clear of the parent by more than `lean_warn_m`,
+    /// for this long after the last warning it saw ([`warned_off`]). It stays of the pack.
+    /// Seconds.
+    pub lean_warn_hold_s: f64,
 }
 
 impl Default for Tactics {
@@ -544,6 +556,13 @@ impl Tactics {
         // BONDS-BATCH2 (placeholder): real need, well under the search line and three times the
         // old 10 % emergency point.
         border_cross_reserve: 0.3,
+        // BONDS-ODOUR (placeholders): lean above the border line (0.3, real need), so a parent
+        // keeps a kill from its grown young before it would cross into another pack's ground;
+        // two body lengths of a grown hound for the warning; the hold about one display and a
+        // meal's first bites, so the young is warned again if the parent is still lean.
+        lean_reserve: 0.4,
+        lean_warn_m: 2.0,
+        lean_warn_hold_s: 20.0,
     };
 }
 
@@ -658,6 +677,12 @@ pub struct Hound {
     pub carer_at: [f64; 2],
     #[serde(default)]
     pub carer_tick: u64,
+    /// **BONDS-ODOUR, the grown young this lean parent warns off its kill** ([`lean_warning`]),
+    /// and the tick it last did (0: never). By name.
+    #[serde(default)]
+    pub warns: Option<u64>,
+    #[serde(default)]
+    pub warn_tick: u64,
 }
 
 /// The step a hound stands at in a meeting ([`meeting`]).
@@ -2479,6 +2504,16 @@ pub(crate) fn tactic(
         return Some(Actions::REST);
     }
 
+    // BONDS-ODOUR (Wrysk 2026-12-06, "in lean times parents cut their grown young off kills"):
+    // a lean parent at a kill warns off a grown young of its own by display; a young so warned
+    // keeps clear of it. Neither strikes, and the young stays of the pack.
+    if let Some(act) = lean_warning(fauna, i, view, &tac, lost_s, ring) {
+        return Some(act);
+    }
+    if let Some(act) = warned_off(fauna, i, &tac, lost_s, ring) {
+        return Some(act);
+    }
+
     // BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): a carrier near
     // term and a mother with young under the travel age hold the den ([`crate::pack::holds_den`],
     // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows within its
@@ -2840,6 +2875,93 @@ pub(crate) fn tactic(
     // ---- search.
     let act = search(fauna, i, view, fv, &tac, &pk, &h, &geometry, held, occupancy, den);
     Some(act)
+}
+
+// ------------------------------------------------------------------ lean parents (BONDS-ODOUR)
+
+/// Whether body `young` is a young of body `parent` by the pedigree ([`crate::kin`]).
+fn young_of(fauna: &(impl crate::live::AsSee + ?Sized), young: u64, parent: u64) -> bool {
+    let see = fauna.see();
+    see.side.kin().get(&young).is_some_and(|k| k.parents.contains(&parent))
+}
+
+/// Whether grown hound `a` is lean: its reserve, less what it holds back, under `lean_reserve`
+/// of its cap.
+fn lean(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, tac: &Tactics) -> bool {
+    let see = fauna.see();
+    let Some(f) = a.founder else { return false };
+    1.0 - crate::step::hunger(a, &see.config.founder(f).core) < tac.lean_reserve
+}
+
+/// **A lean parent at a kill warns off its grown young** (BONDS-ODOUR; Wrysk 2026-12-06,
+/// decided: "in lean times parents cut their grown young off kills"; wolves restrict older
+/// young's food when it is scarce): grown hound `i`, lean ([`lean`]) with its mouth on a dead
+/// body it knows or senses, sensing (fresh within `lost_s`) a grown young of its own by the
+/// pedigree within `lean_warn_m`, stops feeding and stands facing the nearest (a display, no
+/// strike), writing it and the tick to its own memory ([`Hound::warns`]). `None`: no warning.
+fn lean_warning(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, lost_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    if !(tac.lean_reserve > 0.0) || !lean(fauna, &a, tac) {
+        return None;
+    }
+    let lineage = a.founder?.index() as u8;
+    let young = {
+        let see = fauna.see();
+        let p = see.percept(a.id)?;
+        let at_kill = memory(&see, a.id).carcass.into_iter().chain(p.carcass_ids()).any(|c| mouth_on(&see, view, &a, c));
+        if !at_kill {
+            return None;
+        }
+        p.tracks()
+            .iter()
+            .filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != a.id && age_s(t, now) <= lost_s)
+            .filter(|t| gap(a.pose.x, a.pose.z, t.x, t.z, ring).2 <= tac.lean_warn_m)
+            .filter(|t| see.animal_by_id(t.id).is_some_and(|b| !crate::social::dependent(&see.config, b)) && young_of(&see, t.id, a.id))
+            .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+            .copied()?
+    };
+    let mut mem = memory(fauna, a.id);
+    mem.warns = Some(young.id);
+    mem.warn_tick = now;
+    fauna.side.hounds.insert(a.id, mem);
+    label(fauna, a.id, "feed", Subject::of_track(&young));
+    Some(face_point(&a, young.x, young.z, ring, 0.0))
+}
+
+/// **A grown young warned off a kill** (BONDS-ODOUR, [`lean_warning`]'s other side): grown
+/// hound `i` sensing (fresh within `lost_s`) a parent of its own by the pedigree whose memory
+/// says it warned this hound within `lean_warn_hold_s` keeps clear of that parent: within
+/// `1.5 × lean_warn_m` of it, it walks straight away from it; farther, it stands turned to
+/// watch it. No meeting and no strike: it stays of the pack. `None`: not warned.
+fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    let hold = tac.lean_warn_hold_s.max(0.0);
+    let parent = {
+        let see = fauna.see();
+        let p = see.percept(a.id)?;
+        p.tracks()
+            .iter()
+            .filter(|t| t.known && t.id != a.id && age_s(t, now) <= lost_s && young_of(&see, a.id, t.id))
+            .filter(|t| {
+                let m = memory(&see, t.id);
+                m.warns == Some(a.id) && m.warn_tick > 0 && now.saturating_sub(m.warn_tick) as f64 * DT <= hold
+            })
+            .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+            .copied()?
+    };
+    label(fauna, a.id, "give_way", Subject::of_track(&parent));
+    let (dx, dz, d) = gap(a.pose.x, a.pose.z, parent.x, parent.z, ring);
+    let clear = 1.5 * tac.lean_warn_m;
+    if d < clear && d > 1e-9 {
+        // Straight away from the parent, to `clear` off it.
+        let (ux, uz) = (dx / d, dz / d);
+        return Some(go_to(&a, parent.x - ux * clear, parent.z - uz * clear, ring, 0.0, 0.0));
+    }
+    Some(face_point(&a, parent.x, parent.z, ring, 0.0))
 }
 
 // ------------------------------------------------------------------ meetings (BONDS P4)

@@ -6,6 +6,8 @@
 //! 2. A returning relative with no pack (it kept the pack odour, its ties faded) is taken back:
 //!    no meeting.
 //! 3. One that has slept into another pack meets its family on the full meeting ladder.
+//! 4. A lean parent at a kill warns off a grown young of its own by display and never strikes;
+//!    the young keeps off and stays of the pack. A parent that is not lean lets it eat.
 //!
 //! Flat soil 40 m round, the day clock off, every Veilhound awake always on its own heuristic
 //! with a neutral temperament, sated. Knobs a case relies on are set here (sight 12 m all
@@ -73,6 +75,9 @@ fn config() -> FaunaConfig {
     let t = &mut pk.tactics;
     t.meet_m = 4.0;
     t.young_length_fraction = YOUNG_FRACTION;
+    t.lean_reserve = 0.4;
+    t.lean_warn_m = 3.0;
+    t.lean_warn_hold_s = 60.0;
     c
 }
 
@@ -227,4 +232,68 @@ fn bonds_odour_one_that_slept_into_another_pack_meets_its_family_on_the_ladder()
     // It carries another pack's odour now; it still holds its old slots (it knows them).
     let n = meetings_with(|f, x| set_odour(f, x, OTHER_KEY));
     assert!(n > 0, "a meeting: it is not their packmate");
+}
+
+// ------------------------------------------------------------------ 4. lean parents
+
+const PREY: Founder = Founder::Loftstrider;
+
+/// Body `id` hungry (stomach empty, eating latch on) with its reserve at `reserve` of its cap.
+fn hungry_at(f: &mut Fauna, id: u64, reserve: f64) {
+    let a = animal(f, id);
+    let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
+    let mut m = f.body_mut(id);
+    m.stomach = crate::Stomach::default();
+    m.eating = true;
+    m.reserve = reserve * cap;
+}
+
+/// A founded pair and their grown young; the parent `p` (the pair's first) at a kill 5 m east
+/// of the den, hungry with its reserve at `parent_reserve` of its cap (held so every tick); the
+/// young `y` hungry, its reserve half full, 1.9 m from the parent on the far side of the kill.
+/// Stepped 10 s. Returns (the parent warned the young, the young's stomach ever rose, the
+/// young's wound, strikes by Veilhounds, meetings, packmates at the end).
+fn lean_run(parent_reserve: f64) -> (bool, bool, f64, u64, u64, bool) {
+    let mut s = scene();
+    let g = founded(&mut s, DEN, 3);
+    let (p, y) = (g[0], g[2]);
+    assert!(crate::odour::relation_in(&s.f, p, y) == Some(crate::odour::Relation::Packmate), "fixture: one pack");
+    assert!(s.f.kin_of(y).is_some_and(|k| k.parents.contains(&p)), "fixture: y is p's young by the pedigree");
+    let (dx, dz) = centre(DEN);
+    let site = Site { x: ((dx + 5.0) / VOXEL_M).floor() as u32, y: SURFACE_Y, z: DEN.z };
+    let k = centre(site);
+    s.f.lay_remains(site, PREY, 3.0, 0.0, VOXEL_M).expect("a dead body is laid");
+    place(&mut s.f, p, (k.0 - 0.9, k.1), EAST);
+    place(&mut s.f, y, (k.0 + 1.0, k.1), WEST);
+    place(&mut s.f, g[1], (dx - 8.0, dz), EAST);
+    drive(&mut s.f, g[1], 0.0, false);
+    hungry_at(&mut s.f, y, 0.5);
+    let strikes0 = s.f.ledger.strikes_by_founder[VH.index()];
+    let meetings0 = s.f.ledger.meetings;
+    let (mut warned, mut ate) = (false, false);
+    for _ in 0..ticks(10.0) {
+        hungry_at(&mut s.f, p, parent_reserve);
+        let y0 = animal(&s.f, y).stomach.organic();
+        s.f.step_with(&s.w, &mut s.flora, 1);
+        warned |= s.f.side().hounds.get(&p).is_some_and(|m| m.warns == Some(y));
+        ate |= animal(&s.f, y).stomach.organic() > y0;
+    }
+    let mates = crate::pack::packmate(&s.f, y, p) && crate::pack::packmate(&s.f, p, y);
+    (warned, ate, animal(&s.f, y).wound, s.f.ledger.strikes_by_founder[VH.index()] - strikes0, s.f.ledger.meetings - meetings0, mates)
+}
+
+#[test]
+fn bonds_odour_a_lean_parent_warns_its_grown_young_off_a_kill_and_never_strikes() {
+    let mut c = config();
+    let t = &mut c.founders[VH.index()].pack.as_mut().unwrap().tactics;
+    assert!(t.lean_reserve > 0.1 && t.lean_reserve < 1.0, "fixture: lean lies between the two arms");
+    let (warned, ate, wound, strikes, meetings, mates) = lean_run(0.2);
+    assert!(warned, "the lean parent warns its grown young");
+    assert!(!ate, "the warned young does not eat at the kill");
+    assert_eq!((wound, strikes, meetings), (0.0, 0, 0), "a display only: no wound, no strike, no meeting");
+    assert!(mates, "the young stays of the pack");
+    let (warned, ate, _, strikes, _, _) = lean_run(1.0);
+    assert!(!warned, "control: a parent with its reserve full does not warn");
+    assert!(ate, "control: the young eats at the kill beside it");
+    assert_eq!(strikes, 0);
 }
