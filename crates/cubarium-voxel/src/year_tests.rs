@@ -213,3 +213,7 @@ fn the_settings_survive_a_save_and_out_of_range_values_are_refused() {
         assert!(c.validate().is_err(), "{b:?} was taken");
     }
 }
+
+/// The independent test pass (YEAR-SUN-TESTS).
+#[path = "year_indep_tests.rs"]
+mod indep;

@@ -412,3 +412,7 @@ fn the_distance_season_sizes_the_disc_and_scales_the_light() {
     assert_eq!(look(&season(0.84, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
     assert_eq!(look(&season(0.0, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
 }
+
+/// The independent test pass (YEAR-SUN-TESTS).
+#[path = "year_indep_tests.rs"]
+mod year_indep;
