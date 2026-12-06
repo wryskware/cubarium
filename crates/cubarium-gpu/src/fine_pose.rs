@@ -12,10 +12,19 @@
 //!   Each body keeps its walk's phase (seeded from its id, so a herd is out of step).
 //! - **Nothing pops**: a change of clip cross-fades from the pose it had (the blend it was in,
 //!   when one was still fading) to the new clip's, over the look's fade, on the frame clock.
+//! - **VEILHOUND-FINE: more looping clips**, each used only when the rig's entry names it
+//!   ([`PoseClips`]): asleep plays its sleep; moving above a speed runs; still and alert stands
+//!   upright; at rest it may play its rest clip rather than hold one pose. The order: asleep,
+//!   then moving (run or walk), eating, alert, rest. A body's states ride in [`States`].
 //! - **Landing** (BELLWING-PERCH, [`PerchClips`]): a species with a landing clip plays it
 //!   forward as it comes to rest and backward before it does anything else, so its landed pose
 //!   (folded, settled on what it stands on) is reached and left by the clip's own path, not a
 //!   blend of two far poses; once landed it may play a slow looped clip.
+//! - **Both on one species** (none has both today): the landing is the rest act's pose alone.
+//!   With a landing, `Rest` shows the landing (and its landed loop) in place of the rest clip,
+//!   held or played; every other act, VEILHOUND-FINE's asleep, run and upright included, is
+//!   "anything else": it waits for the landing to run back to its start, as walking, flying
+//!   and eating do.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -28,6 +37,12 @@ pub enum Act {
     Rest,
     Walk,
     Graze,
+    /// VEILHOUND-FINE: moving above the run speed.
+    Run,
+    /// Asleep (the sim's `Asleep`).
+    Asleep,
+    /// Still, awake and alert.
+    Upright,
 }
 
 /// The driver's knobs (`[render.fine]`).
@@ -57,7 +72,20 @@ pub struct PoseClips {
     pub walk_rate: f64,
     pub walk_rate_min: f64,
     pub walk_rate_max: f64,
-    /// BELLWING-PERCH: how it comes to rest; `None`: it holds `rest` (the look before).
+    /// VEILHOUND-FINE: at rest it plays `rest`'s clip looping from its start each bout, in
+    /// place of holding it at its time.
+    pub rest_plays: bool,
+    /// Moving faster than `run_min_bl_s` body lengths a second plays this clip (walking again
+    /// below [`RUN_HOLD`] of it), at the walk's rate rule over its own speed. Empty, or a clip
+    /// the rig lacks: not used.
+    pub run: String,
+    pub run_min_bl_s: f64,
+    /// Asleep plays this clip (empty or missing: it rests).
+    pub asleep: String,
+    /// Still, awake and alert plays this clip (empty or missing: it rests).
+    pub upright: String,
+    /// BELLWING-PERCH: how it comes to rest; `None`: it holds `rest` (the look before). With a
+    /// landing, `rest` and `rest_plays` are not used.
     pub perch: Option<PerchClips>,
 }
 
@@ -67,8 +95,9 @@ pub struct PoseClips {
 ///   backward over the same time before it walks, flies or eats again.
 /// - `idle`, a looped clip whose first frame is `land`'s last, plays once it has landed, one
 ///   loop every so many seconds (each body from its own phase when first seen landed).
-/// - A body hanging under a roof ([`PoseDriver::step_aloft`]'s `hanging`) is lowered or raised
-///   as it lands so that the top of its root bone's own voxels meets the roof.
+/// - A body hanging under a roof ([`States::hanging`], [`PoseDriver::step_aloft`]'s `hanging`)
+///   is lowered or raised as it lands so that the top of its root bone's own voxels meets the
+///   roof.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerchClips {
     pub land: String,
@@ -76,11 +105,40 @@ pub struct PerchClips {
     pub idle: Option<(String, f64)>,
 }
 
+/// A running body walks again below this share of the run speed (so a pace at the line does
+/// not flicker between the two).
+pub const RUN_HOLD: f64 = 0.8;
+
 impl Default for PoseClips {
-    /// FINE-SKIN-APP's: `walk`, `graze`, the rig's rest pose, the feet keeping pace.
+    /// FINE-SKIN-APP's: `walk`, `graze`, the rig's rest pose, the feet keeping pace; none of
+    /// VEILHOUND-FINE's clips.
     fn default() -> Self {
-        PoseClips { walk: "walk".into(), eat: "graze".into(), rest: None, walk_rate: 1.0, walk_rate_min: 0.0, walk_rate_max: f64::INFINITY, perch: None }
+        PoseClips {
+            walk: "walk".into(),
+            eat: "graze".into(),
+            rest: None,
+            walk_rate: 1.0,
+            walk_rate_min: 0.0,
+            walk_rate_max: f64::INFINITY,
+            rest_plays: false,
+            run: String::new(),
+            run_min_bl_s: f64::INFINITY,
+            asleep: String::new(),
+            upright: String::new(),
+            perch: None,
+        }
     }
+}
+
+/// VEILHOUND-FINE: the states of this frame's bodies beyond moving and eating, by id: in the
+/// air (the bellwing's powered flight), asleep, and alert; BELLWING-PERCH's `hanging`: at rest
+/// under a roof, with the roof's height above its anchor (metres), see [`PerchClips`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct States {
+    pub flying: std::collections::HashSet<u64>,
+    pub asleep: std::collections::HashSet<u64>,
+    pub alert: std::collections::HashSet<u64>,
+    pub hanging: HashMap<u64, f32>,
 }
 
 /// One body this frame: where it is drawn (world voxels, x and z) and whether the sim has it
@@ -128,11 +186,20 @@ pub struct PoseDriver {
     unit_m: f32,
     walk: Option<usize>,
     graze: Option<usize>,
+    /// VEILHOUND-FINE: the run, sleep and upright clips, and the rest clip when it plays.
+    run: Option<usize>,
+    asleep: Option<usize>,
+    upright: Option<usize>,
+    rest_clip: Option<usize>,
+    /// Body lengths a second above which it runs.
+    run_min_bl_s: f64,
     clips: Vec<crate::frig::Clip>,
     /// Body length, world voxels.
     length: f64,
     /// World voxels a second of walk clip carries the body.
     walk_speed: f64,
+    /// The same of the run clip.
+    run_speed: f64,
     /// The pose held at rest.
     rest: Vec<Rows>,
     perch: Option<Perch>,
@@ -195,9 +262,12 @@ impl PoseDriver {
 
     /// SHREDDER-APP: as [`PoseDriver::new`], with the clips and walk rate `clips` names.
     pub fn with_clips(rig: &Rig, unit_m: f32, wrap: [Option<f32>; 2], clips: &PoseClips) -> PoseDriver {
+        let find = |name: &str| if name.is_empty() { None } else { rig.clips.iter().position(|c| c.name == name) };
         let walk = rig.clips.iter().position(|c| c.name == clips.walk);
+        let run = find(&clips.run);
         let length = f64::from(rig.length_m / unit_m);
-        let walk_speed = walk.and_then(|k| rig.clips[k].speed_mps).map_or(length, |v| f64::from(v / unit_m));
+        let speed_of = |k: Option<usize>| k.and_then(|k| rig.clips[k].speed_mps).map_or(length, |v| f64::from(v / unit_m));
+        let (walk_speed, run_speed) = (speed_of(walk), speed_of(run));
         let bones = rig.bones.len();
         let rest = match &clips.rest {
             Some((name, at)) => rig.clip(name).map(|c| c.rows_at(*at, bones, unit_m)),
@@ -208,9 +278,15 @@ impl PoseDriver {
             unit_m,
             walk,
             graze: rig.clips.iter().position(|c| c.name == clips.eat),
+            run,
+            asleep: find(&clips.asleep),
+            upright: find(&clips.upright),
+            rest_clip: clips.rest.as_ref().filter(|_| clips.rest_plays).and_then(|(name, _)| find(name)),
+            run_min_bl_s: clips.run_min_bl_s,
             clips: rig.clips.clone(),
             length,
             walk_speed,
+            run_speed,
             rest: rest.unwrap_or_else(|| vec![IDENTITY; bones]),
             perch: None,
             root_box: root_box(rig, unit_m),
@@ -286,7 +362,8 @@ impl PoseDriver {
         })
     }
 
-    /// The pose of `tr`'s act, with no fade.
+    /// The pose of `tr`'s act, with no fade: the moving clips at the walk's phase, the others
+    /// at the act's own time; at rest the landing when there is one, else the rest clip.
     fn clip_rows(&self, tr: &Track) -> Vec<Rows> {
         let (clip, t) = match tr.act {
             Act::Rest => match &self.perch {
@@ -303,10 +380,13 @@ impl PoseDriver {
                     }
                     return rows;
                 }
-                None => (None, 0.0),
+                None => (self.rest_clip, tr.t),
             },
             Act::Walk => (self.walk, tr.walk_t),
+            Act::Run => (self.run, tr.walk_t),
             Act::Graze => (self.graze, tr.t),
+            Act::Asleep => (self.asleep, tr.t),
+            Act::Upright => (self.upright, tr.t),
         };
         match clip {
             Some(k) => self.clips[k].rows_at(t, self.bones, self.unit_m),
@@ -335,27 +415,46 @@ impl PoseDriver {
     /// bellwing's `Fly`) in the air: one plays the walk clip (its wing beat) whether it moves or
     /// holds still, and the eat clip while it eats; never the rest pose.
     pub fn step_flying(&mut self, now: f64, seen: &[Seen], flying: &std::collections::HashSet<u64>, look: &PoseLook) {
-        self.step_aloft(now, seen, flying, &HashMap::new(), look);
+        self.step_states(now, seen, &States { flying: flying.clone(), ..States::default() }, look);
     }
 
     /// BELLWING-PERCH: as [`PoseDriver::step_flying`], the bodies in `hanging` at rest under a
     /// roof, each with the roof's height above its anchor (metres): with a landing
     /// ([`PerchClips`]) its landed pose is moved so the top of its root bone's voxels meets
-    /// the roof; without one nothing changes.
+    /// the roof; without one nothing changes. ([`PoseDriver::step_states`] with
+    /// [`States::hanging`].)
     pub fn step_aloft(&mut self, now: f64, seen: &[Seen], flying: &std::collections::HashSet<u64>, hanging: &HashMap<u64, f32>, look: &PoseLook) {
+        self.step_states(now, seen, &States { flying: flying.clone(), hanging: hanging.clone(), ..States::default() }, look);
+    }
+
+    /// VEILHOUND-FINE: as [`PoseDriver::step_flying`], with each body's sleep and alertness
+    /// too ([`States`]). The act, in order: in the air as `step_flying` says; asleep, its sleep
+    /// clip; moving, the run above its speed or the walk; eating, the graze; alert and still,
+    /// upright; else rest. An act whose clip the rig lacks (or the entry leaves empty) falls through.
+    /// BELLWING-PERCH: with a landing ([`PerchClips`]), at rest the landing runs on and any
+    /// other act waits for it to run back (`hanging` as [`PoseDriver::step_aloft`] says).
+    pub fn step_states(&mut self, now: f64, seen: &[Seen], states: &States, look: &PoseLook) {
+        let hanging = &states.hanging;
         let dt = self.now.map_or(0.0, |t| (now - t).max(0.0));
         self.now = Some(now);
         let keep: std::collections::HashSet<u64> = seen.iter().map(|s| s.id).collect();
         self.tracks.retain(|id, _| keep.contains(id));
         let smooth = if dt > 0.0 { 1.0 - (-dt / look.speed_smooth_s.max(1e-6)).exp() } else { 0.0 };
-        let walk_period = self.walk.map_or(1.0, |k| self.clips[k].seconds());
         for s in seen {
-            let flies = flying.contains(&s.id);
+            let flies = states.flying.contains(&s.id);
+            let sleeps = !flies && states.asleep.contains(&s.id);
+            let asleep = sleeps && self.asleep.is_some();
+            // Asleep it is never upright, with a sleep clip or without.
+            let alert = !flies && !sleeps && states.alert.contains(&s.id) && self.upright.is_some();
             let Some(mut tr) = self.tracks.remove(&s.id) else {
-                let act = if s.eating && (!flies || self.graze.is_some()) {
+                let act = if s.eating && (!flies || self.graze.is_some()) && !asleep {
                     Act::Graze
                 } else if flies && self.walk.is_some() {
                     Act::Walk
+                } else if asleep {
+                    Act::Asleep
+                } else if alert {
+                    Act::Upright
                 } else {
                     Act::Rest
                 };
@@ -369,6 +468,7 @@ impl PoseDriver {
                     ),
                     _ => (0.0, 0.0, 0.0),
                 };
+                let walk_period = self.walk.map_or(1.0, |k| self.clips[k].seconds());
                 self.tracks.insert(s.id, Track { act, t: 0.0, walk_t: phase_of(s.id) * walk_period, from: None, last: s.pos, speed: 0.0, land, idle_t, lift });
                 continue;
             };
@@ -380,13 +480,24 @@ impl PoseDriver {
                 tr.speed += (dist / dt - tr.speed) * smooth;
             }
             let bl_s = tr.speed / self.length.max(1e-6);
-            let walking = if tr.act == Act::Walk { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
+            let moving = matches!(tr.act, Act::Walk | Act::Run);
+            let walking = if moving { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
+            let running = self.run.is_some() && if tr.act == Act::Run { bl_s > RUN_HOLD * self.run_min_bl_s } else { bl_s > self.run_min_bl_s };
             let act = if flies && s.eating && self.graze.is_some() {
                 Act::Graze
-            } else if (walking || flies) && self.walk.is_some() {
+            } else if flies && self.walk.is_some() {
+                Act::Walk
+            } else if asleep {
+                Act::Asleep
+            } else if walking && running {
+                Act::Run
+            } else if walking && self.walk.is_some() {
                 Act::Walk
             } else if s.eating && self.graze.is_some() {
                 Act::Graze
+            } else if alert && !walking {
+                // Moving is never upright, with a walk clip or without.
+                Act::Upright
             } else {
                 Act::Rest
             };
@@ -420,12 +531,23 @@ impl PoseDriver {
                 }
             }
             tr.t += dt;
-            tr.walk_t += dt * self.walk_clip_rate(tr.speed, act == Act::Walk);
+            // Out of the landed loop: the fade starts from where the loop was (so a change of
+            // act this same frame fades from there too).
             if let Some(from) = left_loop {
                 tr.from = Some((from, now));
             }
-            if act != tr.act {
-                let from = self.track_rows(&tr, now, look);
+            let was = tr.act;
+            // A change fades from the pose the body showed last frame: sampled under the old act
+            // before the moving clip's time is rescaled or advanced (sampled after a walk/run
+            // rescale, it would be the old clip at a phase the body never showed: a pop).
+            let from = (act != was).then(|| self.track_rows(&tr, now, look));
+            // The moving clip's time runs at its rate; a change between walk and run keeps its
+            // share of the cycle.
+            if matches!(act, Act::Walk | Act::Run) && matches!(was, Act::Walk | Act::Run) && act != was {
+                tr.walk_t *= self.cycle(act) / self.cycle(was);
+            }
+            tr.walk_t += dt * self.moving_clip_rate(act, tr.speed, matches!(act, Act::Walk | Act::Run));
+            if let Some(from) = from {
                 tr.from = Some((from, now));
                 tr.act = act;
                 tr.t = 0.0;
@@ -434,6 +556,22 @@ impl PoseDriver {
             }
             self.tracks.insert(s.id, tr);
         }
+    }
+
+    /// Seconds of the moving clip `act` plays (the walk's, or the run's), 1 when it has none.
+    fn cycle(&self, act: Act) -> f64 {
+        let k = if act == Act::Run { self.run } else { self.walk };
+        k.map_or(1.0, |k| self.clips[k].seconds()).max(1e-6)
+    }
+
+    /// The rate of the moving clip `act` plays (the run's at its own speed, else the walk's).
+    fn moving_clip_rate(&self, act: Act, speed: f64, walking: bool) -> f64 {
+        if act == Act::Run {
+            let (scale, least, most) = self.walk_rate;
+            let rate = scale * speed / self.run_speed.max(1e-6);
+            return if walking { rate.clamp(least, most.max(least)) } else { rate };
+        }
+        self.walk_clip_rate(speed, walking)
     }
 
     /// The walk clip's rate (clip seconds a second) at drawn ground speed `speed` (world
@@ -461,11 +599,15 @@ impl PoseDriver {
         self.tracks.get(&id).map(|t| (t.act, t.from.is_some()))
     }
 
-    /// Whether any body's pose changes from frame to frame (walking, grazing or fading): a
-    /// still camera must keep redrawing.
+    /// Whether any body's pose changes from frame to frame (walking, grazing, any clip
+    /// playing, a rest clip that plays, or fading): a still camera must keep redrawing.
     pub fn animating(&self) -> bool {
-        let looped = self.perch.as_ref().is_some_and(|p| p.idle.is_some());
-        self.tracks.values().any(|t| t.act != Act::Rest || t.from.is_some() || (self.perch.is_some() && (t.land < 1.0 || looped)))
+        // At rest: landing, or landed in a loop; with no landing, a rest clip that plays.
+        let rest_moves = |t: &Track| match &self.perch {
+            Some(p) => t.land < 1.0 || p.idle.is_some(),
+            None => self.rest_clip.is_some(),
+        };
+        self.tracks.values().any(|t| t.act != Act::Rest || t.from.is_some() || rest_moves(t))
     }
 }
 
@@ -593,6 +735,193 @@ mod tests {
         d.step(FRAME, &[Seen { id: 1, pos: [0.0, 0.0], eating: false }], &LOOK);
         assert_eq!(d.act(1).unwrap().0, Act::Rest);
         assert_eq!(d.rows(1, &LOOK).unwrap(), rig.clip("graze").unwrap().rows_at(0.1, rig.bones.len(), 0.125), "rest holds the rest clip's pose");
+    }
+
+    /// VEILHOUND-FINE's synthetic rig: the bending cylinder's `walk` (0.5 m a clip second, a
+    /// body length: 4 world voxels of 0.125 m) and `graze`, with `run` (the walk bent the other
+    /// way, 1.5 m a clip second: 3 body lengths), `nap`, `stand` and `idle` (the walk's frames
+    /// re-named, each turned a different amount, so each pose differs).
+    fn more_clips() -> crate::frig::Rig {
+        let mut rig = bending_cylinder(0.06, 0.25, 0.06, 1.2, 12, 0.05);
+        let walk = rig.clip("walk").unwrap().clone();
+        let turned = |name: &str, by: f32, speed: Option<f32>| {
+            let mut c = walk.clone();
+            c.name = name.into();
+            c.speed_mps = speed;
+            for f in 0..c.frames {
+                c.matrices[2 * f + 1] = crate::frig::turn_about_z(by * (1.0 + f as f32 / c.frames as f32), [0.25, 0.06, 0.0]);
+            }
+            c
+        };
+        rig.clips.push(turned("run", -0.8, Some(1.5)));
+        rig.clips.push(turned("nap", 0.3, None));
+        rig.clips.push(turned("stand", 0.6, None));
+        rig.clips.push(turned("idle", 0.9, None));
+        rig
+    }
+
+    fn named() -> PoseClips {
+        PoseClips {
+            run: "run".into(),
+            run_min_bl_s: 2.0,
+            asleep: "nap".into(),
+            upright: "stand".into(),
+            rest: Some(("idle".into(), 0.0)),
+            rest_plays: true,
+            ..PoseClips::default()
+        }
+    }
+
+    /// `frames` frames of body 7 moving `v` voxels a second along x, its states as given.
+    fn run_states(d: &mut PoseDriver, frames: usize, v: f32, eating: bool, asleep: bool, alert: bool, from: &mut (f64, f32)) {
+        let mut st = States::default();
+        if asleep {
+            st.asleep.insert(7);
+        }
+        if alert {
+            st.alert.insert(7);
+        }
+        for _ in 0..frames {
+            from.0 += FRAME;
+            from.1 += v * FRAME as f32;
+            d.step_states(from.0, &[Seen { id: 7, pos: [from.1, 3.0], eating }], &st, &LOOK);
+        }
+    }
+
+    /// Each state plays its named clip: asleep its sleep, fast its run, slow its walk, still
+    /// and eating its graze, still and alert upright, still its rest; asleep wins over eating
+    /// and alert, moving over eating and alert (speeds in body lengths of 4 voxels a second;
+    /// the run from 2, so 12 voxels a second runs and 2 walks).
+    #[test]
+    fn each_state_plays_its_named_clip_in_the_drivers_order() {
+        let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &named());
+        let mut at = (0.0, 10.0);
+        let act = |d: &PoseDriver| d.act(7).unwrap().0;
+        run_states(&mut d, 60, 0.0, false, false, false, &mut at);
+        assert_eq!(act(&d), Act::Rest);
+        run_states(&mut d, 60, 0.0, true, true, true, &mut at);
+        assert_eq!(act(&d), Act::Asleep, "asleep wins over eating and alert");
+        run_states(&mut d, 60, 2.0, true, false, true, &mut at);
+        assert_eq!(act(&d), Act::Walk, "half a body length a second walks, eating and alert or not");
+        run_states(&mut d, 60, 12.0, false, false, true, &mut at);
+        assert_eq!(act(&d), Act::Run, "three body lengths a second runs");
+        run_states(&mut d, 60, 0.0, true, false, true, &mut at);
+        assert_eq!(act(&d), Act::Graze, "still and eating grazes, alert or not");
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(act(&d), Act::Upright);
+        run_states(&mut d, 60, 0.0, false, false, false, &mut at);
+        assert_eq!(d.act(7), Some((Act::Rest, false)));
+        // Each act's rows are its own clip's: the upright is the `stand` clip's frames.
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        let rig = more_clips();
+        assert_eq!(d.rows(7, &LOOK).unwrap(), rig.clip("stand").unwrap().rows_at(d.tracks[&7].t, 2, 0.125));
+    }
+
+    /// The run holds down to 0.8 of its speed and walks below; its clip time keeps pace with
+    /// the ground at the run clip's own speed (1.5 m/s, 12 voxels a second: a clip second a
+    /// second).
+    #[test]
+    fn the_run_keeps_its_own_pace_and_holds_to_four_fifths_of_its_speed() {
+        let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &named());
+        let mut at = (0.0, 10.0);
+        run_states(&mut d, 60, 12.0, false, false, false, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Run);
+        let t0 = d.tracks[&7].walk_t;
+        run_states(&mut d, 60, 12.0, false, false, false, &mut at);
+        let dt = d.tracks[&7].walk_t - t0;
+        assert!((dt - 1.0).abs() < 0.02, "{dt} run clip seconds in a second at its own pace");
+        // 1.7 body lengths a second (6.8 voxels): below the run's 2, above 0.8 of it.
+        run_states(&mut d, 60, 6.8, false, false, false, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Run, "it runs on above 0.8 of the run speed");
+        // 1.5 (6 voxels): below 1.6.
+        run_states(&mut d, 60, 6.0, false, false, false, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Walk);
+        run_states(&mut d, 60, 6.8, false, false, false, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Walk, "walking, it runs only above the run speed itself");
+    }
+
+    /// A clip the entry leaves empty, or names but the rig lacks, is not used: that state
+    /// falls through to the next (asleep and alert rest, fast walks).
+    #[test]
+    fn an_empty_or_missing_clip_falls_through_to_the_next_act() {
+        for clips in [PoseClips::default(), PoseClips { run: "gallop".into(), asleep: "doze".into(), upright: "rear".into(), run_min_bl_s: 2.0, ..PoseClips::default() }] {
+            let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &clips);
+            let mut at = (0.0, 10.0);
+            run_states(&mut d, 60, 0.0, false, true, false, &mut at);
+            assert_eq!(d.act(7).unwrap().0, Act::Rest, "{clips:?}: asleep");
+            run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+            assert_eq!(d.act(7).unwrap().0, Act::Rest, "{clips:?}: alert");
+            run_states(&mut d, 60, 12.0, false, false, false, &mut at);
+            assert_eq!(d.act(7).unwrap().0, Act::Walk, "{clips:?}: fast");
+        }
+        // An upright clip but no sleep clip: asleep and alert at once rests, never stands.
+        let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &PoseClips { upright: "stand".into(), ..PoseClips::default() });
+        let mut at = (0.0, 10.0);
+        run_states(&mut d, 60, 0.0, false, true, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Rest, "asleep is never upright");
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Upright);
+    }
+
+    /// A rig with an upright clip but no walk clip: an alert body that moves rests, never
+    /// stands (moving is never upright); stopped, the same body stands.
+    #[test]
+    fn a_moving_alert_body_without_a_walk_clip_is_never_upright() {
+        let clips = PoseClips { walk: "amble".into(), upright: "stand".into(), ..PoseClips::default() };
+        let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &clips);
+        let mut at = (0.0, 10.0);
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Upright);
+        run_states(&mut d, 60, 2.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Rest, "moving and alert, with no walk clip");
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Upright);
+    }
+
+    /// A rest clip that plays changes the pose at rest frame to frame (and keeps a still camera
+    /// redrawing); held (the default), the pose is its frame at `rest_at_s`, still.
+    #[test]
+    fn a_playing_rest_clip_moves_and_a_held_one_does_not() {
+        let rig = more_clips();
+        for plays in [true, false] {
+            let mut d = PoseDriver::with_clips(&rig, 0.125, [None, None], &PoseClips { rest_plays: plays, ..named() });
+            let mut at = (0.0, 10.0);
+            run_states(&mut d, 30, 0.0, false, false, false, &mut at);
+            let a = d.rows(7, &LOOK).unwrap();
+            run_states(&mut d, 20, 0.0, false, false, false, &mut at);
+            let b = d.rows(7, &LOOK).unwrap();
+            assert_eq!(d.act(7), Some((Act::Rest, false)));
+            assert_eq!(a != b, plays, "plays {plays}");
+            assert_eq!(d.animating(), plays);
+            if !plays {
+                assert_eq!(a, rig.clip("idle").unwrap().rows_at(0.0, 2, 0.125));
+            }
+        }
+    }
+
+    /// The species before VEILHOUND-FINE (no run, sleep, upright or playing rest named): the
+    /// states change nothing. One scripted run, its bodies asleep and alert throughout or never:
+    /// the same act and rows every frame.
+    #[test]
+    fn without_the_new_clips_the_states_change_nothing() {
+        let rig = more_clips();
+        for clips in [PoseClips::default(), PoseClips { eat: "graze".into(), rest: Some(("graze".into(), 0.1)), walk_rate: 0.28, walk_rate_min: 0.75, walk_rate_max: 2.0, ..PoseClips::default() }] {
+            let mut plain = PoseDriver::with_clips(&rig, 0.125, [None, None], &clips);
+            let mut marked = PoseDriver::with_clips(&rig, 0.125, [None, None], &clips);
+            let all = States { asleep: [7].into(), alert: [7].into(), ..States::default() };
+            let (mut now, mut x) = (0.0, 10.0f32);
+            for (frames, v, eating) in [(30, 0.0, false), (40, 2.0, false), (40, 12.0, true), (40, 0.0, true), (40, 0.0, false)] {
+                for _ in 0..frames {
+                    now += FRAME;
+                    x += v * FRAME as f32;
+                    let seen = [Seen { id: 7, pos: [x, 3.0], eating }];
+                    plain.step(now, &seen, &LOOK);
+                    marked.step_states(now, &seen, &all, &LOOK);
+                    assert_eq!(plain.act(7), marked.act(7));
+                    assert_eq!(plain.rows(7, &LOOK), marked.rows(7, &LOOK));
+                }
+            }
+        }
     }
 
     // ---- BELLWING-PERCH: landings ---------------------------------------------------------
@@ -794,3 +1123,8 @@ mod tests {
         assert!(d.set_perch(folded().as_ref()).is_ok() && d.landed_top().is_some());
     }
 }
+
+/// VEILHOUND-FINE-TESTS: the independent pass's tests of the new clips (public interface only).
+#[cfg(test)]
+#[path = "fine_pose_indep_tests.rs"]
+mod indep_tests;

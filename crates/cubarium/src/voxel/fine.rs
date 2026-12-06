@@ -319,6 +319,13 @@ pub struct LoadedRig {
     pub clips: cubarium_gpu::fine_pose::PoseClips,
     /// BELLWING-LOOK: its model's colour rows (its folder's `tints.json`), when it has them.
     pub tints: Option<cubarium_gpu::fine_tint::Tints>,
+    /// VEILHOUND-FINE: the chain old bodies draw (`old_dir`'s rig, the same skeleton, built and
+    /// shifted as `model`), and the share of its lifespan from which a body is old. `None`: no
+    /// old rig named, or it failed to load (said once, in `old_error`).
+    pub old: Option<(Model, f64)>,
+    pub old_error: Option<anyhow::Error>,
+    /// The held intents that read as alert (`upright_intents`).
+    pub upright_intents: Vec<String>,
 }
 
 /// [`LoadedRig`] for the entry named `name`.
@@ -339,13 +346,37 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     // SHREDDER-SIZE: the chain, the poses and the walk's speed all come from the scaled rig.
     let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
     ensure!(rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "render.fine.rigs.{name}: {} bones", rig.bones.len());
-    for (key, clip) in [("walk_clip", &entry.walk_clip), ("eat_clip", &entry.eat_clip), ("rest_clip", &entry.rest_clip)] {
+    ensure!(entry.run_min_bl_s > 0.0, "render.fine.rigs.{name}.run_min_bl_s must be positive");
+    ensure!((0.0..=1.0).contains(&entry.old_at), "render.fine.rigs.{name}.old_at must be 0 to 1");
+    for (key, clip) in [
+        ("walk_clip", &entry.walk_clip),
+        ("eat_clip", &entry.eat_clip),
+        ("rest_clip", &entry.rest_clip),
+        ("run_clip", &entry.run_clip),
+        ("asleep_clip", &entry.asleep_clip),
+        ("upright_clip", &entry.upright_clip),
+    ] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
-    let tints = match cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))? {
-        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, &doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
+    let doc = cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))?;
+    // VEILHOUND-FIX: the old chain carries the young one's tints (its own `tints.json`, or the
+    // young rig's), laid out with the same stride, so a body's palette offset picks the same
+    // row in either chain and an old body keeps its individual's colour.
+    let (old, old_error) = if entry.old_dir.as_os_str().is_empty() {
+        (None, None)
+    } else {
+        match load_old(name, entry, &rig, world_voxel_m).and_then(|mut old| match &doc {
+            Some(doc) => tint_old(name, entry, doc, &mut model, &mut old).map(|()| old),
+            None => Ok(old),
+        }) {
+            Ok(m) => (Some((m, entry.old_at)), None),
+            Err(e) => (None, Some(e)),
+        }
+    };
+    let tints = match &doc {
+        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
         None => None,
     };
     let clips = cubarium_gpu::fine_pose::PoseClips {
@@ -355,9 +386,51 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         walk_rate: entry.walk_rate,
         walk_rate_min: entry.walk_rate_min,
         walk_rate_max: entry.walk_rate_max,
+        rest_plays: entry.rest_plays,
+        run: entry.run_clip.clone(),
+        run_min_bl_s: entry.run_min_bl_s,
+        asleep: entry.asleep_clip.clone(),
+        upright: entry.upright_clip.clone(),
         perch: None,
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints })
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
+}
+
+/// VEILHOUND-FINE: the chain of an entry's `old_dir` rig, for old bodies: its mesh, built as
+/// the entry's own (scale, levels, true size, offset); its skeleton must be `young`'s (the same
+/// bones by name and parent), since one pose drives both.
+fn load_old(name: &str, entry: &super::FineRig, young: &cubarium_gpu::frig::Rig, world_voxel_m: f64) -> Result<Model> {
+    let rig = cubarium_gpu::frig::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir {}", entry.old_dir.display()))?;
+    let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
+    ensure!(rig.bones == young.bones, "render.fine.rigs.{name}.old_dir: its skeleton is not the young rig's ({} bones, {} there)", rig.bones.len(), young.bones.len());
+    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (old, skinned)"), &rig, world_voxel_m as f32, entry.per_world, entry.levels as usize, entry.true_size)?;
+    shift(&mut model, entry.offset);
+    Ok(model)
+}
+
+/// VEILHOUND-FIX: tint `old` (an entry's old chain, not yet tinted) to match `young` (not
+/// yet tinted either, `young_doc` its `tints.json`): the old rig's own `tints.json` if its folder
+/// has one, else the young's, with the same rows; both base palettes padded to one length (the
+/// padding never drawn) so one stride serves both chains.
+fn tint_old(name: &str, entry: &super::FineRig, young_doc: &cubarium_gpu::fine_tint::TintDoc, young: &mut Model, old: &mut Model) -> Result<()> {
+    let own = cubarium_gpu::fine_tint::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir"))?;
+    let doc = own.as_ref().unwrap_or(young_doc);
+    ensure!(
+        doc.rows() == young_doc.rows() && doc.pigments == young_doc.pigments,
+        "render.fine.rigs.{name}.old_dir: its tints.json has {} rows of {:?}, the young rig's {} of {:?}",
+        doc.rows(),
+        doc.pigments,
+        young_doc.rows(),
+        young_doc.pigments
+    );
+    let stride = young.palette.len().max(old.palette.len());
+    for m in [&mut *young, &mut *old] {
+        if let Some(&last) = m.palette.last() {
+            m.palette.resize(stride, last);
+        }
+    }
+    cubarium_gpu::fine_tint::apply(old, doc).with_context(|| format!("render.fine.rigs.{name}.old_dir: tints"))?;
+    Ok(())
 }
 
 /// BELLWING-PERCH: the landing `config` names for a landed bellwing (`render.fine.
@@ -945,5 +1018,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// VEILHOUND-FINE: an entry's `old_dir` rig loads once as a second chain beside the young
+    /// one (same levels, the old mesh's own voxels); an old rig of another skeleton, or a
+    /// missing folder, leaves the young rig loaded and says why, naming `old_dir`; each new
+    /// clip name the rig lacks is refused by its key; the entry's clips reach the driver's.
+    #[test]
+    fn an_old_rig_loads_beside_the_young_one_and_a_bad_one_leaves_the_young() {
+        use super::super::FineRig;
+        let root = std::env::temp_dir().join(format!("fine-rig-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let young = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        // The old one: the same skeleton and clips, a fatter body.
+        let old = cubarium_gpu::frig::Rig { meshes: cubarium_gpu::frig::bending_cylinder(0.09, 0.25, 0.06, 1.0, 12, 0.05).meshes, ..young.clone() };
+        // Another skeleton: the second bone named otherwise.
+        let mut other = young.clone();
+        other.bones[1].name = "other".into();
+        for (dir, rig) in [("young", &young), ("old", &old), ("other", &other)] {
+            cubarium_gpu::frig::write(&root.join(dir), rig).unwrap();
+        }
+        let entry = FineRig {
+            dir: root.join("young"),
+            old_dir: root.join("old"),
+            old_at: 0.7,
+            per_world: 8,
+            levels: 4,
+            run_clip: "walk".into(),
+            asleep_clip: "graze".into(),
+            upright_clip: "graze".into(),
+            run_min_bl_s: 1.5,
+            rest_plays: true,
+            rest_clip: "graze".into(),
+            upright_intents: vec!["stalk".into()],
+            ..FineRig::default()
+        };
+        let both = super::load_rig("chorister", &entry, 0.125);
+        let other = super::load_rig("chorister", &FineRig { old_dir: root.join("other"), ..entry.clone() }, 0.125);
+        let missing = super::load_rig("chorister", &FineRig { old_dir: root.join("gone"), ..entry.clone() }, 0.125);
+        let refused: Vec<String> = ["run_clip", "asleep_clip", "upright_clip"]
+            .iter()
+            .map(|key| {
+                let mut e = entry.clone();
+                match *key {
+                    "run_clip" => e.run_clip = "gallop".into(),
+                    "asleep_clip" => e.asleep_clip = "doze".into(),
+                    _ => e.upright_clip = "rear".into(),
+                }
+                super::load_rig("chorister", &e, 0.125).err().map(|e| format!("{e:#}")).unwrap_or_default()
+            })
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        let both = both.expect("the entry loads");
+        let (m, at) = both.old.as_ref().expect("the old chain");
+        assert_eq!(*at, 0.7);
+        assert_eq!(m.levels.len(), both.model.levels.len());
+        assert!(m.levels[0].voxels > both.model.levels[0].voxels, "the old mesh's own voxels: {} vs {}", m.levels[0].voxels, both.model.levels[0].voxels);
+        assert!(both.old_error.is_none());
+        assert_eq!(both.upright_intents, ["stalk"]);
+        let c = &both.clips;
+        assert_eq!((c.run.as_str(), c.asleep.as_str(), c.upright.as_str(), c.run_min_bl_s, c.rest_plays), ("walk", "graze", "graze", 1.5, true));
+        for (what, l) in [("another skeleton", other), ("a missing folder", missing)] {
+            let l = l.unwrap_or_else(|e| panic!("{what}: the young rig still loads: {e:#}"));
+            assert!(l.old.is_none(), "{what}");
+            let e = format!("{:#}", l.old_error.unwrap_or_else(|| panic!("{what}: no reason given")));
+            assert!(e.contains("old_dir"), "{what}: {e}");
+        }
+        for (key, e) in ["run_clip", "asleep_clip", "upright_clip"].iter().zip(&refused) {
+            assert!(e.contains(key), "{key}: {e:?}");
+        }
+    }
+
+    /// The entries before VEILHOUND-FINE name none of its clips, no old rig and no alert
+    /// intents, so they play as before; the Veilhound's entry is on in the defaults.
+    #[test]
+    fn the_older_entries_name_none_of_the_new_clips_and_the_veilhound_is_on() {
+        use super::super::{FineConfig, FineRig};
+        for (name, e) in [("frondgrazer", FineRig::frondgrazer()), ("littershredder", FineRig::littershredder()), ("bellwing", FineRig::bellwing())] {
+            assert!(e.run_clip.is_empty() && e.asleep_clip.is_empty() && e.upright_clip.is_empty(), "{name}");
+            assert!(e.old_dir.as_os_str().is_empty() && e.upright_intents.is_empty() && !e.rest_plays, "{name}");
+        }
+        let rigs = FineConfig::default().rig_entries();
+        assert_eq!(rigs.get("chorister"), Some(&FineRig::veilhound()));
+        assert!(super::founder_named("chorister") == Some(cubarium_voxel_fauna::Founder::Chorister));
+    }
+
+    /// VEILHOUND-FINE on the Veilhound's own rigs (not in git: `art/gen/tools/veilhound_rig.py`
+    /// writes them to `<root>/art/gen/runs/veilhound-rig-2026-12-06/{young,old}/rig`, `<root>`
+    /// the checkout or `CUBARIUM_RIG_ROOT`): both load with every clip the entry names, the
+    /// same skeleton, the levels down to the world voxel, at most `MAX_BONES` bones; and the
+    /// counts for the record (per level voxels, faces and device bytes; the skin's bytes; bone
+    /// rows a frame a hound), beside the littershredder's.
+    #[test]
+    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    fn the_veilhounds_rigs_load_and_their_counts() {
+        use super::super::FineRig;
+        let entry = real_rig(FineRig::veilhound());
+        let entry = FineRig { old_dir: real_rig(FineRig { dir: FineRig::veilhound().old_dir, ..FineRig::default() }).dir, ..entry };
+        let l = super::load_rig("chorister", &entry, 0.125).expect("the rig loads");
+        assert!(l.old_error.is_none(), "{:?}", l.old_error);
+        let (old, _) = l.old.as_ref().expect("the old chain");
+        assert!(l.rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES));
+        assert_eq!(l.model.levels.last().unwrap().size, 1.0, "the last level is the world voxel");
+        let count = |who: &str, m: &cubarium_gpu::fine::Model, bones: usize| {
+            for (k, lv) in m.levels.iter().enumerate() {
+                eprintln!("{who} level {k}: voxel {:.5} m, dims {:?}, {} voxels, {} faces, {} device bytes ({} of them skin)", lv.size * 0.125, lv.dims, lv.voxels, lv.faces.len(), lv.bytes(), lv.skin.len() * 16);
+            }
+            let skin: usize = m.levels.iter().map(|lv| lv.skin.len() * 16).sum();
+            eprintln!("{who}: {} device bytes in all, {skin} of them skin; {bones} bone rows a frame a body ({} bytes)", m.bytes(), bones * 48);
+        };
+        count("Veilhound young", &l.model, l.rig.bones.len());
+        count("Veilhound old", old, l.rig.bones.len());
+        for (k, (lo, hi, size)) in level_boxes(&l.model).iter().enumerate() {
+            eprintln!("Veilhound young level {k} (voxel {size}): x {:.3} .. {:.3}, y {:.3} .. {:.3}, z {:.3} .. {:.3} world voxels", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        }
+        for (k, (lo, hi, size)) in level_boxes(old).iter().enumerate() {
+            eprintln!("Veilhound old level {k} (voxel {size}): x {:.3} .. {:.3}, y {:.3} .. {:.3}, z {:.3} .. {:.3} world voxels", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        }
+        let shredder = super::load_rig("littershredder", &real_rig(FineRig::littershredder()), 0.125).expect("the littershredder's rig loads");
+        count("littershredder", &shredder.model, shredder.rig.bones.len());
+        for name in ["rest", "walk", "run", "graze", "asleep", "upright"] {
+            let c = l.rig.clip(name).unwrap_or_else(|| panic!("the rig's {name} clip"));
+            eprintln!("clip {name}: {:.2} s, looped {}, speed {:?} m/s", c.seconds(), c.looped, c.speed_mps);
+        }
+        eprintln!("rig length {:.3} m", l.rig.length_m);
     }
 }

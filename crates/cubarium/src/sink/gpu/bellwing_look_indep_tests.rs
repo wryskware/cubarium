@@ -395,6 +395,8 @@ fn a_real_bellwings_own_pigment_picks_its_drawn_lip_and_the_override_only_when_s
         offset: l.offset,
         driver: PoseDriver::with_clips(&l.rig, unit_m, [None, None], &l.clips),
         tints: Some(t),
+        old: None,
+        upright_intents: Vec::new(),
     }];
     let drawn = |offsets: &rustc_hash::FxHashMap<u64, u32>, id: u64| -> [f32; 3] {
         let at = offsets.get(&id).copied().unwrap_or(0) as usize;
