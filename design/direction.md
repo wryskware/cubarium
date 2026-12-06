@@ -762,6 +762,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   odour; (2) any calm time near others; (3) sleeping together plus a slow fade when alone, so a loner gone very long
   smells foreign. Wrysk: "1, only sleeping beside packmates". Wolf framing given with the question: the wolf note
   says nothing on how pack scent is picked up; the rest was from memory, unchecked.
+- **A Veilhound's howl is read by the caller's pack odour** (Wrysk 2026-12-06, a leaning; decision 4 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) a howl counts as "ours" if the
+  caller carries our odour, a simplification (a voice heard is treated as a smell known); (2) by voice memory, the
+  existing memory slots; (3) either. Wrysk: "1, by the caller's pack odour.. sure". Wolf framing given with the
+  question: the wolf note says howling advertises location and strength; that wolves tell individual howls apart
+  was from memory, unchecked.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
