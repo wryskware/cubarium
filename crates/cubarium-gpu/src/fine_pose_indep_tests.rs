@@ -292,7 +292,6 @@ fn a_change_between_walk_and_run_keeps_the_gait_phase_going_forward() {
 /// fifteenth a frame (0.13): 0.45, so 0.5. A cross-fade that starts from a pose the body never
 /// showed jumps by up to 2 voxels.
 #[test]
-#[ignore = "FINDING (VEILHOUND-FINE): at a walk/run change step_states rescales walk_t to the new clip's cycle before it samples the fade's starting pose with the old act, so the fade starts from the old clip at a phase the body never showed (a jump of up to 2 voxels here)"]
 fn a_change_between_walk_and_run_never_pops() {
     let mut worst = (0.0f32, 0u64, 0usize, Act::Rest, Act::Rest);
     for (id, frames) in walk_run_walk(0.25).iter().enumerate() {

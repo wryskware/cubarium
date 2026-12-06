@@ -277,8 +277,8 @@ impl PoseDriver {
 
     /// VEILHOUND-FINE: as [`PoseDriver::step_flying`], with each body's sleep and alertness
     /// too ([`States`]). The act, in order: in the air as `step_flying` says; asleep, its sleep
-    /// clip; moving, the run above its speed or the walk; eating, the graze; alert, upright;
-    /// else rest. An act whose clip the rig lacks (or the entry leaves empty) falls through.
+    /// clip; moving, the run above its speed or the walk; eating, the graze; alert and still,
+    /// upright; else rest. An act whose clip the rig lacks (or the entry leaves empty) falls through.
     pub fn step_states(&mut self, now: f64, seen: &[Seen], states: &States, look: &PoseLook) {
         let dt = self.now.map_or(0.0, |t| (now - t).max(0.0));
         self.now = Some(now);
@@ -330,21 +330,25 @@ impl PoseDriver {
                 Act::Walk
             } else if s.eating && self.graze.is_some() {
                 Act::Graze
-            } else if alert {
+            } else if alert && !walking {
+                // Moving is never upright, with a walk clip or without.
                 Act::Upright
             } else {
                 Act::Rest
             };
             tr.t += dt;
             let was = tr.act;
+            // A change fades from the pose the body showed last frame: sampled under the old act
+            // before the moving clip's time is rescaled or advanced (sampled after a walk/run
+            // rescale, it would be the old clip at a phase the body never showed: a pop).
+            let from = (act != was).then(|| self.track_rows(&tr, now, look));
             // The moving clip's time runs at its rate; a change between walk and run keeps its
             // share of the cycle.
             if matches!(act, Act::Walk | Act::Run) && matches!(was, Act::Walk | Act::Run) && act != was {
                 tr.walk_t *= self.cycle(act) / self.cycle(was);
             }
             tr.walk_t += dt * self.moving_clip_rate(act, tr.speed, matches!(act, Act::Walk | Act::Run));
-            if act != was {
-                let from = self.track_rows(&tr, now, look);
+            if let Some(from) = from {
                 tr.from = Some((from, now));
                 tr.act = act;
                 tr.t = 0.0;
@@ -651,6 +655,21 @@ mod tests {
         let mut at = (0.0, 10.0);
         run_states(&mut d, 60, 0.0, false, true, true, &mut at);
         assert_eq!(d.act(7).unwrap().0, Act::Rest, "asleep is never upright");
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Upright);
+    }
+
+    /// A rig with an upright clip but no walk clip: an alert body that moves rests, never
+    /// stands (moving is never upright); stopped, the same body stands.
+    #[test]
+    fn a_moving_alert_body_without_a_walk_clip_is_never_upright() {
+        let clips = PoseClips { walk: "amble".into(), upright: "stand".into(), ..PoseClips::default() };
+        let mut d = PoseDriver::with_clips(&more_clips(), 0.125, [None, None], &clips);
+        let mut at = (0.0, 10.0);
+        run_states(&mut d, 60, 0.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Upright);
+        run_states(&mut d, 60, 2.0, false, false, true, &mut at);
+        assert_eq!(d.act(7).unwrap().0, Act::Rest, "moving and alert, with no walk clip");
         run_states(&mut d, 60, 0.0, false, false, true, &mut at);
         assert_eq!(d.act(7).unwrap().0, Act::Upright);
     }
