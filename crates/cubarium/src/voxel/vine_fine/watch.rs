@@ -15,7 +15,7 @@ use cubarium_gpu::{
     fine::LodLook,
     wgpu_backend::{
         mesh_core::{haze_reach, in_view},
-        render_core::{CoreView, camera::transform, fine::px_per_voxel, sky::ground_haze_distance},
+        render_core::{CoreView, sky::ground_haze_distance},
     },
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -123,12 +123,23 @@ impl Pose {
             let n = xyz(*p);
             *l = [dot(n, right), dot(n, up), dot(n, forward), dot(n, eye) + p[3]];
         }
-        // A voxel's pixels times its view depth, as `px_per_voxel` measures them (the same for
-        // every point while the side step is square to the view axis).
-        let ahead: [f32; 3] = std::array::from_fn(|i| view.eye[i] + view.forward[i] * 64.0);
-        let px = f64::from(px_per_voxel(view, size, ahead));
-        let w = f64::from(transform(m, ahead, 1.0)[3]);
-        let px_scale = if w_len > 1e-9 { px * w } else { px };
+        // A voxel's pixels times its view depth as `px_per_voxel` measures them: its side step
+        // (level, square to the forward axis) moves clip x and y by the rows' dot products and
+        // leaves w as it is, so the pixels are the same for every point at one depth. Worked
+        // out here in f64 (`px_per_voxel` differences two nearby f32 points). Not a number when
+        // the side step is not square to the w row (the depth would change along it).
+        let f = d3(view.forward);
+        let side = [-f[2], 0.0, f[0]];
+        let sl = len(side);
+        let px_scale = if sl > 1e-9 {
+            let side = side.map(|v| v / sl);
+            let (sx, sy) = (dot(xyz(rows[0]), side), dot(xyz(rows[1]), side));
+            let skew = dot(xyz(w_row), side).abs();
+            let scale = 0.5 * ((sx * f64::from(size.0)).powi(2) + (sy * f64::from(size.1)).powi(2)).sqrt();
+            if skew <= 1e-6 * w_len.max(1e-9) { scale } else { f64::NAN }
+        } else {
+            f64::NAN
+        };
         Some(Pose { eye, frame, planes, w_row, w_len, local, px_scale })
     }
 

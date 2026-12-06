@@ -74,8 +74,10 @@ pub struct Counts {
     pub set_ms: f32,
     /// PIC-VINES: of the choice, the scan (bricks tested, levels moved, sorted), ms.
     pub scan_ms: f32,
-    /// VINE-PICK: copies admitted this frame, and whether the frame tested and admitted
-    /// everything (1) rather than only what changed (0).
+    /// VINE-PICK: copies admitted this frame, and why the frame tested and admitted
+    /// everything (0: it did not, only what changed; 1: a first frame, a forgotten device or
+    /// no usable camera frame; 2: another size, level aim, cutaway, haze or caps; 3: another
+    /// projection; 4: the world version's changes unknown; 5: a cap cut a copy).
     pub admitted: u32,
     pub full: u32,
 }
@@ -523,11 +525,15 @@ impl Presenter {
         let aim = Aim { size, look, top: view.visible_top(c.height), haze_full: view.haze_full, limits: (qcap, bcap) };
         let pose = Pose::of(view, size);
         let changed = self.source_changes(source);
-        let step = match (&pose, &self.reference, &self.pose) {
-            (Some(p), Some((r, a)), Some(prev)) if *a == aim && p.same_projection(r) => Some(p.step(prev)),
-            _ => None,
+        // Why everything is tested again (0: it is not; [`Counts::full`]).
+        let (step, why) = match (&pose, &self.reference, &self.pose) {
+            (Some(p), Some((r, a)), Some(prev)) if *a == aim && p.same_projection(r) => (Some(p.step(prev)), 0),
+            (Some(_), Some((_, a)), Some(_)) if *a != aim => (None, 2),
+            (Some(_), Some(_), Some(_)) => (None, 3),
+            _ => (None, 1),
         };
-        let full = step.is_none() || changed.is_none();
+        let why = if why == 0 && changed.is_none() { 4 } else { why };
+        let full = why != 0;
         self.pose = pose;
         let ctx = Ctx {
             source,
@@ -555,7 +561,7 @@ impl Presenter {
         self.dirty.clear();
         self.gone.clear();
         if full {
-            self.counts.full = 1;
+            self.counts.full = why;
             self.schedule.clear();
             self.reference = pose.map(|p| (p, aim));
             self.watch_laps(&ctx, true);
@@ -608,7 +614,7 @@ impl Presenter {
             self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
             if pass.demoted {
                 // A cap cut a copy: the copies' priority decides who keeps the room.
-                self.counts.full = 1;
+                self.counts.full = 5;
                 let visible = self.all_visible(source);
                 self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
             }
@@ -1803,6 +1809,6 @@ mod tests {
         later.changes.clear();
         later.changes.push_back((9, Arc::new(Vec::new())));
         p.frame(Some(&Arc::new(later)), &view, size, look, 2., limits, |_, _| (true, 0));
-        assert_eq!(p.counts.full, 1);
+        assert_eq!(p.counts.full, 4, "the log has a gap");
     }
 }
