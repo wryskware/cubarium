@@ -1,0 +1,6 @@
+# Cubarium: the Godot game outranks compilers and agent tools while it is played.
+# Matches only the launch through scripts/run-game.sh, which always passes --gpu-index;
+# headless Godot (imports, checks, bakes) does not pass it and keeps its own priority.
+# Install: sudo cp config/ananicy/90-cubarium-game.rules /etc/ananicy.d/ && sudo systemctl restart ananicy-cpp
+# Type "Game" here is nice -5, normal scheduling, best-effort I/O (/etc/ananicy.d/00-types.types).
+{ "name": "godot", "type": "Game", "cmdlines": ["--gpu-index"] }
