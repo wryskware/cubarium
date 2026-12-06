@@ -1201,7 +1201,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut lap = Instant::now();
         let mut laps = FineLaps::default();
         let mut tick = |at: &mut f64| { let now = Instant::now(); *at += (now - lap).as_secs_f64() * 1e3; lap = now; };
-        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref()) {
+        let world = core.world_size();
+        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref(), Some(world)) {
             laps.took = true;
             // The first build of a session is said; `CUBARIUM_COVER_LOG=1` says every one.
             if !self.cover_scene.active() || cover_log {
@@ -1305,7 +1306,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // The ground paint lives with the core's fine sun table: set with each build, and
             // again on a pass made afresh (a core made again). The meadow's wind follows the
             // weather (`None`), its relief layered, as in the accepted films.
-            core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?;
+            // FINE-SPIKE: packed on the build's thread when it was for this world.
+            match &self.cover_scene.ground {
+                Some(g) if g.world == core.world_size() => core.set_ground_words(&self.gpu, g, None, true)?,
+                _ => core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?,
+            }
             self.cover_scene.paint_owed = false;
         }
         tick(&mut laps.ground_ms);
