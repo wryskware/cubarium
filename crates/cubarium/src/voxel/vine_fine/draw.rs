@@ -1812,3 +1812,7 @@ mod tests {
         assert_eq!(p.counts.full, 4, "the log has a gap");
     }
 }
+
+/// VINE-PICK-TESTS: the independent test pass over the pick.
+#[cfg(test)]
+mod pick_tests;
