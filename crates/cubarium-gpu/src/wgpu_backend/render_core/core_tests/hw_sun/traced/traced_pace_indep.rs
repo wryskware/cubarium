@@ -151,8 +151,10 @@ fn slab(s: &mut Scene, x: u32, y: u32, z: u32) {
 /// **Adds and removes leave exactly the live instances, and no shadow of what went.** The
 /// stoppers' world; slabs float in the upper chunk layer (y 16..24), empty until now, so each
 /// add gives a chunk its first geometry (new instances) and each removal takes a chunk's last
-/// (its instances freed). Sequence: slab A added (chunk x 1, upper layer, z 0); A removed and
-/// slab B added elsewhere (chunk x 2, z 0) in the same picture; A added back. After each
+/// (its instances freed). Sequence: slab A added (chunk x 1, upper layer, z 0); A removed (a
+/// picture with nothing added, so no add reuses its freed slots); slab B added elsewhere
+/// (chunk x 2, z 0); A back; A removed with B kept; B removed and A added in the same picture
+/// (the add takes the slots the removal frees). After each
 /// picture the instance count equals a fresh core's whole build of the same world, and over
 /// seven views the traced pictures are the fresh build's (at most 2 pixels apart a view) and
 /// the march's (10). A's shadow is in view (the fixture: the march darkens 20 pixels or more
@@ -198,7 +200,9 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
     assert!(shadows >= 20, "fixture: slab A's shadow darkens only {shadows} pixels of the march's pictures");
 
     let mut counts = vec![start.instances];
-    for (what, scene) in [("A added", with(&[a])), ("A removed, B added", with(&[b])), ("A back", with(&[a, b]))] {
+    let steps = [("A added", with(&[a])), ("A removed", base.clone()), ("B added", with(&[b])), ("A back", with(&[a, b])),
+        ("A removed, B kept", with(&[b])), ("B removed, A added", with(&[a]))];
+    for (what, scene) in steps {
         load_leafy(&mut rig, &scene);
         core.update_tiles(&rig.gpu, &tiles).unwrap();
         let mut kept = Vec::new();
@@ -226,7 +230,8 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
         assert_eq!(*counts.last().unwrap(), whole.instances, "{what}: the kept TLAS holds {} instances, a fresh build {}", counts.last().unwrap(), whole.instances);
     }
     // The fixture: an add adds instances, a removal takes them.
-    assert!(counts[1] > counts[0] && counts[3] > counts[2], "fixture: adding a slab added no instance ({counts:?})");
+    assert!(counts[1] > counts[0] && counts[2] == counts[0] && counts[3] > counts[2] && counts[4] > counts[3] && counts[5] < counts[4],
+        "fixture: the slabs' instances do not follow the adds and removes ({counts:?})");
     rig.no_errors();
 }
 
