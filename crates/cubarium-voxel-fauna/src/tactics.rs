@@ -371,6 +371,13 @@ pub struct Tactics {
     /// cap. At or above it, it rests on an empty stomach. Its appetite still decides whether
     /// it eats. 1: any reserve short of full gets it up; 0: only its emergency. Fraction.
     pub search_reserve: f64,
+    /// **BONDS-BATCH2, the patrol keeps off foreign ground** (Wrysk 2026-12-05: "1, keep off
+    /// unless in real need like wolves do"; [`keeps_off`]): a searching hound standing on ground
+    /// another pack marked fresh ([`crate::pack::foreign_to`]) turns back and patrols elsewhere
+    /// while its reserve, less what it holds back ([`crate::step::hunger`]), is at or above this
+    /// share of its cap; under it, it crosses. 0: it never crosses; 1: it crosses unless its
+    /// reserve is full. Fraction.
+    pub border_cross_reserve: f64,
 }
 
 impl Default for Tactics {
@@ -533,6 +540,9 @@ impl Tactics {
         // a day in hand; 0.7 gets it up with about 60 world minutes of awake upkeep left, some
         // seven times the old 10 % emergency point.
         search_reserve: 0.7,
+        // BONDS-BATCH2 (placeholder): real need, well under the search line and three times the
+        // old 10 % emergency point.
+        border_cross_reserve: 0.3,
     };
 }
 
@@ -2470,19 +2480,35 @@ pub(crate) fn tactic(
 
     // BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): a carrier near
     // term and a mother with young under the travel age hold the den ([`crate::pack::holds_den`],
-    // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows by the den
-    // and is fed there by its packmates ([`crate::pack::provision`]); only its emergency takes
-    // it out, and it comes home once that clears.
+    // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows within its
+    // reach of the den and is fed there by its packmates ([`crate::pack::provision`]); only
+    // its emergency takes it out, and it comes home once that clears.
+    // BONDS-BATCH2 (Wrysk 2026-12-06, "she may go to a meal she knows of within the 10 m her
+    // young pups can reach, and they come with her"): its reach is `pup_feast_m` about the den
+    // centre (never less than `den_radius_m`), the ring a young pup may walk to a carcass in
+    // ([`pup_feasts`]: a hungry young pup that sees her feeding there goes to her). A meal it
+    // knows: a carcass it remembers or senses, or (none of those in reach) a regroup howl of
+    // its own pack it heard from inside the ring ([`meal_known`]'s reading). Fed, it walks
+    // straight home (the fed rule above). OPEN: a carrier near term gets the same reach (one
+    // rule for whatever holds the den); whether only a nursing mother should is undecided.
     if !a.emergency && crate::pack::holds_den(fauna, &a) {
         drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         label(fauna, id, "den", Subject::None);
+        let reach_m = pk.den_radius_m.max(pk.pup_feast_m);
+        let in_ring = |x: f64, z: f64| {
+            let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+            (dx * dx + dz * dz).sqrt() <= reach_m
+        };
         if a.eating {
             let mem = memory(fauna, id);
             let mut sites: Vec<(f64, u64)> = mem
                 .carcass
                 .into_iter()
                 .chain(fauna.percept(id).map(|p| p.carcass_ids().collect::<Vec<_>>()).unwrap_or_default())
-                .filter(|&c| in_den(fauna, c) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
+                .filter(|&c| lies_at(fauna, c).is_some_and(|s| {
+                    let (x, z) = centre(s, v);
+                    in_ring(x, z)
+                }) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
                 .map(|c| {
                     let (x, z) = at(fauna, c);
                     (distance(&a, x, z, ring), c)
@@ -2516,6 +2542,13 @@ pub(crate) fn tactic(
                     let (x, z) = at(fauna, c);
                     return Some(go_to(&a, x, z, ring, 0.0, 1.0));
                 }
+            }
+            // BONDS-BATCH2: no carcass in reach that it knows, a regroup howl of its own pack
+            // (a packmate's feast call, [`remember_howl`]) heard within `howl_keep_s` from inside
+            // the ring, farther than `follow_m`: it walks there, where its scan finds the meal.
+            if sites.is_empty() && tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && in_ring(mem.howl[0], mem.howl[1]) && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+                label(fauna, id, "feed", Subject::None);
+                return Some(walk_to(fauna, view, founder, &a, &geometry, &h, &pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0));
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
@@ -3739,6 +3772,21 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     if tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
         return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
     }
+    // BONDS-BATCH2 (Wrysk 2026-12-05, "1, keep off unless in real need like wolves do"): on
+    // foreign ground, not in real need, it turns back home and patrols elsewhere ([`keeps_off`]).
+    // Its pack's calls above still take it across.
+    if keeps_off(fauna, view, &a, tac, den) {
+        let until = now + cubarium_voxel::ticks_at_least_one(fauna.config.hunt.fruitless_memory_s);
+        let m = &mut fauna.animals[i].hunt;
+        if m.mode != crate::hunt::HuntMode::Idle {
+            m.remember_fruitless(m.patch.0, m.patch.1, until);
+        }
+        m.mode = crate::hunt::HuntMode::Idle;
+        m.samples = 0;
+        label(fauna, a.id, "den", Subject::None);
+        let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+        return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+    }
     if let Some((x, z)) = scent_step(fauna, i, founder) {
         return go_to(&a, x, z, ring, 0.0, 1.0);
     }
@@ -3780,6 +3828,28 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
         return Actions::REST;
     }
     held
+}
+
+/// **BONDS-BATCH2, whether searching hound `a` keeps off the ground it stands on** (Wrysk
+/// 2026-12-05: "the patrol turns back at fresh foreign marks and crosses only when its reserve
+/// is low (a knob)", "1, keep off unless in real need like wolves do"). All of, read off the
+/// frozen layer and its own body and bonds:
+/// - its own face is foreign ground to it ([`crate::pack::foreign_to`]: in its mark cell a mark
+///   of a body it does not hold as a packmate, fresher than `social.mark_fresh` — a fade
+///   `0.5^(age / mark_half_life_days)` above it — and no fresh mark of its own or a
+///   packmate's);
+/// - its own den's face is not ([`crate::pack::foreign_to`]): a hound whose den lies on
+///   foreign ground, or with no den (its own face stands for one), does not turn back;
+/// - its reserve, less what it holds back (`1 −` [`crate::step::hunger`], the reading
+///   [`crate::pack::searches`] takes), is at or above `border_cross_reserve` of its cap: under
+///   it, it is in real need and crosses.
+///
+/// A lineage with no social table never reads foreign ground.
+pub(crate) fn keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
+    let see = fauna.see();
+    let Some(f) = a.founder else { return false };
+    let stocked = 1.0 - crate::step::hunger(a, &see.config.founder(f).core);
+    stocked >= tac.border_cross_reserve && crate::pack::foreign_to(&see, a, a.site, view) && !crate::pack::foreign_to(&see, a, den, view)
 }
 
 // ------------------------------------------------------------------ strikes and couplings
