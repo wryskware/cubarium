@@ -2773,6 +2773,7 @@ impl Shared {
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
+            let sched_before = creates.as_ref().and_then(|_| thread_sched());
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
             // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
             // core) counts; the request is answered only by a frame read back, never dropped.
@@ -2781,7 +2782,8 @@ impl Shared {
                 st.sink.free_set_counting(true);
             }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            tried = if !sub.refused {
+            let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
+            tried =if !sub.refused {
                 pace::Try::Began
             } else if st.free_flight.in_flight() >= free_cam::FREE_RING {
                 pace::Try::FlightFull
@@ -2830,6 +2832,9 @@ impl Shared {
                     "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
                 }
                 eprintln!("RENDER_METER {meter}");
@@ -5512,6 +5517,51 @@ fn meter_event(event: &str, ms: f64, hold_ms: f64) {
 fn meter_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
+}
+
+/// PIC-STARVE (measurement): the calling thread's scheduler counters from procfs, read around
+/// a picture so a slow one tells working (`run_ns` grows) from waiting for a CPU while runnable
+/// (`wait_ns`), from blocking (neither), and says whether it moved cores. Linux only; `None`
+/// elsewhere or when procfs is unreadable.
+#[derive(Clone, Copy, Debug, Default)]
+struct ThreadSched {
+    run_ns: u64,
+    wait_ns: u64,
+    migrations: u64,
+    involuntary: u64,
+    cpu: u32,
+}
+
+fn thread_sched() -> Option<ThreadSched> {
+    let ss = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut ss = ss.split_whitespace().map(|x| x.parse::<u64>().ok());
+    let (run_ns, wait_ns) = (ss.next()??, ss.next()??);
+    let sched = std::fs::read_to_string("/proc/thread-self/sched").unwrap_or_default();
+    let field = |key: &str| {
+        sched.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == key).then(|| v.trim().parse::<u64>().ok()).flatten()
+        })
+    };
+    // `stat`'s 39th field (the CPU it last ran on), counted after the name's closing ')'.
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap_or_default();
+    let cpu = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(36)?.parse().ok()).unwrap_or(u32::MAX);
+    Some(ThreadSched {
+        run_ns,
+        wait_ns,
+        migrations: field("se.nr_migrations").unwrap_or(0),
+        involuntary: field("nr_involuntary_switches").unwrap_or(0),
+        cpu,
+    })
+}
+
+/// The meter's fields for a picture between two [`thread_sched`] reads.
+fn sched_fields(before: Option<ThreadSched>, after: Option<ThreadSched>) -> serde_json::Value {
+    let (Some(b), Some(a)) = (before, after) else { return serde_json::json!({}) };
+    serde_json::json!({"thread_cpu_ms": a.run_ns.saturating_sub(b.run_ns) as f64 / 1e6,
+        "runq_ms": a.wait_ns.saturating_sub(b.wait_ns) as f64 / 1e6,
+        "migrations": a.migrations.saturating_sub(b.migrations), "involuntary": a.involuntary.saturating_sub(b.involuntary),
+        "cpu_from": b.cpu, "cpu_to": a.cpu})
 }
 
 /// RB-PACK: one pack's event, with its phases ([`crate::sink::gpu::pack_timer`], ms; `#`
