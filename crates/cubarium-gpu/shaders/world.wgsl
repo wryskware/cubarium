@@ -41,7 +41,8 @@ struct VoxelScene {
     // clear noon every one of these leaves today's picture as it was.
     dayK: vec4<f32>,          // lit: the sun's share of a rung (ladder, smooth) over the ambient
                               // level, that level (ambientC is already times it); the twilight band
-    dayL: vec4<f32>,          // lit: the unlit water's level (1 by day), the sun's strength, -, -
+    dayL: vec4<f32>,          // lit: the unlit water's level (1 by day), the sun's strength, the
+                              // sun disc's light (YEAR-SUN), -
     sunLean: vec4<f32>,       // lit: what a sunlit texel leans toward; which side the sun is on (-1..1)
     cloudK: vec4<f32>,        // lit sky: cloud cover, drift (voxels), storm, twinkle clock (seconds)
     cloudBody: vec4<f32>,     // lit sky: the clouds' body colour; the stars' brightness
@@ -104,6 +105,9 @@ struct VoxelScene {
     timberC: vec4<f32>,       // the timber wall's, likewise
     earthC: vec4<f32>,        // the packed-earth wall's, likewise
     pileC: vec4<f32>,         // DIRT-PILE: a covered dirt pile's cover colour; w 3: flat, no pattern
+    // YEAR-SUN: the sun's disc in the sky: the unit direction toward it, its angular radius
+    // (radians; 0 none). Its light rides in dayL.z.
+    sunDisc: vec4<f32>,
 
 }
 

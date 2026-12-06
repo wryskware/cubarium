@@ -58,6 +58,11 @@ pub struct Weather {
     pub daylight: f32,
     /// Radians; negative below the horizon.
     pub sun_elevation: f32,
+    /// YEAR-SUN: the drawn day's noon height, radians ([`NOON_ELEVATION_DEG`] without a
+    /// season), and the sun's apparent size and light (1: today's, the year's mean).
+    pub noon_elevation: f32,
+    pub sun_size: f32,
+    pub sun_brightness: f32,
     pub last_strike: Option<Strike>,
 }
 
@@ -71,6 +76,9 @@ impl Weather {
         day_phase: 0.5,
         daylight: 1.0,
         sun_elevation: core::f32::consts::FRAC_PI_2,
+        noon_elevation: NOON_ELEVATION_DEG * core::f32::consts::PI / 180.0,
+        sun_size: 1.0,
+        sun_brightness: 1.0,
         last_strike: None,
     };
 }
@@ -170,6 +178,11 @@ pub struct Eased {
     pub day_phase: f32,
     pub daylight: f32,
     pub sun_elevation: f32,
+    /// YEAR-SUN ([`Weather::noon_elevation`], [`Weather::sun_size`],
+    /// [`Weather::sun_brightness`]).
+    pub noon_elevation: f32,
+    pub sun_size: f32,
+    pub sun_brightness: f32,
     pub cloud_cover: f32,
     /// 1 through a downpour, 0 outside one.
     pub storm: f32,
@@ -199,6 +212,9 @@ impl Eased {
         day_phase: 0.5,
         daylight: 1.0,
         sun_elevation: core::f32::consts::FRAC_PI_2,
+        noon_elevation: NOON_ELEVATION_DEG * core::f32::consts::PI / 180.0,
+        sun_size: 1.0,
+        sun_brightness: 1.0,
         cloud_cover: 0.0,
         storm: 0.0,
         drift: 0.0,
@@ -266,6 +282,9 @@ impl WeatherEase {
                 day_phase: target.day_phase.rem_euclid(1.0),
                 daylight: target.daylight,
                 sun_elevation: target.sun_elevation,
+                noon_elevation: target.noon_elevation,
+                sun_size: target.sun_size,
+                sun_brightness: target.sun_brightness,
                 cloud_cover: target.cloud_cover,
                 storm,
                 drift: 0.0,
@@ -285,6 +304,9 @@ impl WeatherEase {
                     day_phase: (s.day_phase + ease(0.0, d, dt, SKY_TAU_S)).rem_euclid(1.0),
                     daylight: ease(s.daylight, target.daylight, dt, SKY_TAU_S),
                     sun_elevation: ease(s.sun_elevation, target.sun_elevation, dt, SKY_TAU_S),
+                    noon_elevation: ease(s.noon_elevation, target.noon_elevation, dt, SKY_TAU_S),
+                    sun_size: ease(s.sun_size, target.sun_size, dt, SKY_TAU_S),
+                    sun_brightness: ease(s.sun_brightness, target.sun_brightness, dt, SKY_TAU_S),
                     cloud_cover: ease(s.cloud_cover, target.cloud_cover, dt, CLOUD_TAU_S),
                     storm: ease(s.storm, storm, dt, STORM_TAU_S),
                     drift: 0.0,
@@ -348,6 +370,13 @@ pub const AZ_SWING: f32 = 0.3;
 pub const MIN_SHADOW_DEG: f32 = 12.0;
 /// The sun's strength fades in over this elevation above the horizon, degrees.
 pub const SUN_FADE_DEG: f32 = 6.0;
+/// YEAR-SUN: the drawn sun's disc, its angular radius at the year's mean size, degrees
+/// (a red dwarf close by: several times our sun's 0.27°), times `[light] sun_disc`'s gain
+/// for its light. The disc is drawn at the sun's own height on the drawn path (no shadow
+/// floor), so it sets on the horizon.
+pub const SUN_DISC_DEG: f32 = 2.0;
+/// The highest the drawn sun stands, degrees.
+pub const SUN_TOP_DEG: f32 = 89.0;
 /// The moon's strength as a share of the sun's.
 pub const MOON: f32 = 0.3;
 /// The ambient light at night as a share of the day's.
@@ -598,8 +627,13 @@ pub struct Look {
     pub ambient_level: f32,
     /// The unit direction toward the sun (or the moon), zero for none.
     pub sun: [f32; 3],
-    /// The sun's share of the light, 0 to 1 (1 at a clear noon).
+    /// The sun's share of the light, 0 to 1 at today's sun (1 at a clear noon); YEAR-SUN:
+    /// times the season's brightness ([`Eased::sun_brightness`]).
     pub sun_strength: f32,
+    /// YEAR-SUN: the sun's disc in the sky: the unit direction toward it and its angular
+    /// radius (radians; 0: no disc), and its light (linear, before the palette's colours).
+    pub sun_disc: [f32; 4],
+    pub sun_disc_light: f32,
     /// What a sunlit texel leans toward (`[light] sun_tint`): the palette's light by day,
     /// warm near the horizon, the moon's at night. The light itself stays the ambient's
     /// hue: its colour is this lean (a colour of its own in the walk costs occupancy).
@@ -710,6 +744,21 @@ pub fn noon(p: &VoxelParams) -> Look {
     )
 }
 
+/// The drawn sun's azimuth at day `phase` (radians, from straight toward the camera,
+/// positive to the right), for a noon azimuth `az0`: it swings from the rising azimuth to
+/// noon's and on to the setting one over [`AZ_SWING`] either side of noon.
+pub fn path_azimuth(az0: f32, phase: f32) -> f32 {
+    let s = phase.rem_euclid(1.0) - 0.5;
+    let u = (s.abs() / AZ_SWING).min(1.0);
+    let end = if s < 0.0 { AZ_RISE_DEG } else { AZ_SET_DEG }.to_radians();
+    lerp(az0, end, u)
+}
+
+/// The noon azimuth of a configured `[light] sun` (radians; 0 without a sun).
+pub fn noon_azimuth(sun: [f32; 3]) -> f32 {
+    if sun[1] > 0.0 { sun[0].atan2(-sun[2]) } else { 0.0 }
+}
+
 /// The picture's weather and time of day for `e`, over the palette and the `[light]`
 /// knobs in `p`.
 pub fn look(e: &Eased, p: &VoxelParams) -> Look {
@@ -738,15 +787,22 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
     } else {
         0.0
     };
+    // YEAR-SUN: the drawn path's top follows the season's noon height (today's: the
+    // configured sun's own height, never lower), so a tilt summer's sun climbs higher.
+    let lift = e.noon_elevation / NOON_ELEVATION_DEG.to_radians();
+    let top = if lift <= 1.0 + 1e-5 {
+        noon_el
+    } else {
+        (noon_el * lift).min(SUN_TOP_DEG.to_radians()).max(noon_el)
+    };
+    let az_at = |phase: f32| -> f32 { path_azimuth(az0, phase) };
     let place = |phase: f32, el_view: f32| -> [f32; 3] {
         let s = phase.rem_euclid(1.0) - 0.5;
-        let u = (s.abs() / AZ_SWING).min(1.0);
-        let end = if s < 0.0 { AZ_RISE_DEG } else { AZ_SET_DEG }.to_radians();
-        let az = lerp(az0, end, u);
+        let az = az_at(phase);
         let el = (el_view * noon_el / NOON_ELEVATION_DEG.to_radians())
-            .min(noon_el)
+            .min(top)
             .max(MIN_SHADOW_DEG.to_radians().min(noon_el));
-        if s == 0.0 && el_view * noon_el / NOON_ELEVATION_DEG.to_radians() >= noon_el {
+        if s == 0.0 && top <= noon_el && el_view * noon_el / NOON_ELEVATION_DEG.to_radians() >= noon_el {
             // Noon: the configured sun itself.
             return p.sun;
         }
@@ -776,7 +832,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         } else {
             p.light
         };
-        let strength = fade(el_deg) * clouded;
+        let strength = fade(el_deg) * clouded * e.sun_brightness.max(0.0);
         (
             place(e.day_phase, e.sun_elevation),
             strength,
@@ -801,6 +857,20 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         (p.sun_tint * sun_strength + extra_lean / sun[1].max(-sun[2]).max(0.25)).min(1.0)
     } else {
         p.sun_tint * sun_strength
+    };
+
+    // YEAR-SUN: the disc, at the sun's own height on the drawn path (it sets on the horizon),
+    // its size the season's; dimmed by cloud as the light is. None without a sun, with the
+    // gain at zero, or once it is wholly below the horizon.
+    let (sun_disc, sun_disc_light) = {
+        let radius = SUN_DISC_DEG.to_radians() * e.sun_size.max(0.0);
+        let el = (e.sun_elevation * noon_el / NOON_ELEVATION_DEG.to_radians()).min(top);
+        if have_sun && p.sun_disc > 0.0 && radius > 0.0 && el > -radius {
+            let d = direction(az_at(e.day_phase), el);
+            ([d[0], d[1], d[2], radius], p.sun_disc * e.sun_brightness.max(0.0) * clouded)
+        } else {
+            ([0.0; 4], 0.0)
+        }
     };
 
     let storm = e.storm.clamp(0.0, 1.0);
@@ -926,6 +996,8 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         ambient_level,
         sun,
         sun_strength,
+        sun_disc,
+        sun_disc_light,
         sun_lean,
         sun_tint,
         sun_side: sun[0].clamp(-1.0, 1.0),

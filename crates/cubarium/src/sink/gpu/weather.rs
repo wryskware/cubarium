@@ -27,6 +27,9 @@ pub fn weather_of(v: &WeatherView, top: impl Fn(u32, u32) -> u32) -> Weather {
         day_phase: v.day_phase,
         daylight: v.daylight,
         sun_elevation: v.sun_elevation,
+        noon_elevation: v.noon_elevation,
+        sun_size: v.sun_size,
+        sun_brightness: v.sun_brightness,
         last_strike: v.last_strike.map(|s| Strike {
             at_s: s.tick as f64 / f64::from(cubarium_voxel::TICK_HZ),
             x: s.x,
@@ -324,6 +327,7 @@ impl WeatherPreview {
             daylight,
             sun_elevation,
             last_strike,
+            ..WeatherView::CLEAR_NOON
         }
     }
 }

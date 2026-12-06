@@ -164,10 +164,24 @@ fn skSky(q: vec2<f32>) -> vec4<f32> {
         sky += bandAt(t) * (1.0 + 0.4 * u.sunLean.w * xs);
     }
     var glow = 0.0;
+    // YEAR-SUN: the red sun's disc where the ray meets it (`sunDisc`: toward it, its angular
+    // radius; `dayL.z` its light, the distance season's), an orange-white core edged by a pixel
+    // and a soft magenta-orange glow round it, both from the palette's twilight band.
+    if (u.sunDisc.w > 0.0 && u.dayL.z > 0.0) {
+        let a = acos(clamp(dot(d, u.sunDisc.xyz), -1.0, 1.0));
+        let r = u.sunDisc.w;
+        let px = max(sk.right.w, 1e-5);
+        let core = 1.0 - smoothstep(r - px, r + px, a);
+        let halo = 0.35 * exp(-max(a - r, 0.0) / (1.2 * r));
+        let hot = mix(u.bandC.rgb, vec3(1.0), 0.35);
+        let rim = mix(u.bandB.rgb, u.bandC.rgb, 0.5);
+        sky += (core * hot + (1.0 - core) * halo * rim) * u.dayL.z;
+        glow += 0.5 * core * u.dayL.z;
+    }
     if (u.cloudBody.w > 0.001) {
         let st = skStar(sx, sy, t, 1.0 / skPxScale()) * (u.cloudBody.w * (1.0 - smoothstep(0.25, 0.6, t)));
         sky += st.rgb * STAR_GAIN;
-        glow = st.a * u.dayB.w;
+        glow += st.a * u.dayB.w;
     }
     let flash = u.flashC.w;
     var nearStrike = 0.0;

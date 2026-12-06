@@ -120,9 +120,14 @@ impl Season {
     /// The sun at `tick` on a cyclic day of this season: the day's phase is the clock's,
     /// sunrise and sunset sit this season's daylight either side of noon.
     pub fn sun(&self, day: &DayClock, tick: u64) -> Sun {
+        self.sun_at_phase(day, day.cycle_phase(tick))
+    }
+
+    /// The sun at day `phase` (0 midnight, 1/2 noon) on a day of this season.
+    pub fn sun_at_phase(&self, day: &DayClock, phase: f64) -> Sun {
         let clock = self.clock(day);
         let (rise, set) = clock.cycle_rise_set();
-        Sun::at(&clock, day.cycle_phase(tick), rise, set)
+        Sun::at(&clock, phase, rise, set)
     }
 }
 
@@ -134,9 +139,24 @@ impl YearSky {
 
     /// The season at `years` (years since year 0 began) on `day`'s clock.
     pub fn season_at(&self, day: &DayClock, years: f64) -> Season {
-        let tau = core::f64::consts::TAU;
         let distance_phase = years.rem_euclid(1.0);
         let tilt_phase = (years * (1.0 + self.precession)).rem_euclid(1.0);
+        self.season_of(day, years, tilt_phase, distance_phase)
+    }
+
+    /// The years (from `from` on, within a year) at which the tilt cycle stands at
+    /// `tilt_phase`: the moment of a year that is that year's tilt midsummer (0), autumn
+    /// (1/4), midwinter (1/2) or spring (3/4).
+    pub fn when_tilt(&self, from: f64, tilt_phase: f64) -> f64 {
+        let k = 1.0 + self.precession;
+        let n = (from * k - tilt_phase).ceil();
+        (n + tilt_phase) / k
+    }
+
+    /// The season with its two phases given (whatever the clock says): for pictures of a
+    /// pairing the precession brings round only some years.
+    pub fn season_of(&self, day: &DayClock, years: f64, tilt_phase: f64, distance_phase: f64) -> Season {
+        let tau = core::f64::consts::TAU;
         let tilt = self.tilt_strength * (tau * tilt_phase).cos();
         let daylight = (day.daylight + tilt * self.tilt_daylight_swing).clamp(DAYLIGHT_MIN, DAYLIGHT_MAX);
         let noon = (day.noon_elevation_deg + tilt * self.tilt_noon_swing_deg).clamp(NOON_MIN_DEG, NOON_MAX_DEG);
