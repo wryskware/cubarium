@@ -84,7 +84,7 @@ def running_phase_reason(task):
         return f"timing phase: exclusive GPU; {task.timeout_h * 60:g} min cap"
     if task.meta.get("timing"):
         return "GPU phase: running shared work before timing"
-    moved = moved_note(task)   # the 5080 fallback (labkit/gpuguard.py): where it runs and why
+    moved = moved_note(task)   # the GPU fallback (labkit/gpuguard.py): where it runs and why
     if task.meta.get("prebuild"):
         return "GPU phase: running" + (f"; {moved}" if moved else "")
     return moved
@@ -1786,7 +1786,7 @@ class Daemon:
             guard_reasons = {}
             idle_reasons = {}
             causes = {}  # host -> why a thread wait was refused there (the reason only; nothing reads it)
-            moved = moved_host = None   # the 5080 fallback: this pass's moved task and its host
+            moved = moved_host = moved_from = None   # the GPU fallback: this pass's moved task, its host, the refuser
             requested = task
             if task.gpu:
                 for h in candidates:
@@ -1798,13 +1798,14 @@ class Daemon:
                         if not task.gpu_share:
                             exclusive_waiters.add(lane_key)
                         if reason and moved is None:
-                            # The 5090 refused it for VRAM while ComfyUI holds that card (labkit/gpuguard.py).
-                            option, note = self.gpu.fallback(task, h, usage[h.name], reason, specs[row["job"]])
-                            if option is not None and fits(option, h, usage[h.name],
-                                                           live_mem if h.kind == "local" else None) is None:
-                                option, note = None, f"not moved to the 5080: no room for it on {h.name} now"
+                            # The 5090 refused it for VRAM: another open lane may take it (labkit/gpuguard.py).
+                            room = lambda option, target: fits(  # noqa: E731
+                                option, target, usage[target.name],
+                                live_mem if target.kind == "local" else None) is not None
+                            option, target, note = self.gpu.fallback(task, h, usage, reason, specs[row["job"]], room,
+                                                                     owner=f"{row['job']}/{row['name']}")
                             if option is not None:
-                                moved, moved_host = option, h
+                                moved, moved_host, moved_from = option, target, h
                             elif note:
                                 reason = f"{reason}; {note}"
                         if reason:
@@ -1938,9 +1939,10 @@ class Daemon:
             else:
                 if moved is not None:
                     # A move holds no reservation: unplaced this pass, it waits for the 5090 as before.
-                    reason = f"{guard_reasons[moved_host.name]}; not moved to the 5080: no room for it on {moved_host.name} now"
+                    reason = (f"{guard_reasons[moved_from.name]}; not moved to the {gpu_lane(moved.gpu)}: "
+                              f"no room for it on {moved_host.name} now")
                     self.store.update("tasks", key, reason=reason + self.gpu_evict_note(
-                        row, requested, moved_host, usage[moved_host.name], live_mem, reason))
+                        row, requested, moved_from, usage[moved_from.name], live_mem, reason))
                     continue
                 note = refusal or None
                 if idle_reasons:
