@@ -1044,7 +1044,9 @@ def main(argv=None):
     p = sub.add_parser("cancel")
     p.add_argument("job")
     p = sub.add_parser("revive", help="lab revive JOB: run an aborted job's lost and skipped tasks, and an aborted "
-                       "or done job's runs its host's shutdown killed, again, each from its newest checkpoint (home or S3)")
+                       "or done job's runs its host's shutdown killed, again, each from its newest checkpoint (home or S3); "
+                       "an aborted job's tasks a VRAM watchdog stopped run again on whichever lane is open, a nextest "
+                       "suite only with the tests that had not passed")
     p.add_argument("job")
     p = sub.add_parser("share", help="mark pending 5090 tasks shared; running tasks keep their settings")
     p.add_argument("job")

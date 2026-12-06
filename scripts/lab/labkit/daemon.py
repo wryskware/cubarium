@@ -47,6 +47,7 @@ from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
 from .gpuguard import GpuGuard, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
+from .kinds.cargo_test import resume_skip
 from .learn import Learner, task_out
 from . import providers
 from . import transfer
@@ -56,6 +57,7 @@ ACTIVE = ("submitted", "inputs", "preflight", "running", "aborting")
 QUICK_LIMIT = "exceeded the quick limit"
 QUICK_SLACK_S = 5    # an end this close to the cap counts as the cap (systemd RuntimeMaxSec vs our tick)
 UNCERTAIN_START = "start uncertain:"
+VRAM_WATCHDOG = "VRAM watchdog:"   # a lane's free-VRAM watchdog stopped the task (labkit/gpuguard.py, taskwrap.py)
 
 
 def quick_limit_reason(task, elapsed_s):
@@ -721,7 +723,11 @@ class Daemon:
         before labd requeued such kills (`recorded_shutdown_kills`; 2026-10-29: a reboot of
         eidolon recorded 8 runs "exit -15"). A lost or killed one goes on its resume path, so it
         starts from its newest checkpoint at home or in S3 as a spot-loss requeue does; finished
-        tasks and real failures stay as they are."""
+        tasks and real failures stay as they are.
+        A task a VRAM watchdog stopped (LAB-UNBLOCK 2026-12-06: the render suite, twice in a day) is no
+        failure of its own either: an aborted job's such tasks requeue too, on whichever lane is open
+        (a moved one asks for its own lane again), and a cargo-test nextest run leaves out the tests
+        its earlier attempts passed (`resume_skip`)."""
         row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
         if not row:
             raise ValueError(f"no job {job_id}")
@@ -731,6 +737,10 @@ class Daemon:
             if row["state"] == "aborted" else []
         killed = {r["name"] for r in self.recorded_shutdown_kills(job_id)}
         rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in killed]
+        watchdog = {r["name"] for r in self.store.q("SELECT name, reason FROM tasks WHERE job=? AND state='failed'",
+                                                   job_id)
+                    if row["state"] == "aborted" and VRAM_WATCHDOG in (r["reason"] or "") and r["name"] not in killed}
+        rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in watchdog]
         if not rows:
             raise ValueError(f"{job_id} has no lost, skipped or shutdown-killed task to run again")
         for task_row in rows:
@@ -738,6 +748,9 @@ class Daemon:
             if (task_row["state"] == "lost" or task_row["name"] in killed) and task.resume_argv:
                 task.argv = task.resume_argv
             why = "revived (host-reboot)" if task_row["name"] in killed else "revived"
+            if task_row["name"] in watchdog:
+                left_out = resume_skip(task, Path(task.outputs) if task.outputs else Path(row["out"]) / task.name)
+                why = "revived (VRAM watchdog stop)" + (f": {left_out} tests that passed are left out" if left_out else "")
             self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {why}", attempts=0,
                               finished=None, rc=None)
