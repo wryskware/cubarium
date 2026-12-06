@@ -17,7 +17,9 @@
 //! 3. **Memory** ([`crate::bonds`]): mate, care, rival and companion slots, fading as they do.
 //!
 //! **A relation** ([`relation`]): itself; a packmate (odours overlap at `odour_match`); a
-//! known neighbour (a live slot of its own for the other); else a stranger.
+//! known neighbour (a live slot of its own for the other, or kin at `kin_known_r` or closer by
+//! the pedigree, for life); else a stranger. Kin in another pack is a known neighbour, never a
+//! packmate: it meets its family on the full meeting ladder.
 
 use serde::{Deserialize, Serialize};
 
@@ -129,7 +131,7 @@ pub enum Relation {
     Itself,
     /// One of its pack: their odours overlap at `odour_match`.
     Packmate,
-    /// Not its pack, but known: a live slot of its own for it.
+    /// Not its pack, but known: a live slot of its own for it, or kin at `kin_known_r`.
     Neighbour,
     /// Not known at all.
     Stranger,
@@ -153,7 +155,11 @@ pub fn relation(r: &Rules, now: u64, me: Who<'_>, other: Who<'_>) -> Relation {
         return Relation::Packmate;
     }
     let met = me.bonds.is_some_and(|t| t.get(other.id, now, r).is_some());
-    if met { Relation::Neighbour } else { Relation::Stranger }
+    let kin = match (me.kin, other.kin) {
+        (Some(a), Some(b)) => crate::kin::relatedness(me.id, a, other.id, b) >= r.social.kin_known_r,
+        _ => false,
+    };
+    if met || kin { Relation::Neighbour } else { Relation::Stranger }
 }
 
 /// Body `id` as a relation's side reads it in `fauna`.

@@ -11,13 +11,16 @@
 //!    slot left either way.
 //! 4. A packmate refreshes its pack's mark though its marker is gone; a hound of another pack
 //!    reads that ground as foreign and lays nothing there.
+//! 5. Kin at `kin_known_r` is a known neighbour for life, never a packmate by kinship alone.
+//! 6. Siblings never pair however long they wait; a half sibling pairs only after the wait.
 //!
 //! The odour moves 10 % of the way per sensing (`odour_take_days` set to ten sensing intervals).
 
 use super::predation_fixture::{EAST, SURFACE_Y, VOXEL_M, animal, animal_mut, introduce, place};
-use crate::bonds::Rules;
+use crate::bonds::{BondKind, Rules};
+use crate::kin::{Kin, relatedness};
 use crate::odour::Odour;
-use crate::test_social::{set_den, set_odour};
+use crate::test_social::{set_den, set_odour, tie};
 use crate::{Activity, Fauna, FaunaConfig, Founder, Social, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{DT, World};
@@ -246,4 +249,84 @@ fn bonds_odour_a_packmate_refreshes_its_packs_mark_and_another_pack_reads_it_for
     assert!(ground(z).is_foreign(), "Z stands on foreign ground");
     assert_eq!(f.marks.laid_by(&r, cz, B), None, "Z lays nothing on foreign ground");
     assert_eq!(f.marks.laid_by(&r, cz, A), Some(t0), "and pack A's mark there is untouched");
+}
+
+// ------------------------------------------------------------------ 5, 6. kin for life
+
+/// Hounds `a`, full sibling `s` (r ½), half sibling `h` (¼) and first cousin `c` (⅛) by
+/// hand-built pedigrees (grandparents g1 × g2 with children p1, p2; a and s = p1 × x, h = p1 ×
+/// z, c = p2 × y), none of them met, each of its own pack.
+fn family(f: &mut Fauna, w: &World) -> [u64; 4] {
+    let ids: Vec<u64> = (0..4).map(|k| hound(f, w, 5.0 + 6.0 * k as f64, B + k as u64, false)).collect();
+    let (a, s, h, c) = (ids[0], ids[1], ids[2], ids[3]);
+    let syn = |n: u64| (1u64 << 61) | (0x900 + n);
+    let (g1, g2, p1, p2, x, y, z) = (syn(1), syn(2), syn(3), syn(4), syn(5), syn(6), syn(7));
+    let kp1 = Kin::of_birth(p1, (g1, None), Some((g2, None)));
+    let kp2 = Kin::of_birth(p2, (g1, None), Some((g2, None)));
+    let ka = Kin::of_birth(a, (p1, Some(&kp1)), Some((x, None)));
+    let ks = Kin::of_birth(s, (p1, Some(&kp1)), Some((x, None)));
+    let kh = Kin::of_birth(h, (p1, Some(&kp1)), Some((z, None)));
+    let kc = Kin::of_birth(c, (p2, Some(&kp2)), Some((y, None)));
+    f.lane(|cx| {
+        for (id, k) in [(a, ka), (s, ks), (h, kh), (c, kc)] {
+            cx.side.kin.insert(id, k);
+        }
+    });
+    assert_eq!(relatedness(a, &ka, s, &ks), 0.5, "fixture: full siblings");
+    assert_eq!(relatedness(a, &ka, h, &kh), 0.25, "fixture: half siblings");
+    assert_eq!(relatedness(a, &ka, c, &kc), 0.125, "fixture: first cousins");
+    [a, s, h, c]
+}
+
+#[test]
+fn bonds_odour_kin_is_a_known_neighbour_for_life_and_never_a_packmate_by_kinship() {
+    use crate::odour::Relation;
+    let w = plain();
+    let mut c = config();
+    c.founders[VH.index()].social.as_mut().unwrap().kin_known_r = 0.25;
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let [a, s, h, cousin] = family(&mut f, &w);
+    let rel = |f: &Fauna, x: u64| crate::odour::relation_in(f, a, x);
+    for now in [f.tick, f.tick + 1_000_000_000] {
+        f.tick = now;
+        assert_eq!(rel(&f, s), Some(Relation::Neighbour), "a full sibling of another pack, never met: known");
+        assert_eq!(rel(&f, h), Some(Relation::Neighbour), "a half sibling: known");
+        assert_eq!(rel(&f, cousin), Some(Relation::Stranger), "a cousin, under kin_known_r: a stranger");
+    }
+    // Kinship never makes a packmate; a shared odour does.
+    assert!(!crate::pack::packmate(&f, a, s));
+    let key = odour(&f, a).key().expect("fixture: a has an odour");
+    set_odour(&mut f, s, key);
+    assert_eq!(rel(&f, s), Some(Relation::Packmate));
+}
+
+#[test]
+fn bonds_odour_siblings_never_pair_however_long_they_wait_and_a_half_sibling_only_after_it() {
+    let w = plain();
+    let mut c = config();
+    {
+        let soc = c.founders[VH.index()].social.as_mut().unwrap();
+        soc.pair_level = 0.5;
+        soc.kin_close_r = 0.25;
+        soc.kin_bar_r = 0.5;
+        soc.kin_patience_days = 2.0;
+    }
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let [a, s, h, cousin] = family(&mut f, &w);
+    // The cousin out of the way; a tied at full strength to both siblings.
+    crate::test_social::detach(&mut f, cousin);
+    tie(&mut f, a, s, BondKind::Companion);
+    tie(&mut f, a, h, BondKind::Companion);
+    let first = |f: &Fauna| crate::bonded::first_choice(f, a);
+    let day_s = Rules::of(f.config(), VH).unwrap().day_s;
+    assert_eq!(first(&f), None, "before the wait: neither sibling");
+    animal_mut(&mut f, a).age_ticks = (2.0 * day_s / DT).ceil() as u64 + 1;
+    assert_eq!(first(&f), Some(h), "after the wait: the half sibling");
+    crate::test_social::detach(&mut f, h);
+    for days in [3.0, 30.0, 3000.0] {
+        animal_mut(&mut f, a).age_ticks = (days * day_s / DT).ceil() as u64;
+        assert_eq!(first(&f), None, "{days} days grown: never the full sibling");
+    }
 }

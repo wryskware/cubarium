@@ -777,6 +777,8 @@ fn founder_rows() -> Vec<Row> {
         r("social.pair_level", "strength 0-1", fraction, "BONDS: a companion's tie needed to court it").optional(),
         r("social.pair_check_s", "s", nonneg, "BONDS: how often an unpaired grown adult weighs its candidates").optional(),
         r("social.kin_close_r", "relatedness", fraction, "BONDS: a candidate this related or more waits for kin_patience_days").optional(),
+        r("social.kin_bar_r", "relatedness", fraction, "BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate").optional(),
+        r("social.kin_known_r", "relatedness", fraction, "BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder)").optional(),
         r("social.kin_patience_days", "world days", nonneg, "BONDS: time unpaired as an adult before a close relative is accepted").optional(),
         r("social.mate_recent_days", "world days", nonneg, "BONDS: a conception needs the mate met within this").optional(),
         r("social.orphan_days", "world days", nonneg, "BONDS: a dependent that met no carer this long follows any grown body of its lineage").optional(),

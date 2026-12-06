@@ -1403,6 +1403,14 @@ pub struct Social {
     pub pair_check_s: f64,
     /// A candidate this related or more waits for `kin_patience_days`, relatedness. 0.25.
     pub kin_close_r: f64,
+    /// A candidate this related or more is never taken as a mate, relatedness (BONDS-ODOUR,
+    /// Wrysk 2026-12-06). 0.5: parent and young and full siblings; wolves avoid such pairings
+    /// almost completely.
+    pub kin_bar_r: f64,
+    /// Kin this related or more is known for life by the pedigree (a known neighbour, never a
+    /// stranger), relatedness (BONDS-ODOUR). 0.25: parents, young, siblings, half siblings,
+    /// grandparents, aunts and uncles — the family a hound grows up among.
+    pub kin_known_r: f64,
     /// Time unpaired as an adult before a close relative is accepted, world days. 10.
     pub kin_patience_days: f64,
     /// A conception needs the mate met within this, world days. 2.
@@ -1467,6 +1475,8 @@ impl Social {
         pair_level: 0.5,
         pair_check_s: 10.0,
         kin_close_r: 0.25,
+        kin_bar_r: 0.5,
+        kin_known_r: 0.25,
         kin_patience_days: 10.0,
         mate_recent_days: 2.0,
         orphan_days: 0.5,

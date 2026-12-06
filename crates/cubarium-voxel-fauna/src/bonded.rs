@@ -5,9 +5,10 @@
 //!
 //! - **Mate choice** ([`pair_up`], the serial upkeep, every `pair_check_s` per body): an
 //!   unpaired grown body ranks the companions it knows at `pair_level` or above that are grown
-//!   and unpaired: lowest relatedness, then strongest tie, then lowest id. A parent and its own
-//!   young never pair (decision, 2026-12-04); a close relative (`kin_close_r` or above) is
-//!   taken only once it has been an unpaired adult for `kin_patience_days`. When its first
+//!   and unpaired: lowest relatedness, then strongest tie, then lowest id. Kin at `kin_bar_r`
+//!   or closer — parent and young, full siblings — never pair (decisions 2026-12-04 and, for
+//!   siblings, Wrysk 2026-12-06); a lesser relative (`kin_close_r` or above) is taken only once
+//!   it has been an unpaired adult for `kin_patience_days`. When its first
 //!   choice ranks it first too (read from the tick's state before any pairing), the pairing
 //!   claim ([`crate::bonds::on_pair`]) writes both mate slots, in body order, so the first of
 //!   two conflicting pairings wins whatever the thread count.
@@ -68,11 +69,6 @@ fn kin_of(fauna: &crate::live::See<'_>, a: u64) -> Kin {
     fauna.side.kin().get(&a).copied().unwrap_or(Kin::founder(a))
 }
 
-/// Whether bodies `a` and `b` are parent and young by their pedigrees.
-fn parent_and_young(a: u64, ka: &Kin, b: u64, kb: &Kin) -> bool {
-    ka.parents.contains(&b) || kb.parents.contains(&a)
-}
-
 /// Seconds body `a` has been grown: its age past its lineage's independence (a founder's whole
 /// age).
 fn grown_s(fauna: &crate::live::See<'_>, a: &Animal) -> f64 {
@@ -125,11 +121,10 @@ pub(crate) fn first_choice(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) 
             continue;
         }
         let ko = kin_of(fauna, o.id);
-        if parent_and_young(id, &ka, o.id, &ko) {
-            continue;
-        }
         let rel = relatedness(id, &ka, o.id, &ko);
-        if rel >= s.kin_close_r && !patient {
+        // BONDS-ODOUR (Wrysk 2026-12-06): parent and young and siblings never pair; lesser kin
+        // only after the wait.
+        if rel >= s.kin_bar_r || (rel >= s.kin_close_r && !patient) {
             continue;
         }
         let better = best.is_none_or(|(br, bs, bid)| {

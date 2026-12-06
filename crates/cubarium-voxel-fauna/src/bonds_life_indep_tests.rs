@@ -264,7 +264,8 @@ fn mate_choice_ranks_by_relatedness_before_tie_strength_and_waits_for_close_kin(
     animal_mut(&mut f, a).age_ticks = (2.0 * day_s / DT).ceil() as u64 + 1;
     assert_eq!(first(&f), Some(h), "after patience: the half sibling before the full sibling");
     detach(&mut f, h);
-    assert_eq!(first(&f), Some(s), "with no one else, the full sibling (a preference, not a ban)");
+    // BONDS-ODOUR (Wrysk 2026-12-06): siblings never pair; it was a preference before.
+    assert_eq!(first(&f), None, "with no one else, still not the full sibling (a ban, not a preference)");
 }
 
 /// **A parent and its own young never pair, however long they wait; an unrelated newcomer
