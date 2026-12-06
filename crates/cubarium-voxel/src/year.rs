@@ -158,8 +158,12 @@ impl YearSky {
     pub fn season_of(&self, day: &DayClock, years: f64, tilt_phase: f64, distance_phase: f64) -> Season {
         let tau = core::f64::consts::TAU;
         let tilt = self.tilt_strength * (tau * tilt_phase).cos();
-        let daylight = (day.daylight + tilt * self.tilt_daylight_swing).clamp(DAYLIGHT_MIN, DAYLIGHT_MAX);
-        let noon = (day.noon_elevation_deg + tilt * self.tilt_noon_swing_deg).clamp(NOON_MIN_DEG, NOON_MAX_DEG);
+        // The clamps bound the swing only: the clock's own day is always inside them, so with
+        // no tilt the season is the clock's day exactly, whatever the clock holds.
+        let daylight = (day.daylight + tilt * self.tilt_daylight_swing)
+            .clamp(DAYLIGHT_MIN.min(day.daylight), DAYLIGHT_MAX.max(day.daylight));
+        let noon = (day.noon_elevation_deg + tilt * self.tilt_noon_swing_deg)
+            .clamp(NOON_MIN_DEG.min(day.noon_elevation_deg), NOON_MAX_DEG.max(day.noon_elevation_deg));
         let e = self.eccentricity_now();
         let r = 1.0 - e * (tau * distance_phase).cos();
         let k = 1.0 - e * e;
