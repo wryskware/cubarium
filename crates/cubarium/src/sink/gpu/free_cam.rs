@@ -318,9 +318,10 @@ pub struct FreeRig {
     /// app sets it (`Hosted`, from the frame shown).
     pub bend: Bend,
     /// CLOUDS-R2: the cloud layer's floor (world y) the eye stays under while clouds are drawn
-    /// and `[render] clouds_view = "under"` (`Clouds::eye_limit`, set by the app each frame);
-    /// `None`: no limit. Taken on each framed frame ([`Self::advance_framed`]).
-    pub cloud_floor: Option<f32>,
+    /// and `[render] clouds_view = "under"` (`Clouds::eye_limit`), and the bend the layer is
+    /// drawn under (the frame shown's; [`Self::bend`] is only a gesture's); `None`: no limit.
+    /// Set by the app each frame, taken on each framed frame ([`Self::advance_framed`]).
+    pub cloud_floor: Option<(f32, Bend)>,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -769,8 +770,8 @@ impl FreeRig {
                 self.target.focus = goal.focus;
             }
             // CLOUDS-R2: the asked zoom stops where the eye would reach the cloud layer.
-            if let Some(floor) = self.cloud_floor {
-                goal.zoom = goal.zoom.min(under_clouds_zoom(&goal, floor, &self.bend));
+            if let Some((floor, bend)) = self.cloud_floor {
+                goal.zoom = goal.zoom.min(under_clouds_zoom(&goal, floor, &bend));
                 self.target.zoom = goal.zoom;
             }
         }
@@ -820,8 +821,8 @@ impl FreeRig {
         }
         // CLOUDS-R2: and the drawn camera on the way (a tilt steeper than the eased zoom fits
         // pulls it in at once, as the eye would otherwise rise into the clouds).
-        if let (Some(floor), Some(_)) = (self.cloud_floor, limit) {
-            c.zoom = c.zoom.min(under_clouds_zoom(c, floor, &self.bend).max(cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN));
+        if let (Some((floor, bend)), Some(_)) = (self.cloud_floor, limit) {
+            c.zoom = c.zoom.min(under_clouds_zoom(c, floor, &bend).max(cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN));
         }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
@@ -2808,17 +2809,16 @@ mod tests {
         let bend = Bend { at: [0.0, 0.0], k: 1.0 / 2048.0, flat: 128.0 };
         let wraps = Wraps::of(512, 512, true);
         // The eye as the app draws it: tilted under PITCH_MIN, the low-eye floor holds it up.
-        let below = |r: &FreeRig, c: CoreCamera| {
+        let below = |_: &FreeRig, c: CoreCamera| {
             let pitch = c.pitch_deg.max(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN);
             let e = CoreCamera { pitch_deg: pitch, ..c }.eye();
-            floor - r.bend.centred([c.focus[0], c.focus[2]]).drop_at(e) - e[1]
+            floor - bend.centred([c.focus[0], c.focus[2]]).drop_at(e) - e[1]
         };
         for (pitch, steepen) in [(26.565, 0.0), (20.0, 50.0), (2.0, 0.0)] {
             let mut r = FreeRig::new(CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 30.0, FOV_Y_DEG, 28.0));
             r.target.pitch_deg = pitch;
             r.current.pitch_deg = pitch;
-            r.bend = bend;
-            r.cloud_floor = Some(floor);
+            r.cloud_floor = Some((floor, bend));
             r.zoom_by(200.0);
             for i in 0..240 {
                 if i == 60 {
@@ -2831,7 +2831,6 @@ mod tests {
             assert!(below(&r, r.target) < EYE_HEADROOM + 0.5, "pitch {pitch}: the asked zoom stops at the layer, not short of it");
             // No floor: the same ask is not held to it.
             let mut free = FreeRig::new(CoreCamera { pitch_deg: pitch, ..CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 30.0, FOV_Y_DEG, 28.0) });
-            free.bend = bend;
             free.zoom_by(200.0);
             free.advance_over_torus(1.0 / 60.0, wraps, Collide::Off, |_, _| None, size, &p);
             assert!(free.target.zoom > r.target.zoom, "pitch {pitch}: without clouds the camera zooms further");

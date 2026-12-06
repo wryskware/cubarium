@@ -63,7 +63,7 @@ fn clField(xz: vec2<f32>) -> f32 {
         // follows the noise (thin and thick stretches, a lumpy underside) rather than all
         // filling the slab, more so in a storm.
         let relief = smoothstep(0.5, 1.0, cover) * (0.6 + 0.4 * u.cloudK.z);
-        t *= mix(1.0, 0.35 + 0.65 * smoothstep(0.3, 0.7, n), relief);
+        t *= mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), relief);
     }
     return t;
 }
@@ -101,11 +101,14 @@ fn clSoftAt(p: vec3<f32>, f: f32) -> f32 {
 // The cloud's colour: `lit` the sun reaching it (0..1), `up` how high in the cloud (0..1,
 // the sky's light). By day the painted clouds' body and shaded underside (storm-coloured as
 // today); at night a dark shape against the sky, no glow; a flash lights it.
-fn clColour(lit: f32, up: f32) -> vec3<f32> {
+// CLOUDS-R2: `thick`, the column's field (0..1): a storm darkens its thick stretches most and
+// keeps some light in its thin ones and on its sunward sides (round 1 darkened every face of a
+// storm alike, to a flat dark sheet); the colours stay the weather's.
+fn clColour(lit: f32, up: f32, thick: f32) -> vec3<f32> {
     let storm = u.cloudK.z;
     let sunUp = smoothstep(0.0, 0.15, u.sunK.y);
-    let sunward = clamp(0.2 + 0.8 * lit * sunUp + 0.15 * up, 0.0, 1.0) * (1.0 - 0.7 * storm);
-    let dayCol = mix(u.cloudShade.rgb, u.cloudDay.rgb, sunward) * (1.0 - 0.72 * storm);
+    let sunward = clamp(0.2 + 0.8 * lit * sunUp + 0.15 * up, 0.0, 1.0) * (1.0 - 0.45 * storm);
+    let dayCol = mix(u.cloudShade.rgb, u.cloudDay.rgb, sunward) * (1.0 - storm * (0.3 + 0.6 * thick));
     let nightCol = mix(u.skyC.rgb, u.skyHorizon.rgb, 0.5) * (0.45 + 0.15 * up) * (1.0 - 0.5 * storm);
     return mix(nightCol, dayCol, u.dayA.w) + u.flashC.rgb * (0.12 + 0.3 * up);
 }
@@ -193,7 +196,7 @@ fn clSoft(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>, px: vec2<u32>) -> vec4<f3
         let lit = exp(-CL_SOFT_SIGMA * 0.6 * max(hi - p.y, 0.0) / max(L.y, 0.2));
         let up = clamp((p.y - lo) / max(hi - lo, 1.0), 0.0, 1.0);
         let a = 1.0 - exp(-CL_SOFT_SIGMA * dens * keep * dt);
-        col += tr * a * clColour(lit, up);
+        col += tr * a * clColour(lit, up, f);
         tr *= 1.0 - a;
     }
     return vec4(col, 1.0 - tr);
@@ -250,12 +253,21 @@ fn clCellColour(n: vec3<f32>, c: vec3<i32>, cs: vec3<f32>, f: f32) -> vec3<f32> 
     }
     let facing = clamp(dot(n, L), 0.0, 1.0);
     let skyward = 0.5 + 0.5 * n.y;
-    return clColour(lit * (0.35 + 0.65 * facing), clamp(0.5 * up + 0.5 * skyward, 0.0, 1.0));
+    return clColour(lit * (0.35 + 0.65 * facing), clamp(0.5 * up + 0.5 * skyward, 0.0, 1.0), f);
 }
+
+// CLOUDS-R2: the march steps through the WORLD's cells: x and z as drawn (the curve moves
+// only heights), and the rows by the world height along the ray, `y + rcBendDrop` (taken as
+// straight within each x, z cell). Round 1 stepped flat rows of the drawn picture and read
+// the world's row at each one's middle, so under the curve a deck's underside drew as flat
+// terraces in rings round the eye.
+fn clWorldY(p: vec3<f32>) -> f32 { return p.y + rcBendDrop(cam.bend, p); }
 
 fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
     let cs = clCellSize();
-    var c = vec3<i32>(floor((o + d * (span.x + 1e-3)) / cs));
+    let p0 = o + d * (span.x + 1e-3);
+    var c = vec3<i32>(floor(p0 / cs));
+    c.y = i32(floor(clWorldY(p0) / cs.y));
     let pos = d >= vec3(0.0);
     let st = select(vec3(-1), vec3(1), pos);
     let dd = select(d, select(vec3(-1e-9), vec3(1e-9), pos), abs(d) < vec3(1e-9));
@@ -275,31 +287,39 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
     var col = vec3(0.0);
     for (var i = 0; i < CL_CELL_STEPS; i++) {
         if (t >= span.y || tr < 0.01) { break; }
-        let tOut = min(min(tMax.x, tMax.y), min(tMax.z, span.y));
-        // Under the curve a cell is drawn its middle's drop lower: read the world's row there.
+        // This x, z cell's stretch of the ray, and the world height along it.
+        let tXZ = min(tMax.x, tMax.z);
+        let tSeg = max(min(tXZ, span.y), t + 1e-4);
+        let ya = clWorldY(o + d * t);
+        let slope = (clWorldY(o + d * tSeg) - ya) / (tSeg - t);
+        var tY = 3.0e38;
+        if (slope > 1e-6) {
+            tY = t + max((f32(c.y + 1) * cs.y - ya) / slope, 0.0);
+        } else if (slope < -1e-6) {
+            tY = t + max((f32(c.y) * cs.y - ya) / slope, 0.0);
+        }
+        let tOut = min(min(tY, tXZ), span.y);
         let mid = o + d * (0.5 * (t + tOut));
-        let drop = rcBendDrop(cam.bend, mid);
-        let wc = vec3(c.x, i32(floor(((f32(c.y) + 0.5) * cs.y + drop) / cs.y)), c.z);
-        let at = clCellAt(wc, cs);
+        let at = clCellAt(c, cs);
         if (at.x > 0.0) {
             if (!inside) { entry = n; }
             inside = true;
             let a = (1.0 - exp(-CL_CELL_SIGMA * max(tOut - t, 0.0))) * clKeep(mid);
-            col += tr * a * clCellColour(entry, wc, cs, at.y);
+            col += tr * a * clCellColour(entry, c, cs, at.y);
             tr *= 1.0 - a;
         } else {
             inside = false;
         }
-        if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
+        if (tY <= tXZ) {
+            t = tY;
+            let up = slope > 0.0;
+            c.y += select(-1, 1, up);
+            n = vec3(0.0, select(1.0, -1.0, up), 0.0);
+        } else if (tMax.x <= tMax.z) {
             t = tMax.x;
             c.x += st.x;
             tMax.x += tDelta.x;
             n = vec3(-f32(st.x), 0.0, 0.0);
-        } else if (tMax.y <= tMax.z) {
-            t = tMax.y;
-            c.y += st.y;
-            tMax.y += tDelta.y;
-            n = vec3(0.0, -f32(st.y), 0.0);
         } else {
             t = tMax.z;
             c.z += st.z;
@@ -336,17 +356,21 @@ fn clVolume(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tSurface: f32, px: vec2<u32>
 // CLOUDS-R2: cast from the smooth shapes (`sk.c2.z` 0, the default, whatever the look: soft
 // edges that drift with the clouds) or from the look's cells (1). Each soft sample is the
 // column's share of cloud at that height, so a cloud's core casts a full shadow and its edges
-// fade over the field's own soft margin. As the cover closes in the shadows ease out: the
-// weather's light already dims an overcast day, and a shadow over all of it would only add
-// gloom.
+// fade over the field's own soft margin. A shadow takes the sun's share of the light (the
+// weather's `sun_strength`, `dayL.y`: fading as the sun sets, and with the cover; round 1
+// scaled it by the day sky's share and a steep ramp on the sun's height instead, which left
+// almost nothing of it in an afternoon light); only while the day sky shows (no moon
+// shadows). As the cover closes in the shadows ease out: the weather's light already dims an
+// overcast day, and a shadow over all of it would only add gloom.
 fn clShadowAt(point: vec3<f32>) -> f32 {
     var s = 0.0;
     let L = u.sunK.xyz;
     let cover = u.cloudK.x;
-    let strength = sk.c1.z * u.dayA.w * smoothstep(0.03, 0.15, L.y) * (1.0 - smoothstep(0.55, 0.97, cover));
+    let sunShare = clamp(u.dayL.y, 0.0, 1.0) * smoothstep(0.0, 0.3, u.dayA.w);
+    let strength = sk.c1.z * sunShare * (1.0 - smoothstep(0.55, 0.97, cover));
     var pw = point;
     pw.y += rcBendDrop(cam.bend, point);
-    if (strength > 0.0 && cover > 0.0 && clLook() > 0 && pw.y < sk.c0.x) {
+    if (strength > 0.0 && L.y > 0.02 && cover > 0.0 && clLook() > 0 && pw.y < sk.c0.x) {
         let h = clH();
         if (clLook() == 1 || sk.c2.z < 0.5) {
             var tau = 0.0;
@@ -394,7 +418,7 @@ fn clFar(d: vec3<f32>) -> vec4<f32> {
         let tanE = d.y / max(length(d.xz), 1e-4);
         let at = rise / reach;
         let a = smoothstep(0.1, 0.9, cover) * (1.0 - smoothstep(0.7 * at, 1.15 * at, tanE));
-        r = vec4(clColour(0.55, 0.5), a);
+        r = vec4(clColour(0.55, 0.5, 0.7), a);
     }
     return r;
 }

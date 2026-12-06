@@ -2724,7 +2724,8 @@ impl Shared {
             let dt = fs.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.25);
             fs.last = Some(now);
             let collide = fs.collide;
-            let cloud_floor = fs.look.clouds.eye_limit(params.height);
+            let cloud_bend = self.free_bend.lock().map_or(Bend::default(), |b| *b);
+            let cloud_floor = fs.look.clouds.eye_limit(params.height).map(|floor| (floor, cloud_bend));
             let rig = fs.rig.as_mut().unwrap();
             // CLOUDS-R2: the eye stays under the cloud layer while it is drawn ("under").
             rig.cloud_floor = cloud_floor;
@@ -4086,7 +4087,7 @@ impl Hosted {
     /// frame framed yet). The rig's own limit, from the layer and the bend of the frame shown.
     pub fn free_under_clouds_zoom(&self, cam: &CoreCamera) -> Option<f32> {
         let rig = self.shared.controls.lock().ok()?.free?.rig?;
-        rig.cloud_floor.map(|floor| free_cam::under_clouds_zoom(cam, floor, &rig.bend))
+        rig.cloud_floor.map(|(floor, bend)| free_cam::under_clouds_zoom(cam, floor, &bend))
     }
 
     /// The camera of the newest free frame handed over (`None` before one).
@@ -4468,6 +4469,16 @@ impl Hosted {
         }
         st.free_drawn = None;
         Ok(images)
+    }
+
+    /// CLOUDS-R2: the light the renderer draws with now: the unit direction toward the sun (the
+    /// moon at night), the sun's share of the light (0..1) and the weather's cloud cover, for a
+    /// capture's record (`None` before a renderer is installed).
+    pub fn sun_now(&self) -> Option<([f32; 3], f32, f32)> {
+        let guard = self.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let look = st.sink.renderer.look();
+        Some((look.sun, look.sun_strength, look.cloud_cover))
     }
 
     /// Single frozen-frame inventory for the ground-cover shadow comparison.

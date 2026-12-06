@@ -829,7 +829,7 @@ fn clouds(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, n
             png(&dir.join("000000.png"), &f)?;
             shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()),
                 "tick": f.tick, "weather": weather.name(), "shadow_from": from.map(|f| f.name()), "capture_day": day,
-                "footprint": footprint(&cam)}));
+                "footprint": footprint(&cam), "sun": live.host.sun_now().map(|(d, k, c)| json!({"toward": d, "strength": k, "cover": c}))}));
         }
     }
     if args.clouds_move > 0.0 {
