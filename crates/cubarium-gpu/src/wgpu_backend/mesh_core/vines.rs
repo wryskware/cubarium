@@ -67,7 +67,7 @@ const MIN_HASH: u32 = 1024;
 const MIN_SLAB: u32 = 1 << 16;
 /// PIC-VINES: the scatter: patch k (from 1) is a head `[index, 0 table | 1 arguments, 0, 0]`
 /// and a value; `patches[0].x` counts them.
-const PATCH_SHADER: &str = "
+pub(crate) const PATCH_SHADER: &str = "
 @group(0) @binding(0) var<storage, read> patches: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read_write> table: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read_write> args: array<vec4<u32>>;

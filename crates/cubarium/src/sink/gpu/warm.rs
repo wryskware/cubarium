@@ -497,6 +497,14 @@ pub(crate) fn core_builds() -> usize {
     CORE_BUILDS.load(Ordering::SeqCst)
 }
 
+/// Whether this process has a render core build claimed and not yet published ([`claim_core`]
+/// to the end of [`build_core`]'s compile): the hosted tests' first-frame waits stop their
+/// clock while it is true.
+#[cfg(test)]
+pub(crate) fn core_building() -> bool {
+    !CORE.lock().unwrap_or_else(|e| e.into_inner()).building.is_empty()
+}
+
 /// The warm-up's cores ([`live_core_params`], each claimed by the caller) in turn, then their
 /// hardware sun's for the app's mode: the cores first, so a world of the second topology
 /// does not wait behind the first's hardware sun (which only replaces a marched sun).
