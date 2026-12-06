@@ -214,6 +214,28 @@ pub(crate) fn rows() -> Vec<Row> {
         p("day.plant_night_factor", "fraction of the daytime rate", Range::fraction(), "plant maintenance and senescence in the dark (1: no night rule)")
             .evolve()
             .prov("decision"),
+        // The year as the planetoid's orbit (YEAR-SUN, Wrysk 2026-12-05: tilt and distance,
+        // each with its own strength, not in step; real in the sim, effect on life at zero).
+        p("year.tilt_strength", "x the swings", Range::closed(0.0, 2.0), "the tilt season's strength: day length and noon height swing over the year (0: none)")
+            .search(0.0, 1.5)
+            .prov("decision"),
+        p("year.tilt_daylight_swing", "fraction of the day", Range::closed(0.0, 0.45), "at tilt strength 1, the share of a day the daylight gains at tilt midsummer and loses at midwinter")
+            .search(0.0, 0.2)
+            .prov("placeholder (YEAR-SUN: plainly visible, tuned by play)"),
+        p("year.tilt_noon_swing_deg", "deg", Range::closed(0.0, 60.0), "at tilt strength 1, how much higher the noon sun stands at tilt midsummer and lower at midwinter")
+            .search(0.0, 30.0)
+            .prov("placeholder (YEAR-SUN: plainly visible, tuned by play)"),
+        p("year.distance_strength", "x the eccentricity", Range::closed(0.0, 2.0), "the distance season's strength: the red sun swells and brightens, then shrinks and dims (0: none)")
+            .search(0.0, 1.5)
+            .prov("decision"),
+        p("year.eccentricity", "-", Range::closed(0.0, 0.45), "at distance strength 1, the orbit's eccentricity: nearest at 1 - e of the mean distance, farthest at 1 + e")
+            .search(0.0, 0.3)
+            .prov("placeholder (YEAR-SUN: plainly visible, tuned by play)"),
+        p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this")
+            .search(0.0, 0.5)
+            .prov("decision (a fast precession; the amount a placeholder)"),
+        p("year.life_effect", "fraction", Range::fraction(), "how much of the season's change the sim's readers of the sun see (0: today's sun exactly; 1: the season's); the drawn sun always follows the season")
+            .prov("decision (effect on life starts at zero)"),
         // The climate.
         p("climate.weather_speed", "x nature", positive, "how much faster than nature the weather runs, when fixed (\"auto\" otherwise)")
             .optional()

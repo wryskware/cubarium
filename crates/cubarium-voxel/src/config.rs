@@ -165,6 +165,9 @@ pub struct Config {
     /// (`crate::weather::Climate`). Under the closed budget it decides when and how it
     /// rains; under the open budget it still sets the temperature.
     pub climate: crate::weather::Climate,
+    /// The year as the planetoid's orbit: `[world.year]` (`crate::year::YearSky`), the
+    /// sun's tilt and distance seasons and how much of them life sees.
+    pub year: crate::year::YearSky,
     /// Closed budget: water returned from the atmosphere store as a **stream at the spring
     /// cell**, cubic metres per second, while the store stands above RH
     /// `Climate::stream_floor_rh` (WX1b). The river that leaves at
@@ -554,6 +557,7 @@ impl Default for Config {
             initial_atmosphere_m3: 0.0,
             day: crate::weather::DayClock::default(),
             climate: crate::weather::Climate::tropical_jungle(),
+            year: crate::year::YearSky::default(),
             reentry_m3_per_s: 0.0,
             reentry_from_aquifer: false,
             reentry_floor_head_m: 0.0,
