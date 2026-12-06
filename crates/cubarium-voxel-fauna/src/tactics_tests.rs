@@ -52,6 +52,10 @@ mod bonds_odour_scene;
 #[path = "bonds_indep5_tests.rs"]
 mod bonds_indep5;
 
+// BONDS-INDEP6: the independent pass over the pack odour (BONDS-ODOUR, BONDS-ODOUR2).
+#[path = "bonds_indep6_tests.rs"]
+mod bonds_indep6;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
