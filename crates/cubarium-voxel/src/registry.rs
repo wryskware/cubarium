@@ -1386,6 +1386,230 @@ pub fn horizon() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// CLOUDS (Wrysk, 2026-12-06: "include them as actual volumetric objects in the world ... in
+/// like a virtual layer above the actual sim volume"): how the clouds are drawn. `blocky` is
+/// the default (Wrysk, 2026-12-06: "i like the blocky clouds for the vibes but the shadows look
+/// way better off the solid ones": blocky volumes, shadows from the smooth shapes); `sky` is
+/// the painted sky's clouds as before; the others are real volumes in a slab above the map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Clouds {
+    /// The painted, drifting clouds in the sky backdrop, as before CLOUDS.
+    Sky,
+    /// Smooth raymarched volumes: flat-bottomed, domed puffs with soft edges.
+    Soft,
+    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit. The
+    /// default.
+    #[default]
+    Blocky,
+    /// Thin voxel decks: two sheets one cell thick at two heights in the slab, cut from the
+    /// field (big clouds reach the upper sheet), like stacked paper.
+    Decks,
+}
+
+impl Clouds {
+    pub const ALL: [Clouds; 4] = [Self::Sky, Self::Soft, Self::Blocky, Self::Decks];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sky => "sky",
+            Self::Soft => "soft",
+            Self::Blocky => "blocky",
+            Self::Decks => "decks",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS: how the cloud volumes and the camera get along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudView {
+    /// CLOUDS-R2 (Wrysk, 2026-12-06: "the zoom level before the clouds hide the camera seems
+    /// sufficient"): the camera stays under the layer: the free camera's zoom-out and eye stop
+    /// just under the clouds' floor while volumes are drawn. The clouds are solid.
+    #[default]
+    Under,
+    /// Clouds hide what is behind them, wherever the camera is (the camera is free).
+    Solid,
+    /// Clouds between the eye and the camera's focus thin out inside a cone round that line
+    /// (`clouds_clear_share` of the picture's half-height), so the play area stays visible;
+    /// clouds elsewhere stay solid.
+    ClearView,
+    /// No cloud volumes drawn (their shadows still, if `clouds_shadow` > 0).
+    Off,
+}
+
+impl CloudView {
+    pub const ALL: [CloudView; 4] = [Self::Under, Self::Solid, Self::ClearView, Self::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Under => "under",
+            Self::Solid => "solid",
+            Self::ClearView => "clear-view",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS-R2: what the ground's cloud shadows are cast from, whatever the look (Wrysk,
+/// 2026-12-06: "i like the blocky clouds for the vibes but the shadows look way better off the
+/// solid ones").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudShadowFrom {
+    /// The field's smooth shapes: soft-edged shadows, the ones `soft` casts.
+    #[default]
+    Smooth,
+    /// The look's cells (`blocky`, `decks`): hard-edged square shadows.
+    Cells,
+}
+
+impl CloudShadowFrom {
+    pub const ALL: [CloudShadowFrom; 2] = [Self::Smooth, Self::Cells];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Cells => "cells",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS: the weather the clouds are drawn for. `live` follows the world's weather; the others
+/// hold the sky's cloud cover and storm at a preset (the sky's colours with them; rain and fog
+/// stay the world's), for looking at a trial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudWeather {
+    #[default]
+    Live,
+    Clear,
+    Patchy,
+    Overcast,
+    Storm,
+}
+
+impl CloudWeather {
+    pub const ALL: [CloudWeather; 5] = [Self::Live, Self::Clear, Self::Patchy, Self::Overcast, Self::Storm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Clear => "clear",
+            Self::Patchy => "patchy",
+            Self::Overcast => "overcast",
+            Self::Storm => "storm",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+
+    /// The cloud cover and storm (0..1 each) this preset holds; `None` follows the world.
+    pub fn forced(self) -> Option<[f32; 2]> {
+        match self {
+            Self::Live => None,
+            Self::Clear => Some([0.0, 0.0]),
+            Self::Patchy => Some([0.4, 0.0]),
+            Self::Overcast => Some([0.92, 0.0]),
+            Self::Storm => Some([1.0, 1.0]),
+        }
+    }
+}
+
+/// CLOUDS' `[render]` knobs: the look, the slab the volumes live in, their shadows and how they
+/// treat the camera. Heights in voxels.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudsConfig {
+    pub clouds: Clouds,
+    /// The slab's floor, voxels above the map's top.
+    pub clouds_base: f32,
+    /// The slab's thickness, voxels.
+    pub clouds_thickness: f32,
+    /// The noise's largest feature, voxels (a cloud is about half this across).
+    pub clouds_size: f32,
+    /// `blocky`, `decks`: a cloud cell's side, voxels.
+    pub clouds_cell: f32,
+    /// How dark a cloud's shadow makes the ground by full day (0: no shadows).
+    pub clouds_shadow: f32,
+    /// What the shadows are cast from.
+    pub clouds_shadow_from: CloudShadowFrom,
+    pub clouds_view: CloudView,
+    /// `clear-view`: the clear cone's radius, a share of the picture's half-height.
+    pub clouds_clear_share: f32,
+    /// Past the reach the field goes on as a far deck in the sky (flat land ends only: under
+    /// the curve the clouds sink to the horizon); off leaves clear sky past the last volume.
+    pub clouds_far: bool,
+    /// How far from the eye the clouds are drawn over the sky, map widths (the larger side).
+    pub clouds_reach: f32,
+    pub clouds_weather: CloudWeather,
+}
+
+impl Default for CloudsConfig {
+    fn default() -> Self {
+        Self {
+            clouds: Clouds::default(),
+            clouds_base: 8.0,
+            clouds_thickness: 48.0,
+            clouds_size: 160.0,
+            clouds_cell: 8.0,
+            clouds_shadow: 0.5,
+            clouds_shadow_from: CloudShadowFrom::default(),
+            clouds_view: CloudView::default(),
+            clouds_clear_share: 0.6,
+            clouds_far: true,
+            clouds_reach: 2.5,
+            clouds_weather: CloudWeather::default(),
+        }
+    }
+}
+
+/// CLOUDS' knobs in `[render]`.
+pub fn clouds() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.clouds", "mode (sky, soft, blocky, decks)", Range::any(),
+            "how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map"),
+        Row::new("render.clouds_base", "voxels", Range::nonneg(),
+            "the cloud slab's floor above the map's top"),
+        Row::new("render.clouds_thickness", "voxels", Range::positive(),
+            "the cloud slab's thickness"),
+        Row::new("render.clouds_size", "voxels", Range::positive(),
+            "the cloud field's largest feature (a cloud is about half this across)"),
+        Row::new("render.clouds_cell", "voxels", Range::positive(),
+            "blocky, decks: a cloud cell's side"),
+        Row::new("render.clouds_shadow", "fraction", Range::fraction(),
+            "how dark a cloud's shadow makes the ground at full day; 0 no shadows"),
+        Row::new("render.clouds_shadow_from", "mode (smooth, cells)", Range::any(),
+            "what the ground's cloud shadows are cast from: the smooth shapes or the cells"),
+        Row::new("render.clouds_view", "mode (under, solid, clear-view, off)", Range::any(),
+            "under keeps the camera under the clouds; solid lets it rise through; off draws no volumes"),
+        Row::new("render.clouds_clear_share", "fraction", Range::positive(),
+            "clear-view: the clear cone's radius, a share of the picture's half-height"),
+        Row::new("render.clouds_far", "bool", Range::fraction(),
+            "past the reach the field goes on as a far deck in the sky (flat land ends)"),
+        Row::new("render.clouds_reach", "larger world-widths", Range::nonneg(),
+            "how far from the eye clouds are drawn over the sky"),
+        Row::new("render.clouds_weather", "mode (live, clear, patchy, overcast, storm)", Range::any(),
+            "live follows the world; the others hold the clouds and sky at a preset (rain stays live)"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// NIGHT-LIGHT's `[light]` strengths: the night's light from the sky. The defaults are today's
 /// night (the renderer's `weather::MOON` and `weather::NIGHT_AMBIENT`; the desktop config's
 /// own default is checked against them). `night_direct_colour` is an sRGB byte triple, so its
@@ -1478,6 +1702,40 @@ impl FineAnimalDraw {
     }
 }
 
+/// BELLWING-PERCH: **what a landed bellwing looks like** (perched, resting or asleep), options
+/// built for the owner to pick from; `hover` is the look before and the default until they do.
+/// On a wall each keeps the bell upright at the body's own height, hugging the wall no nearer
+/// than the sim holds it; under a roof `folded` and `idle` hang the bell's crown from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BellwingPerch {
+    /// The hovering pose held still, standing on the siphon's tip (the bell a siphon's length
+    /// above what it is perched on).
+    #[default]
+    Hover,
+    /// The bell settled on what it is perched on, the siphon drawn up into it and the four
+    /// vanes folded down along it; it folds as it lands and unfolds as it takes off.
+    Folded,
+    /// The bell settled the same way, the vanes left spread and drifting slowly.
+    Idle,
+}
+
+impl BellwingPerch {
+    pub const ALL: [BellwingPerch; 3] = [BellwingPerch::Hover, BellwingPerch::Folded, BellwingPerch::Idle];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BellwingPerch::Hover => "hover",
+            BellwingPerch::Folded => "folded",
+            BellwingPerch::Idle => "idle",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<BellwingPerch> {
+        BellwingPerch::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 /// The frame height the detail's pixels are counted at.
 pub const FINE_REFERENCE_ROWS: f32 = 1080.0;
 
@@ -1520,6 +1778,13 @@ pub struct FineConfig {
     /// own. `None` (the app): each body's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pigment_override: Option<[f32; 2]>,
+    /// BELLWING-PERCH: what a landed bellwing looks like ([`BellwingPerch`]).
+    pub bellwing_perch: BellwingPerch,
+    /// Seconds a bellwing takes to fold and settle as it lands, and to unfold before it takes
+    /// off (`folded`, `idle`).
+    pub bellwing_perch_fold_s: f64,
+    /// Seconds one drift of a landed bellwing's spread vanes takes (`idle`).
+    pub bellwing_perch_idle_s: f64,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1533,6 +1798,7 @@ impl Default for FineConfig {
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
                 ("bellwing".to_string(), FineRig::bellwing()),
+                ("chorister".to_string(), FineRig::veilhound()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1541,6 +1807,9 @@ impl Default for FineConfig {
             walk_min_bl_s: 0.05,
             speed_smooth_s: 0.25,
             pigment_override: None,
+            bellwing_perch: BellwingPerch::Hover,
+            bellwing_perch_fold_s: 0.35,
+            bellwing_perch_idle_s: 4.0,
         }
     }
 }
@@ -1574,6 +1843,9 @@ pub struct FineRig {
     pub rest_clip: String,
     /// The time into `rest_clip` held at rest, seconds.
     pub rest_at_s: f64,
+    /// VEILHOUND-FINE: a body at rest plays `rest_clip` looping from its start each bout, in
+    /// place of holding its pose at `rest_at_s`. False: held (the look before).
+    pub rest_plays: bool,
     /// The walk clip's rate: this times the body's drawn ground speed over the clip's own
     /// (`speed_mps`, a body length a second when the rig gives none); 1 keeps its feet planted.
     pub walk_rate: f64,
@@ -1586,6 +1858,26 @@ pub struct FineRig {
     /// rule alone, which rounds each extent up by up to a voxel each end (the look before,
     /// kept for comparisons and a later readjustment).
     pub true_size: bool,
+    /// VEILHOUND-FINE: the clip a body moving faster than `run_min_bl_s` plays, at the walk's
+    /// rate rule over its own `speed_mps`. Empty: not used (it walks at every speed).
+    pub run_clip: String,
+    /// Body lengths (the rig's length) a second of drawn ground speed above which a moving
+    /// body plays `run_clip`; it walks again below 0.8 of it.
+    pub run_min_bl_s: f64,
+    /// The clip an asleep body (the sim's `Asleep`) plays, looping. Empty: not used (it rests).
+    pub asleep_clip: String,
+    /// The clip a still, awake body plays while alert (a strike in progress, kept awake by a
+    /// hit, a guard stance, or holding one of `upright_intents`), looping. Empty: not used.
+    pub upright_clip: String,
+    /// The held intents (names in the lineage's menu, `cubarium_voxel_fauna::intent`) that
+    /// read as alert for `upright_clip`. Empty: only the strike, the hit and the guard do.
+    pub upright_intents: Vec<String>,
+    /// VEILHOUND-FINE: a second rig folder (the same skeleton) old individuals draw from,
+    /// relative to the checkout's root as `dir`. Empty: not used (every body draws `dir`).
+    pub old_dir: std::path::PathBuf,
+    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
+    /// body draws from `old_dir` (at the share it is old, a tick before young).
+    pub old_at: f64,
 }
 
 impl Default for FineRig {
@@ -1600,10 +1892,18 @@ impl Default for FineRig {
             eat_clip: "graze".into(),
             rest_clip: String::new(),
             rest_at_s: 0.0,
+            rest_plays: false,
             walk_rate: 1.0,
             walk_rate_min: 0.0,
             walk_rate_max: 1.0e3,
             true_size: true,
+            run_clip: String::new(),
+            run_min_bl_s: 1.0,
+            asleep_clip: String::new(),
+            upright_clip: String::new(),
+            upright_intents: Vec::new(),
+            old_dir: std::path::PathBuf::new(),
+            old_at: 0.6,
         }
     }
 }
@@ -1646,6 +1946,7 @@ impl FineRig {
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
             true_size: true,
+            ..FineRig::default()
         }
     }
 }
@@ -1660,12 +1961,13 @@ impl FineRig {
     ///   tip), set on the figure's anchor as the coarse model's lowest cells are.
     /// - **Clips**: `hover`, its wing beat, while it flies (moving or not) at its own rate (the
     ///   rate held at 1); `feed`, the sipping pose beating, while it eats. Landed it holds the
-    ///   rig's rest pose (hovering, still).
+    ///   rig's rest pose (hovering, still), or what `render.fine.bellwing_perch` names
+    ///   (BELLWING-PERCH: the rig's `perch`, `settle` and `idle` clips).
     /// - **Colour**: its folder's `tints.json` (`cubarium_gpu::fine_tint`): each body drawn in
     ///   the row of its own nectar pigment.
     pub fn bellwing() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/bellwing-rig-2026-12-06/rig".into(),
+            dir: "art/gen/runs/bellwing-rig-2026-12-06-perch/rig".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -1678,6 +1980,52 @@ impl FineRig {
             walk_rate_min: 1.0,
             walk_rate_max: 1.0,
             true_size: true,
+            ..FineRig::default()
+        }
+    }
+
+    /// The Veilhound's entry (VEILHOUND-FINE, from `art/gen/tools/veilhound_rig.py`: Wrysk
+    /// 2026-12-06, "detail 125 mm / 16"): 7.8125 mm voxels, five levels down to the world
+    /// voxel; the `old` rig (the same skeleton with mane and beard) for old bodies.
+    /// - **Size**: drawn at its own size (scale 1), as the other rigs; SIZE-TRUE rounds each
+    ///   level's extent. Its back stands higher than the sim's 0.6 m body: the owner's open
+    ///   question, not settled here.
+    /// - **Offset**: none: the rig's frame is the coarse model's (+x forward, y up from the
+    ///   ground, its origin on the anchor: `assets/voxel-models/125/chorister.cvm`'s cells span
+    ///   x -1.375 .. 0.875 m round it, as the rig's body does).
+    /// - **Clips** by what it does: asleep `asleep`; eating `graze`; moving `walk`, `run` above
+    ///   `run_min_bl_s`; still and alert `upright` ("it can stand upright like a meerkat when
+    ///   alert or to look in the distance and while fighting or showing aggression"): a strike,
+    ///   a hit's wake, or holding one of the hunt's prey intents; otherwise `rest`, played.
+    ///   Every rate keeps its feet planted (1, unbounded).
+    /// - **Run**: 0.4 rig lengths a second (0.88 m/s on its 2.2 m), between the walk clip's
+    ///   own 0.22 and the run's 0.62: a body plays the clip nearer its pace (the sim's cruise,
+    ///   1.4 m/s, is the run's own pace).
+    /// - **Old**: from 0.6 of its lifespan, a placeholder ("the mane gets more pronounced
+    ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
+    pub fn veilhound() -> FineRig {
+        FineRig {
+            dir: "art/gen/runs/veilhound-rig-2026-12-06/young/rig".into(),
+            per_world: 16,
+            scale: 1.0,
+            levels: 5,
+            offset: [0.0, 0.0, 0.0],
+            walk_clip: "walk".into(),
+            eat_clip: "graze".into(),
+            rest_clip: "rest".into(),
+            rest_at_s: 0.0,
+            rest_plays: true,
+            walk_rate: 1.0,
+            walk_rate_min: 0.0,
+            walk_rate_max: 1.0e3,
+            true_size: true,
+            run_clip: "run".into(),
+            run_min_bl_s: 0.4,
+            asleep_clip: "asleep".into(),
+            upright_clip: "upright".into(),
+            upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
+            old_dir: "art/gen/runs/veilhound-rig-2026-12-06/old/rig".into(),
+            old_at: 0.6,
         }
     }
 }
@@ -1735,10 +2083,16 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
         Row::new("render.fine.rigs.*.true_size", "bool", Range::fraction(), "a species' rig: each level of its chain draws the body rounded to the nearest whole voxels (false: rounded up, the look before SIZE-TRUE)"),
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
+        Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
+        Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
         Row::new("render.fine.speed_smooth_s", "s", Range::positive(), "the drawn ground speed's smoothing time before walking is decided"),
+        Row::new("render.fine.bellwing_perch", "mode (hover, folded, idle)", Range::any(), "a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle)"),
+        Row::new("render.fine.bellwing_perch_fold_s", "s", Range::positive(), "folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off"),
+        Row::new("render.fine.bellwing_perch_idle_s", "s", Range::positive(), "idle: one drift of a landed bellwing's spread vanes"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -1813,6 +2167,36 @@ mod fine_detail_tests {
         let dump = table.dump(&wrapped).unwrap();
         assert!(dump.iter().any(|d| d.path == "render.fine.detail" && d.value == "\"fine\""), "{:?}", dump.iter().map(|d| (&d.path, &d.value)).collect::<Vec<_>>());
         assert_eq!(FineDetail::from_name(FineDetail::Fine.name()), Some(FineDetail::Fine));
+    }
+
+    /// BELLWING-PERCH: every landed look reads by its name and writes back the same; a name
+    /// that is none of them is refused; the times must be positive.
+    #[test]
+    fn the_bellwings_landed_look_round_trips_and_refuses_unknown_names() {
+        for perch in BellwingPerch::ALL {
+            let doc = format!("bellwing_perch = \"{}\"\nbellwing_perch_fold_s = 0.5\nbellwing_perch_idle_s = 7.0", perch.name()).parse::<toml::Table>().unwrap();
+            let cfg: FineConfig = from_value(Value::Table(doc)).unwrap();
+            assert_eq!((cfg.bellwing_perch, cfg.bellwing_perch_fold_s, cfg.bellwing_perch_idle_s), (perch, 0.5, 7.0));
+            let written = Value::try_from(&cfg).unwrap();
+            assert_eq!(written.get("bellwing_perch").and_then(Value::as_str), Some(perch.name()));
+            let back: FineConfig = from_value(written).unwrap();
+            assert_eq!(back, cfg);
+            assert_eq!(BellwingPerch::from_name(perch.name()), Some(perch));
+            let wrapped = std::collections::BTreeMap::from([("fine", cfg)]);
+            fine_render().check(&wrapped).unwrap();
+            let dump = fine_render().dump(&wrapped).unwrap();
+            assert!(dump.iter().any(|d| d.path == "render.fine.bellwing_perch" && d.value == format!("\"{}\"", perch.name())));
+        }
+        for bad in ["bellwing_perch = \"asleep\"", "bellwing_perch = \"Folded\"", "bellwing_perch = 1"] {
+            let got: Result<FineConfig, _> = from_value(Value::Table(bad.parse::<toml::Table>().unwrap()));
+            assert!(got.is_err(), "{bad} was read as {:?}", got.map(|c| c.bellwing_perch));
+        }
+        assert_eq!(BellwingPerch::from_name("asleep"), None);
+        for bad in ["bellwing_perch_fold_s = 0.0", "bellwing_perch_idle_s = -1.0"] {
+            let cfg: FineConfig = from_value(Value::Table(bad.parse::<toml::Table>().unwrap())).unwrap();
+            let err = fine_render().check(&std::collections::BTreeMap::from([("fine", cfg)])).unwrap_err();
+            assert!(err.contains(bad.split(' ').next().unwrap()), "{err}");
+        }
     }
 }
 

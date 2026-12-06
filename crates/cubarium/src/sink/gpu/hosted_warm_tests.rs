@@ -263,3 +263,8 @@ fn warm_a_world_waiting_on_a_lowered_core_build_sets_it_back_to_the_apps_priorit
     host.set_free(false);
     assert_eq!(nice, Ok(base), "the build the world waits on was left at nice 19 (the process runs at {base})");
 }
+
+// BLANK-START (independent pass): a waited-on build raised, drawn and noted once; a failure
+// noted once with its reason; a build no world waits on left lowered.
+#[path = "hosted_warm_indep_tests.rs"]
+mod indep;

@@ -32,6 +32,8 @@ mod life_local_independent;
 mod rock_look;
 /// ROCK-LOOK-TESTS: the independent pass on the rock look and its strata.
 mod rock_look_indep;
+// FINE-SPIKE: the ground table packed ahead, set in place, against a fresh pack.
+mod fine_spike_ground_indep;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
@@ -1665,6 +1667,13 @@ mod mesh_list_2d;
 // HORIZON: under the curve the surface output still names the cell drawn at each pixel.
 mod horizon_pick;
 
+// CLOUDS: the cloud volumes' mechanism (sky is today's, a clear sky draws none, off draws
+// none, the field loops with no seam).
+mod clouds;
+
+// CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
+mod clouds_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 
@@ -1804,6 +1813,63 @@ fn a_model_longer_than_256_voxels_draws_its_far_end_where_it_lies() {
     assert!(want.len() >= 20, "the far block is in view: {} pixels", want.len());
     let missed: Vec<usize> = want.iter().copied().filter(|p| !got.contains(p)).collect();
     assert!(missed.is_empty(), "the long model leaves {} of the far block's {} pixels undrawn", missed.len(), want.len());
+    rig.no_errors();
+}
+
+/// VEILHOUND-FINE: **a skinned model longer than 256 voxels builds, poses and draws its far
+/// end where it lies** (the first skinned chain past the old 8-bit limit: the Veilhound's finest
+/// box is 282 long). The synthetic cylinder, 0.3 m at 128 voxels a 0.125 m world voxel, is 307
+/// voxels long; its second bone turned a quarter turn about the joint stands its far half up.
+/// Every far-end face (voxel x 256 and on) is drawn where the CPU skinning reference
+/// (`fine_skin::face_corners`) puts it: up, posed; along x, at rest, where the bent picture
+/// leaves the place empty. Under 8 bits a coordinate those faces would wrap to the root's end.
+#[test]
+fn a_skinned_model_longer_than_256_voxels_draws_its_posed_far_end_where_it_lies() {
+    use crate::frig::{IDENTITY, bending_cylinder, rows_of, turn_about_z};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let (radius, half) = (0.02f32, 0.15f32);
+    let arm = bending_cylinder(radius, half, 0.02, std::f32::consts::FRAC_PI_2, 12, 0.005);
+    let model = crate::fine_skin::model("long", &arm, 0.125, 128, 1).unwrap();
+    let level = &model.levels[0];
+    assert!(level.dims[0] > 256, "the finest box is {:?}", level.dims);
+    let far: Vec<usize> = (0..level.faces.len()).filter(|&i| crate::fine::word_voxel(level.faces[i][0])[0] >= 256).collect();
+    assert!(far.len() >= 40, "far-end faces: {}", far.len());
+    // Heading a quarter turn lays the model's x along the world's +x (y up, z along +z).
+    let at = [10.0f32, 5.0, 6.0];
+    let view = CoreCamera::framing([at[0] + 1.6, at[1] + 0.8, at[2]], 20.0, 25.0, 35.0, 3.6, PIC).view(PIC);
+    let bent = vec![IDENTITY, rows_of(&turn_about_z(std::f32::consts::FRAC_PI_2, [half, radius, 0.0]), 0.125)];
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model.clone()], ..Default::default() })).unwrap();
+    let posed = FinePlace::Posed { pos: at, heading: std::f32::consts::FRAC_PI_2, first: 0, count: 2 };
+    core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place: posed }], crate::fine::LodLook::default(), Some(0));
+    let mut shot = |rows: Vec<crate::frig::Rows>| {
+        core.set_fine_poses(rows);
+        rig.shot(&mut core, &view, CoreLook::default()).rgba
+    };
+    let (rest, up) = (shot(vec![IDENTITY; 2]), shot(bent.clone()));
+    core.set_fine_instances(Vec::new(), crate::fine::LodLook::default(), Some(0));
+    let empty = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+    // The pixel each far face's middle lands on, posed by `rows`.
+    let pixels = |rows: &[crate::frig::Rows]| -> Vec<usize> {
+        far.iter()
+            .filter_map(|&i| {
+                let (c, _) = crate::fine_skin::face_corners(level, i, rows);
+                let m: [f32; 3] = std::array::from_fn(|k| at[k] + 0.25 * (c[0][k] + c[1][k] + c[2][k] + c[3][k]));
+                let p = view.project(m, PIC)?;
+                let (x, y) = (p[0].floor() as i64, p[1].floor() as i64);
+                ((0..i64::from(PIC.0)).contains(&x) && (0..i64::from(PIC.1)).contains(&y)).then(|| (y as usize) * PIC.0 as usize + x as usize)
+            })
+            .collect()
+    };
+    let drawn = |rgba: &[u8], p: usize| rgba[4 * p..4 * p + 4] != empty[4 * p..4 * p + 4];
+    let (up_at, rest_at) = (pixels(&bent), pixels(&[]));
+    assert!(up_at.len() * 10 >= far.len() * 9 && rest_at.len() * 10 >= far.len() * 9, "the far end in the picture: {} posed, {} at rest of {}", up_at.len(), rest_at.len(), far.len());
+    let share = |rgba: &[u8], ps: &[usize], want: bool| ps.iter().filter(|&&p| drawn(rgba, p) == want).count() as f32 / ps.len() as f32;
+    assert!(share(&up, &up_at, true) >= 0.95, "posed: {:.2} of the far end's places drawn", share(&up, &up_at, true));
+    assert!(share(&rest, &rest_at, true) >= 0.95, "at rest: {:.2} of the far end's places drawn", share(&rest, &rest_at, true));
+    assert!(share(&up, &rest_at, false) >= 0.9, "posed: {:.2} of the rest far end's places left empty", share(&up, &rest_at, false));
     rig.no_errors();
 }
 

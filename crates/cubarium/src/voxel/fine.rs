@@ -319,6 +319,13 @@ pub struct LoadedRig {
     pub clips: cubarium_gpu::fine_pose::PoseClips,
     /// BELLWING-LOOK: its model's colour rows (its folder's `tints.json`), when it has them.
     pub tints: Option<cubarium_gpu::fine_tint::Tints>,
+    /// VEILHOUND-FINE: the chain old bodies draw (`old_dir`'s rig, the same skeleton, built and
+    /// shifted as `model`), and the share of its lifespan from which a body is old. `None`: no
+    /// old rig named, or it failed to load (said once, in `old_error`).
+    pub old: Option<(Model, f64)>,
+    pub old_error: Option<anyhow::Error>,
+    /// The held intents that read as alert (`upright_intents`).
+    pub upright_intents: Vec<String>,
 }
 
 /// [`LoadedRig`] for the entry named `name`.
@@ -339,13 +346,37 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     // SHREDDER-SIZE: the chain, the poses and the walk's speed all come from the scaled rig.
     let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
     ensure!(rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "render.fine.rigs.{name}: {} bones", rig.bones.len());
-    for (key, clip) in [("walk_clip", &entry.walk_clip), ("eat_clip", &entry.eat_clip), ("rest_clip", &entry.rest_clip)] {
+    ensure!(entry.run_min_bl_s > 0.0, "render.fine.rigs.{name}.run_min_bl_s must be positive");
+    ensure!((0.0..=1.0).contains(&entry.old_at), "render.fine.rigs.{name}.old_at must be 0 to 1");
+    for (key, clip) in [
+        ("walk_clip", &entry.walk_clip),
+        ("eat_clip", &entry.eat_clip),
+        ("rest_clip", &entry.rest_clip),
+        ("run_clip", &entry.run_clip),
+        ("asleep_clip", &entry.asleep_clip),
+        ("upright_clip", &entry.upright_clip),
+    ] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
-    let tints = match cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))? {
-        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, &doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
+    let doc = cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))?;
+    // VEILHOUND-FIX: the old chain carries the young one's tints (its own `tints.json`, or the
+    // young rig's), laid out with the same stride, so a body's palette offset picks the same
+    // row in either chain and an old body keeps its individual's colour.
+    let (old, old_error) = if entry.old_dir.as_os_str().is_empty() {
+        (None, None)
+    } else {
+        match load_old(name, entry, &rig, world_voxel_m).and_then(|mut old| match &doc {
+            Some(doc) => tint_old(name, entry, doc, &mut model, &mut old).map(|()| old),
+            None => Ok(old),
+        }) {
+            Ok(m) => (Some((m, entry.old_at)), None),
+            Err(e) => (None, Some(e)),
+        }
+    };
+    let tints = match &doc {
+        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
         None => None,
     };
     let clips = cubarium_gpu::fine_pose::PoseClips {
@@ -355,8 +386,83 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         walk_rate: entry.walk_rate,
         walk_rate_min: entry.walk_rate_min,
         walk_rate_max: entry.walk_rate_max,
+        rest_plays: entry.rest_plays,
+        run: entry.run_clip.clone(),
+        run_min_bl_s: entry.run_min_bl_s,
+        asleep: entry.asleep_clip.clone(),
+        upright: entry.upright_clip.clone(),
+        perch: None,
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints })
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
+}
+
+/// VEILHOUND-FINE: the chain of an entry's `old_dir` rig, for old bodies: its mesh, built as
+/// the entry's own (scale, levels, true size, offset); its skeleton must be `young`'s (the same
+/// bones by name and parent), since one pose drives both.
+fn load_old(name: &str, entry: &super::FineRig, young: &cubarium_gpu::frig::Rig, world_voxel_m: f64) -> Result<Model> {
+    let rig = cubarium_gpu::frig::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir {}", entry.old_dir.display()))?;
+    let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
+    ensure!(rig.bones == young.bones, "render.fine.rigs.{name}.old_dir: its skeleton is not the young rig's ({} bones, {} there)", rig.bones.len(), young.bones.len());
+    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (old, skinned)"), &rig, world_voxel_m as f32, entry.per_world, entry.levels as usize, entry.true_size)?;
+    shift(&mut model, entry.offset);
+    Ok(model)
+}
+
+/// VEILHOUND-FIX: tint `old` (an entry's old chain, not yet tinted) to match `young` (not
+/// yet tinted either, `young_doc` its `tints.json`): the old rig's own `tints.json` if its folder
+/// has one, else the young's, with the same rows; both base palettes padded to one length (the
+/// padding never drawn) so one stride serves both chains.
+fn tint_old(name: &str, entry: &super::FineRig, young_doc: &cubarium_gpu::fine_tint::TintDoc, young: &mut Model, old: &mut Model) -> Result<()> {
+    let own = cubarium_gpu::fine_tint::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir"))?;
+    let doc = own.as_ref().unwrap_or(young_doc);
+    ensure!(
+        doc.rows() == young_doc.rows() && doc.pigments == young_doc.pigments,
+        "render.fine.rigs.{name}.old_dir: its tints.json has {} rows of {:?}, the young rig's {} of {:?}",
+        doc.rows(),
+        doc.pigments,
+        young_doc.rows(),
+        young_doc.pigments
+    );
+    let stride = young.palette.len().max(old.palette.len());
+    for m in [&mut *young, &mut *old] {
+        if let Some(&last) = m.palette.last() {
+            m.palette.resize(stride, last);
+        }
+    }
+    cubarium_gpu::fine_tint::apply(old, doc).with_context(|| format!("render.fine.rigs.{name}.old_dir: tints"))?;
+    Ok(())
+}
+
+/// BELLWING-PERCH: the landing `config` names for a landed bellwing (`render.fine.
+/// bellwing_perch`): `hover` none (it holds the rig's rest pose), `folded` the rig's `perch`
+/// clip, `idle` its `settle` clip and then its `idle` loop (`art/gen/tools/bellwing_rig.py`).
+pub fn bellwing_perch(config: &super::FineConfig) -> Option<cubarium_gpu::fine_pose::PerchClips> {
+    use super::BellwingPerch as P;
+    let land_s = config.bellwing_perch_fold_s;
+    match config.bellwing_perch {
+        P::Hover => None,
+        P::Folded => Some(cubarium_gpu::fine_pose::PerchClips { land: "perch".into(), land_s, idle: None }),
+        P::Idle => Some(cubarium_gpu::fine_pose::PerchClips { land: "settle".into(), land_s, idle: Some(("idle".into(), config.bellwing_perch_idle_s)) }),
+    }
+}
+
+/// [`bellwing_perch`] on a loaded rig: the bellwing's alone, and an error when its rig lacks
+/// the clips the setting needs (a rig built before BELLWING-PERCH).
+fn with_perch(mut l: LoadedRig, config: &super::FineConfig) -> Result<LoadedRig> {
+    if l.founder != Founder::Bellwing {
+        return Ok(l);
+    }
+    if let Some(p) = bellwing_perch(config) {
+        ensure!(p.land_s.is_finite() && p.land_s > 0.0, "render.fine.bellwing_perch_fold_s {} must be positive", p.land_s);
+        for clip in std::iter::once(&p.land).chain(p.idle.as_ref().map(|i| &i.0)) {
+            ensure!(l.rig.clip(clip).is_some(), "render.fine.bellwing_perch {:?}: the bellwing's rig has no {clip:?} clip (rebuild it: art/gen/tools/bellwing_rig.py)", config.bellwing_perch.name());
+        }
+        if let Some((_, period)) = &p.idle {
+            ensure!(period.is_finite() && *period > 0.0, "render.fine.bellwing_perch_idle_s {period} must be positive");
+        }
+        l.clips.perch = Some(p);
+    }
+    Ok(l)
 }
 
 /// Every rig in force ([`super::FineConfig::rig_entries`]), each loaded or why not, by
@@ -366,7 +472,7 @@ pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String,
         return Vec::new();
     }
     config.rig_entries().into_iter().map(|(name, entry)| {
-        let loaded = load_rig(&name, &entry, world_voxel_m);
+        let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, config));
         (name, loaded)
     }).collect()
 }
@@ -716,6 +822,167 @@ mod tests {
         }
     }
 
+    // ---- BELLWING-PERCH: the landed looks on the bellwing's own rig -------------------------
+
+    const PERCH_LOOK: cubarium_gpu::fine_pose::PoseLook = cubarium_gpu::fine_pose::PoseLook { fade_s: 0.3, walk_min_bl_s: 0.05, speed_smooth_s: 0.25 };
+
+    /// The bellwing's rig loaded as `render.fine.bellwing_perch = perch` loads it.
+    fn perched_rig(perch: super::super::BellwingPerch) -> super::LoadedRig {
+        let mut config = super::super::FineConfig { enabled: true, bellwing_perch: perch, bellwing_perch_fold_s: 0.4, bellwing_perch_idle_s: 2.0, ..Default::default() };
+        config.rigs = std::collections::BTreeMap::from([("bellwing".to_string(), real_rig(super::super::FineRig::bellwing()))]);
+        let (_, l) = super::load_rigs(&config, 0.125).pop().expect("one entry");
+        l.expect("the rig loads")
+    }
+
+    /// The rig's vertices that one bone alone moves, after `rows`: (bone, [x, y, z]) in world
+    /// voxels from the rig's origin (the body's anchor: what it is perched on is y = 0).
+    fn posed(l: &super::LoadedRig, rows: &[cubarium_gpu::frig::Rows]) -> Vec<(usize, [f32; 3])> {
+        let mesh = &l.rig.meshes[0];
+        mesh.positions.iter().enumerate().filter(|(v, _)| mesh.weights[*v][0] == 255).map(|(v, p)| {
+            let (b, p) = (usize::from(mesh.joints[v][0]), p.map(|x| x / 0.125));
+            let r = &rows[b];
+            (b, std::array::from_fn(|k| r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + r[k][3]))
+        }).collect()
+    }
+
+    /// Body 7 holding still for `frames` frames, flying or landed: every frame's rows.
+    fn hold(d: &mut cubarium_gpu::fine_pose::PoseDriver, now: &mut f64, frames: usize, air: bool) -> Vec<Vec<cubarium_gpu::frig::Rows>> {
+        let flying: std::collections::HashSet<u64> = if air { [7].into() } else { Default::default() };
+        (0..frames).map(|_| {
+            *now += 1.0 / 60.0;
+            d.step_flying(*now, &[cubarium_gpu::fine_pose::Seen { id: 7, pos: [10.0, 4.0], eating: false }], &flying, &PERCH_LOOK);
+            d.rows(7, &PERCH_LOOK).expect("seen")
+        }).collect()
+    }
+
+    fn row_gap(a: &[cubarium_gpu::frig::Rows], b: &[cubarium_gpu::frig::Rows]) -> f32 {
+        a.iter().zip(b).flat_map(|(x, y)| (0..3).flat_map(move |r| (0..4).map(move |c| (x[r][c] - y[r][c]).abs()))).fold(0.0, f32::max)
+    }
+
+    /// BELLWING-PERCH on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`):
+    /// - `hover` landed is the hovering pose, still, the bell standing well clear of what it
+    ///   is perched on (on its siphon);
+    /// - `folded` and `idle` landed set the bell's lip on it (within a fine voxel, nothing
+    ///   under it), the siphon's tip no lower than the lip;
+    /// - `folded`'s vanes lie along the bell: every vane's mean and furthest gap off the bell's
+    ///   outer surface under 0.8 of the hovering vane's, its reach from the axis less than
+    ///   hovering (the lower pair hangs close to the axis already while hovering, and a vane
+    ///   folded onto a bell that widens to the rim cannot come much nearer it), and hold still;
+    /// - `idle`'s vanes stay spread (as far out as hovering ones, within a tenth) and move
+    ///   over the period: half a period apart the pose differs, a whole period apart it is
+    ///   the same;
+    /// - a flying bellwing's rows are the same, frame for frame, under all three.
+    #[test]
+    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
+    fn the_bellwings_landed_looks_settle_fold_and_drift_and_leave_flight_alone() {
+        use super::super::BellwingPerch as P;
+        let fine = 1.0 / 64.0;
+        let mut flown = Vec::new();
+        let mut landed = std::collections::BTreeMap::new();
+        for perch in P::ALL {
+            let l = perched_rig(perch);
+            assert_eq!(l.clips.perch.is_some(), perch != P::Hover);
+            let mut d = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, 0.125, [None, None], &l.clips);
+            let mut now = 0.0;
+            flown.push(hold(&mut d, &mut now, 90, true));
+            // Landed: the landing (0.4 s) and the fades done, then a period (2 s) of frames.
+            let rows = hold(&mut d, &mut now, 60 + 121, false);
+            let (a, half, whole) = (&rows[60], &rows[120], &rows[180]);
+            let at = posed(&l, a);
+            let low = |bones: std::ops::RangeInclusive<usize>| at.iter().filter(|(b, _)| bones.contains(b)).map(|(_, p)| p[1]).fold(f32::INFINITY, f32::min);
+            // The bell's outer surface: its widest reach from the axis in each height band (a
+            // sixteenth of a world voxel); a vane voxel's gap to the bell is its reach from the
+            // axis less the bell's at its height (all of its reach above or below the bell).
+            let band = |y: f32| (y * 16.0).floor() as i32;
+            let mut bell_r: std::collections::HashMap<i32, f32> = Default::default();
+            for (_, p) in at.iter().filter(|(b, _)| *b == 0) {
+                let r = bell_r.entry(band(p[1])).or_insert(0.0);
+                *r = r.max(p[0].hypot(p[2]));
+            }
+            let stats = |r: Vec<f32>| (r.iter().sum::<f32>() / r.len() as f32, r.iter().copied().fold(0.0, f32::max));
+            let reach = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| p[0].hypot(p[2])).collect());
+            let gap = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| (p[0].hypot(p[2]) - bell_r.get(&band(p[1])).copied().unwrap_or(0.0)).max(0.0)).collect());
+            let vanes: Vec<(f32, f32)> = (1..=4).map(reach).collect();
+            let gaps: Vec<(f32, f32)> = (1..=4).map(gap).collect();
+            eprintln!("{}: bell's lowest {:.3}, siphon's lowest {:.3}, whole body's lowest {:.3} voxels; vanes (mean, furthest from the axis) {vanes:?}; (mean, furthest off the bell) {gaps:?}; half a period on {:.4}, a period on {:.4}",
+                perch.name(), low(0..=0), low(5..=7), low(0..=7), row_gap(a, half), row_gap(a, whole));
+            landed.insert(perch.name(), (low(0..=0), low(5..=7), low(0..=7), vanes, row_gap(a, half), row_gap(a, whole), gaps));
+        }
+        assert!(flown[1] == flown[0] && flown[2] == flown[0], "flying is the same under every landed look");
+        assert!(row_gap(&flown[0][10], &flown[0][22]) > 0.05, "and it beats");
+        let (hover, folded, idle) = (&landed["hover"], &landed["folded"], &landed["idle"]);
+        assert!(hover.0 > 0.3 && hover.4 == 0.0 && hover.5 == 0.0, "hover: the bell {} voxels up, still", hover.0);
+        for (name, l) in [("folded", folded), ("idle", idle)] {
+            assert!(l.0.abs() <= fine, "{name}: the bell's lip {} voxels from what it is perched on", l.0);
+            assert!(l.2 >= -fine, "{name}: something {} voxels under what it is perched on", l.2);
+            assert!(l.1 >= l.0 - fine, "{name}: the siphon's tip {} under the lip {}", l.1, l.0);
+        }
+        for k in 0..4 {
+            assert!(folded.3[k].0 < hover.3[k].0 && folded.3[k].1 < hover.3[k].1, "vane {k}: folded {:?}, hovering {:?} from the axis", folded.3[k], hover.3[k]);
+            assert!(folded.6[k].0 < 0.8 * hover.6[k].0 && folded.6[k].1 < 0.8 * hover.6[k].1, "vane {k}: folded {:?}, hovering {:?} off the bell", folded.6[k], hover.6[k]);
+            assert!(idle.3[k].1 > 0.9 * hover.3[k].1, "vane {k}: idle {:?} stays spread (hovering {:?})", idle.3[k], hover.3[k]);
+        }
+        assert!(folded.4 == 0.0 && folded.5 == 0.0, "folded holds still");
+        assert!(idle.4 > 0.02 && idle.5 < 0.1 * idle.4, "idle moves over its period: half {} whole {}", idle.4, idle.5);
+    }
+
+    /// BELLWING-PERCH on the bellwing's own rig: landing and taking off, no frame moves a row
+    /// further than three times its even share of the way between the flying poses and the
+    /// landed one over the fold time (the fold eases in and out, so it peaks at one and a half
+    /// times even; the short fades between the beat and the fold's ends add the rest), and
+    /// that is a small part of the way.
+    #[test]
+    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
+    fn the_bellwing_lands_and_takes_off_without_a_jump() {
+        use super::super::BellwingPerch as P;
+        for perch in [P::Folded, P::Idle] {
+            let l = perched_rig(perch);
+            let mut d = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, 0.125, [None, None], &l.clips);
+            let mut now = 0.0;
+            let mut rows = hold(&mut d, &mut now, 45, true);
+            rows.extend(hold(&mut d, &mut now, 150, false));
+            let landed = rows.last().unwrap().clone();
+            rows.extend(hold(&mut d, &mut now, 90, true));
+            let way = rows[..45].iter().map(|r| row_gap(r, &landed)).fold(0.0, f32::max);
+            let share = way * (1.0 / 60.0) / 0.4;
+            let worst = rows.windows(2).map(|w| row_gap(&w[0], &w[1])).fold(0.0, f32::max);
+            eprintln!("{}: the way {way:.3}, a frame's even share {share:.4}, the worst frame {worst:.4}", perch.name());
+            assert!(way > 0.5, "the landed pose is far from the flying one: {way}");
+            assert!(worst <= 3.0 * share, "{}: a frame moved {worst}, its even share is {share}", perch.name());
+            assert!(row_gap(rows.last().unwrap(), &landed) > 0.5 * way, "it took off again");
+        }
+    }
+
+    /// BELLWING-PERCH: a rig built before the landed looks (no `perch`, `settle` or `idle`
+    /// clip) loads under `hover` and is refused by name under the other two; other species'
+    /// rigs are not asked for the clips.
+    #[test]
+    fn a_rig_without_the_landing_clips_serves_hover_alone() {
+        use super::super::{BellwingPerch as P, FineConfig, FineRig};
+        let dir = std::env::temp_dir().join(format!("cubarium-perch-rigs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        cubarium_gpu::frig::write(&dir, &cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.2, 12, 0.05)).unwrap();
+        let entry = FineRig { dir: dir.clone(), per_world: 4, levels: 2, ..FineRig::default() };
+        for perch in P::ALL {
+            let config = FineConfig {
+                enabled: true,
+                bellwing_perch: perch,
+                rigs: std::collections::BTreeMap::from([("bellwing".to_string(), entry.clone()), ("frondgrazer".to_string(), entry.clone())]),
+                ..Default::default()
+            };
+            for (name, loaded) in super::load_rigs(&config, 0.125) {
+                match (name.as_str(), perch, loaded) {
+                    ("bellwing", P::Hover, Ok(l)) => assert_eq!(l.clips.perch, None),
+                    ("bellwing", P::Folded, Err(e)) => assert!(format!("{e:#}").contains("\"perch\" clip"), "{e:#}"),
+                    ("bellwing", P::Idle, Err(e)) => assert!(format!("{e:#}").contains("\"settle\" clip"), "{e:#}"),
+                    ("frondgrazer", _, Ok(l)) => assert_eq!(l.clips.perch, None),
+                    (name, perch, got) => panic!("{name} under {}: {:?}", perch.name(), got.map(|l| l.clips)),
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks
     /// or a bad chain fails that entry alone, naming it; the rest load.
     #[test]
@@ -751,5 +1018,194 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// VEILHOUND-FINE: an entry's `old_dir` rig loads once as a second chain beside the young
+    /// one (same levels, the old mesh's own voxels); an old rig of another skeleton, or a
+    /// missing folder, leaves the young rig loaded and says why, naming `old_dir`; each new
+    /// clip name the rig lacks is refused by its key; the entry's clips reach the driver's.
+    #[test]
+    fn an_old_rig_loads_beside_the_young_one_and_a_bad_one_leaves_the_young() {
+        use super::super::FineRig;
+        let root = std::env::temp_dir().join(format!("fine-rig-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let young = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        // The old one: the same skeleton and clips, a fatter body.
+        let old = cubarium_gpu::frig::Rig { meshes: cubarium_gpu::frig::bending_cylinder(0.09, 0.25, 0.06, 1.0, 12, 0.05).meshes, ..young.clone() };
+        // Another skeleton: the second bone named otherwise.
+        let mut other = young.clone();
+        other.bones[1].name = "other".into();
+        for (dir, rig) in [("young", &young), ("old", &old), ("other", &other)] {
+            cubarium_gpu::frig::write(&root.join(dir), rig).unwrap();
+        }
+        let entry = FineRig {
+            dir: root.join("young"),
+            old_dir: root.join("old"),
+            old_at: 0.7,
+            per_world: 8,
+            levels: 4,
+            run_clip: "walk".into(),
+            asleep_clip: "graze".into(),
+            upright_clip: "graze".into(),
+            run_min_bl_s: 1.5,
+            rest_plays: true,
+            rest_clip: "graze".into(),
+            upright_intents: vec!["stalk".into()],
+            ..FineRig::default()
+        };
+        let both = super::load_rig("chorister", &entry, 0.125);
+        let other = super::load_rig("chorister", &FineRig { old_dir: root.join("other"), ..entry.clone() }, 0.125);
+        let missing = super::load_rig("chorister", &FineRig { old_dir: root.join("gone"), ..entry.clone() }, 0.125);
+        let refused: Vec<String> = ["run_clip", "asleep_clip", "upright_clip"]
+            .iter()
+            .map(|key| {
+                let mut e = entry.clone();
+                match *key {
+                    "run_clip" => e.run_clip = "gallop".into(),
+                    "asleep_clip" => e.asleep_clip = "doze".into(),
+                    _ => e.upright_clip = "rear".into(),
+                }
+                super::load_rig("chorister", &e, 0.125).err().map(|e| format!("{e:#}")).unwrap_or_default()
+            })
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        let both = both.expect("the entry loads");
+        let (m, at) = both.old.as_ref().expect("the old chain");
+        assert_eq!(*at, 0.7);
+        assert_eq!(m.levels.len(), both.model.levels.len());
+        assert!(m.levels[0].voxels > both.model.levels[0].voxels, "the old mesh's own voxels: {} vs {}", m.levels[0].voxels, both.model.levels[0].voxels);
+        assert!(both.old_error.is_none());
+        assert_eq!(both.upright_intents, ["stalk"]);
+        let c = &both.clips;
+        assert_eq!((c.run.as_str(), c.asleep.as_str(), c.upright.as_str(), c.run_min_bl_s, c.rest_plays), ("walk", "graze", "graze", 1.5, true));
+        for (what, l) in [("another skeleton", other), ("a missing folder", missing)] {
+            let l = l.unwrap_or_else(|e| panic!("{what}: the young rig still loads: {e:#}"));
+            assert!(l.old.is_none(), "{what}");
+            let e = format!("{:#}", l.old_error.unwrap_or_else(|| panic!("{what}: no reason given")));
+            assert!(e.contains("old_dir"), "{what}: {e}");
+        }
+        for (key, e) in ["run_clip", "asleep_clip", "upright_clip"].iter().zip(&refused) {
+            assert!(e.contains(key), "{key}: {e:?}");
+        }
+    }
+
+    /// The entries before VEILHOUND-FINE name none of its clips, no old rig and no alert
+    /// intents, so they play as before; the Veilhound's entry is on in the defaults.
+    #[test]
+    fn the_older_entries_name_none_of_the_new_clips_and_the_veilhound_is_on() {
+        use super::super::{FineConfig, FineRig};
+        for (name, e) in [("frondgrazer", FineRig::frondgrazer()), ("littershredder", FineRig::littershredder()), ("bellwing", FineRig::bellwing())] {
+            assert!(e.run_clip.is_empty() && e.asleep_clip.is_empty() && e.upright_clip.is_empty(), "{name}");
+            assert!(e.old_dir.as_os_str().is_empty() && e.upright_intents.is_empty() && !e.rest_plays, "{name}");
+        }
+        let rigs = FineConfig::default().rig_entries();
+        assert_eq!(rigs.get("chorister"), Some(&FineRig::veilhound()));
+        assert!(super::founder_named("chorister") == Some(cubarium_voxel_fauna::Founder::Chorister));
+    }
+
+    /// VEILHOUND-FINE on the Veilhound's own rigs (not in git: `art/gen/tools/veilhound_rig.py`
+    /// writes them to `<root>/art/gen/runs/veilhound-rig-2026-12-06/{young,old}/rig`, `<root>`
+    /// the checkout or `CUBARIUM_RIG_ROOT`): both load with every clip the entry names, the
+    /// same skeleton, the levels down to the world voxel, at most `MAX_BONES` bones; and the
+    /// counts for the record (per level voxels, faces and device bytes; the skin's bytes; bone
+    /// rows a frame a hound), beside the littershredder's.
+    #[test]
+    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    fn the_veilhounds_rigs_load_and_their_counts() {
+        use super::super::FineRig;
+        let entry = real_rig(FineRig::veilhound());
+        let entry = FineRig { old_dir: real_rig(FineRig { dir: FineRig::veilhound().old_dir, ..FineRig::default() }).dir, ..entry };
+        let l = super::load_rig("chorister", &entry, 0.125).expect("the rig loads");
+        assert!(l.old_error.is_none(), "{:?}", l.old_error);
+        let (old, _) = l.old.as_ref().expect("the old chain");
+        assert!(l.rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES));
+        assert_eq!(l.model.levels.last().unwrap().size, 1.0, "the last level is the world voxel");
+        let count = |who: &str, m: &cubarium_gpu::fine::Model, bones: usize| {
+            for (k, lv) in m.levels.iter().enumerate() {
+                eprintln!("{who} level {k}: voxel {:.5} m, dims {:?}, {} voxels, {} faces, {} device bytes ({} of them skin)", lv.size * 0.125, lv.dims, lv.voxels, lv.faces.len(), lv.bytes(), lv.skin.len() * 16);
+            }
+            let skin: usize = m.levels.iter().map(|lv| lv.skin.len() * 16).sum();
+            eprintln!("{who}: {} device bytes in all, {skin} of them skin; {bones} bone rows a frame a body ({} bytes)", m.bytes(), bones * 48);
+        };
+        count("Veilhound young", &l.model, l.rig.bones.len());
+        count("Veilhound old", old, l.rig.bones.len());
+        for (k, (lo, hi, size)) in level_boxes(&l.model).iter().enumerate() {
+            eprintln!("Veilhound young level {k} (voxel {size}): x {:.3} .. {:.3}, y {:.3} .. {:.3}, z {:.3} .. {:.3} world voxels", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        }
+        for (k, (lo, hi, size)) in level_boxes(old).iter().enumerate() {
+            eprintln!("Veilhound old level {k} (voxel {size}): x {:.3} .. {:.3}, y {:.3} .. {:.3}, z {:.3} .. {:.3} world voxels", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+        }
+        let shredder = super::load_rig("littershredder", &real_rig(FineRig::littershredder()), 0.125).expect("the littershredder's rig loads");
+        count("littershredder", &shredder.model, shredder.rig.bones.len());
+        for name in ["rest", "walk", "run", "graze", "asleep", "upright"] {
+            let c = l.rig.clip(name).unwrap_or_else(|| panic!("the rig's {name} clip"));
+            eprintln!("clip {name}: {:.2} s, looped {}, speed {:?} m/s", c.seconds(), c.looped, c.speed_mps);
+        }
+        eprintln!("rig length {:.3} m", l.rig.length_m);
+    }
+
+    /// The lowest point of `rig`'s mesh posed by `rows` (model frame, world voxels): the
+    /// rows' blend of each vertex, as the skinned voxels are moved.
+    fn mesh_low(rig: &cubarium_gpu::frig::Rig, rows: &[cubarium_gpu::frig::Rows], unit: f32) -> f32 {
+        let mesh = &rig.meshes[0];
+        let mut low = f32::MAX;
+        for v in 0..mesh.positions.len() {
+            let w = mesh.weights[v];
+            let p = mesh.positions[v].map(|x| x / unit);
+            let y: f32 = (0..4).map(|k| f32::from(w[k]) / 255.0 * { let r = &rows[usize::from(mesh.joints[v][k])][1]; r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] }).sum();
+            low = low.min(y);
+        }
+        low
+    }
+
+    /// The lowest drawn corner of each level of `m` posed by `rows` (model frame).
+    fn drawn_lows(m: &cubarium_gpu::fine::Model, rows: &[cubarium_gpu::frig::Rows]) -> Vec<f32> {
+        m.levels
+            .iter()
+            .map(|level| (0..level.faces.len()).flat_map(|i| cubarium_gpu::fine_skin::face_corners(level, i, rows).0).map(|c| c[1]).fold(f32::MAX, f32::min))
+            .collect()
+    }
+
+    /// VEILHOUND-FEET on the Veilhound's own rig (not in git, as above): where its feet stand
+    /// against the ground its anchor is on (the support face's top, the model frame's y = 0,
+    /// `crate::voxel::figure::feet`), per clip a planted body plays: over every frame, the
+    /// lowest point of the posed mesh and the lowest drawn corner of each level, millimetres,
+    /// printed; at the finest level a planted clip's lowest point is within a fine voxel of the
+    /// ground in every frame.
+    #[test]
+    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    fn the_veilhounds_feet_against_the_ground() {
+        use super::super::FineRig;
+        let entry = real_rig(FineRig::veilhound());
+        let unit = 0.125f32;
+        let l = super::load_rig("chorister", &entry, f64::from(unit)).expect("the rig loads");
+        let nb = l.rig.bones.len();
+        let mm = |v: f32| v * unit * 1000.0;
+        for name in ["rest", "walk", "graze", "upright", "run", "asleep"] {
+            let c = l.rig.clip(name).unwrap();
+            let (mut mesh, mut drawn) = ((f32::MAX, f32::MIN), vec![(f32::MAX, f32::MIN); l.model.levels.len()]);
+            for f in 0..c.frames {
+                let mut rows = c.rows_at(f as f64 / f64::from(c.fps), nb, unit);
+                super::shift_rows(&mut rows, l.offset);
+                let m = mesh_low(&l.rig, &rows, unit) + l.offset[1];
+                mesh = (mesh.0.min(m), mesh.1.max(m));
+                for (k, d) in drawn_lows(&l.model, &rows).into_iter().enumerate() {
+                    drawn[k] = (drawn[k].0.min(d), drawn[k].1.max(d));
+                }
+            }
+            eprintln!("{name} ({} frames): mesh's lowest point {:.1} .. {:.1} mm", c.frames, mm(mesh.0), mm(mesh.1));
+            for (k, (lo, hi)) in drawn.iter().enumerate() {
+                eprintln!("  level {k} (voxel {:.1} mm): lowest drawn corner {:.1} .. {:.1} mm", mm(l.model.levels[k].size), mm(*lo), mm(*hi));
+            }
+            // A body planted on its feet (all but the run's flight and the curled sleep) meets
+            // the ground at the finest level in every frame: within a fine voxel, neither
+            // floating nor sunk.
+            if name != "run" && name != "asleep" {
+                let fine = 1.0 / entry.per_world as f32;
+                assert!(drawn[0].0 >= -fine && drawn[0].1 <= fine, "{name}: the finest level's lowest point {:.1} .. {:.1} mm, more than a fine voxel off the ground", mm(drawn[0].0), mm(drawn[0].1));
+            }
+        }
+        let rest = drawn_lows(&l.model, &[]);
+        eprintln!("rig rest pose (unskinned): mesh lowest {:.1} mm; drawn {:?} mm", mm(mesh_low(&l.rig, &vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; nb], unit)), rest.iter().map(|&v| mm(v)).collect::<Vec<_>>());
     }
 }

@@ -1545,18 +1545,21 @@ mod tests {
     }
 
     /// WARM-KEY: **a set compiles only the modes asked for and their sample counts' water**:
-    /// the app's one mode (the plant-march sun, multisampled) is 4 shade passes and 3 water
-    /// passes, against 16 and 6 for every mode; a mode already here, or the march, costs
-    /// nothing; a second mode at the same sample count needs no more water.
+    /// the app's one mode (the plant-march sun, multisampled) is one mode's shade passes (one a
+    /// shade kind, [`super::super::SHADE_KINDS`]) and 3 water passes, against four modes' and 6
+    /// for every mode; a mode already here, or the march, costs nothing; a second mode at the
+    /// same sample count needs no more water. (TESTS-RENDER: the shade kinds were 4 when this
+    /// was written; ONE-LIGHT-3/4 added shadeOne and shadeMix, so the count is the kinds'.)
     #[test]
     fn missing_counts_only_the_asked_modes_and_their_waters() {
         use super::{MeshSun, RtxMode, missing, pipelines_for};
         let app = RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: true };
         let (shades, water) = missing(&[], [false, false], &[app]);
         assert_eq!((shades.clone(), water.clone()), (vec![app], vec![true]));
-        assert_eq!(pipelines_for(shades.len(), water.len()), 4 + 3);
+        let kinds = super::super::SHADE_KINDS;
+        assert_eq!(pipelines_for(shades.len(), water.len()), kinds + 3);
         let (all, all_water) = missing(&[], [false, false], &RtxMode::ALL);
-        assert_eq!(pipelines_for(all.len(), all_water.len()), 16 + 6, "every mode: both suns, both sample counts");
+        assert_eq!(pipelines_for(all.len(), all_water.len()), 4 * kinds + 2 * 3, "every mode: both suns, both sample counts");
         assert_eq!(missing(&[app], [false, true], &[app]), (vec![], vec![]), "already here");
         let march = RtxMode { sun: MeshSun::March, multisampled: true };
         assert_eq!(missing(&[], [false, false], &[march]), (vec![], vec![]), "the march traces nothing");

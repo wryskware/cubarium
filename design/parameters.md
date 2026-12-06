@@ -8962,6 +8962,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `render.fine.enabled` | false | bool | false or true | draw the fine model trial in the free camera |
+| `render.fine.bellwing_perch_fold_s` | 0.35 | s | (0, inf) | folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off |
+| `render.fine.bellwing_perch_idle_s` | 4.0 | s | (0, inf) | idle: one drift of a landed bellwing's spread vanes |
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
@@ -9000,6 +9002,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
+| `render.fine.bellwing_perch` | "hover" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
@@ -9081,6 +9084,23 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
 | `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
 | `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+
+**`render.clouds*`** (CLOUDS: the clouds' look trial, free camera; `[render]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.clouds_base` | 8.0 | voxels | [0, inf) | the cloud slab's floor above the map's top |
+| `render.clouds_cell` | 8.0 | voxels | (0, inf) | blocky, decks: a cloud cell's side |
+| `render.clouds_clear_share` | 0.6000000238418579 | fraction | (0, inf) | clear-view: the clear cone's radius, a share of the picture's half-height |
+| `render.clouds_reach` | 2.5 | larger world-widths | [0, inf) | how far from the eye clouds are drawn over the sky |
+| `render.clouds_shadow` | 0.5 | fraction | [0, 1] | how dark a cloud's shadow makes the ground at full day; 0 no shadows |
+| `render.clouds_size` | 160.0 | voxels | (0, inf) | the cloud field's largest feature (a cloud is about half this across) |
+| `render.clouds_thickness` | 48.0 | voxels | (0, inf) | the cloud slab's thickness |
+| `render.clouds` | "blocky" | mode (sky, soft, blocky, decks) | (-inf, inf) | how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map |
+| `render.clouds_shadow_from` | "smooth" | mode (smooth, cells) | (-inf, inf) | what the ground's cloud shadows are cast from: the smooth shapes or the cells |
+| `render.clouds_view` | "under" | mode (under, solid, clear-view, off) | (-inf, inf) | under keeps the camera under the clouds; solid lets it rise through; off draws no volumes |
+| `render.clouds_far` | true | bool | [0, 1] | past the reach the field goes on as a far deck in the sky (flat land ends) |
+| `render.clouds_weather` | "live" | mode (live, clear, patchy, overcast, storm) | (-inf, inf) | live follows the world; the others hold the clouds and sky at a preset (rain stays live) |
 
 **`render.rock.*`** (bare rock's cap-grain amounts and strata strength, free camera)
 
