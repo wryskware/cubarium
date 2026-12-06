@@ -343,13 +343,115 @@ pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
     true
 }
 
+/// The nice value [`lower_priority`] puts a compile thread at.
+const LOWERED_NICE: i32 = 19;
+
+/// BLANK-START: a world has waited on a compile at the lowered priority ([`hurry`]): from then
+/// on no compile thread is lowered.
+static HURRIED: AtomicBool = AtomicBool::new(false);
+
 /// The warm-up's thread, and the compile threads and driver threads it starts from now on
-/// (they inherit it), at the lowest CPU priority, so the app's own threads run first.
+/// (they inherit it), at the lowest CPU priority, so the app's own threads run first. Not
+/// once a world has waited on a compile ([`hurry`]).
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     {
-        let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), 19);
+        if HURRIED.load(Ordering::SeqCst) {
+            return;
+        }
+        let me = rustix::thread::gettid();
+        let _ = rustix::process::setpriority_process(Some(me), LOWERED_NICE);
+        // A hurry that began meanwhile may have scanned before this thread was lowered.
+        if HURRIED.load(Ordering::SeqCst)
+            && let Ok(base) = rustix::process::getpriority_process(Some(rustix::process::getpid()))
+        {
+            let _ = rustix::process::setpriority_process(Some(me), base);
+        }
     }
+}
+
+/// The last [`hurry`] scan, for its rate bound.
+static HURRY_SCAN: Mutex<Option<Instant>> = Mutex::new(None);
+/// The shortest time between two [`hurry`] scans of the process's threads.
+const HURRY_EVERY: Duration = Duration::from_secs(1);
+
+/// **BLANK-START: a world waits on a compile, so no compile stays at the lowered priority.**
+/// The warm-up lowers its compiles to nice 19 on the understanding that they finish before a
+/// world opens ("the rest has until a world opens"). On a cold driver cache they do not: a
+/// live world then waits on the render core (or on All) compiled at nice 19 while the sim's
+/// workers fill the CPUs at the app's own priority, and a nice-19 thread gets about 1.5 % of
+/// a CPU against a nice-0 one: on vesper (RTX 3080 Ti laptop) the world stayed blank past
+/// five minutes, 2026-12-05. So from the first wait on: no thread is lowered again
+/// ([`lower_priority`]), and every thread of this process at the lowered nice (the compile
+/// threads, and the driver's own threads they started, which inherited it) is set back to the
+/// process's (its main thread's). Scans `/proc/self/task` at most once a [`HURRY_EVERY`], so
+/// a driver thread started later is caught by the next call. `why` names the waiter in the
+/// note left the first time. Never blocks on a compile.
+pub(crate) fn hurry(why: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let first = !HURRIED.swap(true, Ordering::SeqCst);
+        {
+            let mut last = HURRY_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|t| t.elapsed() < HURRY_EVERY) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let (raised, refused) = raise_lowered();
+        if first || raised > 0 || refused > 0 {
+            note(format!(
+                "render warm-up: {why}: {raised} compile thread(s) set back from nice {LOWERED_NICE} to the app's priority{}",
+                if refused > 0 { format!(", {refused} refused (RLIMIT_NICE): they compile at the lowest priority") } else { String::new() }
+            ));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = why;
+}
+
+/// Every thread of this process at [`LOWERED_NICE`] set to the main thread's nice: how many
+/// were raised and how many the kernel refused.
+#[cfg(target_os = "linux")]
+fn raise_lowered() -> (usize, usize) {
+    use rustix::process::{Pid, getpid, getpriority_process, setpriority_process};
+    let Ok(base) = getpriority_process(Some(getpid())) else { return (0, 0) };
+    if base >= LOWERED_NICE {
+        return (0, 0);
+    }
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return (0, 0) };
+    let (mut raised, mut refused) = (0, 0);
+    for task in tasks.flatten() {
+        let Some(tid) = task.file_name().to_str().and_then(|s| s.parse::<i32>().ok()).and_then(Pid::from_raw) else { continue };
+        if getpriority_process(Some(tid)) != Ok(LOWERED_NICE) {
+            continue;
+        }
+        match setpriority_process(Some(tid), base) {
+            Ok(()) => raised += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    (raised, refused)
+}
+
+/// BLANK-START: the warm-up's and the render core builds' lines for the app's log, not yet
+/// taken ([`take_notes`]); at most [`NOTES_KEPT`], the oldest dropped first.
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const NOTES_KEPT: usize = 64;
+
+/// A line for the app's log (the Godot log, through the hosted renderer's notes) and stderr.
+pub(crate) fn note(line: String) {
+    eprintln!("cubarium: {line}");
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    if notes.len() >= NOTES_KEPT {
+        notes.remove(0);
+    }
+    notes.push(line);
+}
+
+/// The lines [`note`] left since the last call, oldest first.
+pub(crate) fn take_notes() -> Vec<String> {
+    std::mem::take(&mut *NOTES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Block until the warm-up for `key` has compiled what a renderer building `want` needs, or
@@ -383,6 +485,12 @@ fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() 
     }
     let since = s.started.map_or(Duration::ZERO, |t| t.elapsed());
     timing(format_args!("waiting for the warm-up's {want:?} pipelines ({:.0} ms into it)", since.as_secs_f64() * 1e3));
+    // BLANK-START: a renderer now waits on the warm-up: what it compiles at the lowered
+    // priority is the app's own work from here (the process's store only, not a test's).
+    // Still compiles at the app's priority already: a preview waiting on it hurries nothing.
+    if want == Pipelines::All && std::ptr::eq(warm, &WARM) {
+        hurry(&format!("a world opening waits for the warm-up's {want:?} pipelines ({:.0} s into it)", since.as_secs_f64()));
+    }
     while pending(&s) && !give_up() {
         s = warm.moved.wait_timeout(s, WAIT_SLICE).unwrap_or_else(|e| e.into_inner()).0;
         observed(s.still == Phase::Done, s.all == Phase::Done);
@@ -606,6 +714,13 @@ pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -
 pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
     let key = core_key(layout, params);
     CORE.lock().unwrap_or_else(|e| e.into_inner()).building.retain(|k| *k != key);
+    note(format!("render core build for {} discarded before it began (shutting down)", core_label(params)));
+}
+
+/// What a render core build is for, in the app's log: the topology and whether life is fed.
+fn core_label(params: &VoxelParams) -> String {
+    let fed = CorePipelines::spec_of(params)[cubarium_gpu::wgpu_backend::shader::FEED_LIFE];
+    format!("a {} world{}", if params.wrap_z { "torus" } else { "ring" }, if fed { " (GPU world)" } else { "" })
 }
 
 fn core_key_of(p: &CorePipelines) -> CoreKey {
@@ -627,38 +742,48 @@ pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &Vox
 /// [`build_core`]'s render core alone: the pipelines published (or the failure), and returned.
 fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Option<CorePipelines> {
     /// A build that unwinds is published as failed, so no free camera waits on it.
-    struct Unwound(Option<CoreKey>);
+    struct Unwound(Option<(CoreKey, String)>);
     impl Drop for Unwound {
         fn drop(&mut self) {
-            if let Some(key) = self.0.take() {
+            if let Some((key, label)) = self.0.take() {
                 let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
                 store.building.retain(|k| *k != key);
                 store.failed.push(key);
+                drop(store);
+                note(format!("render core build for {label} panicked: the free camera compiles for itself and reports the error"));
             }
         }
     }
     let key = core_key(layout, params);
-    let mut unwound = Unwound(Some(key.clone()));
+    let label = core_label(params);
+    let mut unwound = Unwound(Some((key.clone(), label.clone())));
     let at = Instant::now();
     CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
+    // BLANK-START: the build's start and end reach the app's log, with the thread and its
+    // priority (a nice-19 build under a busy sim is what kept vesper's world blank).
+    let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
+    #[cfg(target_os = "linux")]
+    let nice = rustix::process::getpriority_process(Some(rustix::thread::gettid())).map_or_else(|_| "?".into(), |n| n.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let nice = "?";
+    note(format!("render core build for {label} started on {thread} (nice {nice})"));
     let made = CorePipelines::build_base(gpu, layout, params);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
     store.building.retain(|k| *k != key);
-    let made = match made {
+    let (made, line) = match made {
         Ok(p) => {
-            eprintln!("cubarium free camera: the render core's pipelines compiled in {ms:.0} ms");
             store.ready.push(p.clone());
-            Some(p)
+            (Some(p), format!("render core build for {label} finished in {:.1} s", ms / 1e3))
         }
         Err(e) => {
-            eprintln!("cubarium free camera: compiling the render core's pipelines failed ({ms:.0} ms): {e:#}");
             store.failed.push(key);
-            None
+            (None, format!("render core build for {label} FAILED after {:.1} s: {e:#}", ms / 1e3))
         }
     };
     drop(store);
+    note(line);
     if let Some(p) = &made { p.warm_map(gpu); }
     save_now(gpu, "the render core's build");
     made
