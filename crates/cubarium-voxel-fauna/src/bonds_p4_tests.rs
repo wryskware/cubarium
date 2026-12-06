@@ -107,7 +107,9 @@ fn wound(f: &Fauna, id: u64) -> f64 {
 /// (resolve 0.5 + itself 0.5 = 1, not under 1.5 × 0.5) and a lone stranger 2 m off on ground
 /// all of its own marks (itself 0.5, under 1.5 × 0.5: where it stands counts for nothing). The
 /// resident displays; the stranger yields at once and writes the resident a rival it lost to;
-/// nobody strikes; once the stranger has walked out of the meeting the resident holds it as a
+/// the resident never fights from its display (BONDS-CHASE: it chases the stranger the moment
+/// it breaks off, and a strike can only be a catch in that chase, after the display began) and
+/// takes no wound; once the stranger has walked out of the meeting the resident holds it as a
 /// rival it beat.
 #[test]
 fn a_stranger_yields_to_a_resident_at_its_den_on_its_own_ground_after_display_without_a_strike() {
@@ -136,12 +138,13 @@ fn a_stranger_yields_to_a_resident_at_its_den_on_its_own_ground_after_display_wi
             struck = Some(k);
         }
         assert_ne!(meet(&f, res).phase, MeetPhase::Yield, "tick {k}: the resident never yields");
+        let m = meet(&f, res);
+        assert!(m.phase != MeetPhase::Fight || (m.chased && yielded.is_some()), "tick {k}: the resident fights other than as a catch in its chase");
     }
     let displayed = displayed.expect("the resident displays at the stranger");
     assert!(yielded.is_some(), "the stranger yields");
-    assert_eq!(struck, None, "no strike: the weaker side yields without a fight");
     assert!(struck.is_none_or(|s| s > displayed), "display before any strike");
-    assert_eq!((wound(&f, res), wound(&f, stranger)), (0.0, 0.0), "nobody wounded");
+    assert_eq!(wound(&f, res), 0.0, "the resident is not wounded: the weaker side yields without a fight");
     assert_eq!(rival_kind(&f, stranger, res), Some(BondKind::Rival { won: false }), "the stranger remembers a rival it lost to");
     assert_eq!(rival_kind(&f, res, stranger), Some(BondKind::Rival { won: true }), "the resident remembers a rival it beat");
 }
@@ -151,9 +154,11 @@ fn a_stranger_yields_to_a_resident_at_its_den_on_its_own_ground_after_display_wi
 /// **The side with less resolve yields without a fight, and the den counts**: the den worth 1
 /// here. A lone resident with no den on ground all its own (itself 0.5: its ground counts for
 /// nothing) meets three bonded strangers (0.5 × 3 = 1.5 against it: its 0.5 is under 0.8 × 1.5
-/// = 1.2): it yields and writes a rival it lost to, and nobody strikes. Within the display
-/// nobody chases or fights. The same resident with its den where it stands (1 + 0.5 = 1.5, not
-/// under 1.2) holds its display instead.
+/// = 1.2): it yields and writes a rival it lost to. Within the display no stranger chases or
+/// fights before the resident has yielded, and a stranger fights only as a catch in its chase
+/// (BONDS-CHASE: the chase begins the moment the resident breaks off). The same resident with
+/// its den where it stands (1 + 0.5 = 1.5, not under 1.2) holds its display instead: nobody
+/// chases, fights or strikes.
 #[test]
 fn the_side_with_less_resolve_yields_without_a_fight() {
     for with_den in [false, true] {
@@ -192,10 +197,15 @@ fn the_side_with_less_resolve_yields_without_a_fight() {
             }
             displayed |= m.phase == MeetPhase::Display;
             for &g in &gang {
-                assert!(!matches!(meet(&f, g).phase, MeetPhase::Chase | MeetPhase::Fight), "with den {with_den}, tick {k}: a stranger chases or fights within the display");
+                let mg = meet(&f, g);
+                if matches!(mg.phase, MeetPhase::Chase | MeetPhase::Fight) {
+                    assert!(yielded && mg.chased, "with den {with_den}, tick {k}: a stranger chases or fights within the display before the resident broke off ({:?})", mg.phase);
+                }
             }
         }
-        assert_eq!(strikes(&f), 0, "with den {with_den}: no strike");
+        if with_den {
+            assert_eq!(strikes(&f), 0, "with den {with_den}: no strike");
+        }
         if with_den {
             assert!(!yielded && displayed, "with its den the resident stands its display (yielded {yielded}, displayed {displayed})");
         } else {
