@@ -341,7 +341,8 @@ pub struct Tactics {
     /// **Resolve** (BONDS-RESOLVE, Wrysk 2026-12-05: "follow the wolves": numbers and old
     /// hounds decide, own ground does not), added: its den within 2 × `den_radius_m`, its own
     /// dependent young sensed, and `resolve_ally` for itself and per grown packmate sensed
-    /// (`resolve_ally` + `resolve_old` for an old one). Resolve.
+    /// (`resolve_ally` + `resolve_old` for an old one; a packmate's × its length over the
+    /// hound's own, as an opponent's: BONDS-BATCH3, Wrysk 2026-12-06). Resolve.
     pub resolve_den: f64,
     pub resolve_young: f64,
     pub resolve_ally: f64,
@@ -2850,8 +2851,10 @@ pub(crate) fn tactic(
 ///   it does not hold as packmates ([`crate::marks::class_of`]: a neighbour or a stranger). A
 ///   meeting starts with the nearest within `meet_m` and holds that one.
 /// - **Resolve**: `resolve_den` with its den within 2 × `den_radius_m`, `resolve_young` with
-///   its own dependent young sensed, and `resolve_ally` for itself and per grown packmate
-///   sensed, + `resolve_old` for each of those that is old ([`old_hound`]); × the bold dial;
+///   its own dependent young sensed, `resolve_ally` for itself, and per grown packmate
+///   sensed `resolve_ally` × that one's length over its own (BONDS-BATCH3, Wrysk 2026-12-06:
+///   "1, count size on both sides."), + `resolve_old` for each of those that is old
+///   ([`old_hound`]; a packmate's also × its length over its own); × the bold dial;
 ///   × 0.5^(wound / `resolve_wound_half`); × (1 ± `rival_factor`) against a rival it beat or
 ///   lost to. Where it stands (its own ground or another's) does not count.
 /// - **The other side**: per grown opponent it senses, `resolve_ally` (+ `resolve_old` when
@@ -2923,7 +2926,9 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                 let Some(body) = fauna.animal_by_id(t.id) else { continue };
                 let old = old_hound(pk, tac, body);
                 match crate::marks::class_of(&r, now, id, bonds, t.id) {
-                    crate::marks::MarkClass::Packmate => allies += weight(old),
+                    // BONDS-BATCH3 (Wrysk 2026-12-06: "1, count size on both sides."): a
+                    // packmate's weight × its sensed length over its own, as an opponent's.
+                    crate::marks::MarkClass::Packmate => allies += weight(old) * t.size_m / len,
                     crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old)),
                     crate::marks::MarkClass::Own => {}
                 }
