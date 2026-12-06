@@ -3,8 +3,9 @@
 //! it ([`crate::world_save`]): into its autosave slot, staged and renamed, thumbnail kept.
 //! The player's explicitly saved snapshot is untouched.
 //!
-//! Skipped while no world is running, and while a save or load is already in flight (the
-//! next interval tries again). One line per autosave goes to stderr.
+//! Skipped while no world is running, while a save or load is already in flight, and while
+//! the world is held for its view to load (LOAD-HOLD): the next interval tries again. One
+//! line per autosave goes to stderr.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -69,6 +70,11 @@ fn autosave() {
     };
     if st.saving || st.loading {
         eprintln!("cubarium: autosave skipped, a save or load is in flight");
+        return;
+    }
+    // LOAD-HOLD: nor while the world is held for its view to load (it has not moved).
+    if st.view_held {
+        eprintln!("cubarium: autosave skipped, the world's view is still loading");
         return;
     }
     let outcome = world_save::save_running(&sessions, TIMEOUT);
