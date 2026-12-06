@@ -768,6 +768,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   existing memory slots; (3) either. Wrysk: "1, by the caller's pack odour.. sure". Wolf framing given with the
   question: the wolf note says howling advertises location and strength; that wolves tell individual howls apart
   was from memory, unchecked.
+- **A Veilhound's scent mark carries its pack's odour** (Wrysk 2026-12-06, a leaning; decision 5 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) the mark carries the pack's odour:
+  any packmate reads it as "ours" and can refresh it, and it outlives the hound that left it; (2) the mark carries
+  the individual, whose odour is looked up at read time (unreadable once its maker dies); (3) both stored. Wrysk:
+  "1, the mark carries the pack's odour". Wolf framing given with the question: the wolf note says the breeding
+  pair marks and marks last two to three weeks; it does not say how own and foreign marks are told apart. Open,
+  to be asked on its own: today every grown den-holding hound marks, in wolves only the breeders.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
