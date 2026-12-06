@@ -826,7 +826,7 @@ fn main() -> Result<()> {
     eprintln!("hosted_capture: {frames} settle frames; generation {}", live.generation);
     ensure!(live.generation > 0, "no free frame of the world in the settle time");
     // The camera the world opens with, before any shot moves it (the night sheet's opening view).
-    let opening = live.host.free_shown_camera();
+    let night_opening = live.host.free_shown_camera();
     let mut weather_mode = None;
     if args.shower_still {
         live.session.console("weather shower");
@@ -993,7 +993,7 @@ fn main() -> Result<()> {
     }
     if args.night_sheet {
         let (world, flora, fauna) = live.copy_world(Duration::from_secs(30))?;
-        night::sheet(&mut live, out, opening.context("no opening camera")?, &args.night_views, args.night_wait, &world, &flora, &fauna)?;
+        night::sheet(&mut live, out, night_opening.context("no opening camera")?, &args.night_views, args.night_wait, &world, &flora, &fauna)?;
     }
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
