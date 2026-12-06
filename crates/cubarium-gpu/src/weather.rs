@@ -1014,3 +1014,5 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
 mod tests;
 #[cfg(test)]
 mod night_light_tests;
+#[cfg(test)]
+mod night_light_independent;
