@@ -22,10 +22,10 @@
 //!      site). It adopts the mate's den. Of two mates exactly one stays, so they never trade.
 //!   2. **The litter rule**: a hound whose pair has its own litter (it or its mate carries, or
 //!      it cares for a dependent young) keeps its den, and so does one whose den is active.
-//!      Otherwise it adopts the active den of the packmate (a tie at `group_level`) it is most
-//!      strongly tied to among those holding one (then the lower id); with none, the den of
-//!      the packmate it is most strongly tied to among those holding an **older** den than its
-//!      own. A move to an older den only, so no chain of followers cycles, and a pack whose
+//!      Otherwise it adopts the active den of the packmate (by odour, [`crate::odour`]) it is
+//!      most strongly tied to among those holding one (no slot reads 0; then the lower id);
+//!      with none, the den of the packmate it is most strongly tied to among those holding an
+//!      **older** den than its own. A move to an older den only, so no chain of followers cycles, and a pack whose
 //!      packmates all hold inactive dens ends on one den. Two carrying pairs keep two dens.
 //!   A move goes only to a den dry and on the walking component the hound stands on.
 //!   A dependent (or a grown body with no den) asleep within `rest_radius_m` of its partner
@@ -293,23 +293,19 @@ pub(crate) fn den_move(fauna: &crate::live::See<'_>, a: &Animal, active: &rustc_
     if apart || own_litter(fauna, a, &r, mate) || is_active(mine) {
         return None;
     }
-    let t = fauna.side.bonds().get(&a.id)?;
+    let t = fauna.side.bonds().get(&a.id);
     // (strength, id, den) of the best packmate: the strongest tie, then the lower id.
     let mut best_active: Option<(f64, u64, Held)> = None;
     let mut best_older: Option<(f64, u64, Held)> = None;
-    for b in t.live(now, &r) {
-        if crate::marks::class_of(&r, now, a.id, Some(t), b.peer) != crate::marks::MarkClass::Packmate {
-            continue;
-        }
-        let Some(o) = fauna.animal_by_id(b.peer) else { continue };
-        if o.founder != a.founder {
+    for o in fauna.animals.iter() {
+        if o.founder != a.founder || !crate::pack::packmate(fauna, a.id, o.id) {
             continue;
         }
         let Some(h) = held(fauna, o.id) else { continue };
         if mine.is_some_and(|m| m.site == h.site) {
             continue;
         }
-        let s = b.read(now, &r);
+        let s = t.map_or(0.0, |t| t.strength(o.id, now, &r));
         let better = |cur: Option<(f64, u64, Held)>| cur.is_none_or(|(cs, cid, _)| s > cs || (s == cs && o.id < cid));
         if active.contains(&(lineage, h.site)) {
             if better(best_active) {
@@ -510,22 +506,17 @@ pub(crate) fn foreign_brood(broods: &Broods, lineage: usize, den: Site, pair: [u
 }
 
 /// **Whether another pair's brood is in the pack of body `a` and its mate `m`** (BONDS-SECOND):
-/// a den held by a packmate of either mate (a tie at `group_level` in that mate's own table,
-/// as the litter rule reads it) holds a brood whose carrier is neither mate. Both mates read
-/// the same answer.
+/// a den held by a packmate of either mate (by odour, as the litter rule reads it) holds a
+/// brood whose carrier is neither mate. Both mates read the same answer.
 pub(crate) fn other_brood(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, m: u64, broods: &Broods) -> bool {
     let fauna = &fauna.see();
-    let (Some(f), Some(r)) = (a.founder, Rules::of_body(&fauna.config, a)) else { return false };
-    let now = fauna.tick;
+    let Some(f) = a.founder.filter(|_| Rules::of_body(&fauna.config, a).is_some()) else { return false };
     let pair = [a.id, m];
-    pair.iter().any(|&x| {
-        let Some(t) = fauna.side.bonds().get(&x) else { return false };
-        t.live(now, &r).any(|b| {
-            !pair.contains(&b.peer)
-                && crate::marks::class_of(&r, now, x, Some(t), b.peer) == crate::marks::MarkClass::Packmate
-                && fauna.animal_by_id(b.peer).is_some_and(|o| o.founder == Some(f))
-                && crate::pack::den_of(fauna, b.peer).is_some_and(|d| foreign_brood(broods, f.index(), d, pair))
-        })
+    fauna.animals.iter().any(|o| {
+        o.founder == Some(f)
+            && !pair.contains(&o.id)
+            && crate::pack::den_of(fauna, o.id).is_some_and(|d| foreign_brood(broods, f.index(), d, pair))
+            && pair.iter().any(|&x| crate::pack::packmate(fauna, x, o.id))
     })
 }
 

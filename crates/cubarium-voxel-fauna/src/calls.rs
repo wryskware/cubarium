@@ -353,25 +353,23 @@ pub fn from_own(r: &CallRecord) -> bool {
     matches!(r.relation, MOTHER | YOUNG | PACKMATE)
 }
 
-/// The caller's relation to the hearer (module note). A lineage with a social table knows
-/// every voice through the hearer's own bonds (BONDS stage 1, decision 1: calls carry
-/// identity): its mother and young as before, then packmate, neighbour or stranger
-/// ([`crate::marks::class_of`]).
-fn relation(t: &CallTable, social: Option<(&crate::bonds::Rules, Option<&crate::bonds::Bonds>)>, now: u64, hearer: &Animal, caller: &Animal) -> u8 {
+/// The caller's relation to the hearer (module note). A lineage with a social table reads
+/// a voice as its caller's pack odour (BONDS-ODOUR, Wrysk 2026-12-06: "a howl is classed by the
+/// caller's pack odour"): its mother and young as before, then packmate, neighbour or stranger
+/// ([`crate::odour::relation`], `social`: the hearer's relation to the caller).
+fn relation(t: &CallTable, social: Option<crate::odour::Relation>, hearer: &Animal, caller: &Animal) -> u8 {
     if !t.recognise_voice && social.is_none() {
         STRANGER
     } else if crate::mother_body(hearer) == Some(caller.id) {
         MOTHER
     } else if crate::mother_body(caller) == Some(hearer.id) {
         YOUNG
-    } else if let Some((r, bonds)) = social {
-        match crate::marks::class_of(r, now, hearer.id, bonds, caller.id) {
-            crate::marks::MarkClass::Packmate => PACKMATE,
-            crate::marks::MarkClass::Neighbour => NEIGHBOUR,
+    } else {
+        match social {
+            Some(crate::odour::Relation::Packmate) => PACKMATE,
+            Some(crate::odour::Relation::Neighbour) => NEIGHBOUR,
             _ => STRANGER,
         }
-    } else {
-        STRANGER
     }
 }
 
@@ -407,6 +405,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         let Ok(c) = fauna.animals.binary_search_by_key(&e.caller, |a| a.id) else { continue };
         let caller = fauna.animals[c];
         let social = crate::bonds::Rules::of(&fauna.config, e.lineage);
+        let who = |id: u64| crate::odour::Who { id, odour: fauna.side.odour.get(&id), bonds: fauna.side.bonds.get(&id), kin: fauna.side.kin.get(&id) };
         let mut got: Vec<(u64, CallRecord)> = Vec::new();
         for h in fauna.animals.iter() {
             if h.id == e.caller || h.founder != Some(e.lineage) || h.attached.is_some() {
@@ -440,7 +439,7 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                     loudness: heard_loud,
                     proximity: if reach > 0.0 { (1.0 - d / reach).clamp(0.0, 1.0) } else { 0.0 },
                     tick: e.tick,
-                    relation: relation(&t, social.as_ref().map(|r| (r, fauna.side.bonds.get(&h.id))), now, h, &caller),
+                    relation: relation(&t, social.as_ref().map(|r| crate::odour::relation(r, now, who(h.id), who(caller.id))), h, &caller),
                     asleep,
                     heading: 0.0,
                 },

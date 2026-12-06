@@ -401,15 +401,17 @@ impl crate::live::Cx<'_> {
     /// group's founder gets its own den on `site` and a founder's pedigree. A body joining
     /// group `label`: a juvenile is born to the group's carrier (the body `label`: the lowest id
     /// among its paired members, else its lowest id) and that carrier's mate ([`crate::step::born_social`]: pedigree, den, care
-    /// ties), its recorded mother the carrier, so it is a dependent; a grown body is an
-    /// unrelated newcomer tied at full strength both ways to every grown member and given the
-    /// carrier's den. Returns the group's label.
+    /// ties, odour), its recorded mother the carrier, so it is a dependent; a grown body is an
+    /// unrelated newcomer carrying the carrier's odour (BONDS-ODOUR), tied at full strength both
+    /// ways to every grown member and given the carrier's den. A new group's founder carries the
+    /// one key of its own founding label. Returns the group's label.
     fn seat_in_group(&mut self, id: u64, site: Site, group: Option<u64>, juvenile: bool) -> Option<u64> {
         let now = self.tick;
         let i = self.index_of(id)?;
         let r = crate::bonds::Rules::of_body(&self.config, &self.animals[i])?;
         let Some(label) = group else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
+            self.side.odour.insert(id, crate::odour::Odour::of_key(crate::FOUNDING_GROUP_TAG | id));
             self.side.place_memory.entry(id).or_default().set_den(Some(site), now);
             return Some(id);
         };
@@ -434,6 +436,9 @@ impl crate::live::Cx<'_> {
             crate::step::born_social(self, den, carrier, sire, &[id]);
         } else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
+            if let Some(o) = self.side.odour.get(&carrier).copied() {
+                self.side.odour.insert(id, o);
+            }
             // The group's den keeps its age for the newcomer (BONDS-DENS).
             let since = grown.iter().chain(std::iter::once(&carrier)).filter_map(|m| self.side.place_memory.get(m)).filter(|m| m.den.is_some() && m.den == den).map(|m| m.den_since).min().unwrap_or(now);
             self.side.place_memory.entry(id).or_default().adopt_den(den, since, now);

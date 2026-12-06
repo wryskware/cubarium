@@ -44,6 +44,10 @@ mod bonds_batch2;
 #[path = "bonds_batch3_tests.rs"]
 mod bonds_batch3;
 
+// BONDS-ODOUR: the pup alarm and the meeting ladder by pack odour, whole ticks.
+#[path = "bonds_odour_scene_tests.rs"]
+mod bonds_odour_scene;
+
 // BONDS-INDEP5: the independent pass over STAY, BATCH2, RESOLVE, CHASE and BATCH3.
 #[path = "bonds_indep5_tests.rs"]
 mod bonds_indep5;

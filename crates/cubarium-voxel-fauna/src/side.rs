@@ -625,6 +625,8 @@ side_table! {
         // without them reads none.
         bonds: crate::bonds::Bonds,
         kin: crate::kin::Kin,
+        // BONDS-ODOUR: a Veilhound's pack odour ([`crate::odour::Odour`]). By name.
+        odour: crate::odour::Odour,
         // BONDS-SECOND: a grown hound's abundance over the last `social.abundance_days`
         // ([`crate::bonded::track_abundance`]). By name; a save without it reads none.
         abundance: crate::SurplusWindow,

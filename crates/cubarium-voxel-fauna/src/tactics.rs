@@ -315,7 +315,7 @@ pub struct Tactics {
     /// (0: no carrier holds; 1: the whole gestation). Fraction of the gestation.
     pub hold_term_share: f64,
     /// **BONDS P4, the meeting ladder** ([`meeting`]): a grown hound that senses a grown
-    /// Veilhound it does not hold as a packmate (a neighbour or a stranger, by its own slots)
+    /// Veilhound not of its pack by odour (a neighbour or a stranger)
     /// within this starts a meeting with the nearest. Metres.
     pub meet_m: f64,
     /// ...it displays (stands facing it; a regroup howl as it starts) for this long before it
@@ -644,7 +644,7 @@ pub struct Hound {
     #[serde(default)]
     pub meet: Meeting,
     /// **BONDS-PUPFLEE, the stranger a pup sensed** ([`pup_alarmed`]): the last tick this
-    /// dependent pup sensed a grown Veilhound it holds no packmate tie with (0: never); it
+    /// dependent pup sensed a grown Veilhound not of its pack (0: never); it
     /// keeps to its den while that is within `pup_flee_hold_s`. By name; a save without it
     /// reads no stranger.
     #[serde(default)]
@@ -885,7 +885,7 @@ fn sizes_est(config: &crate::FaunaConfig, t: &Track) -> (f64, f64) {
 }
 
 /// The kin tracks a hound reads as its grown packmates: own lineage, not young-looking,
-/// fresh within the subject's expiry, and (BONDS stage 1) a packmate by its own bonds
+/// fresh within the subject's expiry, and (BONDS-ODOUR) a packmate by odour
 /// ([`crate::pack::packmate`]), so two groups that meet never hunt as one.
 fn mates_of(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, tac: &Tactics, lost_s: f64) -> Vec<Track> {
     let fauna = &fauna.see();
@@ -2057,9 +2057,9 @@ pub(crate) fn pup_travels(pk: &Pack, a: &Animal) -> bool {
 
 /// **BONDS-PUPFLEE, a stranger near the litter** (Wrysk 2026-12-05: "pups run home when
 /// strangers show up"): whether dependent pup `a` senses, by its own percept (fresh within
-/// `lost_s`), a grown Veilhound — alive, not young-looking ([`looks_young`]) — that it holds no
-/// packmate tie with ([`crate::pack::packmate`]: a neighbour, a rival or one it has never met,
-/// as the meeting ladder tells a non-packmate). Sensing one, it writes the tick to its own
+/// `lost_s`), a grown Veilhound — alive, not young-looking ([`looks_young`]) — that is not of
+/// its pack by odour ([`crate::pack::packmate`], BONDS-ODOUR: a neighbour or a stranger, as the
+/// meeting ladder tells a non-packmate; one of its pack it never met is no stranger). Sensing one, it writes the tick to its own
 /// memory ([`Hound::stranger_tick`]). True while it senses one and for `pup_flee_hold_s` after
 /// it last did.
 fn pup_alarmed(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics, pk: &Pack, lost_s: f64) -> bool {
@@ -2140,7 +2140,7 @@ struct Carer {
 /// **BONDS-PUPFOLLOW, a pup trails its carer out to a kill** (Wrysk 2026-12-05: pups follow a
 /// carer out to a known kill, "i mean i had imagined 2 tbh"; the howl path stays). A hungry pup
 /// old enough to travel `a`, within `den_radius_m` of its den centre `(dcx, dcz)`, that SEES a
-/// grown packmate (its packmate tie, [`crate::pack::packmate`]; not a dependent) WALKING OUT
+/// grown packmate (by odour, [`crate::pack::packmate`]; not a dependent) WALKING OUT
 /// (that one's eating latch on, its held forward above 0 and at most 1, cruise, and its sensed
 /// heading pointing away from the den centre) takes it as its carer ([`Hound::carer`], its own
 /// memory). It reads nothing of the carer's memory: where it goes is wherever the carer walks.
@@ -2324,7 +2324,7 @@ pub(crate) fn tactic(
         }
         // BONDS-PUPFLEE (Wrysk 2026-12-05, "pups run home when strangers show up"): a pup with a
         // den, not an orphan (that one seeks out any grown hound), that senses a grown
-        // Veilhound with no packmate tie to it, or did within `pup_flee_hold_s` ([`pup_alarmed`]),
+        // Veilhound not of its pack, or did within `pup_flee_hold_s` ([`pup_alarmed`]),
         // keeps to its den: outside `den_radius_m` it drops what it is doing, hungry or not, and
         // runs home at its sprint; within it, it sets out for no kill and no howl (below).
         let alarmed = den_held.is_some() && !orphan && pup_alarmed(fauna, &a, &tac, &pk, phys.intent.subject_lost_s);
@@ -2848,7 +2848,7 @@ pub(crate) fn tactic(
 /// 2026-12-05: "follow the wolves") of the grown hound at `i`, from its own senses, its own
 /// slots and its own memory ([`Hound::meet`]):
 /// - **Who**: the grown Veilhounds it senses (fresh within `lost_s`, not young-looking) that
-///   it does not hold as packmates ([`crate::marks::class_of`]: a neighbour or a stranger). A
+///   are not its packmates by odour ([`crate::odour::relation`]: a neighbour or a stranger). A
 ///   meeting starts with the nearest within `meet_m` and holds that one.
 /// - **Resolve**: `resolve_den` with its den within 2 × `den_radius_m`, `resolve_young` with
 ///   its own dependent young sensed, `resolve_ally` for itself, and per grown packmate
@@ -2909,6 +2909,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     let weight = |old: bool| tac.resolve_ally + if old { tac.resolve_old } else { 0.0 };
     let (opp, allies, young) = {
         let bonds = fauna.side.bonds.get(&id);
+        let who = |x: u64| crate::odour::Who { id: x, odour: fauna.side.odour.get(&x), bonds: fauna.side.bonds.get(&x), kin: fauna.side.kin.get(&x) };
         let mut opp: Vec<(f64, Track, bool)> = Vec::new();
         let (mut allies, mut young) = (0.0f64, false);
         if let Some(p) = fauna.percept(id) {
@@ -2925,12 +2926,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                 // forgotten at the death its id would read as a stranger's.
                 let Some(body) = fauna.animal_by_id(t.id) else { continue };
                 let old = old_hound(pk, tac, body);
-                match crate::marks::class_of(&r, now, id, bonds, t.id) {
+                match crate::odour::relation(&r, now, who(id), who(t.id)) {
                     // BONDS-BATCH3 (Wrysk 2026-12-06: "1, count size on both sides."): a
                     // packmate's weight × its sensed length over its own, as an opponent's.
-                    crate::marks::MarkClass::Packmate => allies += weight(old) * t.size_m / len,
-                    crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old)),
-                    crate::marks::MarkClass::Own => {}
+                    crate::odour::Relation::Packmate => allies += weight(old) * t.size_m / len,
+                    crate::odour::Relation::Neighbour | crate::odour::Relation::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old)),
+                    crate::odour::Relation::Itself => {}
                 }
             }
         }

@@ -274,7 +274,12 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     (`Remains::judged`); the layer holds the identified scent marks. A schema-100 world's
 //     packs, breeders and pack dens have no reading here, so it is refused (no conversion:
 //     fauna schema 101 refuses 100 saves).
-pub const SCHEMA: u32 = 101;
+// 102: BONDS-ODOUR — a Veilhound's pack is the odour it carries (Wrysk 2026-12-06): each hound
+//     carries the side kind `odour` (at most three weighted keys), a scent mark carries its
+//     pack's key where it named its marker, and a cell's ground reads own or foreign. A
+//     schema-101 world's hounds carry no odour and its marks name bodies, so it is refused (no
+//     conversion: fauna schema 102 refuses 101 saves).
+pub const SCHEMA: u32 = 102;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

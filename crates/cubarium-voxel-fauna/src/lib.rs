@@ -311,6 +311,7 @@ pub use den::{DenQuality, den_quality};
 pub mod bonds;
 pub mod kin;
 pub mod marks;
+pub mod odour;
 pub(crate) mod bonded;
 #[cfg(test)]
 pub(crate) mod test_social;
@@ -8422,7 +8423,7 @@ impl Fauna {
 
     /// BONDS-FEED's readout: the prey Veilhound `id` would choose now if it chose
     /// ([`crate::pack::tactics::choose`], before the route check), with its assessment; and
-    /// the grown packmates it holds by its own bonds. Bookkeeping: no rule reads it.
+    /// its grown packmates (by odour). Bookkeeping: no rule reads it.
     pub fn hound_choice(&self, id: u64) -> (Option<(u64, Assess)>, usize) {
         crate::pack::tactics::choice(self, id)
     }
@@ -8733,8 +8734,8 @@ impl Fauna {
         Some(kin::relatedness(a, &self.kin_of(a)?, b, &self.kin_of(b)?))
     }
 
-    /// **The bodies whose fresh marks lie on face `s`** now (BONDS stage 1, [`marks`]): the
-    /// markers of the marks in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
+    /// **The pack keys whose fresh marks lie on face `s`** now (BONDS stage 1, [`marks`]): the
+    /// keys of the marks in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
     /// at its `mark_cell_m` and `mark_half_life_days`. Empty for a lineage with no social
     /// table. Founding and arrival read it to place a new den off freshly marked ground; a
     /// newly founded group knows no one, so every fresh mark is a stranger's to it.
@@ -8749,7 +8750,8 @@ impl Fauna {
     /// is). The first two are an unrelated mated pair, each with fresh synthetic parents and
     /// grandparents ([`kin::Kin::founder`]); the rest are helpers, the pair's grown young
     /// (their pedigree's parents are the pair). Every tie among them starts at full strength
-    /// (mates; parent and young; siblings as companions), and every member's den is `den`.
+    /// (mates; parent and young; siblings as companions), every member's den is `den`, and
+    /// every member's odour is the one key `FOUNDING_GROUP_TAG | label` ([`odour`]).
     /// [`Animal::mother`] keeps a synthetic founding mother shared by the group, so no founder
     /// reads as dependent. Returns the members in id order: empty for a lineage with no social
     /// table, or when none could be placed. No pack record is made.
@@ -8791,10 +8793,12 @@ impl Fauna {
                 (false, false) => bonds::BondKind::Companion,
             }
         };
+        let smell = odour::Odour::of_key(FOUNDING_GROUP_TAG | label);
         // ECS-S8a: between ticks, an out-of-tick lane.
         self.lane(|cx| {
             for &m in &members {
                 cx.side.kin.insert(m, kin_of(m));
+                cx.side.odour.insert(m, smell);
                 let mut t = bonds::Bonds::default();
                 for &p in members.iter().filter(|&&p| p != m) {
                     t.note(p, kind(m, p), 1.0, now, &rules, 0);

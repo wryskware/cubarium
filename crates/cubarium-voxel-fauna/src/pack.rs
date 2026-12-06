@@ -50,17 +50,11 @@ fn distance(a: &Animal, x: f64, z: f64, ring: cubarium_voxel::WrapM) -> f64 {
     delta(a, x, z, ring).2
 }
 
-/// **Whether `peer` is body `me`'s packmate** (BONDS stage 1): a tie of `me`'s own, not a
-/// rival's, at `group_level` or above ([`crate::marks::class_of`]), read at the layer's tick.
-/// Never for a body of a lineage with no social table, or for itself.
+/// **Whether `peer` is body `me`'s packmate** (BONDS-ODOUR): their pack odours overlap at
+/// `odour_match` ([`crate::odour::relation`]), met or not. Never for a body of a lineage with
+/// no social table, or for itself.
 pub(crate) fn packmate(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, peer: u64) -> bool {
-    let fauna = &fauna.see();
-    if me == peer {
-        return false;
-    }
-    let Some(a) = fauna.animal_by_id(me) else { return false };
-    let Some(r) = crate::bonds::Rules::of_body(&fauna.config, a) else { return false };
-    crate::marks::class_of(&r, fauna.tick, me, fauna.side.bonds().get(&me), peer) == crate::marks::MarkClass::Packmate
+    crate::odour::relation_in(fauna, me, peer) == Some(crate::odour::Relation::Packmate)
 }
 
 /// **Whether body `a` is of a pack lineage** (one with a [`Pack`] table: the Veilhound).
@@ -130,7 +124,7 @@ pub(crate) fn holds_den(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) 
     near_term || nursing(fauna, a)
 }
 
-/// **The pack seam** (Brief R3; BONDS stage 1: packmates by its own bonds): the physical size
+/// **The pack seam** (Brief R3; BONDS-ODOUR: packmates by odour): the physical size
 /// a striker's window is measured against — its own, plus every hunt participant
 /// ([`participates`]) among its packmates ([`packmate`]) within `pack_radius_m` of it. A
 /// dependent, or a body with no packmate near, is measured against its own size alone.
@@ -144,21 +138,13 @@ pub(crate) fn window_body(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
     if crate::social::dependent(&fauna.config, a) {
         return size_of(a);
     }
-    let (Some(r), Some(bonds)) = (crate::bonds::Rules::of_body(&fauna.config, a), fauna.side.bonds().get(&a.id)) else {
-        return size_of(a);
-    };
-    let now = fauna.tick;
-    let mut mates: Vec<u64> = bonds
-        .live(now, &r)
-        .filter(|b| crate::marks::class_of(&r, now, a.id, Some(bonds), b.peer) == crate::marks::MarkClass::Packmate)
-        .map(|b| b.peer)
-        .collect();
-    mates.sort_unstable();
     size_of(a)
-        + mates
-            .into_iter()
-            .filter_map(|m| fauna.animal_by_id(m))
+        + fauna
+            .animals
+            .iter()
+            .filter(|o| o.id != a.id && o.founder == a.founder)
             .filter(|o| participates(fauna, o) && distance(a, o.pose.x, o.pose.z, ring) <= t.pack_radius_m)
+            .filter(|o| packmate(fauna, a.id, o.id))
             .map(size_of)
             .sum::<f64>()
 }
@@ -954,8 +940,8 @@ pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), v
 }
 
 /// **Whether face `s` is foreign ground to body `a`** (BONDS stage 1, [`crate::marks::Ground`]):
-/// fresh marks of others there and none of its own or its packmates', read through its own
-/// bonds. Never for a lineage with no social table.
+/// fresh marks of other pack keys there and none of its own pack's ([`crate::odour`]). Never
+/// for a lineage with no social table.
 pub(crate) fn foreign_to(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, s: Site, view: &VoxelView<'_>) -> bool {
     foreign_at(fauna, a, centre(s, view.config.voxel_m), view)
 }
@@ -967,24 +953,25 @@ pub(crate) fn foreign_at(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal,
     let Some(r) = crate::bonds::Rules::of_body(&fauna.config, a) else { return false };
     let v = view.config.voxel_m;
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
-    fauna.marks.classify(&r, cell, fauna.tick, a.id, fauna.side.bonds().get(&a.id)).is_foreign()
+    fauna.marks.classify(&r, cell, fauna.tick, crate::odour::key_of(fauna, a.id)).is_foreign()
 }
 
 /// **Whether face `s` is unmarked to the pair `a`, `b`** (BONDS stage 1, a pair settling): no
-/// fresh mark there of a body other than the two.
+/// fresh mark there of a pack key other than the two's ([`crate::odour::Odour::key`]).
 fn unmarked_to_pair(fauna: &crate::live::See<'_>, r: &crate::bonds::Rules, (a, b): (u64, u64), s: Site, view: &VoxelView<'_>) -> bool {
-    fresh_markers(&fauna.marks, r, fauna.tick, s, view).all(|m| m == a || m == b)
+    let keys = [crate::odour::key_of(fauna, a), crate::odour::key_of(fauna, b)];
+    fresh_markers(&fauna.marks, r, fauna.tick, s, view).all(|k| keys.contains(&Some(k)))
 }
 
-/// **The markers of the fresh marks on face `s`'s cell** at tick `now` (BONDS stage 1): marks
-/// whose fade is above `mark_fresh`, in the cell's order. Shared by a pair settling and by
-/// founding ([`crate::Fauna::fresh_markers_at`]).
+/// **The pack keys of the fresh marks on face `s`'s cell** at tick `now` (BONDS stage 1;
+/// BONDS-ODOUR: keys, not bodies): marks whose fade is above `mark_fresh`, in the cell's
+/// order. Shared by a pair settling and by founding ([`crate::Fauna::fresh_markers_at`]).
 pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::bonds::Rules, now: u64, s: Site, view: &VoxelView<'_>) -> impl Iterator<Item = u64> + 'm {
     let v = view.config.voxel_m;
     let (x, z) = centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
     let fresh = r.social.mark_fresh;
-    marks.read(r, cell, now).filter(move |&(_, fade)| fade > fresh).map(|(m, _)| m.marker)
+    marks.read(r, cell, now).filter(move |&(_, fade)| fade > fresh).map(|(m, _)| m.key)
 }
 
 /// **The dens kept usable** (BONDS stage 1, the bond plan §2 "Home and den"; per body, not per

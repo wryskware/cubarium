@@ -1,7 +1,8 @@
 //! **Bonds** (BONDS stage 1, the bond plan of 2026-12-04 §2): one body's memory of the others
 //! it knows. A bond is held by one body about one peer; the peer's own table holds the other
 //! side, and the two need not agree. Nothing here stores a pack: a pack is read out of the
-//! two-sided ties on demand ([`crate::social::groups`]).
+//! pack odours on demand ([`crate::social::groups`]); who is a packmate is the odour's to say
+//! ([`crate::odour`]), not a slot's.
 //!
 //! - **A slot** ([`Bond`]): the peer's id, a kind ([`BondKind`]), a strength 0-1 as it stood
 //!   when they last met, that tick, and for a care tie the tick its young stops being
@@ -261,12 +262,14 @@ impl Bonds {
 }
 
 /// **A birth's bonds** (§2 "Births ... write their own events"), at tick `now`, for `litter`
-/// born to `carrier` with `mate` (its mate, if any) and `others` (the grown resting at the den),
-/// whose young stay dependent for `care_ticks`:
+/// born to `carrier` with `mate` (its mate, if any), whose young stay dependent for
+/// `care_ticks`:
 /// - carrier ↔ each newborn: young and parent at `birth_bond`, care ties;
 /// - mate ↔ each newborn: young and parent at `birth_bond_others`, care ties;
-/// - each of `others` ↔ each newborn: companions at `birth_bond_others`;
 /// - littermates: companions at `littermate_bond`.
+///
+/// The rest of the pack knows a newborn by its odour, its carrier's ([`crate::odour`]), not
+/// by a slot written at the birth.
 ///
 /// It writes every body named, so its caller runs it **in a serial stage** (the births lane),
 /// never in a per-body pass. A body with no table gets one.
@@ -280,7 +283,6 @@ pub(crate) fn on_birth(
     care_ticks: u64,
     carrier: u64,
     mate: Option<u64>,
-    others: &[u64],
     litter: &[u64],
 ) {
     let s = &r.social;
@@ -294,10 +296,6 @@ pub(crate) fn on_birth(
         if let Some(m) = mate.filter(|&m| m != carrier) {
             put(m, y, BondKind::Young, s.birth_bond_others, until);
             put(y, m, BondKind::Parent, s.birth_bond_others, until);
-        }
-        for &o in others.iter().filter(|&&o| o != carrier && Some(o) != mate && !litter.contains(&o)) {
-            put(o, y, BondKind::Companion, s.birth_bond_others, 0);
-            put(y, o, BondKind::Companion, s.birth_bond_others, 0);
         }
         for &z in litter.iter().filter(|&&z| z != y) {
             put(y, z, BondKind::Companion, s.littermate_bond, 0);
@@ -535,13 +533,13 @@ mod tests {
         let table = SideTable::default();
         let mut over = Overlay::default();
         let mut side = LiveSide::over(&table, &mut over);
-        on_birth(&mut side.bonds, &r, 5, 100, 1, Some(2), &[3], &[10, 11]);
+        on_birth(&mut side.bonds, &r, 5, 100, 1, Some(2), &[10, 11]);
         let b = |h: u64, p: u64| side.bonds.get(&h).and_then(|t| t.get(p, 5, &r).copied());
         assert_eq!(b(1, 10).unwrap().kind, BondKind::Young);
         assert_eq!(b(10, 1).unwrap().kind, BondKind::Parent);
         assert_eq!(b(10, 1).unwrap().care_until, 105);
         assert_eq!(b(2, 11).unwrap().kind, BondKind::Young);
-        assert_eq!(b(3, 10).unwrap().kind, BondKind::Companion);
+        assert!(b(3, 10).is_none(), "no slot for a hound beside the birth");
         assert!((f64::from(b(10, 11).unwrap().strength) - r.social.littermate_bond).abs() < 1e-6);
         assert!(on_pair(&mut side.bonds, &r, 6, 3, 4));
         assert!(!on_pair(&mut side.bonds, &r, 6, 3, 5), "3 is taken");

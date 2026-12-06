@@ -1386,14 +1386,14 @@ pub struct Social {
     pub care_weight: f64,
     /// A tie at or above this is no longer a stranger's, strength 0-1. 0.25.
     pub familiar_level: f64,
-    /// A tie at or above this, both ways, makes a packmate (the read-out's edge, a mark's
-    /// class), strength 0-1. 0.5.
+    /// A dependent young's care tie never reads under this while it is dependent, strength
+    /// 0-1. 0.5.
     pub group_level: f64,
     /// A tie faded under this frees its slot, strength 0-1. 0.05.
     pub bond_drop: f64,
     /// The carrier's and the newborn's tie at birth, strength 0-1. 1.
     pub birth_bond: f64,
-    /// The newborn's tie with its carrier's mate and the grown resting at the den, strength. 0.5.
+    /// The newborn's tie with its carrier's mate, strength. 0.5.
     pub birth_bond_others: f64,
     /// Littermates' tie at birth, strength. 0.5.
     pub littermate_bond: f64,
@@ -1438,6 +1438,15 @@ pub struct Social {
     /// Founding and arrival place a new group's den at least this far from the dens living
     /// bodies remember, metres. 20.
     pub found_den_spacing_m: f64,
+    /// **Pack odour** (BONDS-ODOUR, [`crate::odour`]): two hounds are one pack when their
+    /// odours overlap at least this much, fraction. 0.6: above one half, so a hound matches
+    /// one pure pack at most, and a newcomer counts once most of its smell is the pack's.
+    pub odour_match: f64,
+    /// A hound asleep beside sleeping kin moves its odour toward theirs by its sensing
+    /// interval over this, world days of sensed sleep (a time constant: it passes
+    /// `odour_match` after about 0.9 of it). 3: a few nights' sleep together, ahead of the
+    /// five days of time together that make a companion familiar.
+    pub odour_take_days: f64,
 }
 
 impl Social {
@@ -1471,6 +1480,8 @@ impl Social {
         mark_fresh: 0.25,
         mark_refresh_days: 0.5,
         found_den_spacing_m: 20.0,
+        odour_match: 0.6,
+        odour_take_days: 3.0,
     };
 }
 

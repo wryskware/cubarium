@@ -10,7 +10,7 @@ use crate::DT;
 use crate::Social;
 use crate::bonds::{BondKind, Bonds, Rules};
 use crate::kin::{Kin, relatedness};
-use crate::marks::{MarkCell, MarkClass, MarkField, class_of};
+use crate::marks::{MarkCell, MarkField};
 use crate::social::{Group, ReadOut, Seat, read_out};
 
 const DAY_S: f64 = 100.0;
@@ -331,80 +331,36 @@ fn a_half_aunt_or_uncle_is_an_eighth() {
 
 // ------------------------------------------------------------------------------- 6. marks
 
-fn table(ties: &[(u64, BondKind, f64)]) -> Bonds {
-    let r = rules();
-    let mut t = Bonds::default();
-    for &(p, k, s) in ties {
-        assert!(t.note(p, k, s, 0, &r, 0));
-    }
-    t
-}
-
 #[test]
-fn one_mark_is_classed_by_each_reader_through_its_own_bonds() {
+fn one_mark_is_its_packs_ground_to_every_reader_of_its_key_and_foreign_to_the_rest() {
+    // BONDS-ODOUR: a mark carries its pack's key; readers class it by a key compare.
     let r = rules();
     let cell = MarkCell(42);
     let mut field = MarkField::default();
     field.lay(&r, cell, 5, 0);
-    let now = 1;
-    let packmate = table(&[(5, BondKind::Companion, 0.9)]);
-    let rival = table(&[(5, BondKind::Rival { won: false }, 0.9)]);
-    let acquaintance = table(&[(5, BondKind::Companion, 0.5)]);
-    let other = table(&[(8, BondKind::Companion, 0.9)]);
-    let readers: [(u64, Option<&Bonds>, MarkClass); 6] = [
-        (5, None, MarkClass::Own),
-        (6, Some(&packmate), MarkClass::Packmate),
-        (7, Some(&rival), MarkClass::Neighbour),
-        (8, Some(&acquaintance), MarkClass::Neighbour),
-        (9, Some(&other), MarkClass::Stranger),
-        (10, None, MarkClass::Stranger),
-    ];
-    for (reader, bonds, want) in readers {
-        assert_eq!(class_of(&r, now, reader, bonds, 5), want, "reader {reader}");
-        let g = field.classify(&r, cell, now, reader, bonds);
-        let got = [g.own, g.packmate, g.neighbour, g.stranger];
-        let at = match want {
-            MarkClass::Own => 0,
-            MarkClass::Packmate => 1,
-            MarkClass::Neighbour => 2,
-            MarkClass::Stranger => 3,
-        };
-        for (i, v) in got.iter().enumerate() {
-            assert_eq!(*v > 0.0, i == at, "reader {reader}: {g:?}");
-        }
-        let own = matches!(want, MarkClass::Own | MarkClass::Packmate);
-        assert_eq!((g.is_own(), g.is_foreign()), (own, !own), "reader {reader}: {g:?}");
+    for (key, own) in [(Some(5), true), (Some(6), false), (None, false)] {
+        let g = field.classify(&r, cell, 1, key);
+        assert_eq!((g.is_own(), g.is_foreign()), (own, !own), "reader of {key:?}: {g:?}");
     }
-    // A packmate's tie faded under group_level is a neighbour's; under bond_drop a stranger's.
-    let h = ticks(H_S);
-    assert_eq!(class_of(&r, h, 6, Some(&packmate), 5), MarkClass::Neighbour, "0.45 one half-fade on");
-    assert_eq!(class_of(&r, 4 * h, 6, Some(&packmate), 5), MarkClass::Stranger, "0.056 four on");
 }
 
 #[test]
-fn a_body_with_no_bonds_reads_every_other_mark_as_a_strangers() {
+fn a_body_with_no_odour_reads_every_mark_as_foreign() {
     let r = rules();
     let cell = MarkCell(7);
     let mut field = MarkField::default();
     for m in 1..=4 {
         field.lay(&r, cell, m, 0);
     }
-    let empty = Bonds::default();
-    for bonds in [None, Some(&empty)] {
-        for m in 1..=4 {
-            assert_eq!(class_of(&r, 1, 9, bonds, m), MarkClass::Stranger);
-        }
-        let g = field.classify(&r, cell, 1, 9, bonds);
-        assert!(g.stranger > 0.0 && g.own == 0.0 && g.packmate == 0.0 && g.neighbour == 0.0, "{g:?}");
-        assert!(g.is_foreign());
-        // A marker reading with no bonds: its own mark is its own, the rest strangers'.
-        let g = field.classify(&r, cell, 1, 2, bonds);
-        assert!(g.own > 0.0 && g.stranger > 0.0 && g.packmate == 0.0 && g.neighbour == 0.0, "{g:?}");
-    }
+    let g = field.classify(&r, cell, 1, None);
+    assert!(g.foreign > 0.0 && g.own == 0.0 && g.is_foreign(), "{g:?}");
+    // A reader of one of the keys: its own ground, whatever else is there.
+    let g = field.classify(&r, cell, 1, Some(2));
+    assert!(g.own > 0.0 && g.foreign > 0.0 && g.is_own() && !g.is_foreign(), "{g:?}");
 }
 
 fn markers(field: &MarkField, cell: MarkCell, now: u64) -> Vec<u64> {
-    let mut m: Vec<u64> = field.read(&rules(), cell, now).map(|(m, _)| m.marker).collect();
+    let mut m: Vec<u64> = field.read(&rules(), cell, now).map(|(m, _)| m.key).collect();
     m.sort_unstable();
     m
 }
@@ -444,7 +400,7 @@ fn a_mark_stops_counting_when_its_half_life_and_freshness_say() {
     let half = ticks(150.0);
     let fade = |now: u64| field.read(&r, cell, now).next().unwrap().1;
     close(fade(laid + half), 0.5, "one half-life");
-    let own = |now: u64| field.classify(&r, cell, now, 5, None).own;
+    let own = |now: u64| field.classify(&r, cell, now, Some(5)).own;
     assert!(own(laid + ticks(449.0)) > 0.0, "fresh just inside 450 s");
     assert_eq!(own(laid + ticks(451.0)), 0.0, "stale just past 450 s");
     assert!(field.read(&r, cell, laid + ticks(451.0)).count() == 1, "stale, not gone");
