@@ -306,8 +306,9 @@ fn a_carrier_is_fed_only_while_leaner_than_the_giver() {
     }
 }
 
-/// **Requirement 2**: by either path, each case one change from the fed scene: a carrier
-/// the giver holds no tie to (the carrier's own tie to the giver does not count); a hungry
+/// **Requirement 2**: by either path, each case one change from the fed scene: a carrier of
+/// another odour, not the giver's pack (BONDS-ODOUR; this was "a carrier the giver holds no tie
+/// to"), the giver holding no tie to it (the carrier's own tie to the giver does not count); a hungry
 /// packmate (latch on, stomach empty) neither wounded nor carrying; a carrier 0.25 m beyond
 /// the den radius (and, the boundary's other side, one 0.25 m inside it is fed); and the
 /// switch off. A sated carrier (a full stomach, reserve low with room) gets nothing from the
@@ -315,17 +316,18 @@ fn a_carrier_is_fed_only_while_leaner_than_the_giver() {
 #[test]
 fn not_fed_a_stranger_a_plain_hungry_adult_one_away_from_the_den_or_with_the_switch_off() {
     for path in [Path::Regurgitate, Path::Reserve] {
-        // Held by the carrier only.
+        // Another odour; a tie held by the carrier only.
         let Den { w, mut f, g, c, .. } = den_scene(path, true, 0.6);
         f.lane(|cx| {
             cx.side.bonds.remove(&g);
             cx.side.bonds.remove(&c);
         });
         one_way(&mut f, c, g);
-        assert!(!crate::pack::packmate(&f, g, c) && crate::pack::packmate(&f, c, g), "fixture: a one-sided tie");
+        crate::test_social::set_odour(&mut f, c, crate::FOUNDING_GROUP_TAG | c);
+        assert!(!crate::pack::packmate(&f, g, c) && !crate::pack::packmate(&f, c, g), "fixture: another odour");
         let before = (animal(&f, g), animal(&f, c));
         provision_once(&mut f, &w);
-        assert_unfed(&f, g, c, before, &format!("{path:?}, a carrier the giver holds no tie to"));
+        assert_unfed(&f, g, c, before, &format!("{path:?}, a carrier of another odour"));
 
         // A hungry packmate, not carrying, not wounded.
         let Den { w, mut f, g, c, .. } = den_scene(path, true, 0.6);

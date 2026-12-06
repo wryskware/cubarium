@@ -356,7 +356,9 @@ fn loners_that_meet_on_unmarked_ground_pair_and_settle_a_den_there() {
     let me = animal(&f, lo);
     let d = ((dx - me.pose.x).powi(2) + (dz - me.pose.z).powi(2)).sqrt();
     assert!(d <= 3.0 + 1e-9, "the den is within den_search_m of it: {d} m");
-    let others: Vec<u64> = f.fresh_markers_at(VH, den, &w.view()).into_iter().filter(|&m| m != lo && m != hi).collect();
+    // BONDS-ODOUR: marks name packs by key; the pair's own are the keys of their odours.
+    let own: Vec<u64> = [lo, hi].iter().filter_map(|&id| f.odour_of(id).and_then(|o| o.key())).collect();
+    let others: Vec<u64> = f.fresh_markers_at(VH, den, &w.view()).into_iter().filter(|m| !own.contains(m)).collect();
     assert!(others.is_empty(), "the den is on ground no other body marked: {others:?}");
 }
 

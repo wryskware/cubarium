@@ -144,7 +144,8 @@ fn a_giver_regurgitates_to_a_hungry_carrier_and_the_matter_moves_whole() {
 }
 
 /// **Only a hungry packmate carrier, and only with the switch on**: a sated carrier (its stomach
-/// at the full line, latch off), a carrier the giver holds no tie to, and a hungry carrier under
+/// at the full line, latch off), a carrier of another odour (BONDS-ODOUR: not the giver's
+/// pack; this was "one the giver holds no tie to"), and a hungry carrier under
 /// a giver whose lineage has `feed_carrier` off are not fed, and the giver keeps its meal.
 #[test]
 fn a_sated_carrier_a_stranger_and_the_switch_off_get_nothing() {
@@ -160,7 +161,7 @@ fn a_sated_carrier_a_stranger_and_the_switch_off_get_nothing() {
     assert_eq!(animal(&f, g).stomach.organic(), meal, "a sated carrier takes nothing");
     assert_eq!(f.ledger.carrier_feeds, 0);
 
-    // No tie: the giver's slots emptied, so the carrier is a stranger to it.
+    // Another odour, and no tie: the giver's slots emptied, so the carrier is a stranger to it.
     let (w, mut f, grown, _) = den_scene(2, 0);
     let (c, g) = (grown[0], grown[1]);
     let meal = giver_with_meal(&mut f, g);
@@ -168,6 +169,8 @@ fn a_sated_carrier_a_stranger_and_the_switch_off_get_nothing() {
     f.lane(|cx| {
         cx.side.bonds.remove(&g);
     });
+    crate::test_social::set_odour(&mut f, c, crate::FOUNDING_GROUP_TAG | c);
+    assert!(!crate::pack::packmate(&f, g, c), "fixture: another odour");
     provision_once(&mut f, &w);
     assert_eq!(animal(&f, g).stomach.organic(), meal, "a stranger carrier takes nothing");
 

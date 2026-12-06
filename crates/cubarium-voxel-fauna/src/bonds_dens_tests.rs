@@ -9,7 +9,7 @@
 
 use super::predation_fixture::{animal, animal_mut, clock_off, introduce, place, EAST, SURFACE_Y};
 use crate::bonds::BondKind;
-use crate::test_social::{make_dependent, set_den, tie};
+use crate::test_social::{make_dependent, set_den, set_odour, tie};
 use crate::{Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel_flora::Site;
@@ -193,10 +193,11 @@ fn with_no_active_den_a_pack_ends_on_its_oldest_den() {
     assert_eq!(f.ledger.dens_taken, taken, "settled");
 }
 
-/// **A body not tied as a packmate is not followed**: two unpaired hounds tied below
-/// `group_level` keep their own dens.
+/// **A hound of another odour is not followed** (BONDS-ODOUR: a pack is a shared odour; this
+/// was "a tie below `group_level`"): two unpaired hounds, each of its own odour, tied to each
+/// other below `group_level`, keep their own dens.
 #[test]
-fn a_weak_tie_is_not_followed() {
+fn a_hound_of_another_odour_is_not_followed() {
     let (w, mut f, ids) = hounds(2);
     let (a, b) = (ids[0], ids[1]);
     let r = crate::bonds::Rules::of(f.config(), VH).unwrap();
@@ -208,6 +209,8 @@ fn a_weak_tie_is_not_followed() {
             t.note(y, BondKind::Companion, r.social.group_level * 0.5, now, &r, 0);
         }
     });
+    set_odour(&mut f, b, crate::FOUNDING_GROUP_TAG | b);
+    assert!(!crate::pack::packmate(&f, a, b), "fixture: two odours");
     let (da, db) = (site(10), site(30));
     den_at(&mut f, a, da);
     den_at(&mut f, b, db);

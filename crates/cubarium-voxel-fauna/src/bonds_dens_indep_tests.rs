@@ -17,7 +17,7 @@
 mod fixture;
 
 use crate::bonds::{BondKind, Rules};
-use crate::test_social::{make_dependent, set_den, tie};
+use crate::test_social::{make_dependent, set_den, share_odour, tie};
 use crate::{Activity, Command, Fauna, FaunaConfig, Founder, StartingStores, State};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
@@ -133,6 +133,17 @@ impl Scene {
         self.f.lane(|cx| {
             cx.side.bonds.entry(holder).or_default().note(peer, BondKind::Companion, s, now, &r, 0);
         });
+    }
+
+    /// The bodies `ids` made one pack (BONDS-ODOUR: a pack is the odour its members share;
+    /// ties then only rank them): each takes the first's odour.
+    fn one_pack(&mut self, ids: &[u64]) {
+        for &id in &ids[1..] {
+            share_odour(&mut self.f, ids[0], id);
+        }
+        for &id in &ids[1..] {
+            assert!(crate::pack::packmate(&self.f, ids[0], id), "fixture: one pack by odour");
+        }
     }
 
     /// Body `id` holding den `den`, taken at tick `since` (its age), the clock left at [`NOW`].
@@ -309,9 +320,9 @@ impl Scene {
 // ------------------------------------------------------------------ 3. the litter rule
 
 /// **Requirement 3, the follower**: a grown hound with no mate and no litter, on the OLDEST
-/// den, has two packmates each on its own active den (each with a dependent pup). It moves to
-/// the active den of the packmate it is more strongly tied to, whichever id that is; the two
-/// carers keep their dens.
+/// den, has two packmates (one odour with it and their pups) each on its own active den (each
+/// with a dependent pup). It moves to the active den of the packmate it is more strongly tied
+/// to, whichever id that is; the two carers keep their dens.
 #[test]
 fn a_litterless_hound_joins_the_active_den_of_its_strongest_packmate() {
     let (d0, d1, d2) = (site(30, 6), site(6, 2), site(14, 10));
@@ -332,6 +343,7 @@ fn a_litterless_hound_joins_the_active_den_of_its_strongest_packmate() {
         s.tie_at(h, p1, s1);
         s.tie_at(h, p2, s2);
         s.tie_at(p1, p2, 1.0);
+        s.one_pack(&[h, p1, p2, pup1, pup2]);
         s.pass();
         let want = if s1 > s2 { d1 } else { d2 };
         assert_eq!(s.f.den_of(h), Some(want), "ties {s1}/{s2}: the strongest packmate's active den");
@@ -344,7 +356,7 @@ fn a_litterless_hound_joins_the_active_den_of_its_strongest_packmate() {
 }
 
 /// **Requirement 3, two litters**: one pack of two mated pairs, every member a packmate of
-/// every other at full strength. Pair A's carrier is near term (its den, the newer, active);
+/// every other at full strength (one odour). Pair A's carrier is near term (its den, the newer, active);
 /// pair B's carrier is early (its den, the older, not active). Each pair has a litter of its
 /// own, so each keeps its den: B is not drawn to A's active den, A not to B's older one. A
 /// fifth, litterless packmate on the newest den goes to the one active den.
@@ -371,6 +383,7 @@ fn two_carrying_pairs_in_one_pack_keep_two_dens_and_a_litterless_packmate_joins_
     }
     tie(&mut s.f, a1, a2, BondKind::Mate);
     tie(&mut s.f, b1, b2, BondKind::Mate);
+    s.one_pack(&all);
     s.carry(a1, NEAR_TERM);
     s.carry(b1, EARLY);
     for k in 0..5 {
@@ -382,8 +395,9 @@ fn two_carrying_pairs_in_one_pack_keep_two_dens_and_a_litterless_packmate_joins_
 
 // ------------------------------------------------------------------ 4. a quiet pack converges
 
-/// **Requirement 4**: four unpaired hounds with no litter, a pack by a chain of ties (0.9,
-/// 0.6, 0.8 above the 0.5 level; one 0.3 tie below it), each on its own den. For every one of
+/// **Requirement 4**: four unpaired hounds with no litter, one pack (one odour; BONDS-ODOUR:
+/// it was a chain of ties above the 0.5 level), tied 0.9, 0.6, 0.8 along a chain and 0.3 across
+/// it, each on its own den. For every one of
 /// the 24 orders of the dens' ages: within 12 passes all four hold one den, one of the dens
 /// they held; the dens in use never grow in number, no layout recurs once left (no cycle),
 /// and once joined, four more passes move nothing.
@@ -405,6 +419,7 @@ fn a_quiet_pack_converges_on_one_den_and_stays_for_every_order_of_den_ages() {
         s.tie_at(h[1], h[2], 0.6);
         s.tie_at(h[2], h[3], 0.8);
         s.tie_at(h[0], h[2], 0.3);
+        s.one_pack(&h);
         let mut seen = vec![s.dens(&h)];
         let distinct = |d: &[Option<Site>]| {
             let mut v: Vec<Option<Site>> = d.to_vec();
@@ -450,13 +465,14 @@ fn permutations(v: &mut [u64; 4], k: usize, out: &mut Vec<[u64; 4]>) {
 
 // ------------------------------------------------------------------ 5. weak ties, strangers
 
-/// **Requirement 5**: a litterless hound on the NEWEST den, quiet. A hound it is tied to at
-/// 0.4 (under the 0.5 packmate level) holds an older, active den; a stranger (no tie of its
-/// own, though the stranger holds one to it at full strength) holds the oldest, active den.
-/// Neither is followed. The control: the same tie raised to 0.6 is followed, to that den and
-/// not the stranger's.
+/// **Requirement 5** (BONDS-ODOUR: a pack is a shared odour, so "a tie below the packmate
+/// level" is now a hound of another odour): a litterless hound on the NEWEST den, quiet. A
+/// hound of another odour it is tied to at 0.4 holds an older, active den; a stranger (another
+/// odour, no tie of its own, though the stranger holds one to it at full strength) holds the
+/// oldest, active den. Neither is followed. The control: the tied hound made its packmate (one
+/// odour, the tie unchanged) is followed, to that den and not the stranger's.
 #[test]
-fn a_tie_below_packmate_level_and_a_stranger_are_never_followed() {
+fn a_hound_of_another_odour_and_a_stranger_are_never_followed() {
     let (dh, dn, ds) = (site(30, 6), site(14, 9), site(6, 3));
     let mut s = scene_on(plain());
     let h = s.hound(site(29, 6));
@@ -473,13 +489,14 @@ fn a_tie_below_packmate_level_and_a_stranger_are_never_followed() {
     tie(&mut s.f, x, px, BondKind::Young);
     s.tie_at(h, n, 0.4);
     s.one_way(x, h, 1.0);
+    assert!(!crate::pack::packmate(&s.f, h, n) && !crate::pack::packmate(&s.f, h, x), "fixture: both of other odours");
     for k in 0..4 {
         s.pass();
-        assert_eq!(s.f.den_of(h), Some(dh), "pass {k}: neither the weak tie's den nor the stranger's");
+        assert_eq!(s.f.den_of(h), Some(dh), "pass {k}: neither the other odour's den nor the stranger's");
     }
-    s.tie_at(h, n, 0.6);
+    s.one_pack(&[n, h, pn]);
     s.pass();
-    assert_eq!(s.f.den_of(h), Some(dn), "control: at packmate level the tie's active den is taken");
+    assert_eq!(s.f.den_of(h), Some(dn), "control: a packmate's active den is taken");
 }
 
 // ------------------------------------------------------------------ 6. flooded, out of reach
@@ -527,6 +544,7 @@ fn blocked(pull: Pull, block: Block) -> (Scene, u64, Site, Site) {
         Pull::Packmate => {
             s.tie_at(m, t, 1.0);
             tie(&mut s.f, t, pup.unwrap(), BondKind::Young);
+            s.one_pack(&[t, m, pup.unwrap()]);
         }
     }
     let view = s.w.view();

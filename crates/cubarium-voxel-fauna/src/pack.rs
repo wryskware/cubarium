@@ -142,7 +142,7 @@ pub(crate) fn window_body(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
         + fauna
             .animals
             .iter()
-            .filter(|o| o.id != a.id && o.founder == a.founder)
+            .filter(|o| o.id != a.id)
             .filter(|o| participates(fauna, o) && distance(a, o.pose.x, o.pose.z, ring) <= t.pack_radius_m)
             .filter(|o| packmate(fauna, a.id, o.id))
             .map(size_of)
