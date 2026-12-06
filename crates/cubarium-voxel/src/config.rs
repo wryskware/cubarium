@@ -37,7 +37,7 @@ impl Topology {
 /// The fields of [`Config`] that a config writes only when they are not their default
 /// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
 /// default config's own document lacks them, so they are named to be kept.
-pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
+pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes", "exposed_rock"];
 
 /// **What steps the free water** (GPU-WATER-D, Wrysk 2026-11-02: "yes do it"),
 /// `[world] water_backend = "cpu" | "gpu"`. The GPU is the default (GPU-WATER-DEFAULT, Wrysk
@@ -278,6 +278,13 @@ pub struct Config {
     /// reads and writes exactly as before the field existed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub raised_lakes: Vec<crate::raised::RaisedLake>,
+    /// **Bare rock a new world's terrain shows** (`[world.exposed_rock]`, ROCK-TERRAIN):
+    /// crests, cliff-top ledges, scree at cliff feet and outcrops, each an amount `0..=1`
+    /// laid over whatever the generator built ([`crate::exposed_rock`]). None (the
+    /// default) is written by no config or save, and leaves every generator's terrain
+    /// exactly as it was before the field existed.
+    #[serde(skip_serializing_if = "crate::exposed_rock::ExposedRock::is_none")]
+    pub exposed_rock: crate::exposed_rock::ExposedRock,
     /// Which generator builds the terrain, and — for
     /// [`crate::Landform::Staged`] — the recipe it builds from, in metres.
     ///
@@ -571,6 +578,7 @@ impl Default for Config {
             founding: crate::poured::Founding::default(),
             map_editor: MapEditor::default(),
             raised_lakes: Vec::new(),
+            exposed_rock: crate::exposed_rock::ExposedRock::default(),
             landform: Landform::Ridge,
         }
     }

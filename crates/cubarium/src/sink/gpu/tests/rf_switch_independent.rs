@@ -13,16 +13,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // A desktop shell can already select the 5080. Require a test opt-in as well
 // as the slot's selector before accepting that adapter in a device fixture.
+// labd names every lane other than the 5090 (the 5080, vesper's 3080 Ti,
+// wardian's 3070: scripts/lab/labkit/gpuguard.py's GPU fallback and the merge
+// checks' --gpu) with CUBARIUM_TEST_GPU_LANE and selects its card as
+// "vendor:device!"; the fixture must run on that card.
 fn selected_lab_gpu() -> Option<(u32, u32)> {
     let selector = std::env::var("MESA_VK_DEVICE_SELECT");
-    if std::env::var("CUBARIUM_TEST_GPU_LANE").as_deref() == Ok("5080") {
-        assert_eq!(selector.as_deref(), Ok("10de:2c02!"), "expected the 5080 lab slot");
-        return Some((0x10de, 0x2c02));
-    }
-    // Vesper's RTX 3080 Ti Laptop GPU: the labd lane "3080ti", named by the merge checks.
-    if std::env::var("CUBARIUM_TEST_GPU_LANE").as_deref() == Ok("3080ti") {
-        assert_eq!(selector.as_deref(), Ok("10de:2420!"), "expected the 3080ti lab lane");
-        return Some((0x10de, 0x2420));
+    if let Ok(lane) = std::env::var("CUBARIUM_TEST_GPU_LANE") {
+        let ids = selector
+            .as_deref()
+            .ok()
+            .and_then(|s| s.strip_suffix('!'))
+            .and_then(|s| s.split_once(':'))
+            .and_then(|(v, d)| Some((u32::from_str_radix(v, 16).ok()?, u32::from_str_radix(d, 16).ok()?)));
+        return Some(ids.unwrap_or_else(|| {
+            panic!("lab lane {lane}: MESA_VK_DEVICE_SELECT must be vendor:device! (got {selector:?})")
+        }));
     }
     (selector.as_deref() == Ok("10de:2b85!")).then_some((0x10de, 0x2b85))
 }

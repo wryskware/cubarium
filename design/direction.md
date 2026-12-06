@@ -732,6 +732,78 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **A resting Veilhound still takes prey that comes to it** (Wrysk 2026-12-05, on a hound with an empty stomach and a reserve above the search line, which does not patrol but still starts a hunt on prey it senses and joins a packmate's hunt; offered "leave it / it ignores live prey too until its reserve drops below the line / it joins a packmate's hunt but never starts one itself"): "1, leave it".
 - **A carrying Veilhound holds the den for the last third of term, then while nursing** (Wrysk 2026-12-05, on when the hold starts; offered "the last third of term, then while nursing; she hunts with the pack early in pregnancy / the whole pregnancy / only from birth"): "1, last third then while nursing like wolves do". The share is a knob.
 - **A fed Veilhound feeds pups, then the mother, then the wounded** (Wrysk 2026-12-05, on the order at the den, where the carrier came last only because nothing said otherwise; offered "pups, then the carrier or nursing mother, then wounded / keep pups, wounded, mother / whoever is leanest"): "1, pups then the mother then wounded".
+- **Abundance for a second Veilhound litter is the pair's own sustained condition** (Wrysk 2026-12-05, on the reading as built: both mates at a high reserve and not hungry over the last days, knobs; a well-fed first pair counts too; offered "keep it as built / add a pack-size condition / add a prey reading"): "1, keep it as built".
+- **How Veilhound packs are counted stays as built** (Wrysk 2026-12-05, on the readout's two details: one hound with ties into two packs does not fuse them, and a helper is counted in the pack holding its strongest tie; offered "keep both / any tie fuses / show the counts both ways first"): "1, keep both".
+- **A Veilhound needs no stake to fight** (Wrysk 2026-12-05, on the rule that a hound displays or chases only with its ground, den or young nearby, so two packs meeting away from both dens would never fight; offered "no stake needed: packs that meet can escalate anywhere, decided by numbers and old hounds, the den and young making a side fight harder / a stake is still needed / no stake needed but away from dens it stops at the chase"): "1, no stake needed, follow the wolves".
+- **The winning Veilhound chases anywhere, up to the limit; hounds should keep off other packs' ground unless the risk is worth it** (Wrysk 2026-12-05, on the chase after a side yields, which was limited to the winner's own ground; offered "the winner chases anywhere, up to the distance limit, and strikes a hound it catches / only near its own den or young / no chase"): "1, chase anywhere up to the limit like wolves do. but if theres always a chase and an attack, like wolves normally would not go in other wolves teritory unless the risk was worth it. and idk if we model anything as sophistcated as that." The second half is a stated concern, not yet a decided rule: how hounds weigh entering marked ground is open.
+- **A patrolling Veilhound keeps off other packs' ground unless in real need** (Wrysk 2026-12-05, told that marks today only make a prey chase worth less on foreign ground and bar dens there, while the patrol ignores them; offered "the patrol turns back at fresh foreign marks and crosses only when its reserve is low (a knob) / leave the patrol as it is / never cross"): "1, keep off unless in real need like wolves do".
+- **The Veilhound's spent-trail rule stays as built** (Wrysk 2026-12-05, on a hound that gives up a carrion scent taking no trail again until it has stopped smelling carrion once; offered "keep it as built / reset after a fixed time instead / show how often it triggers first"): "1, keep it as built".
+- **When Veilhound mates hold two dens, the older den wins** (Wrysk 2026-12-05, on the tie-break after "a mate with a den stays against one with none" and "a den with a litter stays"; offered "keep the older den wins / the female's den wins / look up what wolves do first"): "1, keep the older den wins".
+- **The Veilhound's chase starts when the loser breaks off, at a speed set by a knob** (Wrysk 2026-12-06, after the built rule turned out to give almost no chases: the winner waited out the whole display while the loser left, and followed at a walk; offered "the chase starts the moment the loser breaks off, at a speed set by a knob that starts at walking pace / starts at once and runs at a sprint, so most decisive fights end in a death / leave it as built"): "1 is fine". The knob starts harmless and can make the chase dangerous later.
+- **A den-holding Veilhound mother may go to a meal within her young pups' reach, and they come with her** (Wrysk 2026-12-06, on a mother who ate only within the den radius (4 m) while her young pups could walk to a carcass 10 m out; Wrysk first asked "can pups not just follow the mother if she goes further?" (older pups already do, and she is no longer held then; the gap is pups below the travel age); offered "she may go to a meal she knows of within the 10 m her young pups can reach, and they come with her / young pups follow their mother anywhere / lower the travel age / leave it"): "ok makes sense. 1 is fine then".
+- **A Veilhound's hunt in hand is never interrupted by a meeting** (Wrysk 2026-12-06, after own ground stopped counting in meetings, which had been the only place a hunt was protected; offered "keep it: a hunt in hand is never interrupted, anywhere / a meeting always breaks off a hunt / only a hungry hound keeps hunting"): "1, keep it".
+- **Size counts on both sides of a Veilhound meeting** (Wrysk 2026-12-06, told that each opponent is weighed by its size relative to the hound while its own packmates all count the same; offered "count size on both sides / drop size from both sides / leave it as built"): "1, count size on both sides."
+- **Show an animal's size in the game, some day** (Wrysk 2026-12-06, in the same answer; a note for later, not scheduled): "btw i dont think we show size anywhere in the game. we might want to make a note to show this at some point with model variants that correspond to like physical size / amount of reserves."
+- **A Veilhound pup never runs from its own pack; adapt the bond model toward scent, not exceptions** (Wrysk 2026-12-06, told that a pup treats a grown packmate that has not yet fed or tended it as a stranger and runs from it; offered "a pup never runs from a member of its own pack / leave it: a pup trusts only hounds that have cared for it"): "1, a pup never runs from its own pack. yeah i think our bond system the way we made it is a poor approximation. scent markers are more important for animals liek wolves, although they have memory of interactions too of course. we might want to extend or adapt the bonding model rather than making exceptions or workarounds". A leaning on the bond model as a whole: recognition by scent first, memory of interactions on top; no design for it is decided yet.
+- **Veilhounds of two packs at one carcass: the meeting goes on until one side yields** (Wrysk 2026-12-06, told that two hungry hounds of different packs fight once, end up back to back, lose track of each other and eat side by side by accident; offered "the meeting goes on until one side yields, the loser leaves and the winner eats; a hound keeps track of a rival it has just fought even when it cannot see it for a moment / after one exchange they settle and eat side by side, as a real rule / leave it as built"): "1".
+- **The Veilhound bond model becomes a carried pack odour, with kin from the family tree and memory on top** (Wrysk 2026-12-06, choosing among the three designs in `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`: "a carried pack odour, with kin from the family tree and memory on top / the den as the pack's smell / count a packmate's packmate"): "1". The proposal's further decisions (how kin is known, what changes a hound's odour, howls, marks, the reach of no sibling pairing, the pack count) are still open.
+- **Veilhound kin is known for life from the family tree** (Wrysk 2026-12-06, decision 2 of the scent-bonds proposal; told the tree also "knows" a sibling born after the hound left home, and offered "the family tree, as is / the family tree, but only kin born before the hound left home / memory slots that never fade"; Wrysk first said of real memory against the tree: "hmm i mean 2 sounds better but im not sure anyone would notice if we cheated and did 1", then): "1 is fine".
+- **A Veilhound with its mouth on the meat holds it harder** (Wrysk 2026-12-06, a leaning). Measured on branch
+  `bonds-rival`: two evenly matched hungry hounds at one carcass strike each other in the same instant, both yield,
+  and then yield to each other again about every 4 seconds (64 times in 90 seconds) while almost nothing is eaten.
+  Offered: (1) a hound with its mouth on the meat gets added resolve, a knob, the way the den and young nearby
+  already add it, so whichever gets back to the carcass first holds it and the other yields at the display;
+  (2) a hound that yielded keeps away from that rival for a set time; (3) leave it. Wrysk: "1, mouth on the meat
+  adds resolve". Wolf framing given with the question: the wolf note says nothing on draws; from memory, unchecked,
+  a wolf on a carcass defends it harder than one arriving.
+- **A Veilhound's pack odour changes only by sleeping beside packmates** (Wrysk 2026-12-06, a leaning; decision 3
+  of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) only sleeping beside resting
+  packmates blends a hound's odour toward theirs over a set number of days, a knob; a hound that leaves keeps its
+  odour; (2) any calm time near others; (3) sleeping together plus a slow fade when alone, so a loner gone very long
+  smells foreign. Wrysk: "1, only sleeping beside packmates". Wolf framing given with the question: the wolf note
+  says nothing on how pack scent is picked up; the rest was from memory, unchecked.
+- **A Veilhound's howl is read by the caller's pack odour** (Wrysk 2026-12-06, a leaning; decision 4 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) a howl counts as "ours" if the
+  caller carries our odour, a simplification (a voice heard is treated as a smell known); (2) by voice memory, the
+  existing memory slots; (3) either. Wrysk: "1, by the caller's pack odour.. sure". Wolf framing given with the
+  question: the wolf note says howling advertises location and strength; that wolves tell individual howls apart
+  was from memory, unchecked.
+- **A Veilhound's scent mark carries its pack's odour** (Wrysk 2026-12-06, a leaning; decision 5 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) the mark carries the pack's odour:
+  any packmate reads it as "ours" and can refresh it, and it outlives the hound that left it; (2) the mark carries
+  the individual, whose odour is looked up at read time (unreadable once its maker dies); (3) both stored. Wrysk:
+  "1, the mark carries the pack's odour". Wolf framing given with the question: the wolf note says the breeding
+  pair marks and marks last two to three weeks; it does not say how own and foreign marks are told apart. Open,
+  to be asked on its own: today every grown den-holding hound marks, in wolves only the breeders.
+- **Veilhound siblings and parent-young never pair; lesser kin only after the waiting time** (Wrysk 2026-12-06, a
+  leaning; decision 6 of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) no pairing
+  at relatedness 0.5 or more, ever; lesser kin (0.25: half-siblings, aunts, uncles, grandparents) pair only after
+  the kin waiting time, as today; (2) no pairing with any close kin, ever; (3) siblings may pair only when a hound
+  knows no unrelated grown hound. Wrysk: "1, siblings and parent-young never pair". Wolf framing given with the
+  question, from the wolf note: wolves avoid incest (16 mated pairs in two populations were unrelated or distant
+  kin), yet breed with close kin where no unrelated mate exists (Isle Royale).
+- **The Veilhound pack read-out groups by shared odour** (Wrysk 2026-12-06, a leaning; decision 7 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) hounds whose odours match are one
+  pack in the census and tools, breeding pairs still from the mate memory, so the read-out counts the groups the
+  hounds act on; (2) keep it by memory ties as today. Wrysk: "1, by shared odour".
+- **Only the breeding pair of a Veilhound pack scent-marks** (Wrysk 2026-12-06, a leaning, taken on the agent's
+  recommendation). The question was to be asked on its own: today every grown hound that holds a den marks; in
+  wolves the breeders mark and subordinates mostly do not (wolf note section 7). Recommended: only a hound with a
+  mate marks, so a pack with no pair holds no marked ground until a pair forms; packmates still read the pack's
+  marks as their own. Wrysk, before the options were laid out: "just do your recommendation. ive been choosing
+  what youve recommended for like evrey decision so far lol".
+- **Veilhound rule details taken by the agent on Wrysk's go** (2026-12-06; Wrysk: "just do your recommendation.
+  ive been choosing what youve recommended for like evrey decision so far lol"; leanings, each reported to Wrysk
+  at the time, none asked as a question). At a carcass: a hound displaying or fighting takes no mouthful until the
+  meeting is settled; a hound that yielded keeps beyond meeting range of that rival for a set time (knob
+  `pack.tactics.yield_keep_off_s`, 60 s; real starvation ends it early), built because the feeding bonus alone,
+  measured, left the loser returning every few seconds (this was option 2 of the draw question, which Wrysk had
+  not picked; told to Wrysk as such); a draw, where both yield, leaves no winner or loser, each remembers the other
+  as an acquaintance; a hound chasing a rival off does not yield mid-chase. Pack odour: a mark carries its maker's
+  full odour and is read by the same match rule as a hound; every hound always has an odour (one placed alone
+  gets a key of its own); odour moves only in light rest beside a sleeping hound; littermates keep their memory
+  of each other; "has a mate" for marking means its own mate is alive. Open look call for Wrysk: the inspector
+  shows the odour on the Group line.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that

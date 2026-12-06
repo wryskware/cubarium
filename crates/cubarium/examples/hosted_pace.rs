@@ -134,7 +134,15 @@ fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::
     let encodes = b.encodes - a.encodes;
     let snaps = b.snapshots - a.snapshots;
     let calls = b.present_calls - a.present_calls;
+    // PACK-MARKS: with CUBARIUM_PACK_LAPS=1, the snapshot copy's parts, ms a snapshot.
+    let before: std::collections::HashMap<&str, f64> = a.post_laps.iter().collect();
+    let post_laps: serde_json::Map<String, serde_json::Value> = b
+        .post_laps
+        .iter()
+        .map(|(k, v)| (k.to_string(), serde_json::json!(per(v - before.get(k).copied().unwrap_or(0.0), snaps))))
+        .collect();
     serde_json::json!({
+        "post_laps": post_laps,
         "pictures_s": free as f64 / dt,
         "versions_s": adopt as f64 / dt,
         "ticks_s": ticks / dt,

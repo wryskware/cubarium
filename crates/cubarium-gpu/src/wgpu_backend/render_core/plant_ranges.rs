@@ -71,10 +71,6 @@ pub(super) struct PlantRanges {
 }
 
 impl ShapeLib {
-    fn model(&self, id: u32) -> &[[u32; 4]] {
-        self.heads.get(id as usize).map_or(&[], |h| &self.cells[h[0] as usize..(h[0] + h[1]) as usize])
-    }
-
     fn add_footprint(&self, r: &GpuInstance, id: u32, fill: &[u32; 4],
         dims: (u32, u32, u32), wrap: bool, pages: &mut Footprint, halo: &mut BTreeSet<u32>) {
         let (w, h, d) = dims;

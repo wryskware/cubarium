@@ -22,7 +22,6 @@
 //! within half a voxel of its surface) applied to the finest model at that level's voxel, so
 //! thin parts (legs, petals) stay at every level as today's bake keeps them.
 
-use std::collections::HashMap;
 
 /// One level's voxels, dense over its box.
 #[derive(Clone, Debug, PartialEq)]
@@ -519,7 +518,8 @@ impl LodState {
 /// Levels per instance, by a key that stays the instance's from frame to frame.
 #[derive(Clone, Debug, Default)]
 pub struct LodBook {
-    states: HashMap<u64, LodState>,
+    /// PIC-FINE: FxHash (a frame steps every instance's state; the order is never read).
+    states: rustc_hash::FxHashMap<u64, LodState>,
 }
 
 impl LodBook {

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use super::super::sky::{REFERENCE_FOV_DEG, REFERENCE_ROWS, REFERENCE_SCALE, focus_depth, sky_raster, view_focus_depth};
+use super::super::rock_look::RockDraw;
 use super::super::{DEFAULT_THRESHOLD, SkyMap};
 use super::*;
 use crate::weather::{Look, Rain, Weather, WeatherEase};
@@ -537,7 +538,10 @@ fn haze_by_distance_grows_with_depth_from_its_start_and_matches_todays_at_the_fo
     let draw = |rig: &Rig, haze: bool, rule: HazeRule| {
         let mut core = rig.core();
         core.set_sky(SkyLook { haze: rule, focus_depth: focus, ..sky(false, false, false) });
-        rig.shot(&mut core, &view, CoreLook { aa: Antialias::None, haze, ..CoreLook::default() })
+        // The wall's top is bare rock under the sky: today's rock by name (ROCK-BLEND's
+        // cap-grain lifts tops and flecks them pale, and the haze read off a pale texel takes
+        // a sRGB step's rounding over the 0.02 tolerance).
+        rig.shot(&mut core, &view, CoreLook { aa: Antialias::None, haze, rock: RockDraw::TODAY, ..CoreLook::default() })
     };
     let clear = draw(&rig, false, HazeRule::Distance);
     let by_z = draw(&rig, true, HazeRule::WorldZ);

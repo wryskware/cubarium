@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox, horizon::Bend};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
 
@@ -304,6 +304,11 @@ pub struct FreeRig {
     /// ([`Self::advance_framed`]). [`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)
     /// until then, the limit before.
     pub pitch_min: f32,
+    /// HORIZON: the bend the land is drawn under (its strength and play area; measured from
+    /// whichever focus the camera has, [`Bend::centred`]), so a pan holds the point pressed on
+    /// where it is DRAWN under the cursor and an orbit keeps its pivot's pixel. Flat until the
+    /// app sets it (`Hosted`, from the frame shown).
+    pub bend: Bend,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -322,6 +327,8 @@ struct PanHold {
 struct Pivot {
     at: [f32; 3],
     held: bool,
+    /// HORIZON: the world point `at` is the drawn place of (equal when flat).
+    world: [f32; 3],
 }
 
 impl FreeRig {
@@ -339,6 +346,7 @@ impl FreeRig {
             pitch_min: cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN,
             held: None,
             drawn: None,
+            bend: Bend::default(),
         }
     }
 
@@ -390,17 +398,18 @@ impl FreeRig {
         }
     }
 
-    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor, voxels;
-    /// `None`, sky: about the focus), taken on the lap nearest the asked focus. Locked: no
-    /// orbit, no pivot.
+    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor as
+    /// DRAWN, voxels: HORIZON's bend lowers far land; `None`, sky: about the focus), taken on
+    /// the lap nearest the asked focus. Locked: no orbit, no pivot.
     pub fn grab(&mut self, pivot: Option<[f32; 3]>, wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        let bend = self.bend.centred([self.target.focus[0], self.target.focus[2]]);
         self.pivot = pivot
             .filter(|p| self.lock.is_none() && p.iter().all(|v| v.is_finite()))
             .map(|p| wraps.nearest(self.target.focus, p))
             // CAM-COLLIDE: the eased camera turns about the point that, moved by the clearance's
             // offset, is the one pressed on, so the pressed point holds its pixel in the picture.
-            .map(|p| Pivot { at: std::array::from_fn(|i| p[i] - self.clearance_offset()[i]), held: true });
+            .map(|p| Pivot { at: std::array::from_fn(|i| p[i] - self.clearance_offset()[i]), held: true, world: bend.unbent(p) });
     }
 
     /// ORBIT-PIVOT: the drag is let go. The drawn camera keeps easing about the pivot until it
@@ -430,7 +439,25 @@ impl FreeRig {
         }
         let lowest = self.lowest();
         match self.pivot() {
-            Some(p) => self.target.orbit_about_within(p, dyaw, dpitch, lowest),
+            Some(p) => {
+                let before = self.target.focus;
+                self.target.orbit_about_within(p, dyaw, dpitch, lowest);
+                // HORIZON: the turn about the drawn pivot moved the focus the bend is measured
+                // from, so the pivot's world point is now drawn at another height (a tilt
+                // changes its ground distance from the focus; a turn about the upright through
+                // it does not). The whole camera follows that height, so the point keeps its
+                // pixel; the pivot is where it is now drawn.
+                if !self.bend.is_flat()
+                    && let Some(pv) = self.pivot.as_mut()
+                {
+                    let sunk = |f: [f32; 3]| self.bend.centred([f[0], f[2]]).drop_at(pv.world);
+                    let lift = sunk(before) - sunk(self.target.focus);
+                    if lift.is_finite() {
+                        self.target.focus[1] += lift;
+                        pv.at[1] += lift;
+                    }
+                }
+            }
             None => self.target.orbit_within(dyaw, dpitch, lowest),
         }
     }
@@ -519,7 +546,15 @@ impl FreeRig {
     /// middle shows). Already nearer (the eye in foliage), zooming in leaves it where it is.
     pub(super) fn zoom_to_ground_near(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps, nearest: f32) {
         shown.focus = wraps.nearest(self.current.focus, shown.focus);
+        let bend = self.bend.centred([shown.focus[0], shown.focus[2]]);
         shown.refocus(depth);
+        // HORIZON: the ground the middle shows is DRAWN at the new focus; the focus is the world
+        // point it is of. The bend is measured from the focus, so that point is drawn at its own
+        // height from now on, and the camera rises with it: it keeps its pixel (the middle).
+        let lift = bend.drop_at(shown.focus);
+        if lift.is_finite() {
+            shown.focus[1] += lift;
+        }
         let on_ground = |c: CoreCamera| {
             let p = wraps.nearest(c.focus, shown.focus);
             (0..3).all(|i| (p[i] - c.focus[i]).abs() < 1e-3)
@@ -558,8 +593,9 @@ impl FreeRig {
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
     /// levels"): a pan drag is pressed at picture point `q` of a `size` picture, over world
-    /// point `surface` (what the cursor is over; `None`, sky: where the press's ray meets the
-    /// level of the drawn focus). [`Self::pan_to`] keeps that point under the cursor, at every
+    /// point `surface` (what the cursor is over, unbent: HORIZON's [`Bend::unbent`] of the
+    /// point drawn there; `None`, sky: where the press's ray meets the level of the drawn
+    /// focus as drawn). [`Self::pan_to`] keeps that point under the cursor, at every
     /// zoom and tilt, perspective or orthographic, locked or free.
     pub fn pan_grab(&mut self, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
         self.pan_grab_from(self.camera(), q, surface, size, wraps);
@@ -568,10 +604,12 @@ impl FreeRig {
     /// Begin a drag using the camera of the picture handed over to the player.
     pub(super) fn pan_grab_from(&mut self, shown: CoreCamera, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        // HORIZON: a sky press holds the point of the focus's level drawn under it.
+        let bend = self.bend.centred([shown.focus[0], shown.focus[2]]);
         let at = surface
             .filter(|p| p.iter().all(|v| v.is_finite()))
             .map(|p| wraps.nearest(self.target.focus, p))
-            .or_else(|| shown.level_point(q, size, shown.focus[1]));
+            .or_else(|| shown.level_point_bent(q, size, shown.focus[1], bend));
         self.pan = Some(PanHold { at, last: q });
     }
 
@@ -592,7 +630,7 @@ impl FreeRig {
                 let off = self.clearance_offset();
                 let mut drawn = self.target;
                 drawn.focus = std::array::from_fn(|i| drawn.focus[i] + off[i]);
-                if drawn.hold_under(p, q, size) {
+                if drawn.hold_under_bent(p, q, size, self.bend) {
                     self.target.focus[0] = drawn.focus[0] - off[0];
                     self.target.focus[2] = drawn.focus[2] - off[2];
                 }
@@ -1051,8 +1089,19 @@ pub struct FreeFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeCpu {
     pub uploads_ms: f64,
+    /// PIC-SHAPES: within `uploads_ms`, the walk renderer's upload-only record, and the GPU
+    /// world's frame (its own submission included).
+    pub upload_record_ms: f64,
+    pub feed_ms: f64,
     pub prepare_fine_ms: f64,
+    /// PIC-FINE: the fine models' share of `prepare_fine_ms` (instances, poses, cover puts),
+    /// the vines' being the rest.
+    pub fine_models_ms: f64,
     pub record_ms: f64,
+    /// TRACED-PACE: within `record_ms`, the mesh inputs (remeshes queued, hidden cells) before
+    /// the core records, and the core's hardware sun step (its structures' sync) inside it.
+    pub inputs_ms: f64,
+    pub sun_ms: f64,
     pub submit_ms: f64,
     pub total_ms: f64,
     pub fine: Option<cubarium_gpu::wgpu_backend::render_core::FineCpu>,
@@ -1701,6 +1750,9 @@ pub struct FreeSubmit {
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
     pub cpu: FreeCpu,
+    /// PIC-SHAPES: the world tick of the version a submitted picture shows (under the GPU
+    /// world; `None` without one).
+    pub world_tick: Option<u64>,
 }
 
 /// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
@@ -1987,7 +2039,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_upload_only(true);
             self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
+            let record_at = Instant::now();
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            out.cpu.upload_record_ms = record_at.elapsed().as_secs_f64() * 1e3;
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             if let Err(e) = recorded {
@@ -2019,7 +2073,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
+        let feed_at = Instant::now();
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
         if let Some(fault) = upload_scope.end() {
             return Ok(self.free_core_fault(flight, size, fault, at));
@@ -2118,6 +2174,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
+        out.cpu.fine_models_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
         // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
         // next frame) and charges the fit like the fine models'.
@@ -2189,11 +2246,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // MODELS-WORLD/MODELS-SHADOW: the cells the drawn building models stand in for leave
         // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
         let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
+        out.cpu.inputs_ms = record_at.elapsed().as_secs_f64() * 1e3;
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
         });
         out.cpu.record_ms = record_at.elapsed().as_secs_f64() * 1e3;
+        #[cfg(feature = "rtx")]
+        { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
         let submit_at = Instant::now();
         // Its timing slot is taken once recorded whole (given back if it is not submitted).
@@ -2249,6 +2309,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
+        out.world_tick = self.feed_world.as_ref().map(|f| f.shown_tick);
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));
@@ -2715,6 +2776,8 @@ mod tests {
         };
         let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
         p.wrap_z = true;
+        // The torus haze's own start (today's land's end, by name: the others move the fade).
+        p.horizon.end = cubarium_gpu::wgpu_backend::render_core::horizon::LandEnd::Today;
         p.torus_haze_start_worlds = 1.1;
         p.torus_zoom_low_pitch_deg = 32.0;
         p.torus_zoom_steep_pitch_deg = 73.0;
@@ -3646,3 +3709,13 @@ mod pan_tests;
 #[cfg(test)]
 #[path = "free_cam_clear_tests.rs"]
 mod clear_tests;
+
+/// HORIZON-CURVE: pan, sky press, pivot tilt and wheel anchor under the bend.
+#[cfg(test)]
+#[path = "free_cam_bend_tests.rs"]
+mod bend_tests;
+
+/// HORIZON-TESTS: the free camera across the new tilt range over rising land (independent pass).
+#[cfg(test)]
+#[path = "free_cam_horizon_indep_tests.rs"]
+mod horizon_indep_tests;

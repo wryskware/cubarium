@@ -105,12 +105,8 @@ class SendAwayTests(ReserveCase):
         self.d.schedule()
         self.assertEqual(self.launched, [("cpu", "run", "far")])
 
-    def test_an_idle_desktop_without_gpu_work_keeps_most_free_order(self):
-        self.remote(cpus=6)
-        self.task("cpu", threads=2, mem_gb=2)
-        self.d.schedule()
-        self.assertEqual(self.launched, [("cpu", "run", "desktop")])
-        self.assertNotIn("sent to", self.status())
+    # An idle desktop no longer keeps most-free order for CPU work that can leave (LABD-SPREAD,
+    # 2026-12-05): tests/test_reserve_spread.py SpreadTests.
 
     def test_a_host_that_is_down_is_skipped(self):
         self.remote("gone", cpus=8, up=False)
@@ -130,18 +126,21 @@ class SendAwayTests(ReserveCase):
 
 class ReserveKeptTests(ReserveCase):
     def test_reserve_is_kept_for_a_waiting_gpu_task_and_that_task_starts(self):
+        # The CPU task could run on far, which is busy now (a desktop-only task is never held:
+        # LABD-SPREAD, tests/test_reserve_spread.py DesktopOnlyTests).
         self.remote(cpus=8)
+        self.busy(8, job="farbusy", host="far")
         self.busy(10, local_only=True)
         self.busy(4, job="short", local_only=True)
         # The CPU task ranks first and fits the 2 free threads; the GPU task (4 threads) does not fit yet.
-        self.task("cpu", jp=10, threads=2, mem_gb=2, local_only=True)
+        self.task("cpu", jp=10, threads=2, mem_gb=2)
         self.task("gpu", submitted=2, threads=4, mem_gb=8, gpu=True)
         self.d.schedule()
         self.assertEqual(self.launched, [])
         reason = self.row("cpu")["reason"]
-        self.assertIn("held off desktop", reason)
-        self.assertIn("gpu/run", reason)
-        self.assertIn("held off desktop", self.status())
+        # It waits for far rather than reserve the desktop, and says the desktop is kept for GPU work.
+        self.assertIn("on far (reserved)", reason)
+        self.assertIn("not on desktop: desktop kept for 1 waiting GPU task", reason)
         # 4 threads free up: room for the GPU task, which the higher-ranked CPU task may not take.
         self.d.store.update("tasks", dict(job="short", name="run"), state="done")
         self.d.schedule()
@@ -151,8 +150,10 @@ class ReserveKeptTests(ReserveCase):
         self.assertEqual(self.launched, [("gpu", "run", "desktop"), ("cpu", "run", "desktop")])
 
     def test_a_prebuild_for_a_desktop_gpu_task_counts_as_gpu_work(self):
+        self.remote(cpus=8)
+        self.busy(8, job="farbusy", host="far")
         self.busy(12, local_only=True)
-        self.task("cpu", jp=10, threads=2, mem_gb=2, local_only=True)
+        self.task("cpu", jp=10, threads=2, mem_gb=2)
         # The Godot check's shape: a CPU prebuild, then a GPU run on the prebuild's host.
         self.task("godot", "run-prebuild", submitted=2, threads=4, mem_gb=8, local_only=True,
                   meta=dict(prebuild_for="run"))

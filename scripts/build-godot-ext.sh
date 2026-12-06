@@ -6,27 +6,36 @@
 #
 #   scripts/build-godot-ext.sh            # debug build
 #   scripts/build-godot-ext.sh --release  # release build (what the ambient piece runs)
+#   scripts/build-godot-ext.sh --lib PATH # install a library built elsewhere (scripts/app-ext-remote.py)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 profile=debug
 args=()
+prebuilt=
 if [[ "${1:-}" == "--release" ]]; then
     profile=release
     args+=(--release)
+elif [[ "${1:-}" == "--lib" ]]; then
+    prebuilt="$(realpath "${2:?--lib needs a path}")"
+    profile=prebuilt
 fi
-cargo build -p cubarium-godot "${args[@]}"
-target="${CARGO_TARGET_DIR:-target}"
 case "$(uname -s)" in
     Darwin) lib=libcubarium_godot.dylib ;;
     *) lib=libcubarium_godot.so ;;
 esac
+if [[ -n "$prebuilt" ]]; then
+    built="$prebuilt"
+else
+    cargo build -p cubarium-godot "${args[@]}"
+    built="${CARGO_TARGET_DIR:-target}/$profile/$lib"
+fi
 mkdir -p game/bin game/.godot
 # Install by rename, never by copying over the old file. A running Godot maps
 # game/bin/$lib; `cp` truncates that same inode and rewrites it, and the next page the
 # process faults in from it is past the file's end for a moment, which is SIGBUS
 # (2026-10-08: the app died founding candidates while an agent rebuilt the extension).
 # A rename leaves the running process on the old inode and the next launch on the new one.
-cp "$target/$profile/$lib" "game/bin/.$lib.new"
+cp "$built" "game/bin/.$lib.new"
 mv -f "game/bin/.$lib.new" "game/bin/$lib"
 grep -qx 'res://cubarium.gdextension' game/.godot/extension_list.cfg 2>/dev/null \
     || echo 'res://cubarium.gdextension' >> game/.godot/extension_list.cfg

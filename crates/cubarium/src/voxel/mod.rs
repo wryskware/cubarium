@@ -615,6 +615,20 @@ pub struct RenderConfig {
     pub clouds_far: bool,
     /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
     pub clouds_weather: cubarium_voxel::registry::CloudWeather,
+    /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
+    /// default (ROCK-BLEND, Wrysk's pick: a toned-down pale cap with grain on bare rock tops,
+    /// its amounts in `[render.rock]`); "today" is the picture before ROCK-LOOK; the other
+    /// options "lift", "lift-more", "pale-cap", "slate", "rose", "grain", "strata" (see
+    /// [`cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook`]).
+    pub rock_look: cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook,
+    /// ROCK-BLEND: fine strata on rock's sides with any look: `rock_strata = "none"`, the
+    /// default, or "seams", "bands", "veins"
+    /// ([`cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata`]).
+    pub rock_strata: cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata,
+    /// ROCK-BLEND: bare rock's amounts (`[render.rock]`,
+    /// [`cubarium_voxel::registry::rock_look`]): cap-grain's cap, grain and fleck share, and
+    /// the strata's strength.
+    pub rock: cubarium_voxel::registry::RockLookConfig,
 }
 
 impl RenderConfig {
@@ -628,6 +642,21 @@ impl RenderConfig {
             sheen_ceiling: k.sheen_ceiling,
         };
         Ok(())
+    }
+}
+
+impl RenderConfig {
+    /// ROCK-BLEND: how the free camera draws bare rock (`rock_look`, `rock_strata` and the
+    /// `[render.rock]` amounts, checked against their registry rows).
+    pub fn rock_draw(&self) -> Result<cubarium_gpu::wgpu_backend::render_core::rock_look::RockDraw> {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::{RockAmounts, RockDraw};
+        let k = self.rock;
+        cubarium_voxel::registry::rock_look().check(&std::collections::BTreeMap::from([("rock", k)])).map_err(anyhow::Error::msg)?;
+        Ok(RockDraw {
+            look: self.rock_look,
+            strata: self.rock_strata,
+            amounts: RockAmounts { cap: k.cap, grain: k.grain, flecks: k.flecks, strata: k.strata },
+        })
     }
 }
 
@@ -650,6 +679,9 @@ impl Default for RenderConfig {
             clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
             clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
             clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
+            rock_look: Default::default(),
+            rock_strata: Default::default(),
+            rock: Default::default(),
         }
     }
 }
@@ -1160,6 +1192,20 @@ pub enum DaySky {
 }
 
 impl LightConfig {
+    /// HORIZON's knobs as their registry table, for [`cubarium_voxel::registry::HorizonConfig::check`].
+    pub fn horizon_config(&self) -> cubarium_voxel::registry::HorizonConfig {
+        cubarium_voxel::registry::HorizonConfig {
+            horizon: self.horizon,
+            horizon_worlds: self.horizon_worlds,
+            horizon_band_worlds: self.horizon_band_worlds,
+            horizon_limb_worlds: self.horizon_limb_worlds,
+            horizon_curve_worlds: self.horizon_curve_worlds,
+            horizon_deep_curve_worlds: self.horizon_deep_curve_worlds,
+            horizon_flat_worlds: self.horizon_flat_worlds,
+            camera_pitch_min_deg: self.camera_pitch_min_deg,
+        }
+    }
+
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
@@ -1511,9 +1557,15 @@ pub fn load_models(cfg: &VoxelConfig) -> Option<std::sync::Arc<model::ModelLibra
 /// ([`cubarium_session::params::config_table`]).
 pub fn load_config(path: &Path) -> Result<VoxelConfig> {
     let table = config_table(path)?;
-    table
+    let cfg: VoxelConfig = table
         .try_into()
-        .with_context(|| format!("parsing the voxel config {}", path.display()))
+        .with_context(|| format!("parsing the voxel config {}", path.display()))?;
+    cfg.light
+        .horizon_config()
+        .check()
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+    Ok(cfg)
 }
 
 // --- The run -------------------------------------------------------------------------

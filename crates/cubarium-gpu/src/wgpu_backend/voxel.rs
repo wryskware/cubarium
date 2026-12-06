@@ -2177,6 +2177,7 @@ impl VoxelRenderer {
                 p.base,
                 self.view_x,
                 p.width * p.s,
+                !self.upload_only,
             )? as u64;
             (p.lit && self.figures.has_tiles())
                 .then(|| crate::figures::sun_map(p.width, p.height, p.depth, self.look.sun))

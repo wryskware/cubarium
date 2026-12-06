@@ -39,7 +39,8 @@ priority sees their threads as free (Usage.release); their memory is always char
 (`lab pause`, or a unit frozen from outside) give their threads back to everyone; their memory and
 GPU slot stay charged.
 
-GPU: true requests the 5090; a device name requests that lane (Host.gpu_lanes). Each device
+GPU: true asks for any card: it is the 5090's here, and labkit/gpuguard.py (any_card) moves it to
+  another card that can run it now; a device name requests that lane (Host.gpu_lanes). Each device
   admits one exclusive task, including paused/frozen tasks. Opt-in shared 5090 tasks
   may overlap up to Host.gpu_share_max, subject to the guard's VRAM budget. Legacy
   hosts default to a single 5090. Paused/frozen tasks retain their GPU claims.
@@ -67,8 +68,8 @@ the task itself, every pass, so queued tasks follow the rules too:
     (meta toolchain = "self") and needs none. `toolchain_note` names hosts barred only by this.
   - local files: local_only, hidden (scripts/hidden.sh is local), and meta.local_inputs (the
     command kind: argv/cwd naming local paths that `files` does not stage) run on a local host only.
-  - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true is the 5090; the
-    5080 and the remote lanes, core.REMOTE_GPU_LANES, only when a spec names them).
+  - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true fits as the 5090;
+    labkit/gpuguard.py gives it the 5080 or a remote lane, core.REMOTE_GPU_LANES, when the 5090 cannot).
   - same host: a job with `timing`, or `same_host = true`, keeps its tasks on the host of its first
     placed task and, for L3 tasks, in groups of that task's L3 size class (`same_host_bind`, set by
     the scheduler as transient Task.l3_classes; Host.l3_mb, sysfs on a local host).
@@ -130,7 +131,7 @@ class Host:
     gpu_reserve_threads: int = 0     # kept for this local host's GPU-lane tasks (labkit/reserve.py)
     gpu_reserve_mem_gb: float = 0
 
-    gpu_lanes: list | None = None    # named devices; true always requests 5090
+    gpu_lanes: list | None = None    # named devices; true asks the 5090 first (gpuguard any_card)
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
     tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote

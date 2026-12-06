@@ -46,6 +46,7 @@ const NewWorld := preload("res://ui/new_world.tscn")
 const MapEditor := preload("res://ui/map_editor.tscn")
 const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
+const DevPanel := preload("res://ui/dev/dev_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
 const Dialog := preload("res://ui/dialog.tscn")
 const SummonPage := preload("res://ui/summon_page.tscn")
@@ -82,6 +83,8 @@ const CURSOR_REST_S := 3.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
+## UI-LOAD: LOADING_DRAW_WAIT_S, shortened by a test of the give-up path.
+var loading_draw_wait_s := LOADING_DRAW_WAIT_S
 var autoload := true
 var start_new := false
 var launch_antialiasing := ""
@@ -121,6 +124,8 @@ var metrics_from_menu := false
 var tabbed
 var guide
 var settings_page
+## DEV-PANEL: the dev panel (apostrophe): live render settings in a strip on one edge.
+var dev_panel
 ## The tabbed page was opened from the pause menu, which it goes back to.
 var tabbed_from_menu := false
 var inspect
@@ -336,7 +341,10 @@ func _actions() -> void:
 			["shell_metrics", [key.call(KEY_BACKSLASH)]],
 			["shell_guide", [key.call(KEY_G), pad.call(JOY_BUTTON_Y)]],
 			["shell_tab_prev", [key.call(KEY_Q), pad.call(JOY_BUTTON_LEFT_SHOULDER)]],
-			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]]]:
+			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]],
+			# DEV-PANEL: the dev panel. The apostrophe: on the main block, and bound to nothing
+			# else (the backquote is the colony's dev menu, Shift + backquote dev colony mode).
+			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]]]:
 		if InputMap.has_action(a[0]):
 			continue
 		InputMap.add_action(a[0])
@@ -437,6 +445,12 @@ func _build_ui() -> void:
 	settings_page.sun_shadows_changed.connect(_on_sun_shadows_changed)
 	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
 	settings_page.fixed_camera_changed.connect(_on_fixed_camera_changed)
+
+	# DEV-PANEL: over the screens (the Settings tab included), under the dialog and the
+	# loading screen. Not an overlay: the world runs and takes input round it.
+	dev_panel = DevPanel.new()
+	dev_panel.shell = self
+	ui.add_child(dev_panel)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -611,6 +625,11 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_echo():
+		return
+	# DEV-PANEL: the dev panel opens and closes over anything, the map editor included.
+	if event.is_action_pressed("shell_dev_panel") and not _typing():
+		get_viewport().set_input_as_handled()
+		dev_panel.toggle()
 		return
 	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
 	if editor_mode and not dialog.is_open():
@@ -893,6 +912,7 @@ func _process(delta: float) -> void:
 	# menu, so Continue showed nothing).
 	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
 	_follow_loading()
+	_sync_view_hold()
 	if tooltip.visible:
 		var at := ui.get_local_mouse_position() + Vector2(18, 18)
 		at.x = clampf(at.x, 8.0, maxf(8.0, ui.size.x - tooltip.size.x - 8))
@@ -1152,6 +1172,11 @@ func open_settings() -> void:
 	open_tabbed("settings")
 
 
+## Zoom scope: the viewer's stored choice, else on.
+func current_scope_enabled() -> bool:
+	return bool(settings.get_value("view", "zoom_scope", true))
+
+
 func _on_scope_changed(enabled: bool) -> void:
 	settings.set_value("view", "zoom_scope", enabled)
 	settings.save(settings_path)
@@ -1371,6 +1396,8 @@ func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
 	var drawn = world_view.get("frame_generation")
 	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0))
+	# LOAD-HOLD: held before the load or founding is sent on, so its install lands held.
+	_sync_view_hold()
 
 
 ## The world is installed: the screen stays until the view draws it.
@@ -1484,7 +1511,7 @@ func _follow_loading() -> void:
 		return
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
 	var drawn := _loading_drawn()
-	if drawn or waited >= LOADING_DRAW_WAIT_S:
+	if drawn or waited >= loading_draw_wait_s:
 		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
 		# of this size (the view's only when it was drawn, not given up on).
 		load_bar.finish(Time.get_ticks_msec())
@@ -1507,6 +1534,7 @@ func _close_loading(failed: bool) -> void:
 	var from: String = _loading.get("from", "")
 	_loading = {}
 	loading.close()
+	_sync_view_hold()
 	if not failed:
 		return
 	if from == "slots":
@@ -1514,6 +1542,31 @@ func _close_loading(failed: bool) -> void:
 		slots.refresh()
 	elif from == "menu" or not has_world():
 		open_menu()
+
+
+## **LOAD-HOLD** (Wrysk, 2026-12-05: "can we pause the sim until the world finishes
+## loading?"): the world does not step while the shell waits for a world to be shown, so the
+## view's load (pipeline compiles, the first encode, the first picture) has the CPU. Held while
+## the loading screen is up (it comes down on the new world's first drawn frame, a failed or
+## cancelled load, or LOADING_DRAW_WAIT_S) and while the picker founds a world (from
+## `found_candidate` until `on_founded` opens the loading screen, or the founding fails or is
+## cancelled). Asked again every frame, so no way the screen comes down can leave it held.
+## Separate from the player's pause (`set_player_paused`): neither reads nor changes it, and
+## shows no paused badge.
+func _view_wait() -> bool:
+	if loading != null and loading.visible:
+		return true
+	return picker != null and picker.has_method("is_founding") and picker.is_founding()
+
+
+func _sync_view_hold() -> void:
+	_set_view_hold(_view_wait())
+
+
+func _set_view_hold(on: bool) -> void:
+	# A session without the hold (an older extension, a test's fake) runs as before.
+	if session != null and session.has_method("set_view_hold"):
+		session.set_view_hold(on)
 
 
 ## What the loading screen says, or "" while it is down (tests and pictures).
@@ -1859,6 +1912,9 @@ func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
 	if problem == "":
 		thumbnail_handoff = before
 		_found_frame = before["frame"]
+		# LOAD-HOLD: the founded world is held from its install (the picker founds it, then
+		# the loading screen waits for its first picture); `_sync_view_hold` lets it go.
+		_set_view_hold(true)
 	return problem
 
 

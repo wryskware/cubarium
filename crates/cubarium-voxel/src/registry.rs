@@ -175,6 +175,42 @@ pub fn meadow_wind() -> &'static Registry {
     ], vec![], vec![]))
 }
 
+/// ROCK-BLEND: bare rock's amounts, `[render.rock]`. Presentation only, never saved. Wrysk,
+/// 2026-12-05: "toned down cap will be good, and combine some grain lift as well". The look
+/// itself is `[render] rock_look` (cap-grain by default) and the strata `[render] rock_strata`
+/// (`cubarium_gpu::wgpu_backend::render_core::rock_look`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockLookConfig {
+    /// cap-grain: how far a sky-facing rock top goes from rock's indigo to the pale
+    /// lilac-grey cap (linear light). 1 is the old `pale-cap` look.
+    pub cap: f32,
+    /// cap-grain: each bare rock voxel's tone within +-this share of its colour.
+    pub grain: f32,
+    /// cap-grain: the share of bare rock voxels drawn as a pale fleck.
+    pub flecks: f32,
+    /// The strata on rock's sides (when `rock_strata` is not "none"): a seam's or vein's mix
+    /// toward its colour; the bands swing their tone by 0.4 of it.
+    pub strata: f32,
+}
+
+impl Default for RockLookConfig {
+    fn default() -> Self {
+        Self { cap: 0.4, grain: 0.28, flecks: 0.125, strata: 0.5 }
+    }
+}
+
+/// `[render.rock]`.
+pub fn rock_look() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.rock.cap", "fraction", Range::fraction(), "cap-grain: how far bare rock tops go from rock's indigo to the pale lilac-grey cap (1 = the old pale-cap look)"),
+        Row::new("render.rock.grain", "fraction", Range::fraction(), "cap-grain: each bare rock voxel's tone within +-this share"),
+        Row::new("render.rock.flecks", "fraction", Range::fraction(), "cap-grain: the share of bare rock voxels drawn as a pale fleck"),
+        Row::new("render.rock.strata", "fraction", Range::fraction(), "strength of the strata on rock's sides (render.rock_strata)"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -956,10 +992,18 @@ impl Registry {
         let Some((last, parents)) = rel.split_last() else {
             return Err(unknown(path));
         };
+        // An optional row with no `*` may sit in a table its default leaves out (one written
+        // only when not default, `[world.exposed_rock]`): its missing parents are made.
+        let make_parents = self.row_for(path).is_some_and(|r| r.optional && r.wildcards() == 0);
         let mut node = tree;
         for seg in parents {
             node = match node {
-                Value::Table(t) => t.get_mut(seg.as_str()),
+                Value::Table(t) => {
+                    if make_parents && !t.contains_key(seg.as_str()) {
+                        t.insert(seg.clone(), Value::Table(toml::Table::new()));
+                    }
+                    t.get_mut(seg.as_str())
+                }
                 Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
                 _ => None,
             }
@@ -1227,13 +1271,14 @@ pub enum Horizon {
     /// The picture before HORIZON: the torus haze alone (`torus_haze_*`), no bend.
     Today,
     /// The land fades into the sky behind it over `horizon_band_worlds` before the distance.
-    #[default]
     Haze,
     /// The ground drops away with distance as on a small world (`horizon_curve_worlds`).
     Curve,
     /// The same on a smaller world (`horizon_deep_curve_worlds`): the first copy sinks.
     CurveDeep,
-    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance.
+    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance. The default (Wrysk,
+    /// 2026-12-06: "curve haze probably").
+    #[default]
     CurveHaze,
 }
 
@@ -1294,6 +1339,30 @@ impl Default for HorizonConfig {
     }
 }
 
+impl HorizonConfig {
+    /// Every knob in its registry range, and the fade the chosen land's end uses
+    /// (`horizon_band_worlds` for `haze`, `horizon_limb_worlds` for `curve-haze`) no longer
+    /// than the draw distance `horizon_worlds`: a longer one would start behind the eye, so
+    /// the land would fade from the eye outward.
+    pub fn check(&self) -> Result<(), String> {
+        horizon().check(self)?;
+        let fade = match self.horizon {
+            Horizon::Haze => Some(("light.horizon_band_worlds", self.horizon_band_worlds)),
+            Horizon::CurveHaze => Some(("light.horizon_limb_worlds", self.horizon_limb_worlds)),
+            Horizon::Today | Horizon::Curve | Horizon::CurveDeep => None,
+        };
+        match fade {
+            Some((key, worlds)) if worlds > self.horizon_worlds => Err(format!(
+                "`{key}` = {worlds} is longer than the draw distance `light.horizon_worlds` = {} (horizon = \"{}\"); \
+                 the fade must end at the draw distance, not start behind the eye",
+                self.horizon_worlds,
+                self.horizon.name()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// HORIZON's knobs in `[light]`.
 pub fn horizon() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
@@ -1303,9 +1372,9 @@ pub fn horizon() -> &'static Registry {
         Row::new("light.horizon_worlds", "larger world-widths", Range::positive(),
             "torus: draw distance from the camera eye; nothing past it is drawn (not today)"),
         Row::new("light.horizon_band_worlds", "larger world-widths", Range::nonneg(),
-            "haze: the fade's width, ending at the draw distance"),
+            "haze: the fade's width, ending at the draw distance; no longer than horizon_worlds"),
         Row::new("light.horizon_limb_worlds", "larger world-widths", Range::nonneg(),
-            "curve-haze: the thin fade's width, ending at the draw distance"),
+            "curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds"),
         Row::new("light.horizon_curve_worlds", "larger world-widths", Range::positive(),
             "curve, curve-haze: radius of the small world the ground bends round"),
         Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),

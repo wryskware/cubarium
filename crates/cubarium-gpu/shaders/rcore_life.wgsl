@@ -23,7 +23,16 @@ fn lifeLinear(z: f32) -> f32 {
     return z * life.ndc.w;
 }
 
-fn lifeDepth(p: vec3<f32>) -> f32 { return dot(life.depthRow.xyz, p) + life.depthRow.w; }
+// HORIZON: the camera's depth of the point as drawn (lowered by the bend, as `lifeCamClip`
+// draws it); the sun's casters are never bent.
+fn lifeDepth(p: vec3<f32>) -> f32 {
+    var drop = 0.0;
+    if (SUN_CASTER == 0u) {
+        let e = max(length(p.xz - life.bend.xy) - life.bend.w, 0.0);
+        drop = life.bend.z * e * e;
+    }
+    return dot(life.depthRow.xyz, p) + life.depthRow.w - drop * life.depthRow.y;
+}
 
 // HORIZON: world point `p`'s clip position from the camera, lowered by the bend as the
 // terrain is (`mesh_raster.wgsl`'s `msBent`); the sun's casters are never bent.

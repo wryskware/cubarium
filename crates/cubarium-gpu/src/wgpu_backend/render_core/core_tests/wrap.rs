@@ -15,6 +15,7 @@
 //! GPU tests: skipped without an adapter, run through labd.
 #![forbid(unsafe_code)]
 
+use super::super::rock_look::RockDraw;
 use super::super::{MESH_4X, Primary};
 use super::*;
 use crate::figures::{CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
@@ -117,8 +118,12 @@ fn camera((focus, yaw, pitch, persp): (Vec3, f32, f32, bool), shift: Vec3) -> Co
     if persp { CoreCamera::perspective(f, yaw, pitch, 40.0, 60.0) } else { CoreCamera::orthographic(f, yaw, pitch, 30.0) }
 }
 
+/// Today's rock by name: the roll moves the fixture's bare rock to other cells, and
+/// ROCK-BLEND's cap-grain gives each cell its own grain and flecks by its world position, so a
+/// rolled rock top rightly draws another cell's grain (the copy of one cell a lap away drawing
+/// the same is `rock_look::a_cell_and_its_copy_a_lap_away_draw_the_same_rock`).
 fn look(primary: Primary) -> CoreLook {
-    CoreLook { primary, aa: Antialias::None, life: true, water: true, ..CoreLook::default() }
+    CoreLook { primary, aa: Antialias::None, life: true, water: true, rock: RockDraw::TODAY, ..CoreLook::default() }
 }
 
 fn draw(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> Shot {

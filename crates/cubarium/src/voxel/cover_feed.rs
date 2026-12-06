@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use cubarium_gpu::fine::{Colour, Fill, Grid, Level as FineLevel, Model, ModelSpec};
-use cubarium_gpu::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters};
+use cubarium_gpu::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters, GroundWords};
 use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraConfig, FloraView, Site, Species, Stand};
@@ -343,6 +343,9 @@ pub struct Built {
     /// The meadow's flat paint and the mosses' quarter paint, for `RenderCore::set_ground`.
     pub flat: Vec<GroundPaint>,
     pub quarters: Vec<GroundQuarters>,
+    /// FINE-SPIKE: the paint packed into the core's ground table on the build's thread, when
+    /// the builder was told the world's size ([`CoverBuilder::poll`]).
+    pub ground: Option<GroundWords>,
     /// Bricks whose model was made afresh, and kept from the last build.
     pub rebuilt: usize,
     pub reused: usize,
@@ -742,6 +745,8 @@ pub struct CoverScene {
     /// The newest paint, owed to the core.
     pub flat: Vec<GroundPaint>,
     pub quarters: Vec<GroundQuarters>,
+    /// FINE-SPIKE: the same paint packed off the presenter (`None`: packed when set).
+    pub ground: Option<GroundWords>,
     pub paint_owed: bool,
     /// The count of the scene's other models the slots follow (`None`: the whole list is
     /// owed).
@@ -776,6 +781,7 @@ impl CoverScene {
         self.latest = built.bricks;
         self.flat = built.flat;
         self.quarters = built.quarters;
+        self.ground = built.ground;
         self.paint_owed = true;
     }
 
@@ -856,8 +862,9 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
 
 impl CoverBuilder {
     /// A finished build, if one came in; and a new one started when `faces` is newer than
-    /// the last asked and none runs.
-    pub fn poll(&mut self, faces: Option<&Arc<CoverFaces>>) -> Option<Built> {
+    /// the last asked and none runs. `world` (width, height, depth): the build also packs its
+    /// ground paint for a world that size ([`Built::ground`]), off the presenter.
+    pub fn poll(&mut self, faces: Option<&Arc<CoverFaces>>, world: Option<(u32, u32, u32)>) -> Option<Built> {
         let mut done = None;
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
             let job = self.job.take().expect("checked");
@@ -885,6 +892,11 @@ impl CoverBuilder {
                     Some(p) => p.install(|| build(&faces, &mut cache)),
                     None => build(&faces, &mut cache),
                 };
+                // A paint that cannot be packed (outside the world) is packed, and refused, when set.
+                let built = built.map(|mut b| {
+                    b.ground = world.and_then(|w| GroundWords::pack(&b.flat, &b.quarters, w).ok());
+                    b
+                });
                 (cache, built)
             }).ok();
         }

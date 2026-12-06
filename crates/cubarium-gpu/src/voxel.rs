@@ -1263,6 +1263,20 @@ impl VoxelParams {
             .iter().all(|v| v.is_finite() && *v >= 0.0) || h.distance_worlds <= 0.0 {
             bail!("the horizon's distances must be finite and nonnegative, its draw distance positive");
         }
+        // A fade wider than the draw distance would start behind the eye
+        // (`Horizon::haze_depths` clamps its start to 0): the land would fade from the eye out.
+        use crate::wgpu_backend::render_core::horizon::LandEnd;
+        let fade = match h.end {
+            LandEnd::Haze => Some(("haze band", h.band_worlds)),
+            LandEnd::CurveHaze => Some(("limb fade", h.limb_worlds)),
+            LandEnd::Today | LandEnd::Curve | LandEnd::CurveDeep => None,
+        };
+        if let Some((what, worlds)) = fade {
+            if worlds > h.distance_worlds {
+                bail!("the horizon's {what} ({worlds} map widths) is longer than its draw distance ({} map widths)",
+                    h.distance_worlds);
+            }
+        }
         if !self.camera_pitch_min_deg.is_finite() || !(PITCH_FLOOR..PITCH_MAX).contains(&self.camera_pitch_min_deg) {
             bail!("camera_pitch_min_deg must be in [{PITCH_FLOOR}, {PITCH_MAX})");
         }

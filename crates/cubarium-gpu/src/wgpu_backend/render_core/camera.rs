@@ -368,6 +368,44 @@ impl CoreCamera {
         true
     }
 
+    /// HORIZON: [`Self::hold_under`] under a bend of `shape`'s strength (`k`, `flat`; it is
+    /// measured from this camera's focus, which moves with the camera): world point `p` is
+    /// DRAWN under `q` after the move. The bend moves with the focus, so in the camera's own
+    /// frame the land is fixed and slides under it: the ray through `q` must meet `p`'s level
+    /// as drawn now (lowered by the drop, [`Bend::ray_meets_level`]), and the camera moves by
+    /// what puts `p` at that crossing. Flat, exactly [`Self::hold_under`].
+    pub fn hold_under_bent(&mut self, p: Vec3, q: [f32; 2], size: (u32, u32), shape: Bend) -> bool {
+        if shape.is_flat() {
+            return self.hold_under(p, q, size);
+        }
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        let bend = shape.centred([self.focus[0], self.focus[2]]);
+        let parallel = self.projection == Projection::Orthographic;
+        let from = if parallel { -2.0 * rays.reach } else { 0.0 };
+        let Some(t) = bend.ray_meets_level(o, d, p[1], from, 2.0 * rays.reach) else { return false };
+        let (mx, mz) = (p[0] - (o[0] + d[0] * t), p[2] - (o[2] + d[2] * t));
+        if !(mx.is_finite() && mz.is_finite()) {
+            return false;
+        }
+        self.focus[0] += mx;
+        self.focus[2] += mz;
+        true
+    }
+
+    /// HORIZON: the world point whose level is `level` drawn under picture point `q` (the ray
+    /// meets that level as `bend` draws it, within the view's reach), as [`Self::level_point`]
+    /// does when flat.
+    pub fn level_point_bent(&self, q: [f32; 2], size: (u32, u32), level: f32, bend: Bend) -> Option<Vec3> {
+        if bend.is_flat() {
+            return self.level_point(q, size, level);
+        }
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        let t = bend.ray_meets_level(o, d, level, 0.0, rays.reach)?;
+        (t > 0.0).then(|| bend.unbent(add(o, scale(d, t))))
+    }
+
     /// CAM: where the ray through picture point `q` of a `size` picture meets the level
     /// `y = level` ahead of it, within the view's reach (`None`: it does not).
     pub fn level_point(&self, q: [f32; 2], size: (u32, u32), level: f32) -> Option<Vec3> {
@@ -529,6 +567,20 @@ impl CoreView {
         let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
         ([lo[0], lo[1] - self.bend.drop(dx.hypot(dz)), lo[2]], hi)
     }
+
+    /// HORIZON: **where world point `p` is drawn** under this view's bend: pixel x, pixel y
+    /// (y down) and clip depth ([`Self::project`] of [`Bend::bent`]). Every marker, label and
+    /// screen-space pick over a world position goes through this, so it sits where the land
+    /// under it is drawn.
+    pub fn project_drawn(&self, p: Vec3, size: (u32, u32)) -> Option<[f32; 3]> {
+        self.project(self.bend.bent(p), size)
+    }
+
+    /// This view drawn under `bend` (measured from wherever `bend.at` says).
+    pub fn with_bend(mut self, bend: Bend) -> Self {
+        self.bend = bend;
+        self
+    }
 }
 
 impl CoreView {
@@ -597,6 +649,38 @@ impl CoreView {
     pub fn visible_top(&self, height: u32) -> i32 {
         visible_top(self.slice, height)
     }
+}
+
+/// HORIZON: [`first_solid`] for the camera's ray drawn under `bend`: how far along the drawn
+/// ray it first meets a solid cell as drawn (flat, exactly [`first_solid`]).
+pub fn first_solid_bent(o: Vec3, d: Vec3, reach: f32, height: u32, bend: Bend, solid: impl Fn(i32, i32, i32) -> bool) -> (Option<f32>, u32) {
+    if bend.is_flat() {
+        return first_solid(o, d, reach, height, solid);
+    }
+    // HORIZON: the camera's straight ray, drawn under `bend`, is a curve through the world's
+    // cells (each of its points unbent, `Bend::unbent`). Walked as chords of 8 voxels of ray:
+    // the curve's sag over one is k 4^2 voxels (under a tenth of a voxel for any radius over
+    // 80 voxels), so each chord's cell walk is the curve's. Returns the distance along the
+    // drawn ray, so the point is `o + d t` as drawn.
+    const CHORD: f32 = 8.0;
+    let at = |t: f32| bend.unbent(add(o, scale(d, t)));
+    let mut visited = 0;
+    let mut t0 = 0.0f32;
+    while t0 < reach {
+        let t1 = (t0 + CHORD).min(reach);
+        let (a, b) = (at(t0), at(t1));
+        let v = sub(b, a);
+        let len = dot(v, v).sqrt();
+        if len > 1e-6 {
+            let (hit, n) = first_solid(a, scale(v, 1.0 / len), len, height, &solid);
+            visited += n;
+            if let Some(s) = hit {
+                return (Some(t0 + (t1 - t0) * (s / len)), visited);
+            }
+        }
+        t0 = t1;
+    }
+    (None, visited)
 }
 
 /// CAM: how far along the ray from `o` in unit direction `d` it first enters a solid cell of a
