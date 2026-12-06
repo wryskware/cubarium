@@ -4256,3 +4256,7 @@ mod load_maps_indep_tests;
 #[cfg(test)]
 #[path = "load_hold_tests.rs"]
 mod load_hold_tests;
+
+#[cfg(test)]
+#[path = "load_hold_indep_tests.rs"]
+mod load_hold_indep_tests;
