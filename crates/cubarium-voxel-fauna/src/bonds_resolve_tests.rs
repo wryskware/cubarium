@@ -110,14 +110,18 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
-/// Steps `f` for `s` seconds; whether each of `ids` ever yielded.
+/// Steps `f` for `s` seconds; whether each of `ids` ever yielded. Every case steps inside the
+/// 2 s display, so no hound fights from its display: a fight in it is only the catch of a
+/// chase (BONDS-CHASE: the chase begins the moment the other breaks off), checked every tick.
 fn run(f: &mut Fauna, w: &World, s: f64, ids: &[u64]) -> Vec<bool> {
     let mut flora = Flora::new(FloraConfig::default());
     let mut yielded = vec![false; ids.len()];
     for _ in 0..(s / DT).round() as usize {
         f.step_with(w, &mut flora, 1);
         for (j, &id) in ids.iter().enumerate() {
-            yielded[j] |= meet(f, id).phase == MeetPhase::Yield;
+            let m = meet(f, id);
+            yielded[j] |= m.phase == MeetPhase::Yield;
+            assert!(m.phase != MeetPhase::Fight || m.chased, "tick {}: {id} fights inside its display with no chase begun", f.tick());
         }
     }
     yielded
@@ -129,7 +133,8 @@ fn run(f: &mut Fauna, w: &World, s: f64, ids: &[u64]) -> Vec<bool> {
 /// packmate pair 2 m east of it (tied as companions, both facing it); all three arrived just
 /// now (equal ages, none old). The lone one reads 1 against 1 + 1 = 2: 1 < 0.8 × 2, it yields;
 /// each of the pair reads 1 + 1 = 2 against 1: it holds. Stepped 1.5 s, inside the 2 s display:
-/// nobody strikes. The control, the same meeting one against one (the second of the pair
+/// nobody fights from the display (BONDS-CHASE: the pair chase the lone one the moment it breaks
+/// off, and a catch in touch may strike it, so strikes are not counted here). The control, the same meeting one against one (the second of the pair
 /// absent): 1 against 1, neither yields.
 #[test]
 fn more_hounds_beat_fewer_with_equal_ages() {
@@ -142,7 +147,6 @@ fn more_hounds_beat_fewer_with_equal_ages() {
     let y = run(&mut f, &w, 1.5, &[lone, p1, p2]);
     assert!(y[0], "the lone hound yields to the pair");
     assert!(!y[1] && !y[2], "neither of the pair yields ({y:?})");
-    assert_eq!(strikes(&f), 0, "the weaker yields without a strike");
 
     let w = clock_off(502);
     let mut f = fauna(config(|_| {}));
@@ -157,8 +161,9 @@ fn more_hounds_beat_fewer_with_equal_ages() {
 /// arrived grown at full stores (the same size). The old one has lived 2200 s here, so its age
 /// reads 2200 + 1000 = 3200 s, at or past 3 × 1000 (old: it weighs 2); the young one has lived
 /// 0 s (1000 s: not old, weighs 1). The young reads 1 against 2: 1 < 0.8 × 2, it yields; the old
-/// reads 2 against 1 and holds. Stepped 1.5 s, inside the display. The control: the same hound
-/// having lived 1500 s (2500 s: not old): 1 against 1, neither yields. (The case also asks that
+/// reads 2 against 1 and holds. Stepped 1.5 s, inside the display: nobody fights from it (a
+/// catch in the old one's chase may strike, BONDS-CHASE). The control: the same hound having
+/// lived 1500 s (2500 s: not old): 1 against 1, neither yields, and nothing is struck. (The case also asks that
 /// an arrival's age counts the least age it arrived at: 2200 s lived alone is under 3000.)
 #[test]
 fn one_old_hound_against_one_young_of_the_same_size_the_young_yields() {
@@ -171,7 +176,9 @@ fn one_old_hound_against_one_young_of_the_same_size_the_young_yields() {
         let y = run(&mut f, &w, 1.5, &[young, old]);
         assert_eq!(y[0], young_yields, "lived {lived} s: the young one yields {young_yields}");
         assert!(!y[1], "lived {lived} s: the older one never yields");
-        assert_eq!(strikes(&f), 0, "lived {lived} s: no strike within the display");
+        if !young_yields {
+            assert_eq!(strikes(&f), 0, "lived {lived} s: no strike within the display");
+        }
     }
 }
 
@@ -180,9 +187,9 @@ fn one_old_hound_against_one_young_of_the_same_size_the_young_yields() {
 /// **The chase runs off the winner's ground and stops at the limit.** The old hound of the case
 /// above (weighs 2) at 5.125 m facing east, its own marks on `[0, 6)` only; a young one (weighs
 /// 1) 4.5 m east on unmarked ground, facing it: out of touch (2.5 m), so the winner's display
-/// does not end with the one breaking off still turning within reach of it. Met from 5 m with a
-/// 0.5 s display (so the one breaking off is still in the meeting when it ends); the young
-/// yields at once and breaks off east, away from the winner. Both sated (nobody patrols).
+/// does not open with the one breaking off still turning within reach of it. Met from 5 m with
+/// a 0.5 s display; the young yields at once and breaks off east, away from the winner, and the
+/// chase begins as it does (BONDS-CHASE). Both sated (nobody patrols).
 /// Stepped 30 s: the winner chases;
 /// a chasing pose lies east of 6.25 m (off its own ground); while chasing it is never farther
 /// from where the chase began than 3 m plus two ticks of its own largest step (the decision is

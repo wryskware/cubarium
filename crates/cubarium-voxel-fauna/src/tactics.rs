@@ -319,7 +319,9 @@ pub struct Tactics {
     /// within this starts a meeting with the nearest. Metres.
     pub meet_m: f64,
     /// ...it displays (stands facing it; a regroup howl as it starts) for this long before it
-    /// may chase or strike. Seconds.
+    /// may strike one facing it or chase one out of touch; one it sees breaking off (turned
+    /// away from it) ends the display there and is chased at once (BONDS-CHASE, Wrysk
+    /// 2026-12-06). Seconds.
     pub display_s: f64,
     /// ...at every step it yields (breaks off home and writes the other as a rival it lost to)
     /// while its resolve is under this × the other side's apparent strength
@@ -330,6 +332,12 @@ pub struct Tactics {
     /// 2026-12-05: "chase anywhere up to the limit like wolves do"), no farther than this from
     /// where the chase began, and strikes it in touch. Metres.
     pub chase_max_m: f64,
+    /// **BONDS-CHASE, the chase's pace** (Wrysk 2026-12-06): a fraction between the body's
+    /// cruise (0) and its sprint (1, [`crate::gait::sprint_forward`]; held as the sprint gate
+    /// allows) at which it runs at the other in the chase. A placeholder: the higher, the more
+    /// dangerous the chase (at 0 an unhurt hound breaking off at its sprint is not caught).
+    /// Fraction.
+    pub chase_speed: f64,
     /// **Resolve** (BONDS-RESOLVE, Wrysk 2026-12-05: "follow the wolves": numbers and old
     /// hounds decide, own ground does not), added: its den within 2 × `den_radius_m`, its own
     /// dependent young sensed, and `resolve_ally` for itself and per grown packmate sensed
@@ -509,6 +517,8 @@ impl Tactics {
         display_s: 10.0,
         yield_ratio: 0.8,
         chase_max_m: 15.0,
+        // BONDS-CHASE (a placeholder): the chase at cruise, as before.
+        chase_speed: 0.0,
         resolve_den: 0.5,
         resolve_young: 1.0,
         resolve_ally: 0.5,
@@ -2818,14 +2828,16 @@ pub(crate) fn tactic(
 ///   sprint while it senses the other; with the other out of its senses (turned away), on at
 ///   a walk until `meet_m` from where it last sensed it.
 /// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
-///   howl as it starts.
+///   howl as it starts; it ends at once when it sees the other breaking off (turned away from
+///   it: BONDS-CHASE, Wrysk 2026-12-06), whether or not `display_s` has run.
 /// - **Fight**: after the display, the other within `close_in_m` (touch) and not seen
 ///   breaking off (turned away from it), or caught in the chase: it closes and strikes
 ///   ([`close_in`]); the strike rule lets it strike only that body ([`strike_rule`],
 ///   [`contest_rival`]) and the strike and its wound go the normal path.
-/// - **Chase**: begins once a meeting, after the display, with the other out of touch or seen
-///   breaking off; anywhere, until it is `chase_max_m` from where it began: it runs at the
-///   other out of touch and strikes it in touch (a catch). It goes on through a catch, and
+/// - **Chase**: begins once a meeting, the moment it sees the other breaking off, or after the
+///   display with the other out of touch; anywhere, until it is `chase_max_m` from where it
+///   began: it runs at the other out of touch (between its cruise and its sprint by
+///   `chase_speed`) and strikes it in touch (a catch). It goes on through a catch, and
 ///   ends for the meeting when it stands again (the limit reached): past it, it lets one
 ///   breaking off go unstruck.
 /// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
@@ -2966,11 +2978,13 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     }
     let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
     // The chase (BONDS-RESOLVE-FINISH: "the winner chases anywhere up to `chase_max_m` and
-    // strikes a hound it catches"): it begins, once a meeting, after the display with the
-    // other out of touch or seen breaking off (turned away from it); it lasts while it is
-    // within `chase_max_m` of where it began. A hound breaking off is struck only as a catch
-    // inside that chase: past the limit the winner stands and lets it go.
-    let began = shown && !mem.meet.chased && (d > pk.close_in_m || mem.meet.away);
+    // strikes a hound it catches"): it begins, once a meeting, the moment it sees the other
+    // breaking off (turned away from it), the display cut short (BONDS-CHASE, Wrysk
+    // 2026-12-06: "the chase starts the moment the loser breaks off"), or after the display
+    // with the other out of touch; it lasts while it is within `chase_max_m` of where it
+    // began. A hound breaking off is struck only as a catch inside that chase: past the limit
+    // the winner stands and lets it go.
+    let began = !mem.meet.chased && (mem.meet.away || (shown && d > pk.close_in_m));
     if began {
         mem.meet.chased = true;
         mem.meet.chase_from = [a.pose.x, a.pose.z];
@@ -2979,7 +2993,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
     let chase_on = mem.meet.chased && far <= tac.chase_max_m && (began || matches!(mem.meet.phase, MeetPhase::Chase | MeetPhase::Fight));
     // Fight: in touch after the display, the other facing it, or caught in the chase.
-    if shown && d <= pk.close_in_m && (!mem.meet.away || chase_on) {
+    if d <= pk.close_in_m && ((shown && !mem.meet.away) || chase_on) {
         if !mem.meet.fought {
             mem.meet.fought = true;
             fauna.ledger_mut().meeting_fights += 1;
@@ -2991,14 +3005,20 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     }
     // Chase, out of touch, while it lasts: through a catch it goes on; once it stood again
     // (the limit reached) it is over for this meeting.
-    if shown && chase_on && d > pk.close_in_m {
+    if chase_on && d > pk.close_in_m {
         mem.meet.phase = MeetPhase::Chase;
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         let cruise = fauna.config.manifest(founder).cruise_m_per_s;
+        // BONDS-CHASE: its pace, `chase_speed` of the way from its cruise (1) to its sprint.
+        let sprint = crate::gait::sprint_forward(&fauna.config, founder).max(1.0);
+        let top = 1.0 + tac.chase_speed.clamp(0.0, 1.0) * (sprint - 1.0);
         let act = match route_step(fauna, view, founder, id, pk, cruise, &a, &t, geometry, h, (t.x, t.z)) {
-            Some(p) => route_go(fauna, view, &a, founder, p, ring, 0.0),
-            None => go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0),
+            Some(p) => route_run(fauna, view, &a, founder, p, ring, top, 0.0),
+            None => {
+                let act = go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0);
+                Actions { forward: act.forward * top, ..act }
+            }
         };
         return Some(act);
     }

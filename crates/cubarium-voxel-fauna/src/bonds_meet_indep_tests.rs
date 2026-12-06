@@ -278,9 +278,11 @@ enum Stake {
 /// One meeting at display, yields under 1.5 × the other side: hound A at 5.125 m facing east
 /// with only `stake` (its knob at `knob`; a young or a third hound stands ahead of it, to its
 /// side, in its sight), hound B 2 m east facing it with nothing. Stepped 1.5 s (under the 2 s
-/// display, so nothing past a display or a yield can happen). Returns whether A yielded,
-/// whether B yielded, the strikes.
-fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
+/// display, so nothing past a display, a yield or the chase of one breaking off can happen).
+/// Returns whether A yielded, whether B yielded, and whether either fought other than as a
+/// catch in a chase (BONDS-CHASE: the chase begins the moment the other breaks off, so a catch
+/// in touch may strike the one that yields; a fight from the display may not happen).
+fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, bool) {
     let w = clock_off(seed);
     let mut f = fauna(config(|t, _, _| {
         t.yield_ratio = 1.5;
@@ -318,13 +320,17 @@ fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
         }
     }
     let mut flora = Flora::new(FloraConfig::default());
-    let (mut ya, mut yb) = (false, false);
+    let (mut ya, mut yb, mut fought) = (false, false, false);
     for _ in 0..30 {
         f.step_with(&w, &mut flora, 1);
         ya |= meet(&f, a).phase == MeetPhase::Yield;
         yb |= meet(&f, b).phase == MeetPhase::Yield;
+        fought |= [a, b].into_iter().any(|id| {
+            let m = meet(&f, id);
+            m.phase == MeetPhase::Fight && !m.chased
+        });
     }
-    (ya, yb, strikes(&f))
+    (ya, yb, fought)
 }
 
 /// **Requirement 2: the den, the young and a packmate each raise resolve, own ground does not,
@@ -332,7 +338,8 @@ fn resolve_case(seed: u64, stake: Stake, knob: f64) -> (bool, bool, u64) {
 /// fight.** Against one grown opponent (weighed 1; yield under 1.5) a hound with nothing but
 /// itself (1) yields. Given one thing more worth 1 — its den where it stands, its own
 /// dependent young beside it, one packmate beside it — it holds (2 ≥ 1.5) and the opponent,
-/// with only itself, yields (1 < 1.5; against the packmate pair, 1 < 3); nobody strikes. Each
+/// with only itself, yields (1 < 1.5; against the packmate pair, 1 < 3); nobody fights from the
+/// display (a catch in the chase of the one breaking off may strike, BONDS-CHASE). Each
 /// is checked against its own control: the same den or young with its knob at 0, a den 5 m off
 /// (beyond 2 × the 1 m radius), the third hound held at 0.3 (under the 0.5 packmate level: an
 /// opponent, not an ally: 1 < 1.5 × 2), the den with a wound of 0.6 (2 × 0.5^1.2 ≈ 0.87 <
@@ -344,7 +351,7 @@ fn each_stake_raises_resolve_a_wound_lowers_it_and_the_stronger_side_holds() {
         let (ya, yb, s) = resolve_case(310 + k as u64, stake, knob);
         assert!(!ya, "{stake:?}: with this stake worth 1 the hound holds");
         assert!(yb, "{stake:?}: the opponent with no resolve yields");
-        assert_eq!(s, 0, "{stake:?}: the weaker yields without a fight");
+        assert!(!s, "{stake:?}: the weaker yields without a fight from the display");
     }
     let yields = [(Stake::OwnGround, 0.0), (Stake::Den, 0.0), (Stake::DenFar, 1.0), (Stake::Young, 0.0), (Stake::WeakTie, 0.0), (Stake::DenWounded, 1.0)];
     for (k, &(stake, knob)) in yields.iter().enumerate() {
@@ -399,7 +406,8 @@ fn a_hound_that_lost_yields_to_that_rival_sooner_and_the_winner_holds() {
 /// touch (2.5 m), so the resident's display does not end with the stranger still turning within
 /// reach of it; yields under 1.5 × the other side, so the stranger yields at once and breaks off
 /// east, away from it, and the resident holds; met from 5 m with a 0.5 s display (so the one
-/// breaking off is still in the meeting when the display ends). The ground: `marks` lays the resident's marks
+/// breaking off is still in the meeting when the display ends; BONDS-CHASE: the chase begins as
+/// it breaks off). The ground: `marks` lays the resident's marks
 /// on `[0, 6)` (its ground ends 0.875 m east of it) or, with `false`, an absent hound's over
 /// the whole ring (foreign to both). Stepped 30 s; per tick the resident's phase, meeting start
 /// and position.
