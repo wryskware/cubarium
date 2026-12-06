@@ -37,7 +37,9 @@
 //! - `perch-world5 OUT --save DIR`: `<option>-world5.png`, perched bellwings in the saved
 //!   world, 7 voxels across.
 //! - `perch-film OUT`: `<option>.mkv` (lossless, real time, 960 x 720): the first bellwing
-//!   found that lands, rests 2 to 10 s and takes off again, from a camera fixed on its perch.
+//!   found that lands, rests 2 to 15 s and takes off again, from a camera fixed on its perch.
+//!   A rest longer than `SHOW_REST` s plays its first and last half of that and cuts the middle;
+//!   `OUT/cut.txt` then says where (film seconds) and how much, for the film's label.
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
@@ -854,10 +856,14 @@ fn perch_world5(cfg: &VoxelConfig, run: &mut Run, save: &Path) -> Result<()> {
 
 /// A bellwing that lands, rests and takes off again, filmed once per option from a camera
 /// fixed on its perch: the ticks from `PRE` s before it lands to `POST` s after it takes off.
+/// The sim's rests are mostly a fraction of a second or about 12 s (the search of 2026-12-06:
+/// 53 rests, 25 under 0.4 s, 25 of 12.1 s), so a rest of up to 15 s is taken and one longer
+/// than `SHOW` is shown as its first and last `SHOW / 2`, the middle cut.
 fn perch_film(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     const PRE: usize = 2 * HZ as usize;
     const POST: usize = 5 * HZ as usize / 2;
-    const REST: std::ops::RangeInclusive<usize> = 2 * HZ as usize..=10 * HZ as usize;
+    const REST: std::ops::RangeInclusive<usize> = 2 * HZ as usize..=15 * HZ as usize;
+    const SHOW: usize = 6 * HZ as usize;
     const SEARCH_S: f64 = 900.0;
     let mut f = fixture(cfg, 1.0, WARM_S, run)?;
     let keep = PRE + POST + *REST.end() + 2;
@@ -914,7 +920,17 @@ fn perch_film(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     warm(&mut sink, &f, &ticks, run)?;
     let size = (960, 720);
     let view = camera([p[0], p[1] + 0.9, p[2]], 5.0, size);
-    let frames = ((ticks.len() - 1) as f64 / HZ * f64::from(FPS)) as u32;
+    // The cut: film time t shows sim time t until `cut_at`, then t + `skip` (whole ticks, so
+    // the tick's fraction and the presenter's clock run on unbroken).
+    let (cut_at, skip) = if rest > SHOW { (PRE + SHOW / 2, rest - SHOW) } else { (ticks.len(), 0) };
+    if skip > 0 {
+        let (at, gone) = (cut_at as f64 / HZ, skip as f64 / HZ);
+        run.note(format!("the rest is {:.1} s: shown {:.1} s, {gone:.1} s of its middle cut at {at:.1} s of film", rest as f64 / HZ, SHOW as f64 / HZ));
+        std::fs::write(run.out.join("cut.txt"), format!("{at:.3} {gone:.1} {:.1}\n", rest as f64 / HZ))?;
+    } else {
+        let _ = std::fs::remove_file(run.out.join("cut.txt"));
+    }
+    let frames = ((ticks.len() - 1 - skip) as f64 / HZ * f64::from(FPS)) as u32;
     for option in perch_options() {
         set_perch(&mut sink, cfg, option)?;
         let mut pipe = Pipe::new(&run.out.join(format!("{}.mkv", option.name())), size)?;
@@ -927,7 +943,8 @@ fn perch_film(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
         let film0 = film0 + Duration::from_secs(1);
         for i in 0..frames {
             let t = f64::from(i) / f64::from(FPS);
-            let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+            let k = (t * HZ).floor() as usize;
+            let k = if k >= cut_at { k + skip } else { k }.min(ticks.len() - 2);
             let fr = frame(&mut sink, &f, &ticks, &mut last, film0, k, t, &view, size, free_cam::app_look())?;
             pipe.put(&fr.rgba)?;
         }
