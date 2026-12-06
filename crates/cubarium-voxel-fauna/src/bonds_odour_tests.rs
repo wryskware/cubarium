@@ -376,8 +376,14 @@ fn bonds_odour2_a_hound_introduced_alone_carries_its_own_key_and_moves_by_the_st
     }
     hound(&mut f, &w, 10.5, A, true);
     hound(&mut f, &w, 11.0, A, true);
+    // Exactly the lone hound's one sensing: the pass on its stagger slot. A whole stagger of
+    // passes would let the A hounds (other slots) sense first and already carry some of its
+    // key when it reads them.
     let s = stagger(&f);
-    sense_for(&mut f, &w, s);
+    while (f.tick + 1) % s != lone % s {
+        f.tick += 1;
+    }
+    sense_for(&mut f, &w, 1);
     let o = odour(&f, lone);
     let own = crate::FOUNDING_GROUP_TAG | lone;
     assert!((o.weight(own) - 0.9).abs() < 1e-3 && (o.weight(A) - 0.1).abs() < 1e-3, "one step, not a take-over: {o:?}");

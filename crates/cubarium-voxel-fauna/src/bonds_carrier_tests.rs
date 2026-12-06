@@ -169,7 +169,11 @@ fn a_sated_carrier_a_stranger_and_the_switch_off_get_nothing() {
     f.lane(|cx| {
         cx.side.bonds.remove(&g);
     });
-    crate::test_social::set_odour(&mut f, c, crate::FOUNDING_GROUP_TAG | c);
+    // Not `FOUNDING_GROUP_TAG | c`: the founded group's key is its first member's label, and
+    // `c` is that member, so that is the giver's own odour.
+    let other = crate::FOUNDING_GROUP_TAG | 999_999;
+    assert_ne!(f.odour_of(g).and_then(|o| o.key()), Some(other), "fixture: a key the group does not carry");
+    crate::test_social::set_odour(&mut f, c, other);
     assert!(!crate::pack::packmate(&f, g, c), "fixture: another odour");
     provision_once(&mut f, &w);
     assert_eq!(animal(&f, g).stomach.organic(), meal, "a stranger carrier takes nothing");
