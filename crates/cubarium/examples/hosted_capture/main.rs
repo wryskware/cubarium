@@ -759,11 +759,28 @@ fn clouds(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, n
         });
     };
     // The furthest the camera lets `cam` zoom out under the clouds now (the look set, a frame
-    // drawn with it): the rig's own limit; `--clouds-far` where nothing stops it.
-    let limit = |live: &mut Live, cam: &CoreCamera| -> Result<f32> {
+    // drawn with it): the rig's own limit; where nothing stops it (today's painted sky), the
+    // trial's (blocky, the app's other defaults), so the columns compare at one zoom; never
+    // past `--clouds-far`.
+    let rig_limit = |live: &mut Live, cam: &CoreCamera| -> Result<Option<f32>> {
         live.aim(&start)?;
         live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
-        Ok(live.host.free_under_clouds_zoom(cam).map_or(args.clouds_far, |z| z.min(args.clouds_far)))
+        Ok(live.host.free_under_clouds_zoom(cam))
+    };
+    let limit = |live: &mut Live, cam: &CoreCamera| -> Result<f32> {
+        let z = match rig_limit(live, cam)? {
+            Some(z) => z,
+            None => {
+                let kept = live.host.free_look().map(|l| (l.clouds, l.capture_clouds, l.capture_day));
+                set(live, Clouds::Blocky, None, CloudWeather::Patchy.forced(), None);
+                let z = rig_limit(live, cam)?;
+                if let Some((c, cover, day)) = kept {
+                    live.host.free_edit_look(|l| { l.clouds = c; l.capture_clouds = cover; l.capture_day = day; });
+                }
+                z.unwrap_or(args.clouds_far)
+            }
+        };
+        Ok(z.min(args.clouds_far))
     };
     // How much of the map a camera shows: its picture's width at the focus, and how far over
     // the ground (focus level, flat) its middle column reaches, from the bottom edge to the top.
