@@ -1386,6 +1386,43 @@ pub fn horizon() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// NIGHT-LIGHT's `[light]` strengths: the night's light from the sky. The defaults are today's
+/// night (the renderer's `weather::MOON` and `weather::NIGHT_AMBIENT`; the desktop config's
+/// own default is checked against them). `night_direct_colour` is an sRGB byte triple, so its
+/// range is its type's.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NightLightConfig {
+    /// The night's directional light (today a moon), a share of the sun's strength.
+    pub night_direct: f32,
+    /// The ambient light at night, a share of the day's.
+    pub night_ambient: f32,
+}
+
+impl Default for NightLightConfig {
+    fn default() -> Self {
+        Self { night_direct: 0.3, night_ambient: 0.34 }
+    }
+}
+
+impl NightLightConfig {
+    /// Every knob in its registry range.
+    pub fn check(&self) -> Result<(), String> {
+        night_light().check(self)
+    }
+}
+
+/// NIGHT-LIGHT's strengths in `[light]`.
+pub fn night_light() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.night_direct", "share of the sun's strength", Range::nonneg(),
+            "night: the directional light (today's moon); 0 none"),
+        Row::new("light.night_ambient", "share of the day's ambient", Range::nonneg(),
+            "night: the ambient light from the sky; 0 none (the glowing things' light still adds)"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
 /// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
