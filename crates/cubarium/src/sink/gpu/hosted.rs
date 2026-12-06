@@ -2837,6 +2837,21 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
                 }
+                // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
+                let mut rtx = serde_json::json!({"rec_inputs_ms":c.inputs_ms,"rec_sun_ms":c.sun_ms});
+                #[cfg(feature = "rtx")]
+                // The latest sync, the first build's steps (drawn with the march) included.
+                if let (Some(b), Some(r)) = (st.sink.core.as_ref().and_then(|(core, _)| core.hardware_sun_build()), rtx.as_object_mut()) {
+                    let b = serde_json::json!({"rtx_drawn":u8::from(sub.rtx.is_some()),"rtx_built":u8::from(b.built),"rtx_blas":b.blas,"rtx_stop_blas":b.stop_blas,
+                        "rtx_stop_chunks":b.stop_chunks,"rtx_slots_written":b.slots_written,"rtx_instances":b.instances,
+                        "rtx_stop_ms":b.stop_ms,"rtx_wall_ms":b.wall_ms,"rtx_gpu_ms":if b.gpu_ms.is_finite() { b.gpu_ms } else { -1.0 },
+                        "rtx_pending":b.pending,"rtx_deferred":b.deferred,"rtx_triangles":b.triangles,
+                        "rtx_slots_ms":b.slots_ms,"rtx_encode_ms":b.encode_ms,"rtx_submit_ms":b.submit_ms});
+                    if let serde_json::Value::Object(b) = b { r.extend(b); }
+                }
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), rtx) {
+                    m.extend(v);
+                }
                 eprintln!("RENDER_METER {meter}");
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
