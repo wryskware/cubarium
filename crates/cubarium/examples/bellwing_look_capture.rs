@@ -459,6 +459,55 @@ fn probe(cfg: &VoxelConfig, run: &mut Run, seconds: f64, every: f64) -> Result<(
     Ok(())
 }
 
+/// Where bellwings sip (no GPU): after `warm_s`, for `seconds`, each sipping body-tick at a
+/// stand (its `last_bloom`), the body's anchor against the stand's site and crown, by species.
+fn sips(cfg: &VoxelConfig, run: &mut Run, warm_s: f64, seconds: f64) -> Result<()> {
+    let f = fixture(cfg, 1.0, warm_s, run)?;
+    let mut f = f;
+    let fc = f.sim.flora().config().clone();
+    let vm = f.sim.world().config().voxel_m;
+    let mut rows: std::collections::BTreeMap<String, Vec<(f32, f32, f32)>> = Default::default();
+    let mut vine = 0usize;
+    let mut examples = Vec::new();
+    for _ in 0..(seconds * HZ) as usize {
+        let animals = record(&mut f, 1).pop().context("no tick")?;
+        let fv = f.sim.flora().view();
+        for a in animals.iter().filter(|a| is_bellwing(a) && eating(a) && a.mobility.mode == MobilityMode::Fly) {
+            match a.last_bloom {
+                Some(cubarium_voxel_fauna::Bloom::Stand(site)) => {
+                    let Some(st) = fv.stand_at(site) else { continue };
+                    let Some(p) = body_at(&f, &animals, a.id) else { continue };
+                    let q = unwrap(&f, [site.x as f32 + 0.5, site.y as f32, site.z as f32 + 0.5], p);
+                    let sc = fc.species(st.species);
+                    let top = site.y as f32 + sc.crown_height(st.wood, vm) as f32;
+                    let across = (q[0] - p[0]).hypot(q[2] - p[2]);
+                    let anchor_y = p[1] - 0.8;
+                    rows.entry(format!("{:?}", st.species)).or_default().push((across, anchor_y - top, anchor_y - site.y as f32));
+                    if examples.len() < 6 && (across > 3.0 || (anchor_y - top).abs() > 3.0) {
+                        examples.push(format!("body {} at {p:?} sips {:?} at {site:?} (crown top y {top:.1})", a.id, st.species));
+                    }
+                }
+                Some(cubarium_voxel_fauna::Bloom::Vine(_)) => vine += 1,
+                None => {}
+            }
+        }
+    }
+    for (sp, v) in &rows {
+        let mut a: Vec<f32> = v.iter().map(|r| r.0).collect();
+        let mut t: Vec<f32> = v.iter().map(|r| r.1).collect();
+        a.sort_by(f32::total_cmp);
+        t.sort_by(f32::total_cmp);
+        let q = |x: &[f32], k: f32| x[((x.len() - 1) as f32 * k) as usize];
+        run.note(format!("{sp}: {} sipping body-ticks; across the site: median {:.1}, max {:.1} vox; anchor above the crown top: min {:.1}, median {:.1}, max {:.1} vox",
+            v.len(), q(&a, 0.5), q(&a, 1.0), q(&t, 0.0), q(&t, 0.5), q(&t, 1.0)));
+    }
+    run.note(format!("vine sips: {vine} body-ticks"));
+    for e in examples {
+        run.note(format!("  far: {e}"));
+    }
+    Ok(())
+}
+
 /// A bellwing as it is in a saved world (World 5): a few seconds stepped so the bodies move,
 /// one picked (sipping, else flying, else any), drawn at the opening and the closest zoom.
 fn world5(cfg: &VoxelConfig, run: &mut Run, save: &Path, smoke: bool) -> Result<()> {
@@ -613,7 +662,7 @@ fn film(cfg: &VoxelConfig, run: &mut Run, gain: f64, smoke: bool) -> Result<()> 
         pipe.put(&fr.rgba)?;
         if i % 60 == 0 {
             let body = ticks[k].iter().find(|x| x.id == hero);
-            notes.push(format!("{t:.0}s {:?} {}", body.map(|x| x.pigment), body.map_or("", |x| if eating(x) { "sipping" } else { "" })));
+            notes.push(format!("{t:.0}s {:?} {:?}/{:?}{}", body.map(|x| x.pigment), body.map(|x| x.mobility.mode), body.map(|x| x.state), body.map_or("", |x| if eating(x) { " sipping" } else { "" })));
         }
     }
     pipe.finish()?;
@@ -667,6 +716,7 @@ fn main() -> Result<()> {
         "sheet" => sheet(&cfg, &mut run, false)?,
         "film" => film(&cfg, &mut run, gain, false)?,
         "world5" => world5(&cfg, &mut run, Path::new(&flag("--save").context("world5 needs --save DIR")?), false)?,
+        "sips" => sips(&cfg, &mut run, flag("--warm").map_or(Ok(600.0), |s| s.parse())?, flag("--seconds").map_or(Ok(300.0), |s| s.parse())?)?,
         "probe" => probe(&cfg, &mut run, flag("--seconds").map_or(Ok(80.0), |s| s.parse())?, flag("--every").map_or(Ok(1.0), |s| s.parse())?)?,
         "smoke" => {
             sheet(&cfg, &mut run, true)?;
