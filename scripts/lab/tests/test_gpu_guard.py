@@ -173,6 +173,9 @@ class InferenceTests(unittest.TestCase):
             dict(kind="command", argv=["bash", self.script("import.sh", "godot --headless --path game --import\n"
                                                            "# never run godot without --import here\n")]),
             dict(kind="command", argv=["bash", "-c", "cargo build --release -p cubarium --example godot_palette"]),
+            # test runs that only compile (2026-12-05: these waited two hours on a held 5090 lane)
+            dict(kind="command", argv=["cargo", "nextest", "run", "-p", "cubarium", "--release", "--no-run"]),
+            dict(kind="command", argv=["cargo", "test", "-p", "cubarium-gpu", "--features", "rtx", "--no-run"]),
         ]
         for spec in cpu:
             spec.setdefault("_cwd", str(self.root))
@@ -184,6 +187,7 @@ class InferenceTests(unittest.TestCase):
     def test_whole_workspace_test_runs_are_gpu(self):
         (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/cubarium", "crates/cubarium-gpu"]\n')
         for command in (["cargo", "nextest", "run", "--workspace"], ["cargo", "test", "--all"], ["cargo", "test"],
+                        ["cargo", "test", "-p", "cubarium-gpu", "--", "--no-run"],   # a test binary's argument
                         ["cargo", "nextest", "run", "-p", "cubarium", "--features", "rtx", "hosted"]):
             with self.subTest(command=command):
                 spec = dict(kind="cargo-test", repo=str(self.root), command=command, _cwd=str(self.root))

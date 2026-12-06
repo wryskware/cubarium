@@ -12,7 +12,7 @@ Signals:
     `--exclude cubarium-gpu`), nothing in a virtual workspace root that has a GPU member, or with
     `--features rtx`;
     `cargo run -p cubarium-gpu`; `cargo run --example E` whose source uses the GPU. Checks, builds and
-    clippy compile only: never a signal;
+    clippy compile only: never a signal, nor is a test run with `--no-run` (it only compiles);
   - the flags `--gpu`, `gpu=on` (true/1/yes), `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`,
     `CUBARIUM_GPU=` and `CUBARIUM_GODOT_GPU=`;
   - `godot` (any `godot`, `godot4`, `godot.sh`, `Godot_v*` command) unless every godot command in that
@@ -262,6 +262,8 @@ class Scan:
             return   # check, build, clippy, doc, fmt...: compiles only
         if "--" in args:
             args = args[:args.index("--")]
+        if mode == "test" and "--no-run" in args:
+            return   # `cargo test --no-run`, `cargo nextest run --no-run`: compiles only (LAB-UNBLOCK)
         packages, excludes, workspace, manifest, example, features = [], [], False, None, None, []
         for i, arg in enumerate(args):
             value = args[i + 1] if i + 1 < len(args) else None
