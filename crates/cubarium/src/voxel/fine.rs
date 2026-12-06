@@ -806,8 +806,9 @@ mod tests {
         let young = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
         // The old one: the same skeleton and clips, a fatter body.
         let old = cubarium_gpu::frig::Rig { meshes: cubarium_gpu::frig::bending_cylinder(0.09, 0.25, 0.06, 1.0, 12, 0.05).meshes, ..young.clone() };
+        // Another skeleton: the second bone named otherwise.
         let mut other = young.clone();
-        other.bones.push(cubarium_gpu::frig::Bone { name: "extra".into(), parent: 1 });
+        other.bones[1].name = "other".into();
         for (dir, rig) in [("young", &young), ("old", &old), ("other", &other)] {
             cubarium_gpu::frig::write(&root.join(dir), rig).unwrap();
         }
