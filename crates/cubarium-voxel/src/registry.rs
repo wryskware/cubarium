@@ -1387,18 +1387,20 @@ pub fn horizon() -> &'static Registry {
 }
 
 /// CLOUDS (Wrysk, 2026-12-06: "include them as actual volumetric objects in the world ... in
-/// like a virtual layer above the actual sim volume"): how the clouds are drawn. A look trial;
-/// Wrysk's call between these. `sky` (the default until they pick) is the painted sky's
-/// clouds as before; the others are real volumes in a slab above the map.
+/// like a virtual layer above the actual sim volume"): how the clouds are drawn. `blocky` is
+/// the default (Wrysk, 2026-12-06: "i like the blocky clouds for the vibes but the shadows look
+/// way better off the solid ones": blocky volumes, shadows from the smooth shapes); `sky` is
+/// the painted sky's clouds as before; the others are real volumes in a slab above the map.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clouds {
     /// The painted, drifting clouds in the sky backdrop, as before CLOUDS.
-    #[default]
     Sky,
     /// Smooth raymarched volumes: flat-bottomed, domed puffs with soft edges.
     Soft,
-    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit.
+    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit. The
+    /// default.
+    #[default]
     Blocky,
     /// Thin voxel decks: two sheets one cell thick at two heights in the slab, cut from the
     /// field (big clouds reach the upper sheet), like stacked paper.

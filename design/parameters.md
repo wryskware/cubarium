@@ -8559,7 +8559,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.clouds_shadow` | 0.5 | fraction | [0, 1] | how dark a cloud's shadow makes the ground at full day; 0 no shadows |
 | `render.clouds_size` | 160.0 | voxels | (0, inf) | the cloud field's largest feature (a cloud is about half this across) |
 | `render.clouds_thickness` | 48.0 | voxels | (0, inf) | the cloud slab's thickness |
-| `render.clouds` | "sky" | mode (sky, soft, blocky, decks) | (-inf, inf) | how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map |
+| `render.clouds` | "blocky" | mode (sky, soft, blocky, decks) | (-inf, inf) | how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map |
 | `render.clouds_shadow_from` | "smooth" | mode (smooth, cells) | (-inf, inf) | what the ground's cloud shadows are cast from: the smooth shapes or the cells |
 | `render.clouds_view` | "under" | mode (under, solid, clear-view, off) | (-inf, inf) | under keeps the camera under the clouds; solid lets it rise through; off draws no volumes |
 | `render.clouds_far` | true | bool | [0, 1] | past the reach the field goes on as a far deck in the sky (flat land ends) |

@@ -7626,7 +7626,7 @@ mode_scenes.voxel_m	0.25
 mode_scenes.width	96
 mode_scenes.young_age_s	60.0
 mode_scenes.young_fullness	0.2
-render.clouds	"sky"
+render.clouds	"blocky"
 render.clouds_base	8.0
 render.clouds_cell	8.0
 render.clouds_clear_share	0.6000000238418579

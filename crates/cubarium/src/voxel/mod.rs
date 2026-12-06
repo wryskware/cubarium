@@ -594,8 +594,9 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
-    /// CLOUDS: how clouds are drawn (`sky` the painted clouds, as before; `soft`, `blocky`,
-    /// `decks` volumes in a slab over the map; [`cubarium_voxel::registry::clouds`]).
+    /// CLOUDS: how clouds are drawn (`blocky`, the default, `soft` and `decks` volumes in a
+    /// slab over the map; `sky` the painted clouds, as before;
+    /// [`cubarium_voxel::registry::clouds`]).
     pub clouds: cubarium_voxel::registry::Clouds,
     /// CLOUDS: the slab's floor, voxels above the map's top.
     pub clouds_base: f32,
