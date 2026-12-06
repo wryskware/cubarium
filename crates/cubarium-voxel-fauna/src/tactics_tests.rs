@@ -64,6 +64,10 @@ mod bonds_indep6;
 #[path = "bonds_indep7_tests.rs"]
 mod bonds_indep7;
 
+// BONDS-THIRD: only the rival's pack is on the other side.
+#[path = "bonds_third_tests.rs"]
+mod bonds_third;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
