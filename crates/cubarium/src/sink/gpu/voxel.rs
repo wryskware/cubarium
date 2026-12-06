@@ -81,6 +81,12 @@ pub mod oracle;
 #[path = "fast_preview_tests.rs"]
 mod fast_preview_tests;
 
+/// BELLWING-LOOK-TESTS: the bellwing's rig, its pigment rows and the sim's pigment to its drawn
+/// colour, against the owner's picks (independent pass).
+#[cfg(test)]
+#[path = "bellwing_look_indep_tests.rs"]
+mod bellwing_look_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
