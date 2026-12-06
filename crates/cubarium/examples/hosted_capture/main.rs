@@ -56,6 +56,7 @@ use cubarium_voxel_flora::{Flora, Species};
 use live::{Live, Shot};
 use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
 mod vine_wall;
+mod year;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -202,6 +203,21 @@ struct Args {
     /// the plain orbit).
     #[arg(long, value_delimiter = ',')]
     rock_looks: Vec<String>,
+    /// YEAR-SUN: stills of the year's seasons from the opening camera (needs `--start`): see
+    /// [`year`]. `--year-number` picks the year, `--year-low-deg` how high (drawn, degrees) the
+    /// sun stands in the distance and extremes stills.
+    #[arg(long)]
+    year: bool,
+    #[arg(long, default_value_t = 1, allow_hyphen_values = true)]
+    year_number: i64,
+    #[arg(long, default_value_t = 12.0)]
+    year_low_deg: f32,
+    /// YEAR-SUN: a clip of one year in this many seconds at the fixed hour `--year-hour` (24-hour
+    /// dial), tilted toward the sun (0: none).
+    #[arg(long, default_value_t = 0.0)]
+    year_film: f64,
+    #[arg(long, default_value_t = 19.25)]
+    year_hour: f32,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -778,6 +794,7 @@ fn main() -> Result<()> {
         let sun = world.config().day.sun(at.unwrap_or(world.tick()), wall);
         [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
     });
+    let world_config = world.config().clone();
     let config = root.join(&args.config);
     let size = (args.width, args.height);
     std::fs::create_dir_all(out)?;
@@ -969,6 +986,9 @@ fn main() -> Result<()> {
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
         horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+    }
+    if args.year {
+        year::year(&args, &mut live, out, opening, &world_config, &mut clips)?;
     }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();

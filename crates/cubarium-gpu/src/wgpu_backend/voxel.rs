@@ -173,6 +173,9 @@ pub struct VoxelRenderer {
     weather: crate::weather::Weather,
     /// Day clock supplied only by a frozen-world headless capture.
     pub capture_day: Option<[f32; 3]>,
+    /// YEAR-SUN: the season supplied only by a frozen-world headless capture, with
+    /// `capture_day`: the drawn day's noon height (radians), the sun's size and its light.
+    pub capture_year: Option<[f32; 3]>,
     weather_ease: crate::weather::WeatherEase,
     weather_at: f64,
     look: crate::weather::Look,
@@ -309,6 +312,11 @@ impl VoxelRenderer {
                 eased.day_phase = phase;
                 eased.daylight = daylight;
                 eased.sun_elevation = elevation;
+            }
+            if let Some([noon, size, brightness]) = self.capture_year {
+                eased.noon_elevation = noon;
+                eased.sun_size = size;
+                eased.sun_brightness = brightness;
             }
             let look = crate::weather::look(&eased, &self.params);
             redraw |= !look.same_picture(&self.look);
@@ -1354,6 +1362,7 @@ impl VoxelRenderer {
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
             capture_day: None,
+            capture_year: None,
             weather_ease: Default::default(),
             weather_at: 0.0,
             look: crate::weather::noon(p),
