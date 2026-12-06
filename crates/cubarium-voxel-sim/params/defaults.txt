@@ -7580,6 +7580,8 @@ light.horizon_flat_worlds	0.25
 light.horizon_limb_worlds	0.15000000596046448
 light.horizon_worlds	1.5
 light.image_aa	0
+light.night_ambient	0.3400000035762787
+light.night_direct	0.30000001192092896
 light.one_light_anchor	"face"
 light.one_light_full_px	0.800000011920929
 light.shade_cap_plants_under_px	0.0

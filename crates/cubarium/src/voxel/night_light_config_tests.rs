@@ -27,8 +27,20 @@ fn set_they_reach_the_renderer_with_the_colour_in_linear_light() {
 }
 
 #[test]
-fn negative_strengths_mean_none() {
-    let cfg = parse("[light]\nnight_direct = -1.0\nnight_ambient = -0.5\n").unwrap();
-    let n = night_light(&cfg.light);
-    assert_eq!((n.direct, n.ambient), (0.0, 0.0));
+fn negative_or_nan_strengths_are_refused_naming_the_key() {
+    for (key, value) in [("night_direct", "-1.0"), ("night_ambient", "-0.5"), ("night_direct", "nan"), ("night_ambient", "nan")] {
+        let cfg = parse(&format!("[light]\n{key} = {value}\n")).unwrap();
+        let err = cfg.light.check().expect_err(&format!("{key} = {value} taken"));
+        assert!(err.contains(&format!("light.{key}")), "{key} = {value}: {err}");
+    }
+    let edge = parse("[light]\nnight_direct = 0.0\nnight_ambient = 0.0\n").unwrap();
+    edge.light.check().expect("none is in range");
+}
+
+#[test]
+fn the_registry_defaults_are_todays_night() {
+    let reg = cubarium_voxel::registry::NightLightConfig::default();
+    assert_eq!((reg.night_direct, reg.night_ambient), (MOON, NIGHT_AMBIENT));
+    let light = parse("").unwrap().light;
+    assert_eq!((light.night_direct, light.night_ambient), (MOON, NIGHT_AMBIENT));
 }

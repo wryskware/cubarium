@@ -836,6 +836,14 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
             MOON_LEAN * (direct / MOON) * fade_moon,
         )
     };
+    // Which side the band leans to: the sun's own, above the horizon or under it, whatever
+    // the moon's strength (the moon is on the other side, and a sun of no strength still set
+    // where it set), so the lean moves smoothly through sunset and sunrise.
+    let sun_side = if have_sun {
+        place(e.day_phase, e.sun_elevation)[0].clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     // No strength, no sun: the walk skips the shadow march for a zero direction.
     let sun = if sun_strength > 0.0 { sun } else { [0.0; 3] };
     let sun_tint = if extra_lean > 0.0 {
@@ -973,7 +981,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         sun_strength,
         sun_lean,
         sun_tint,
-        sun_side: sun[0].clamp(-1.0, 1.0),
+        sun_side,
         stars,
         band,
         band_colours,

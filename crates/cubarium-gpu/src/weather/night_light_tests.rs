@@ -100,3 +100,34 @@ fn the_moon_still_reaches_the_shader_with_no_ambient() {
         assert!(u.ambient[i] <= AMBIENT_LEVEL_MIN * l.ambient[i] * 1.001);
     }
 }
+
+#[test]
+fn the_band_leans_to_the_suns_side_through_sunset_whatever_the_moon() {
+    // Dusk: the sun just over and just under the horizon. The band's lean is the sun's side
+    // either way (no flip to the moon's, which is across the sky), the same with no moon.
+    let at = |el: f32, direct: f32| {
+        let e = Eased { day_phase: 0.75, daylight: 0.5, sun_elevation: el, ..Eased::DRY };
+        look(&e, &params(NightLight { direct, ..NightLight::default() })).sun_side
+    };
+    let over = at(1e-4, MOON);
+    assert!(over.abs() > 0.1, "the sun is to one side at sunset: {over}");
+    for direct in [MOON, 0.0] {
+        let under = at(-1e-4, direct);
+        assert!((under - over).abs() < 1e-3, "night_direct {direct}: {over} over the horizon, {under} under");
+    }
+}
+
+#[test]
+fn a_flash_is_not_in_the_ambient_the_directional_term_reads() {
+    // The walk's directional term is `ambient * day_k`: a flash is its own uniform, so a
+    // dim night ambient cannot magnify it there.
+    let p = params(NightLight { ambient: 0.0, ..NightLight::default() });
+    let e = Eased { flash: 1.0, ..midnight() };
+    let l = look(&e, &p);
+    let u = p.uniforms(0, false, crate::voxel::FrameClock::default(), &l);
+    assert!(l.flash_colour[0] > 0.0);
+    for i in 0..3 {
+        assert_eq!(u.flash_c[i], l.flash_colour[i]);
+        assert!(u.ambient[i] <= AMBIENT_LEVEL_MIN * l.ambient[i] * 1.001, "{:?}", u.ambient);
+    }
+}

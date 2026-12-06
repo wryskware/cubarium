@@ -1473,15 +1473,12 @@ impl VoxelParams {
                 },
                 self.ao_strength,
             ],
-            // A lightning flash is fill light: added to the ambient, it lifts every lit texel.
+            // The sky's ambient alone: a lightning flash (`flash_c`) is fill light the walk
+            // adds to it (`ladderLight`), so the directional term, the ambient colour times
+            // `day_k`'s share over the level, never carries the flash over the level.
             ambient: {
                 let a = look.ambient.map(|c| c * look.ambient_level);
-                [
-                    a[0] + look.flash_colour[0],
-                    a[1] + look.flash_colour[1],
-                    a[2] + look.flash_colour[2],
-                    0.0,
-                ]
+                [a[0], a[1], a[2], 0.0]
             },
             sun: [look.sun[0], look.sun[1], look.sun[2], look.sun_tint],
             water_l: [
@@ -1504,7 +1501,10 @@ impl VoxelParams {
             ],
             vol: self.effects.uniform(1.0),
             // The sun's share of a rung over the ambient level (1 and the smooth share at a
-            // clear noon: exactly the walk's old constants).
+            // clear noon: exactly the walk's old constants). Only ever times `ambient` (the
+            // colour times the level), so the product is the light's own strength in the
+            // ambient's hue at any level; the emitters' share of the term takes the strength
+            // itself (`day_l.y`), never this share.
             day_k: [
                 look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 SMOOTH_SUN * look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),

@@ -1190,6 +1190,22 @@ impl LightConfig {
         }
     }
 
+    /// NIGHT-LIGHT's strengths as their registry table, for
+    /// [`cubarium_voxel::registry::NightLightConfig::check`].
+    pub fn night_light_config(&self) -> cubarium_voxel::registry::NightLightConfig {
+        cubarium_voxel::registry::NightLightConfig {
+            night_direct: self.night_direct,
+            night_ambient: self.night_ambient,
+        }
+    }
+
+    /// Every `[light]` knob with a registry range in it, and the horizon's fade inside its
+    /// draw distance: the error names the key.
+    pub fn check(&self) -> Result<(), String> {
+        self.horizon_config().check()?;
+        self.night_light_config().check()
+    }
+
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
@@ -1548,10 +1564,9 @@ pub fn load_config(path: &Path) -> Result<VoxelConfig> {
         .try_into()
         .with_context(|| format!("parsing the voxel config {}", path.display()))?;
     cfg.light
-        .horizon_config()
         .check()
         .map_err(anyhow::Error::msg)
-        .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+        .with_context(|| format!("the voxel config {}: [light]", path.display()))?;
     Ok(cfg)
 }
 

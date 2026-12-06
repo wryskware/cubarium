@@ -8465,6 +8465,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
 | `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
 
+**`light.*`** (NIGHT-LIGHT: the night's light from the sky; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.night_ambient` | 0.3400000035762787 | share of the day's ambient | [0, inf) | night: the ambient light from the sky; 0 none (the glowing things' light still adds) |
+| `light.night_direct` | 0.30000001192092896 | share of the sun's strength | [0, inf) | night: the directional light (today's moon); 0 none |
+
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
 | path | value | unit | range | what |
