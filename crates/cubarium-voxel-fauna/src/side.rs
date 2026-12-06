@@ -621,6 +621,15 @@ side_table! {
         host_quests: u64,
         pit_escape: u64,
         hatch_quests: crate::side::On,
+        // BONDS stage 1: a body's bond table and its two-generation pedigree. By name; a save
+        // without them reads none.
+        bonds: crate::bonds::Bonds,
+        kin: crate::kin::Kin,
+        // BONDS-ODOUR: a Veilhound's pack odour ([`crate::odour::Odour`]). By name.
+        odour: crate::odour::Odour,
+        // BONDS-SECOND: a grown hound's abundance over the last `social.abundance_days`
+        // ([`crate::bonded::track_abundance`]). By name; a save without it reads none.
+        abundance: crate::SurplusWindow,
     }
     saved_latch { lying_up: crate::side::On }
     session {
@@ -693,6 +702,7 @@ impl SideTable {
             rove,
             brain_memory,
             hunt_paths,
+            bonds,
             ambush_memo
         );
         for value in self.kickers_seen.values() {
@@ -716,6 +726,7 @@ impl cubarium_voxel::memory::HeapBytes for Sides {
             rove,
             brain_memory,
             hunt_paths,
+            bonds,
             ambush_memo
         );
         if let Some(value) = &self.kickers_seen {

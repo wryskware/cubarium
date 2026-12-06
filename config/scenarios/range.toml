@@ -1,12 +1,9 @@
 # Scenario map `range`: twice the desk ring (512 x 128 x 48 at 0.125 m: 64 m around, 6 m
 # deep), for Veilhound packs and the lanternjaw.
 #
-# Why this size: a pack never paths within `pack.territory_radius_m` (10 m) of another
-# pack's den, so one territory spans about 20 m of ring. The desk's 32 m holds one pack
-# with no room beside it; 64 m holds the two packs the scaled table founds (1 pack at the
-# desk's density, x2) with a third of the ring between their territories, and the prey
-# they hunt at the desk's density. Twice the cells costs about twice the desk's ms/tick,
-# which keeps a run at a few times real time.
+# The 64 m ring has room for two groups at the desk's founding density, with at
+# least the configured founding den spacing between their dens and prey at the
+# desk's density.
 #
 #   voxel_census 2 config=config/scenarios/range.toml seed=N heuristic run=DIR
 base = "../desktop/terrarium.toml"

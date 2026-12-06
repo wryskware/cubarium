@@ -176,13 +176,10 @@ fn main() -> Result<()> {
                 prior_rest.remove(&a.id);
                 continue;
             }
-            let Some(m) = a.pack else { continue };
-            let Some(rec) = fauna.pack(m.pack) else {
-                continue;
-            };
+            let Some(den) = fauna.den_of(a.id) else { continue };
             let phys = fauna.config().founder(Founder::Chorister);
             let t = phys.pack.context("a Veilhound pack table")?;
-            let (x, z) = pack_centre(rec.den, view.config.voxel_m);
+            let (x, z) = pack_centre(den, view.config.voxel_m);
             let ring = f64::from(view.config.width) * view.config.voxel_m;
             let dx = (a.pose.x - x).rem_euclid(ring);
             let dx = dx.min(ring - dx);
@@ -193,10 +190,10 @@ fn main() -> Result<()> {
                 .or_insert_with(|| den_quality(&view, glowcap, a.site, &t))
                 .roofed();
             let den_roofed = shelter
-                .entry(rec.den)
-                .or_insert_with(|| den_quality(&view, glowcap, rec.den, &t))
+                .entry(den)
+                .or_insert_with(|| den_quality(&view, glowcap, den, &t))
                 .roofed();
-            let at_den = a.site.y == rec.den.y && distance <= t.rest_radius_m.min(t.den_radius_m);
+            let at_den = a.site.y == den.y && distance <= t.rest_radius_m.min(t.den_radius_m);
             let s = samples.entry(a.id).or_default();
             s.ticks += 1;
             s.at_den += u64::from(at_den);
@@ -210,14 +207,14 @@ fn main() -> Result<()> {
                     rest_log,
                     "{tick},{},{},{:?},{:.4},{:.4},{:.4},{},{},{},{distance:.4},{roofed},{den_roofed},{at_den},{:.6},{}",
                     a.id,
-                    m.pack,
+                    cubarium_voxel_fauna::social::group_of(fauna, a.id).map_or(String::new(), |g| g.to_string()),
                     a.state,
                     a.pose.x,
                     a.pose.y_m,
                     a.pose.z,
-                    rec.den.x,
-                    rec.den.y,
-                    rec.den.z,
+                    den.x,
+                    den.y,
+                    den.z,
                     a.reserve / phys.core.reserve_of(a.body),
                     a.homing_ticks
                 )?;

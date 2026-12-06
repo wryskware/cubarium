@@ -574,14 +574,26 @@ pub(super) fn circadian(
         } else {
             Vec::new()
         };
-        // The packs raising pups: an adult's bout there is a provisioning one.
-        let mut nurseries: Vec<u64> = fz
+        // The dens raising dependent young (BONDS stage 1: dens, not packs): a grown hound's
+        // bout at its den there is a provisioning one. Held as the grown hounds' ids.
+        let mut dens: Vec<u64> = fz
             .animals
             .iter()
-            .filter_map(|a| a.pack.filter(|m| m.pup).map(|m| m.pack))
+            .filter(|a| crate::pack::hound(&fz.config, a) && crate::social::dependent(&fz.config, a))
+            .filter_map(|a| crate::pack::den_of(&fz, a.id).map(crate::pack::den_key))
             .collect();
-        nurseries.sort_unstable();
-        nurseries.dedup();
+        dens.sort_unstable();
+        dens.dedup();
+        let nurseries: Vec<u64> = if dens.is_empty() {
+            Vec::new()
+        } else {
+            fz.animals
+                .iter()
+                .filter(|a| crate::pack::grown_hound(&fz.config, a))
+                .filter(|a| crate::pack::den_of(&fz, a.id).is_some_and(|d| dens.binary_search(&crate::pack::den_key(d)).is_ok()))
+                .map(|a| a.id)
+                .collect()
+        };
         (loud, nurseries)
     };
     // BRAIN-REST: the bouts and asks of bodies gone from the world go at the barrier, with
@@ -772,6 +784,9 @@ struct Before {
     phys: crate::FounderPhysiology,
     hungry: f64,
     emergency: bool,
+    /// BONDS-PATROL: a hungry hound ([`crate::pack::hungry`]): its eating latch may come on
+    /// out of its hours (whether it is kept up is [`crate::pack::stays_up`]).
+    appetite: bool,
     on_phase: bool,
     dark_awake: bool,
     free: bool,
@@ -864,7 +879,15 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         && !a
             .strike
             .is_some_and(|s| s.phase != StrikePhase::Recovery);
-    let rest = if free && !on_phase && !emergency {
+    // BONDS-PATROL: a hungry hound (its stomach, not its reserve) may switch its eating
+    // latch on out of its hours. BONDS-GORGE: only one that gets up for food (its stomach
+    // empty and its reserve under `search_reserve`) or has a meal there for it (its mouth on
+    // a carcass, or one it knows of: BONDS-GORGE-FIX) is kept from sleep by its rhythm, and
+    // one asleep wakes when either holds ([`crate::pack::stays_up`]); a well-stocked hound
+    // with nothing to eat rests on an empty stomach.
+    let appetite = crate::pack::hungry(&core.config, a);
+    let stays_up = crate::pack::stays_up(core, view, a);
+    let rest = if free && !on_phase && !emergency && !stays_up {
         Some(Rest::Sleep)
     } else {
         None
@@ -873,7 +896,7 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         // CALLS-REST step 5: a bed search lasts one rest onset.
         a.doze.bed_until = 0;
     }
-    Some(Before { founder, phys, hungry, emergency, on_phase, dark_awake, free, rest })
+    Some(Before { founder, phys, hungry, emergency, appetite, on_phase, dark_awake, free, rest })
 }
 
 /// [`heuristic_rest_ask`] on the frozen layer, for body `a` whose rhythm would put it to rest;
@@ -889,7 +912,7 @@ fn frozen_rest_ask(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
     if heuristic && crate::sleep::bed_ask_body(core, a, c.view) {
         return Some(crate::RestAsk::Stay);
     }
-    let walks_home = heuristic && a.pack.is_some_and(|m| !m.pup);
+    let walks_home = heuristic && crate::pack::grown_hound(&core.config, a);
     let roosts = phys.glider.is_some() && !c.downpour && a.state != State::Asleep && heuristic;
     if walks_home || roosts {
         return None;
@@ -978,15 +1001,13 @@ fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
     if b.dark_awake && a.state != State::Asleep {
         s.dark_awake = true;
     }
-    // The eating latch goes on (rule 7: on-phase, or in an emergency; awake; not
-    // riding a host).
-    let nursing = a
-        .pack
-        .is_some_and(|m| !m.pup && c.nurseries.binary_search(&m.pack).is_ok());
+    // The eating latch goes on (rule 7: on-phase, or in an emergency, or a hungry hound by
+    // its stomach; awake; not riding a host).
+    let nursing = c.nurseries.binary_search(&a.id).is_ok();
     let kind = bout_kind_now(a, &phys, nursing);
     if !a.eating
         && a.state != State::Asleep
-        && (b.on_phase || b.emergency)
+        && (b.on_phase || b.emergency || b.appetite)
         && a.attached.is_none()
         && a.stomach.organic() <= phys.gut.s_start(b.hungry) * phys.gut.capacity(a.body)
     {
@@ -1099,7 +1120,8 @@ pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: 
     p.organic += t.organic;
     p.mineral += t.mineral;
     p.energy += t.energy;
-    let (pup, founder) = (fauna.animals[i].pack.is_some_and(|m| m.pup), fauna.animals[i].founder);
+    let pup = crate::pack::hound(&fauna.config, &fauna.animals[i]) && crate::social::dependent(&fauna.config, &fauna.animals[i]);
+    let founder = fauna.animals[i].founder;
     let cadence = founder.map(|f| fauna.config.manifest(f).cadence_ticks());
     let l = fauna.ledger_mut();
     l.swallowed.organic += t.organic;
@@ -1304,7 +1326,7 @@ pub(super) fn maintenance(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, th
         } else {
             1.0
         };
-        let pup = a.pack.is_some_and(|m| m.pup);
+        let pup = crate::pack::hound(config, a) && crate::social::dependent(config, a);
         let want = sc.maintenance_per_s * rest * pregnant * a.body * DT;
         let Some((taken, from_body)) = respire_body(config, a, want) else {
             return;
@@ -1514,9 +1536,7 @@ pub(super) struct Grown {
 
 /// Only this tick's transition candidates can leave. A candidate leaves when its group's
 /// **established** members plus itself exceed `group_max`:
-/// - a pack's group is its record; established is every member past independence (not a
-///   pup), so pups at the den never count; at `adult` only the grown ones among them (body at
-///   or past `birth_body`), so a young still growing holds no place; the breeder never leaves;
+/// - BONDS stage 1 (decision 2): a pack lineage's body never leaves the world this way;
 /// - a herding lineage's group is its herd ([`crate::herd_labels`]: chains within
 ///   `herding.comfort_m`, x wrapping), whatever `herding.young_only`; established is every
 ///   adult.
@@ -1531,7 +1551,6 @@ pub(super) fn disperse(
     at: crate::DispersalAt,
 ) {
     let ring = view.config.wrap_m();
-    let mut pack_changed = false;
     for (k, &id) in candidates.iter().enumerate() {
         let pending = &candidates[k + 1..];
         let Some(i) = fauna.animals.iter().position(|a| a.id == id) else {
@@ -1544,29 +1563,12 @@ pub(super) fn disperse(
         if !d.enabled || d.at != at {
             continue;
         }
-        let established = if let Some(m) = a.pack {
-            let Some(pack) = fauna.packs().iter().find(|p| p.id == m.pack) else {
-                continue;
-            };
-            if pack.breeder == Some(id) {
-                continue;
-            }
-            // VH-STAY (Wrysk 2026-10-26, "yeah start with A"): judged at `adult`, a pack
-            // counts only its grown members, so an independent sibling still growing does not
-            // hold a place against one that matures first, and a grown young waits at the den
-            // for a death to open a place before it is judged.
-            let grown_only = at == crate::DispersalAt::Adult;
-            fauna
-                .animals
-                .iter()
-                .filter(|o| {
-                    o.id != id
-                        && !pending.contains(&o.id)
-                        && o.pack.is_some_and(|p| p.pack == m.pack && !p.pup)
-                        && (!grown_only || o.body >= phys.core.birth_body)
-                })
-                .count()
-        } else {
+        // BONDS stage 1 (decision 2): nothing removes a hound; a grown young stays, and may
+        // leave by hunger ranging and pairing, never out of the world.
+        if crate::pack::hound(&fauna.config, a) {
+            continue;
+        }
+        let established = {
             // LS-DEFEND (§11.6): a herding lineage's group is its herd whether the pull is for
             // the young only or for all ages (`herding.young_only` no longer gates it).
             if at != crate::DispersalAt::Adult || phys.herding.comfort_m <= 0.0 {
@@ -1618,16 +1620,12 @@ pub(super) fn disperse(
         fauna.ledger_mut().stomach_out.energy += fed.energy;
         fauna.ledger_mut().dispersed_by_founder[f.index()] += 1;
         let a = fauna.animals.remove(i);
-        pack_changed |= a.pack.is_some();
         fauna.controllers.take(a.id);
         fauna.side.trapped.remove(&a.id);
         fauna.side.drop_plans.remove(&a.id);
         fauna.side.wading.remove(&a.id);
         fauna.side.flushes.remove(&a.id);
         fauna.free_riders(&a, Some(view));
-    }
-    if pack_changed {
-        crate::pack::succession(fauna);
     }
 }
 

@@ -27,21 +27,17 @@ fn main() -> Result<(), String> {
     let reserve: f64 = get("reserve=").unwrap_or("0").parse().map_err(|e| format!("{e}"))?;
     let vh = Founder::Chorister;
     let mut s = cubarium_voxel_sim::saved::load(Path::new(get("load=").ok_or("load= required")?), &[])?;
-    let grown: Vec<(u64, u64)> = s.fauna.view().animals.iter().filter(|a| a.founder == Some(vh)).filter_map(|a| a.pack.filter(|m| !m.pup).map(|m| (m.pack, a.id))).collect();
+    let social = cubarium_voxel_fauna::social::groups(&s.fauna);
     let id = match get("hound=") {
         Some(v) => v.parse().map_err(|e| format!("{e}"))?,
-        None => {
-            let best = grown.iter().map(|&(p, _)| p).max_by_key(|&p| (grown.iter().filter(|g| g.0 == p).count(), std::cmp::Reverse(p))).ok_or("no grown Veilhound in a pack")?;
-            grown.iter().filter(|g| g.0 == best).map(|g| g.1).min().ok_or("no hound")?
-        }
+        None => social.groups.iter().max_by_key(|g| (g.grown.len(), std::cmp::Reverse(g.label)))
+            .map(|g| g.grown[0]).ok_or("no grown Veilhound in a group")?,
     };
-    let (pack, den) = {
-        let a = s.fauna.view().animal(id).copied().ok_or("no such hound")?;
-        let m = a.pack.ok_or("not a pack member")?;
-        (m.pack, s.fauna.pack(m.pack).ok_or("no pack record")?.den)
-    };
-    let mates: Vec<u64> = grown.iter().filter(|g| g.0 == pack && g.1 != id).map(|g| g.1).collect();
-    let pups = s.fauna.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).count();
+    let pack = social.group_of(id).ok_or("hound has no group")?;
+    let den = s.fauna.den_of(id).ok_or("hound has no den")?;
+    let group = social.groups.iter().find(|g| g.label == pack).ok_or("no such group")?;
+    let mates: Vec<u64> = group.grown.iter().copied().filter(|&peer| peer != id).collect();
+    let pups = group.dependants.len();
     if let Some(d) = get("desperate=") {
         let d: f64 = d.parse().map_err(|e| format!("{e}"))?;
         set_desperate(&mut s.fauna, d);
@@ -118,11 +114,8 @@ fn main() -> Result<(), String> {
                 .fold(f64::INFINITY, f64::min);
             print!("LS {ls:.1} ");
             if std::env::var_os("VHDBG").is_some() {
-                for c in cubarium_voxel_fauna::den_reach_census(fauna, &sim.world().view()) {
-                    eprintln!("DENCENSUS {c:?}");
-                }
-                for line in cubarium_voxel_fauna::den_reach_components(fauna, &sim.world().view()) {
-                    eprintln!("DENCOMP {line}");
+                for a in fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)) {
+                    eprintln!("hound {} den {:?} at {:?}", a.id, fauna.den_of(a.id), a.site);
                 }
             }
             println!(

@@ -168,6 +168,10 @@ pub struct Config {
     /// The year as the planetoid's orbit: `[world.year]` (`crate::year::YearSky`), the
     /// sun's tilt and distance seasons and how much of them life sees.
     pub year: crate::year::YearSky,
+    /// **Ecological clock/production scaling** (`[world.ecology]`): animal metabolic clock ratio
+    /// (`k_metab_over_day`) and world primary-production multiplier (`p_world`), combined with
+    /// [`Config::day`] and [`Config::climate`] into [`crate::weather::EcologyClocks`].
+    pub ecology: crate::weather::EcologyScale,
     /// Closed budget: water returned from the atmosphere store as a **stream at the spring
     /// cell**, cubic metres per second, while the store stands above RH
     /// `Climate::stream_floor_rh` (WX1b). The river that leaves at
@@ -558,6 +562,7 @@ impl Default for Config {
             day: crate::weather::DayClock::default(),
             climate: crate::weather::Climate::tropical_jungle(),
             year: crate::year::YearSky::default(),
+            ecology: crate::weather::EcologyScale::default(),
             reentry_m3_per_s: 0.0,
             reentry_from_aquifer: false,
             reentry_floor_head_m: 0.0,
@@ -679,6 +684,17 @@ impl Config {
             t.validate().context("the terrarium landform")?;
         }
         Ok(())
+    }
+
+    /// Build this world's [`crate::weather::EcologyClocks`] from its day clock, climate, and
+    /// `[world.ecology]` scaling inputs.
+    pub fn ecology_clocks(&self) -> crate::weather::EcologyClocks {
+        crate::weather::EcologyClocks::from_world(
+            &self.day,
+            &self.climate,
+            self.ecology.k_metab_over_day,
+            self.ecology.p_world,
+        )
     }
 
     /// Number of voxels. Valid configs cannot overflow it; see [`Config::validate`].

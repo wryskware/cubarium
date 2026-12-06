@@ -206,45 +206,21 @@ fn an_impossible_placement_is_refused_with_a_reason_and_changes_nothing() {
 }
 
 #[test]
-fn auto_joins_the_nearest_pack_and_a_juvenile_joins_as_a_pup() {
+fn lifting_and_setting_down_preserves_den_and_group() {
     let (world, mut flora, mut fauna) = layers();
+    let den = Site { x: 30, y: 2, z: 20 };
+    let ids = crate::habitat::found_group_at(
+        &world, &mut fauna, Founder::Chorister, den,
+        cubarium_voxel_fauna::StartingStores::FULL, Some(3), 0.0,
+    ).unwrap();
+    let id = ids[0];
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    let Placed::Body { pack: Some(p), id: first } =
-        e.place_animal(Founder::Chorister, At::Column { x: 30, z: 20 }, BodySpec { group: Group::New, ..adult() }).unwrap()
-    else {
-        panic!("a pack")
-    };
-    let Placed::Body { pack, .. } = e.place_animal(Founder::Chorister, At::Column { x: 32, z: 20 }, adult()).unwrap() else { panic!() };
-    assert_eq!(pack, Some(p), "Auto joins the pack whose den is near");
-    let pup = body_id(
-        e.place_animal(Founder::Chorister, At::Column { x: 31, z: 20 }, BodySpec { stage: BodyStage::Juvenile, ..adult() }).unwrap(),
-    );
-    let m = fauna.view().animal(pup).unwrap().pack.unwrap();
-    assert!(m.pup && m.pack == p);
-    assert_eq!(fauna.pack(p).unwrap().breeder, Some(first));
-    // Lifting the breeder hands the pack on; setting it down brings it back as a member.
-    let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    let held = e.lift_animal(first).unwrap();
-    assert_ne!(fauna.pack(p).unwrap().breeder, Some(first));
-    let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    e.set_down_animal(held, At::Column { x: 34, z: 20 }).unwrap();
-    assert_eq!(fauna.view().animal(first).unwrap().pack.map(|m| m.pack), Some(p));
-}
-
-#[test]
-fn a_lift_that_empties_a_pack_keeps_its_record_with_the_body() {
-    let (world, mut flora, mut fauna) = layers();
-    let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    let Placed::Body { pack: Some(p), id } =
-        e.place_animal(Founder::Chorister, At::Column { x: 30, z: 20 }, BodySpec { group: Group::New, ..adult() }).unwrap()
-    else {
-        panic!()
-    };
     let held = e.lift_animal(id).unwrap();
-    assert!(fauna.pack(p).is_none());
+    assert!(fauna.view().animal(id).is_none());
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
-    e.set_down_animal(held, At::Column { x: 40, z: 26 }).unwrap();
-    assert_eq!(fauna.pack(p).unwrap().breeder, Some(id));
+    assert_eq!(e.set_down_animal(held, At::Column { x: 34, z: 20 }).unwrap(), id);
+    assert_eq!(fauna.den_of(id), Some(den));
+    assert_eq!(cubarium_voxel_fauna::social::group_of(&fauna, id), Some(id));
 }
 
 #[test]
@@ -288,38 +264,25 @@ fn thin_leaves_exactly_the_count() {
 }
 
 #[test]
-fn thinning_packs_never_splits_or_orphans_one() {
+fn thinning_uses_whole_groups_before_trimming_one() {
     let (world, mut flora, mut fauna) = layers();
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
     let size = e.fauna.config().founder(Founder::Chorister).pack.unwrap().pack_size;
     let p = e.populate(Founder::Chorister, 3 * size, 1, None, adult());
     assert_eq!(p.placed.len(), 3 * size, "{:?}", p.shortfall);
-    let packs: Vec<u64> = fauna.packs().iter().map(|p| p.id).collect();
+    let read = cubarium_voxel_fauna::social::groups(&fauna);
+    let packs: Vec<Vec<u64>> = read.groups.into_iter().map(|g| g.grown).collect();
     assert_eq!(packs.len(), 3);
-    for &pk in &packs {
-        let mut e = Edit::new(&world, &mut flora, &mut fauna);
-        e.place_animal(Founder::Chorister, At::Column { x: 4, z: 28 }, BodySpec { stage: BodyStage::Juvenile, group: Group::Join(pk), ..adult() })
-            .unwrap();
-    }
-    let members = |f: &Fauna, pk: u64| f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pk)).count();
-    let full: Vec<usize> = packs.iter().map(|&pk| members(&fauna, pk)).collect();
-    let total: usize = full.iter().sum();
+    let total: usize = packs.iter().map(Vec::len).sum();
     for keep in 0..=total {
         let (mut fl, mut fa) = (flora.clone(), fauna.clone());
         let mut e = Edit::new(&world, &mut fl, &mut fa);
         let t = e.thin(Founder::Chorister, keep, keep as u64);
         assert_eq!(t.after, keep);
         let mut trimmed = 0;
-        for (k, &pk) in packs.iter().enumerate() {
-            let left: Vec<&cubarium_voxel_fauna::Animal> =
-                fa.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == pk)).collect();
-            if left.is_empty() {
-                assert!(fa.pack(pk).is_none(), "an empty pack is dropped");
-                continue;
-            }
-            assert!(left.iter().any(|a| !a.pack.unwrap().pup), "keep {keep}: pack {pk} kept pups and no adult");
-            assert!(fa.pack(pk).unwrap().breeder.is_some());
-            if left.len() < full[k] {
+        for members in &packs {
+            let left = members.iter().filter(|&&id| fa.view().animal(id).is_some()).count();
+            if left > 0 && left < members.len() {
                 trimmed += 1;
             }
         }

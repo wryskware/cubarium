@@ -426,7 +426,8 @@ pub fn placement_rows(world: &World, flora: &Flora, fauna: &Fauna, entry: &super
             if !comp.is_some_and(|c| cache.prey[founder.index()].as_ref().is_some_and(|p| p.contains(c))) {
                 row("den", format!("this {} den's walking component holds no prey (as of tick {})", display(founder), cache.tick));
             }
-            if let Some(t) = fauna.config().founder(founder).pack {
+            let phys = fauna.config().founder(founder);
+            if let Some(t) = phys.pack.filter(|_| phys.social.is_some()) {
                 let choice = cubarium_voxel_fauna::den_quality(&world.view(), flora.config().species(cubarium_voxel_flora::Species::Glowcap), site, &t).choice;
                 if choice == cubarium_voxel_fauna::DenChoice::FoundingPoint { row("den", format!("this {} den is on open ground", display(founder))); }
             }

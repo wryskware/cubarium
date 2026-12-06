@@ -561,9 +561,11 @@ impl Loop {
         for d in &dens {
             let id = e.life.editor_id(d);
             let RuntimeRef::Den(pack) = d else { continue };
-            let who = r.sim.fauna().pack(*pack).map_or("pack", |p| display(p.lineage.name()));
+            let Some(id) = id else { continue };
+            let who = r.sim.fauna().view().animal(*pack).and_then(|a| a.founder)
+                .map_or("pack", |f| display(f.name()));
             let mut r = row("den_ground", Group::Errors, format!("the brush changed the ground under the {who} den; designate it again"));
-            r.subject = id.map(|id| cubarium_voxel_sim::found::checks::Subject { editor_id: Some(id), ..Default::default() });
+            r.subject = Some(cubarium_voxel_sim::found::checks::Subject { editor_id: Some(id), ..Default::default() });
             rows.push(r);
         }
         let (carried, rest) = if cfg.carry_life && s.sculpt.is_some() && !rest.is_empty() {

@@ -56,11 +56,11 @@ fn tac(f: &Fauna) -> Tactics {
 fn hound(w: &World, wound: f64) -> (Fauna, u64) {
     let mut f = Fauna::new(config());
     let den = Site { x: W / 2, y: SURFACE_Y, z: D / 2 };
-    f.found_pack_sized(w, den, CH, fixture::HUNTING, 0.0, 1).expect("a Veilhound pack");
+    f.found_group(w, den, CH, fixture::HUNTING, 0.0, 1).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let h = f.animals().iter().find(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).expect("an adult").id;
+    let h = f.animals().iter().find(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).expect("an adult").id;
     f.controllers.set(h, crate::controller::heuristic(CH, teachers));
     let (cx, cz) = crate::pack::centre(den, VOXEL_M);
     place(&mut f, h, cx, cz, EAST);

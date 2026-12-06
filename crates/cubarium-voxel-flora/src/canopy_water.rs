@@ -548,6 +548,7 @@ mod tests {
             sc.alpha = 1.0;
             sc.foliage_kg_per_unit = 1.0;
             sc.specific_leaf_area_m2_per_kg = 10.0;
+            sc.wood_max = 1.0;
             let wood = sc.wood_max;
             let mut f = Flora::new(cfg);
             for x in 0..stands {
@@ -577,6 +578,7 @@ mod tests {
             sc.specific_leaf_area_m2_per_kg = 10.0;
             sc.foliage_kg_per_unit = 1.0;
             sc.alpha = 1.0;
+            sc.wood_max = 1.0;
             sc.rooting_radius = 0;
             sc.wilt_water = 0.0;
             sc.full_water = 0.5;

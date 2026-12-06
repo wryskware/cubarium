@@ -118,7 +118,9 @@ fn one_period(fauna: &mut Fauna, world: &World, flora: &mut Flora) {
 #[test]
 fn a_full_animal_takes_nothing_and_the_plant_keeps_its_foliage() {
     let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    fc.springturf.wood_max = 0.3;
+    let mut flora = Flora::new(fc);
     turf(&mut flora, &world, 2, 2);
     turf(&mut flora, &world, 2, 3);
 
@@ -182,7 +184,9 @@ fn a_full_animal_takes_nothing_and_the_plant_keeps_its_foliage() {
 #[test]
 fn a_hungry_bite_is_capped_by_its_room_and_none_of_it_is_respired_as_surplus() {
     let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    fc.springturf.wood_max = 0.3;
+    let mut flora = Flora::new(fc);
     turf(&mut flora, &world, 2, 2);
     turf(&mut flora, &world, 2, 3);
 
@@ -288,7 +292,9 @@ fn the_bite_is_want_times_e_over_e_plus_k_and_half_of_want_at_k() {
 #[test]
 fn a_turf_at_its_floor_is_not_food_to_a_mouth() {
     let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    fc.springturf.wood_max = 0.3;
+    let mut flora = Flora::new(fc);
     turf(&mut flora, &world, 2, 2);
     let _ = flora.take_foliage(site(2, 2), 1e9);
     let floor = foliage_at(&flora, site(2, 2));
@@ -332,7 +338,9 @@ fn a_turf_at_its_floor_is_not_food_to_a_mouth() {
 #[test]
 fn a_newborn_fed_at_the_most_it_can_eat_grows_no_faster_than_the_cap() {
     let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    fc.springturf.wood_max = 0.3;
+    let mut flora = Flora::new(fc);
     for z in 2..=4 {
         turf(&mut flora, &world, 2, z);
     }
@@ -386,7 +394,9 @@ fn a_newborn_fed_at_the_most_it_can_eat_grows_no_faster_than_the_cap() {
 #[test]
 fn two_births_by_one_parent_are_at_least_the_interval_apart() {
     let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut fc = FloraConfig::default();
+    fc.springturf.wood_max = 0.3;
+    let mut flora = Flora::new(fc);
     for z in 2..=4 {
         turf(&mut flora, &world, 2, z);
     }
@@ -396,7 +406,10 @@ fn two_births_by_one_parent_are_at_least_the_interval_apart() {
         birth_interval_s: 40.0 * DT,
         ..Reproduction::LIVE_BIRTH_PLACEHOLDER
     };
-    let config = still_browser(|core| core.reproduction = rule);
+    let config = still_browser(|core| {
+        core.reserve_cap = 0.5;
+        core.reproduction = rule;
+    });
     let mut fauna = Fauna::new(config);
     feeding_browser(&mut fauna, &world, StartingStores::FULL);
 

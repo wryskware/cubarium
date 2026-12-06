@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (798 rows)
+**`world.*`** (805 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
 | `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage, the water table and lake floor seepage each cover this many water steps per run (1: every step) |
 | `world.water_backend` | "gpu" | mode (cpu, gpu) | (-inf, inf) |  | N | numerics | what steps the free water: gpu (the default: the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no Vulkan adapter has the 12 storage buffers a stage it binds and where the device is refused: CUBARIUM_WATER_GPU=off, as labd sets off its GPU lanes; an agent's run that names no card in CUBARIUM_GPU; a test without CUBARIUM_WATER_GPU_TESTS=1) or cpu |
-| `world.day.length_min` | 120.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
+| `world.day.length_min` | 12.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
 | `world.day.daylight` | 0.67 | fraction of the cycle | [0.05, 0.95] | 0.4–0.7 | B | decision | the share of the cycle the sun is up |
 | `world.day.start_hour` | 8.0 | h on the day's 24 h clock | [0, 24) |  | - | decision | where a fresh world starts |
 | `world.day.latitude` | (absent) | deg north | [-90, 90] |  | - | decision | local clock: the place whose sunrise the day follows |
@@ -72,7 +72,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.day.twilight_deg` | 6.0 | deg | (0, 90] | 3–12 | - | physical (civil twilight) | civil twilight: daylight is a smoothstep of the elevation over +/- this |
 | `world.day.temperature_peak_fraction` | 0.6666666666666666 | fraction of the daylight from sunrise | (0, 1] | 0.5–0.8 | - | physical | where in the daylight the temperature and the afternoon convection peak |
 | `world.day.civil_daylight` | 0.5 | fraction of the day | [0.05, 0.95] | 0.4–0.6 | - | decision | the civil clock's daylight (local without a place; a clock that is off), centred on noon |
-| `world.day.plant_night_factor` | 0.05 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
+| `world.day.plant_night_factor` | 0.11 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
 | `world.year.tilt_strength` | 1.0 | x the swings | [0, 2] | 0–1.5 | - | decision | the tilt season's strength: day length and noon height swing over the year (0: none) |
 | `world.year.tilt_daylight_swing` | 0.12 | fraction of the day | [0, 0.45] | 0–0.2 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at tilt strength 1, the share of a day the daylight gains at tilt midsummer and loses at midwinter |
 | `world.year.tilt_noon_swing_deg` | 20.0 | deg | [0, 60] | 0–30 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at tilt strength 1, how much higher the noon sun stands at tilt midsummer and lower at midwinter |
@@ -95,14 +95,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.capacity_share` | 0.03 | fraction of the world's water | (0, inf] | 0.01–0.1 log | A | preset | what the air holds at the mean temperature |
 | `world.climate.afternoon_width` | 0.08 | fraction of the cycle | [0, inf] |  | A | preset | the afternoon convection bump's width |
 | `world.climate.cooling_cap_c_per_h` | 3.0 | degC per sim hour | [0, inf] |  | N | numerics | cap on the cooling rate K |
-| `world.climate.dry_gap_min_s` | 300.0 | s | [0, inf] | 0–1800 | C | decision | shortest wait after an event before a natural start (0/0: off) |
-| `world.climate.dry_gap_max_s` | 900.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
-| `world.climate.dry_season_every_days` | 5.0 | world days | [0, inf) | 3–20 | C | model:meadow §11.6 | one dry season starts every this many world days (0: none) |
-| `world.climate.dry_season_len_days` | 1.0 | world days | [0, inf) | 0.25–2 | C | model:meadow §11.6 | how long a dry season lasts (0: none) |
-| `world.climate.dry_season_phase_days` | 5.0 | world days | [0, inf) |  | - | decision | world days from the founding to the first season |
+| `world.climate.dry_gap_min_s` | 60.0 | s | [0, inf] | 0–1800 | C | decision | shortest wait after an event before a natural start (0/0: off) |
+| `world.climate.dry_gap_max_s` | 180.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
+| `world.climate.bio_year_days` | 40.0 | world days | [0, inf) | 10–120 | C | decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days) | biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle |
+| `world.climate.dry_season_every_days` | 9.5 | world days | [0, inf) | 3–20 | C | tuned (ECO-C2 working default; Wrysk 5-10 day first dry window) | base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none) |
+| `world.climate.dry_season_len_days` | 2.5 | world days | [0, inf) | 0.25–5 | C | tuned (ECO-C2 working default) | cycle-0 dry season length in world days (0: none) |
+| `world.climate.dry_season_phase_days` | 7.0 | world days | [0, inf) | 3–15 | C | decision (Wrysk 2026-12-02: first dry season 5-10 days in) | world days from founding to the first dry season |
+| `world.climate.dry_season_len_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | tuned (ECO-C2 working default; Wrysk: dry seasons lengthen over time) | additional world days added to each subsequent dry season (0: flat) |
+| `world.climate.dry_season_len_max_days` | 6.0 | world days | [0, inf) | 1–15 | C | tuned (ECO-C2 working default) | upper cap on a progressive dry season's length |
+| `world.climate.dry_season_wet_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | tuned (ECO-C2 working default; Wrysk: wet seasons shorten over time) | world days subtracted from each subsequent wet spell (0: flat) |
+| `world.climate.dry_season_wet_min_days` | 3.0 | world days | [0, inf) | 1–10 | C | tuned (ECO-C2 working default) | lower floor on a progressive wet spell's length |
 | `world.climate.dry_season_rain` | 1.0 | x the natural hazards | [0, inf) | 0–1 | C | measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season) | the natural rain hazards' multiplier inside a season (0: no natural rain) |
 | `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
-| `world.climate.dry_season_warm_min` | 30.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
+| `world.climate.dry_season_warm_min` | 6.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -138,6 +143,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.cloud_shower_r0` | 0.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a shower at this rate |
 | `world.climate.cloud_downpour_r0` | 1.5 | x R0 | [0, inf) |  | - | visual | cloud stage: the cloud's own rain reads as a downpour at this rate |
 | `world.climate.opening_min_s` | 60.0 | s | [0, inf] |  | N | preset | the host's opening rain falls at least this long |
+| `world.ecology.k_metab_over_day` | 1.5 | K_metab / K_day | (0, inf) | 0.5–4 | C | decision (ECO-C4a P4: 180x metabolic / 120x day = 1.5) | animal metabolic clock ratio over the world day (drives derived fauna upkeep, motor respiration, sleep upkeep, gut throughput, and healing cost) |
+| `world.ecology.p_world` | 18.0 | x Earth NPP | (0, inf) | 1–20 | C | decision (ECO-C4a P4: 6x Earth tropical NPP) | world primary-production multiplier over Earth tropical/subtropical NPP (drives derived plant assimilation, growth, fruit/nectar, glassfilm, and latticevine rates) |
 | `world.rock_founding.residual_fill` | 0.2 | fraction of pore capacity | [0, 1] | 0.2–0.5 | - | placeholder | the fill rock is founded at far from the table, the rain and the spring (default rock's wilting point) |
 | `world.rock_founding.fringe_m` | 0.5 | m | [0, inf) | 0.125–2 | - | placeholder | e-folding height of the founding's capillary fringe over the water table (0: none) |
 | `world.rock_founding.rain_depth_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | depth below the sky surface (through porous ground) the founding wets rock to field capacity |
@@ -807,7 +814,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1281 rows)
+**`flora.*`** (1282 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -828,34 +835,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.bloomcrown.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.bloomcrown.wood_max` | 0.6 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.bloomcrown.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.bloomcrown.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.bloomcrown.foliage_rate` | 0.002 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.bloomcrown.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.bloomcrown.maintenance` | 0.00031752257830851516 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.bloomcrown.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.bloomcrown.foliage_rate` | 0.03765663756592795 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.bloomcrown.wood_rate` | 0.009414159391481988 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.bloomcrown.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.bloomcrown.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.bloomcrown.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.bloomcrown.donor_min` | 0.3 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.bloomcrown.alive_min` | 0.00076 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.bloomcrown.donor_min` | 0.0114 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.bloomcrown.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.bloomcrown.propagule_rate` | 0.0004 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.bloomcrown.propagule_rate` | 0.0000152 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.bloomcrown.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.bloomcrown.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.bloomcrown.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.bloomcrown.seed_attrition_per_s` | 0.00003472222222222222 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.bloomcrown.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.bloomcrown.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.bloomcrown.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.bloomcrown.n_tissue` | 0.03 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.bloomcrown.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.bloomcrown.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.bloomcrown.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.bloomcrown.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.bloomcrown.assimilation` | 0.015062655026371182 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.bloomcrown.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.bloomcrown.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.bloomcrown.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.bloomcrown.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.bloomcrown.foliage_kg_per_unit` | 0.038 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.bloomcrown.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.bloomcrown.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.bloomcrown.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.bloomcrown.wilt_water` | 0.05 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -881,19 +888,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.bloomcrown.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.bloomcrown.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.bloomcrown.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.bloomcrown.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
-| `flora.bloomcrown.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.bloomcrown.nectar_per_s` | 0.00006296189801023155 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.bloomcrown.nectar_cap` | 0.0031480949005115774 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.bloomcrown.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
 | `flora.bloomcrown.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
-| `flora.bloomcrown.fruit_per_s` | 0.00028 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 4.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_per_s` | 0.00006715935787758031 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 0.20248546400090464 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.bloomcrown.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.bloomcrown.pollination_floor` | 0.2 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.bloomcrown.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
-| `flora.bloomcrown.fruit_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
+| `flora.bloomcrown.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
 | `flora.bloomcrown.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.bloomcrown.fruit_seeds_in_gut` | true | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.bloomcrown.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
@@ -925,9 +932,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.bloomcrown.foliage_state_below.*` | 0.66, 0.25 | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.bloomcrown.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.bloomcrown.founder_per_m2` | 0.25 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.bloomcrown.founder_colony` | 3 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.bloomcrown.founder_cap` | 64 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.bloomcrown.founder_per_m2` | 0.6 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.bloomcrown.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.bloomcrown.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.bloomcrown.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.bloomcrown.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.bloomcrown.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -958,34 +965,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.umbrellafrond.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.umbrellafrond.wood_max` | 0.6 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.umbrellafrond.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.umbrellafrond.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.umbrellafrond.foliage_rate` | 0.002 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.umbrellafrond.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.umbrellafrond.maintenance` | 0.00026325508310669617 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.umbrellafrond.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.umbrellafrond.foliage_rate` | 0.031220775872842083 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.umbrellafrond.wood_rate` | 0.007805193968210521 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.umbrellafrond.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.umbrellafrond.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.umbrellafrond.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.umbrellafrond.donor_min` | 0.3 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.umbrellafrond.alive_min` | 0.0044 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.umbrellafrond.donor_min` | 0.066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.umbrellafrond.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.umbrellafrond.propagule_rate` | 0.0002 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.umbrellafrond.propagule_rate` | 0.000044 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.umbrellafrond.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.umbrellafrond.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.umbrellafrond.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.umbrellafrond.seed_attrition_per_s` | 0.00006944444444444444 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.umbrellafrond.seed_max_age_s` | 14400.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.umbrellafrond.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.umbrellafrond.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.umbrellafrond.n_tissue` | 0.028 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.umbrellafrond.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.umbrellafrond.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.umbrellafrond.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.umbrellafrond.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.umbrellafrond.assimilation` | 0.012488310349136831 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.umbrellafrond.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.umbrellafrond.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.umbrellafrond.light_half` | 0.15 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.umbrellafrond.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.umbrellafrond.foliage_kg_per_unit` | 0.22 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.umbrellafrond.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.umbrellafrond.rooting_depth` | 4 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.umbrellafrond.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.umbrellafrond.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1055,9 +1062,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.umbrellafrond.foliage_state_below.*` | 0.75, 0.5, 0.25 | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.umbrellafrond.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.umbrellafrond.founder_per_m2` | 0.15 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.umbrellafrond.founder_colony` | 3 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.umbrellafrond.founder_cap` | 40 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.umbrellafrond.founder_per_m2` | 0.3 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.umbrellafrond.founder_colony` | 3 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.umbrellafrond.founder_cap` | 100 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.umbrellafrond.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.umbrellafrond.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.umbrellafrond.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1088,34 +1095,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.springturf.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.springturf.wood_max` | 0.3 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.springturf.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.springturf.senescence` | 0.000337962962962963 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.springturf.foliage_rate` | 0.06 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.springturf.wood_rate` | 0.01 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.springturf.maintenance` | 0.0007315584531356865 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.springturf.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.springturf.foliage_rate` | 0.08675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.springturf.wood_rate` | 0.021689820984363894 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.springturf.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.springturf.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.springturf.alive_min` | 0.006 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.springturf.donor_min` | 0.03 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.springturf.alive_min` | 0.0000504 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.springturf.donor_min` | 0.000252 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.springturf.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.springturf.propagule_rate` | 0.002 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.springturf.propagule_rate` | 0.0000168 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.springturf.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.springturf.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.springturf.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.springturf.seed_attrition_per_s` | 0.000011574074074074073 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.springturf.seed_max_age_s` | 86400.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.springturf.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.springturf.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.springturf.n_tissue` | 0.03 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.springturf.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.springturf.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.springturf.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.springturf.assimilation` | 0.008 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.springturf.assimilation` | 0.022034103857131573 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.springturf.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.springturf.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.springturf.light_half` | 1.0 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.springturf.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.springturf.foliage_kg_per_unit` | 0.0021 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.springturf.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.springturf.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.springturf.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.springturf.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1185,9 +1192,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.cured_srgb` | 12755290 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.springturf.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.springturf.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.springturf.founder_per_m2` | 0.6 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.springturf.founder_colony` | 6 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.springturf.founder_cap` | 160 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.springturf.founder_per_m2` | 6.4 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.springturf.founder_colony` | 32 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.springturf.founder_cap` | 2200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.springturf.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.springturf.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.springturf.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1218,34 +1225,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.stonecushion.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.stonecushion.maintenance` | 0.00005 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.stonecushion.senescence` | 0.00002777777777777778 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.stonecushion.foliage_rate` | 0.0005 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.stonecushion.wood_rate` | 0.0002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.stonecushion.maintenance` | 0.000032369626538411804 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.stonecushion.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.stonecushion.foliage_rate` | 0.004905236438002297 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.stonecushion.wood_rate` | 0.0012263091095005743 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.stonecushion.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.stonecushion.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.stonecushion.alive_min` | 0.01 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.stonecushion.donor_min` | 0.05 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.stonecushion.alive_min` | 0.00104 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.stonecushion.donor_min` | 0.0052 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.stonecushion.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.stonecushion.propagule_rate` | 0.00005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.stonecushion.propagule_rate` | 0.0000052 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.stonecushion.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.stonecushion.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.stonecushion.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.stonecushion.seed_attrition_per_s` | 0.000023148148148148147 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.stonecushion.seed_max_age_s` | 43200.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.stonecushion.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.stonecushion.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.stonecushion.n_tissue` | 0.025 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.stonecushion.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.stonecushion.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.stonecushion.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.stonecushion.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.stonecushion.assimilation` | 0.0019194403453052465 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.stonecushion.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.stonecushion.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.stonecushion.light_half` | 0.3 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.stonecushion.specific_leaf_area_m2_per_kg` | 8.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.stonecushion.foliage_kg_per_unit` | 0.026 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.stonecushion.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.stonecushion.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.stonecushion.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.stonecushion.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1315,9 +1322,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.stonecushion.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.stonecushion.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.stonecushion.founder_per_m2` | 0.2 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.stonecushion.founder_colony` | 3 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.stonecushion.founder_cap` | 64 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.stonecushion.founder_per_m2` | 1.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.stonecushion.founder_colony` | 8 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.stonecushion.founder_cap` | 350 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.stonecushion.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.stonecushion.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.stonecushion.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1348,34 +1355,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.velvetpad.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.velvetpad.wood_max` | 0.2 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.velvetpad.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.velvetpad.senescence` | 0.00002777777777777778 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.velvetpad.foliage_rate` | 0.004 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.velvetpad.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.velvetpad.maintenance` | 0.00005725240068018416 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.velvetpad.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.velvetpad.foliage_rate` | 0.008675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.velvetpad.wood_rate` | 0.0021689820984363895 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.velvetpad.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.velvetpad.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.velvetpad.alive_min` | 0.015 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.velvetpad.donor_min` | 0.1 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.velvetpad.alive_min` | 0.00063 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.velvetpad.donor_min` | 0.0042 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.velvetpad.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.velvetpad.propagule_rate` | 0.0005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.velvetpad.propagule_rate` | 0.000021 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.velvetpad.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.velvetpad.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.velvetpad.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.velvetpad.seed_attrition_per_s` | 0.00009259259259259259 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.velvetpad.seed_max_age_s` | 10800.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.velvetpad.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.velvetpad.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.velvetpad.n_tissue` | 0.028 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.velvetpad.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.velvetpad.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.velvetpad.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.velvetpad.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.velvetpad.assimilation` | 0.006789857003800871 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.velvetpad.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.velvetpad.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.velvetpad.light_half` | 0.1 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.velvetpad.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.velvetpad.foliage_kg_per_unit` | 0.0105 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.velvetpad.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.velvetpad.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.velvetpad.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.velvetpad.wilt_water` | 0.25 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1445,9 +1452,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.velvetpad.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.velvetpad.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.velvetpad.founder_per_m2` | 0.4 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.velvetpad.founder_colony` | 6 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.velvetpad.founder_cap` | 120 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.velvetpad.founder_per_m2` | 2.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.velvetpad.founder_colony` | 16 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.velvetpad.founder_cap` | 700 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.velvetpad.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.velvetpad.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.velvetpad.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1461,7 +1468,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.profile.*.layers.*.radius` | 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.velvetpad.profile.*.layers.*.share` | 1.0 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.velvetpad.profile.*.layers.*.porosity` | 0.6 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.glowcap.substrate_uptake_per_s` | 0.02 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
+| `flora.glowcap.substrate_uptake_per_s` | 0.12 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
 | `flora.glowcap.substrate_budgeted` | true | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
 | `flora.glowcap.substrate_required` | true | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
 | `flora.glowcap.mycelium_graze_fraction` | 0.5 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
@@ -1473,30 +1480,30 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.cap_flush_dry` | 0.3 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
 | `flora.glowcap.cap_flush_wet` | 0.7 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
 | `flora.glowcap.wood_max_per_substrate` | 0.005 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.glowcap.wood_max_ceiling` | 1.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
+| `flora.glowcap.wood_max_ceiling` | 0.0156 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
 | `flora.glowcap.substrate_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.glowcap.establish_substrate_min` | 0.02 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
+| `flora.glowcap.establish_substrate_min` | 0.000312 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.glowcap.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.glowcap.wood_max` | 0.1 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.glowcap.wood_max` | 0.00156 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.glowcap.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.glowcap.senescence` | 0.00014 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.glowcap.foliage_rate` | 0.00025 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.glowcap.wood_rate` | 0.002 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.glowcap.maintenance` | 0.0000667735042735043 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.glowcap.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.glowcap.foliage_rate` | 0.005008012820512822 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.glowcap.wood_rate` | 0.012 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.glowcap.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.glowcap.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.glowcap.alive_min` | 0.01 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.glowcap.donor_min` | 0.05 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.glowcap.alive_min` | 0.000156 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.glowcap.donor_min` | 0.00078 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.glowcap.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.glowcap.propagule_rate` | 0.0005 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.glowcap.propagule_rate` | 0.0000468 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.glowcap.propagule_cap_share` | 1.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.glowcap.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.glowcap.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.glowcap.seed_attrition_per_s` | 0.0001388888888888889 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.glowcap.seed_max_age_s` | 7200.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.glowcap.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.glowcap.n_tissue` | 0.04 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.glowcap.n_tissue` | 0.045 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.glowcap.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.glowcap.reflush_below` | 1.0 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.glowcap.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
@@ -1505,7 +1512,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.glowcap.light_half` | 0.5 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.glowcap.specific_leaf_area_m2_per_kg` | 20.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.glowcap.foliage_kg_per_unit` | 0.0156 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.glowcap.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.glowcap.rooting_depth` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.glowcap.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.glowcap.wilt_water` | 0.2 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1575,9 +1582,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.glowcap.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.glowcap.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.glowcap.founder_per_m2` | 0.15 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.glowcap.founder_colony` | 3 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.glowcap.founder_cap` | 40 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.glowcap.founder_per_m2` | 1.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.glowcap.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.glowcap.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.glowcap.dark_sky_max` | 0.45 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.glowcap.dark_sky_full` | 0.1 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.glowcap.dark_uptake_per_s` | 0.008 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1608,34 +1615,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.vaulttree.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.vaulttree.wood_max` | 5.0 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.vaulttree.maintenance` | 0.0001 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.vaulttree.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.vaulttree.foliage_rate` | 0.001 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.vaulttree.wood_rate` | 0.0003 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.vaulttree.maintenance` | 0.00012607151849751018 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.vaulttree.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.vaulttree.foliage_rate` | 0.01910465681753921 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.vaulttree.wood_rate` | 0.004776164204384803 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.vaulttree.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.vaulttree.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.vaulttree.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.vaulttree.donor_min` | 2.5 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.vaulttree.alive_min` | 0.0084 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.vaulttree.donor_min` | 1.05 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.vaulttree.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.vaulttree.propagule_rate` | 0.0008 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.vaulttree.propagule_rate` | 0.000336 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.vaulttree.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.vaulttree.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.vaulttree.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.vaulttree.seed_attrition_per_s` | 0.000046296296296296294 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.vaulttree.seed_max_age_s` | 21600.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.vaulttree.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.vaulttree.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.vaulttree.n_tissue` | 0.03 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.vaulttree.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.vaulttree.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.vaulttree.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.vaulttree.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.vaulttree.assimilation` | 0.007475735276428385 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.vaulttree.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.vaulttree.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.vaulttree.light_half` | 0.6 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.vaulttree.specific_leaf_area_m2_per_kg` | 13.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.vaulttree.foliage_kg_per_unit` | 0.42 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.vaulttree.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.vaulttree.rooting_depth` | 6 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.vaulttree.rooting_radius` | 2 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.vaulttree.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1665,15 +1672,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.vaulttree.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
 | `flora.vaulttree.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
-| `flora.vaulttree.fruit_per_s` | 0.00001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.vaulttree.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.vaulttree.fruit_per_s` | 0.000601796689752485 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.vaulttree.fruit_cap` | 0.9676890771219959 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.vaulttree.fruit_drop_s` | 14400.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.vaulttree.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.vaulttree.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.vaulttree.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
-| `flora.vaulttree.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
+| `flora.vaulttree.fruit_mineral_fraction` | 0.04 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
 | `flora.vaulttree.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.vaulttree.fruit_seeds_in_gut` | false | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.vaulttree.fruit_sight_m` | 2.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
@@ -1706,8 +1713,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.foliage_state_below.*` | 0.8, 0.6, 0.4, 0.2 | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.vaulttree.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
 | `flora.vaulttree.founder_per_m2` | 0.1 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.vaulttree.founder_colony` | 1 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.vaulttree.founder_cap` | 12 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.vaulttree.founder_colony` | 1 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.vaulttree.founder_cap` | 12 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.vaulttree.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.vaulttree.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.vaulttree.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1738,34 +1745,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.lanternberry.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.lanternberry.wood_max` | 1.0 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.lanternberry.maintenance` | 0.0002 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.lanternberry.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.lanternberry.foliage_rate` | 0.002 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.lanternberry.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.lanternberry.maintenance` | 0.0002056441881079844 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.lanternberry.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.lanternberry.foliage_rate` | 0.02438840318182881 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.lanternberry.wood_rate` | 0.006097100795457202 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.lanternberry.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.lanternberry.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.lanternberry.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.lanternberry.donor_min` | 0.4 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.lanternberry.alive_min` | 0.00138 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.lanternberry.donor_min` | 0.0276 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.lanternberry.donor_reserve_floor` | 0.7 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.lanternberry.propagule_rate` | 0.0012 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.lanternberry.propagule_rate` | 0.0000828 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.lanternberry.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.lanternberry.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.lanternberry.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.lanternberry.seed_attrition_per_s` | 0.00003472222222222222 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.lanternberry.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.lanternberry.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.lanternberry.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.lanternberry.n_tissue` | 0.03 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.lanternberry.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.lanternberry.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.lanternberry.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.lanternberry.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.lanternberry.assimilation` | 0.009755361272731522 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.lanternberry.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.lanternberry.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.lanternberry.light_half` | 0.4 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.lanternberry.specific_leaf_area_m2_per_kg` | 13.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.lanternberry.foliage_kg_per_unit` | 0.069 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.lanternberry.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.lanternberry.rooting_depth` | 3 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.lanternberry.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.lanternberry.wilt_water` | 0.1 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1791,19 +1798,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.lanternberry.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.lanternberry.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.lanternberry.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.lanternberry.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
-| `flora.lanternberry.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.lanternberry.nectar_per_s` | 0.000033655996390923764 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.lanternberry.nectar_cap` | 0.0016827998195461883 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.lanternberry.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
 | `flora.lanternberry.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
-| `flora.lanternberry.fruit_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.lanternberry.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.lanternberry.fruit_per_s` | 0.0002468106402001076 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.lanternberry.fruit_cap` | 0.049608938680221634 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.lanternberry.fruit_drop_s` | 1800.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.lanternberry.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
 | `flora.lanternberry.pollination_floor` | 0.1 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.lanternberry.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
-| `flora.lanternberry.fruit_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
+| `flora.lanternberry.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
 | `flora.lanternberry.fruit_handling` | 1.0 | fraction of a plain fruit's bite | (0, 1] | 0.1–1 | N | decision | NUTS: scales a frugivore's bite of this fruit (vaulttree nuts 1.0, SP-PROTEIN: per dry organic a squirrel's ~1 g kernel in 0.5-2 min matches pulp at several wet g/min, 75-85 % water) |
 | `flora.lanternberry.fruit_seeds_in_gut` | true | switch (true / false) | (-inf, inf) |  | N | decision | NUTS: an eaten fruit's seeds ride in the gut and are voided alive (false: a nut, the seed itself, destroyed) |
 | `flora.lanternberry.fruit_sight_m` | 0.0 | m (0 = no limit) | [0, inf) | 0–6 | N | decision | NUTS: an eater sees this fruit only within this of the crown's middle (vaulttree nuts 2 m: found by close search in the canopy) |
@@ -1835,9 +1842,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.lanternberry.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.lanternberry.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
-| `flora.lanternberry.founder_per_m2` | 0.25 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.lanternberry.founder_colony` | 3 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.lanternberry.founder_cap` | 40 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.lanternberry.founder_per_m2` | 0.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
+| `flora.lanternberry.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.lanternberry.founder_cap` | 140 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.lanternberry.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.lanternberry.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.lanternberry.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1868,34 +1875,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
 | `flora.siphonreed.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
-| `flora.siphonreed.wood_max` | 0.3 | org-units | (0, inf) | yes | D | placeholder | the most living wood one stand holds |
+| `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.siphonreed.maintenance` | 0.0004 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
-| `flora.siphonreed.senescence` | 0.00011265432098765431 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
-| `flora.siphonreed.foliage_rate` | 0.002 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
-| `flora.siphonreed.wood_rate` | 0.001 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
+| `flora.siphonreed.maintenance` | 0.0002957530430858711 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.siphonreed.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
+| `flora.siphonreed.foliage_rate` | 0.022084181365897782 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
+| `flora.siphonreed.wood_rate` | 0.0055210453414744455 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
 | `flora.siphonreed.build` | 0.2 | fraction | [0, inf) | 0.1–0.5 log | A | placeholder | construction respiration c_g: a unit built costs 1 + c_g |
 | `flora.siphonreed.dieback` | 1.0 | wood per unit unpaid upkeep | [0, inf) | 0.3–3 log | C | placeholder | kappa: wood lost per unit maintenance not paid |
-| `flora.siphonreed.alive_min` | 0.02 | org-units | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies |
-| `flora.siphonreed.donor_min` | 0.15 | org-units of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules |
+| `flora.siphonreed.alive_min` | 0.00088 | kg dry | [0, inf) | yes | C | placeholder | W_min: a stand with less wood dies (per reference face for ground cover) |
+| `flora.siphonreed.donor_min` | 0.0066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.siphonreed.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
-| `flora.siphonreed.propagule_rate` | 0.0003 | organic/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second |
+| `flora.siphonreed.propagule_rate` | 0.0000132 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
 | `flora.siphonreed.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.siphonreed.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.siphonreed.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.siphonreed.seed_attrition_per_s` | 0.00002777777777777778 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
 | `flora.siphonreed.seed_max_age_s` | 36000.0 | s | [0, inf) | yes | B | placeholder | dormancy: a bin older than this falls to litter |
 | `flora.siphonreed.seed_cohorts_max` | 4 | bins | [1, inf) |  | N | numerics | the bank's age resolution |
-| `flora.siphonreed.n_tissue` | 0.02 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
+| `flora.siphonreed.n_tissue` | 0.028 | mineral per org-unit | [0, inf) | 0.005–0.05 log | B | placeholder | stoichiometry of built tissue |
 | `flora.siphonreed.reserve_share` | 0.2 | fraction | [0, inf) | 0–0.6 | C | placeholder | share of a tick's surplus to the reserve first |
 | `flora.siphonreed.reflush_below` | 0.25 | fraction of P_cap | [0, inf) | 0–1 | C | placeholder | reserve funds foliage only below this |
 | `flora.siphonreed.seedling_below` | 2.0 | multiple of alive_min | [0, inf) | 1–5 | C | placeholder | a seedling's reflush answers to its seed's leaf, not alpha, below this wood |
-| `flora.siphonreed.assimilation` | 0.004 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
+| `flora.siphonreed.assimilation` | 0.009353300343203766 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.siphonreed.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.siphonreed.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
 | `flora.siphonreed.light_half` | 0.8 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.siphonreed.specific_leaf_area_m2_per_kg` | 15.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
-| `flora.siphonreed.foliage_kg_per_unit` | 0.044 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
+| `flora.siphonreed.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.siphonreed.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.siphonreed.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.siphonreed.wilt_water` | 1.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
@@ -1966,8 +1973,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.siphonreed.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
 | `flora.siphonreed.founder_per_m2` | 4.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.siphonreed.founder_colony` | 6 | stands | [1, inf) | 1–12 | - | placeholder | founding: the size of one founder colony |
-| `flora.siphonreed.founder_cap` | 64 | stands | [0, inf) | 0–400 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.siphonreed.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.siphonreed.founder_cap` | 160 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
 | `flora.siphonreed.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.siphonreed.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.siphonreed.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1991,39 +1998,39 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.dry_spell_s` | 600.0 | s | [0, inf) | yes | C | placeholder | dry this long: dormant |
 | `flora.latticevine.wet_spell_s` | 300.0 | s | [0, inf) | yes | C | placeholder | wet this long: regreens |
 | `flora.latticevine.leaf_fall_s` | 60.0 | s | (0, inf) |  | C | placeholder | a dormant face drops its leaf over this |
-| `flora.latticevine.assimilation` | 0.00027 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
+| `flora.latticevine.assimilation` | 0.00007287779850746268 | organic/s per reference face | [0, inf) | yes | C | placeholder | income per full face in full light |
 | `flora.latticevine.underside_light` | 0.15 | fraction | [0, inf) | yes | B | placeholder | light factor on a downward face |
-| `flora.latticevine.leaf_mass` | 0.05 | org-units per reference face | (0, inf) | yes | C | placeholder | leaf tissue per full face |
-| `flora.latticevine.runner_mass` | 0.02 | org-units per reference face | [0, inf) | yes | C | placeholder | runner tissue per face |
-| `flora.latticevine.leaf_upkeep` | 0.00001 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
-| `flora.latticevine.wood_upkeep` | 0.000002 | organic/s per reference face | [0, inf) | yes | B | placeholder | runner maintenance |
-| `flora.latticevine.regrow_rate` | 0.002 | leafiness/s | [0, inf) | yes | B | placeholder | a face's releafing rate |
-| `flora.latticevine.spread_cost` | 0.05 | org-units per reference face | [0, inf) | yes | C | placeholder | a new face's cost (at least its runner) |
+| `flora.latticevine.leaf_mass` | 0.00625 | org-units per reference face | (0, inf) | yes | C | placeholder | leaf tissue per full face |
+| `flora.latticevine.runner_mass` | 0.0025 | org-units per reference face | [0, inf) | yes | C | placeholder | runner tissue per face |
+| `flora.latticevine.leaf_upkeep` | 0.0000023044091273774126 | organic/s per reference face | [0, inf) | yes | B | placeholder | leaf maintenance |
+| `flora.latticevine.wood_upkeep` | 0.00000025 | organic/s per reference face | [0, inf) | yes | B | placeholder | runner maintenance |
+| `flora.latticevine.regrow_rate` | 0.013992537313432835 | leafiness/s | [0, inf) | yes | B | placeholder | a face's releafing rate |
+| `flora.latticevine.spread_cost` | 0.00625 | org-units per reference face | [0, inf) | yes | C | placeholder | a new face's cost (at least its runner) |
 | `flora.latticevine.spread_check_s` | 5.0 | s | (0, inf) |  | C | placeholder | how often a vine tries to spread |
-| `flora.latticevine.sister_cost` | 0.1 | org-units per reference face | [0, inf) | yes | C | placeholder | a sister vine's cost |
+| `flora.latticevine.sister_cost` | 0.0125 | org-units per reference face | [0, inf) | yes | C | placeholder | a sister vine's cost |
 | `flora.latticevine.sister_min_dist` | 4 | faces | [0, inf) | yes | C | placeholder | a sister roots at least this far along the cover |
 | `flora.latticevine.contest_threshold` | 0.2 | leafiness | [0, 1] | yes | C | placeholder | a face below this is contestable |
 | `flora.latticevine.contest_check_s` | 30.0 | s | (0, inf) |  | C | placeholder | the contest wheel's period |
-| `flora.latticevine.spur_reserve_min` | 0.005 | org-units per reference face | [0, inf) | yes | C | placeholder | reserve per face before a flowering cycle |
+| `flora.latticevine.spur_reserve_min` | 0.000625 | org-units per reference face | [0, inf) | yes | C | placeholder | reserve per face before a flowering cycle |
 | `flora.latticevine.spread_hold` | 2.0 | multiples of spur_reserve_min per face | [0, inf) | 0–6 | - | placeholder | reserve kept back from spreading and sisters for flowering; 0 spends it all |
 | `flora.latticevine.spur_share` | 0.1 | fraction of covered faces | [0, 1] | 0.02–0.5 | - | placeholder | long-run share of faces carrying a flower or fruit at once; each face rests a random (exponential) time between cycles |
 | `flora.latticevine.bud_s` | 60.0 | s | [0, inf) | yes | C | placeholder | bud phase |
 | `flora.latticevine.flower_s` | 120.0 | s | [0, inf) | yes | C | placeholder | flower phase |
 | `flora.latticevine.fruit_s` | 240.0 | s | [0, inf) | yes | C | placeholder | fruit phase |
 | `flora.latticevine.spent_s` | 60.0 | s | [0, inf) | yes | C | placeholder | spent phase |
-| `flora.latticevine.nectar_per_face_s` | 0.0000005555555555555555 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
+| `flora.latticevine.nectar_per_face_s` | 0.0000009765625 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
 | `flora.latticevine.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of vine nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none; the pigment itself is a switch, no row) |
 | `flora.latticevine.faces_per_bloom` | 30.0 | covered faces | [0, inf) |  | - | decision | POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone |
 | `flora.latticevine.bloom_span_m` | 2.0 | m (a bloom's widest side) | [0, inf) | 1–4 | - | placeholder | POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone |
-| `flora.latticevine.fruit_per_face_s` | 0.000001388888888888889 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
+| `flora.latticevine.fruit_per_face_s` | 0.00000703125 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |
 | `flora.latticevine.pollination_visits` | 1.0 | visits | [0, inf) | 0–4 | - | decision | FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit |
 | `flora.latticevine.energy_density` | 1.0 | energy per org-unit | [0, inf) |  | D | placeholder | vine tissue energy |
-| `flora.latticevine.mineral_fraction` | 0.01 | mineral per org-unit | [0, 1] |  | - | decision | vine tissue mineral: the store it draws from its root, and what its leaf, nectar and fruit carry |
+| `flora.latticevine.mineral_fraction` | 0.025 | mineral per org-unit | [0, 1] |  | - | decision | vine tissue mineral: the store it draws from its root, and what its leaf, nectar and fruit carry |
 | `flora.latticevine.founders` | 6 | vines | [0, inf) | yes | C | placeholder | founder vines rooted on a fresh world: the floor under the area count |
 | `flora.latticevine.founders_per_m2` | 0.0625 | vines per m2 of world floor | [0, inf) | 0–0.25 | - | placeholder | founder vines per square metre: max(founders, round(this * area)) |
-| `flora.latticevine.founder_reserve` | 0.1 | org-units per reference face | [0, inf) | yes | C | placeholder | each founder's starting reserve |
+| `flora.latticevine.founder_reserve` | 0.0125 | org-units per reference face | [0, inf) | yes | C | placeholder | each founder's starting reserve |
 | `flora.latticevine.founder_spacing` | 8 | voxels (not rescaled) | [0, inf) | 2–24 | - | placeholder | the fewest voxels between two founders' roots |
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
@@ -2032,12 +2039,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
 | `flora.transpiration_vpd_floor` | 0.05 | fraction of full transpiration | [0, 1] | 0–0.2 | C | literature: g_min a few % of g_max, Duursma et al. 2019 | VPD-TRANSPIRE: transpiration left in saturated air (cuticle and leaf warming) |
-| `flora.decomposition` | 0.001 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
+| `flora.decomposition` | 0.0004224537037037037 | /s | [0, inf) | yes | B | placeholder | k_d: litter decomposition |
 | `flora.litter_fragment_boost` | 0.25 | fraction | [0, inf) |  | - | placeholder | extra local microbial decay after shredder feeding |
 | `flora.litter_fragment_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | radius of shredder fragmentation |
 | `flora.litter_fragment_duration_s` | 600.0 | s | [0, inf) |  | - | placeholder | time for fragmentation to fade linearly |
-| `flora.wood_decomposition` | 0.0001 | /s | [0, inf) | yes | C | placeholder | k_w: dead-wood decomposition |
-| `flora.carrion_decomposition` | 0.00028 | /s | [0, inf) | yes | A | placeholder | k_c: carrion decomposition |
+| `flora.wood_decomposition` | 0.00003472222222222222 | /s | [0, inf) | yes | C | placeholder | k_w: dead-wood decomposition |
+| `flora.carrion_decomposition` | 0.00018518518518518518 | /s | [0, inf) | yes | A | placeholder | k_c: carrion decomposition |
 | `flora.litter_energy_cap` | 2.0 | energy per org-unit | [0, inf) |  | C | placeholder | retained energy cap per unit of litter |
 | `flora.fell_wood_fraction` | 0.8 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: wood carried to the colony |
 | `flora.fell_dead_wood_fraction` | 0.2 | fraction of woody tissue | [0, 1] |  | - | placeholder | felling: stump left as dead wood; together with fell_wood_fraction at most one |
@@ -2065,55 +2072,56 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
-| `flora.founder_log_organic` | 0.4 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
+| `flora.founder_log_organic` | 0.168 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
 | `flora.founder_patch_spacing_m` | 1.5 | m | [0, inf) | 0.5–4 | - | placeholder | founding: least distance between two patch centres |
 | `flora.voxel_m` | 0.25 | m | (0, inf) |  | - | derived | the world's cell size, recorded (set from world.voxel_m) |
 | `flora.film_max_depth_m` | 3.5 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |
 | `flora.film_extinction_per_m` | 2.0 | /m | [0, inf) |  | - | placeholder | glassfilm: light extinction per metre of water |
 | `flora.film_light_half` | 0.15 | fraction of full light | [0, 0.5] | 0.05–0.5 | - | placeholder | glassfilm: light share at which film grows at half its full-light rate (0.5 = linear) |
-| `flora.film_growth_per_s` | 0.0015 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
-| `flora.film_capacity_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
+| `flora.film_growth_per_s` | 0.019051712984564845 | /s | [0, inf) |  | - | placeholder | glassfilm: logistic growth rate at full light |
+| `flora.film_capacity_per_m2` | 0.1175120563680059 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: carrying capacity per square metre |
 | `flora.film_graze_refuge` | 0.1 | fraction of capacity | [0, 1] | 0–0.5 | - | placeholder | glassfilm: share of a site's capacity a grazer cannot reach (the refuge it regrows from) |
 | `flora.film_land_moisture_min` | 0.9 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on wet ground: least face pore fill a dry-surfaced face grows film at (above 1: no land film) |
-| `flora.film_land_growth_per_s` | 0.0005 | /s | [0, inf) |  | - | placeholder | glassfilm on wet ground: logistic growth rate at full light |
-| `flora.film_land_capacity_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
-| `flora.film_land_capacity_wet_per_m2` | 0.4 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
+| `flora.film_land_growth_per_s` | 0.006350570994854948 | /s | [0, inf) |  | - | placeholder | glassfilm on wet ground: logistic growth rate at full light |
+| `flora.film_land_capacity_per_m2` | 0.05875602818400295 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre at its moisture floor |
+| `flora.film_land_capacity_wet_per_m2` | 0.1175120563680059 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm on wet ground: carrying capacity per square metre on saturated ground (pore fill 1); linear in pore fill from the face's floor |
 | `flora.film_shore_band_m` | 0.5 | m | [0, inf) |  | - | placeholder | glassfilm on the shore: a dry-surfaced face within this horizontal distance of standing water at or below it is land-wet from film_shore_moisture_min (0: no shore band) |
 | `flora.film_shore_moisture_min` | 0.6 | pore fill 0..1 | [0, inf) |  | - | placeholder | glassfilm on the shore: least face pore fill a face in the shore band grows film at |
-| `flora.film_maintenance_per_s` | 0.0001 | /s | [0, inf) |  | - | placeholder | glassfilm: upkeep, respired |
+| `flora.film_maintenance_per_s` | 0.0012701141989709896 | /s | [0, inf) |  | - | placeholder | glassfilm: upkeep, respired |
 | `flora.film_spread_per_s` | 0.0002 | /s | [0, inf) |  | - | placeholder | glassfilm: fragments a neighbour sends per unit of its film |
 | `flora.film_dry_death_per_s` | 0.005 | /s | [0, inf) |  | - | placeholder | glassfilm: loss on a dry or too-deep site, to litter |
 | `flora.film_wet_min_depth_m` | 0.01 | m | [0, inf) |  | - | placeholder | glassfilm: shallowest standing water a site is wet-eligible under (a residue is dry) |
 | `flora.film_gone_fraction` | 0.02 | fraction of capacity | [0, 1] |  | - | placeholder | glassfilm: dry film below this share of capacity dies whole to litter |
-| `flora.film_seed_per_m2` | 0.2 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
-| `flora.film_n_tissue` | 0.04 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
+| `flora.film_seed_per_m2` | 0.05875602818400295 | org-units per m2 | [0, inf) |  | - | placeholder | glassfilm: founding film per square metre |
+| `flora.film_n_tissue` | 0.045 | mineral per org-unit | [0, inf) |  | - | placeholder | glassfilm: mineral per unit of film tissue, from the site's pool |
 | `flora.film_energy_density` | 2.0 | energy per org-unit | [0, inf) |  | - | placeholder | glassfilm: energy per unit of film tissue |
 | `flora.groundcover_cover_min` | 0.05 | fraction of a cell | [0, 1] | 0.01–0.2 log | - | placeholder | ground-cover field: a cover stock under this share of its cell dies whole to the cell's dead wood and litter (no immortal remnants) |
 | `flora.groundcover_drown_per_s` | 0.016666666666666666 | /s | [0, inf) | 0.0016666666666666668–0.2 log | - | placeholder | ground-cover field: share of a stock's cover (and stocks) per second that standing water deeper than its drown_depth_m kills |
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
+| `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6273 rows)
+**`fauna.*`** (6743 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `fauna.frondgrazer.maintenance_per_s` | 0.001 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.frondgrazer.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.frondgrazer.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.frondgrazer.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.frondgrazer.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.frondgrazer.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.frondgrazer.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.frondgrazer.body_max` | 5.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.frondgrazer.growth_max_per_s` | 0.0002291666666666667 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.frondgrazer.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.frondgrazer.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.frondgrazer.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.frondgrazer.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.frondgrazer.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.frondgrazer.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.frondgrazer.body_min` | 0.55 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.frondgrazer.birth_body` | 3.3 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.frondgrazer.birth_cost` | 0.9900000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.frondgrazer.reserve_cap` | 0.25 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.frondgrazer.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.frondgrazer.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.frondgrazer.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.frondgrazer.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.frondgrazer.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.frondgrazer.lifespan_median_s` | 14400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.frondgrazer.reproduction.surplus_floor` | 45.0 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.frondgrazer.reproduction.surplus_floor` | 0.13750000000000004 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
 | `fauna.frondgrazer.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.frondgrazer.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.frondgrazer.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
@@ -2135,38 +2143,39 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.frondgrazer.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.frondgrazer.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.frondgrazer.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.frondgrazer.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.frondgrazer.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.frondgrazer.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.frondgrazer.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.frondgrazer.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.frondgrazer.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.frondgrazer.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
-| `fauna.founders.littershredder.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.littershredder.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.littershredder.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.littershredder.core.body_max` | 0.75 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.littershredder.core.growth_max_per_s` | 0.000204 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.littershredder.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.littershredder.core.body_min` | 0.1875 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.littershredder.core.birth_body` | 0.75 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.littershredder.core.birth_cost` | 0.375 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.littershredder.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.littershredder.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.littershredder.core.maintenance_per_s` | 0.000025475543478260868 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.littershredder.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.littershredder.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.littershredder.core.body_max` | 0.12 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.littershredder.core.growth_max_per_s` | 0.000011742424242424242 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.littershredder.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.littershredder.core.body_min` | 0.008400000000000001 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.littershredder.core.birth_body` | 0.04800000000000001 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.littershredder.core.birth_cost` | 0.015120000000000003 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.littershredder.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.littershredder.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.littershredder.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.littershredder.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.littershredder.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.littershredder.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.littershredder.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.littershredder.core.reproduction.surplus_floor` | 0.0375 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.littershredder.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.littershredder.core.lifespan_median_s` | 43200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.littershredder.core.reproduction.surplus_floor` | 0.00252 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.littershredder.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.littershredder.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.littershredder.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.littershredder.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.littershredder.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.littershredder.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.littershredder.core.reproduction.birth_interval_s` | 2304.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.littershredder.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.littershredder.core.reproduction.egg_organic` | 0.24 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.littershredder.core.reproduction.egg_organic` | 0.01008 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.littershredder.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
-| `fauna.founders.littershredder.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
-| `fauna.founders.littershredder.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.littershredder.core.reproduction.incubation_s` | 288.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.littershredder.core.reproduction.clutch_max` | 3 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.littershredder.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.littershredder.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
 | `fauna.founders.littershredder.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
@@ -2174,16 +2183,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.littershredder.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.littershredder.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.littershredder.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.littershredder.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.littershredder.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
-| `fauna.founders.littershredder.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.littershredder.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.littershredder.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.littershredder.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.littershredder.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
+| `fauna.founders.littershredder.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.littershredder.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.littershredder.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.littershredder.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.littershredder.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.littershredder.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.littershredder.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
-| `fauna.founders.littershredder.heal_cost` | 0.027 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
+| `fauna.founders.littershredder.heal_cost` | 0.016508152173913042 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.littershredder.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.littershredder.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.littershredder.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
@@ -2211,7 +2221,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.littershredder.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.littershredder.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.littershredder.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.littershredder.motor_respiration_per_s` | 0.000025475543478260868 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.littershredder.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.littershredder.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.littershredder.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -2229,6 +2239,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.littershredder.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.littershredder.founding_count` | 8 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.littershredder.arrival_group` | 4 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.littershredder.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.littershredder.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.littershredder.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.littershredder.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -2259,8 +2271,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.littershredder.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.littershredder.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.littershredder.yield_by_food.*` | 0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.littershredder.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.littershredder.yield_by_food.*` | 0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.littershredder.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.littershredder.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.littershredder.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.littershredder.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -2281,16 +2293,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.cadence.pause_max_s` | 2.5 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.littershredder.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.littershredder.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.littershredder.sleep_upkeep` | 0.3 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.littershredder.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.littershredder.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.littershredder.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
-| `fauna.founders.littershredder.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.00012203633333333333 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.littershredder.gut.digestion_s.*` | 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 327.77123752762157, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.littershredder.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
+| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.0007133152173913043 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.littershredder.gut.digestion_s.*` | 70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.littershredder.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.littershredder.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.littershredder.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.littershredder.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.littershredder.gut.mass_exponent` | 0.55 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.littershredder.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.littershredder.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.littershredder.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -2309,6 +2321,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.littershredder.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.littershredder.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.littershredder.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.littershredder.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.littershredder.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.littershredder.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -2459,11 +2472,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.littershredder.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.littershredder.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.littershredder.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.littershredder.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.littershredder.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.littershredder.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.littershredder.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.littershredder.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.littershredder.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.littershredder.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.littershredder.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.littershredder.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.littershredder.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -2474,6 +2488,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.littershredder.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.littershredder.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.littershredder.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.littershredder.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.littershredder.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.littershredder.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -2515,56 +2530,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.littershredder.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.littershredder.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.littershredder.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.littershredder.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.littershredder.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.littershredder.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.littershredder.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.littershredder.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.littershredder.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.littershredder.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.littershredder.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.littershredder.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.littershredder.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.littershredder.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.littershredder.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.littershredder.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.littershredder.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.littershredder.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.littershredder.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.littershredder.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.littershredder.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.littershredder.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.littershredder.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.littershredder.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.littershredder.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.littershredder.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.littershredder.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.littershredder.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.littershredder.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.littershredder.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.littershredder.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.littershredder.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.littershredder.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.littershredder.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.littershredder.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.littershredder.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.littershredder.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.littershredder.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.littershredder.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.littershredder.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.littershredder.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.littershredder.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.littershredder.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.littershredder.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.littershredder.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.littershredder.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.littershredder.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.littershredder.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.littershredder.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.littershredder.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.littershredder.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.littershredder.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.littershredder.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.littershredder.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.littershredder.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.littershredder.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.littershredder.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.littershredder.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.littershredder.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -2647,6 +2646,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.littershredder.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.littershredder.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.littershredder.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.littershredder.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.littershredder.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.littershredder.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -2655,9 +2655,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.littershredder.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.littershredder.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.littershredder.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.littershredder.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.littershredder.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.littershredder.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.littershredder.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.littershredder.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.littershredder.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.littershredder.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.littershredder.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.littershredder.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.littershredder.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.littershredder.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.littershredder.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.littershredder.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.littershredder.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.littershredder.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.littershredder.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.littershredder.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.littershredder.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.littershredder.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.littershredder.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.littershredder.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.littershredder.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.littershredder.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.littershredder.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.littershredder.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.littershredder.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.littershredder.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.littershredder.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.littershredder.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.littershredder.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.littershredder.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.littershredder.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.littershredder.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.littershredder.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.littershredder.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.littershredder.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.littershredder.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.littershredder.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.littershredder.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.littershredder.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.littershredder.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.littershredder.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.littershredder.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.littershredder.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.littershredder.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.littershredder.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.littershredder.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.littershredder.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.littershredder.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.littershredder.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.littershredder.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.littershredder.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.littershredder.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.littershredder.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.littershredder.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.littershredder.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.littershredder.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.littershredder.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.littershredder.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -2673,29 +2724,29 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.littershredder.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.littershredder.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.frondgrazer.core.maintenance_per_s` | 0.000008333333333333334 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.frondgrazer.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.frondgrazer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.frondgrazer.core.body_max` | 450.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.08549999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.frondgrazer.core.maintenance_per_s` | 0.00007211538461538462 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.frondgrazer.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.frondgrazer.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.frondgrazer.core.body_max` | 5.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.frondgrazer.core.growth_max_per_s` | 0.0002291666666666667 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.frondgrazer.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.frondgrazer.core.body_min` | 45.0 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.frondgrazer.core.birth_body` | 270.0 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.frondgrazer.core.birth_cost` | 90.0 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.frondgrazer.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.frondgrazer.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.frondgrazer.core.body_min` | 0.55 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.frondgrazer.core.birth_body` | 3.3 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.frondgrazer.core.birth_cost` | 0.9900000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.frondgrazer.core.reserve_cap` | 0.25 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.frondgrazer.core.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.frondgrazer.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.frondgrazer.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.frondgrazer.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.frondgrazer.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.frondgrazer.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.frondgrazer.core.reproduction.surplus_floor` | 45.0 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.frondgrazer.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.frondgrazer.core.reproduction.surplus_floor` | 0.13750000000000004 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.frondgrazer.core.reproduction.surplus_hold_s` | 576.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.frondgrazer.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
-| `fauna.founders.frondgrazer.core.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.frondgrazer.core.reproduction.gestation_s` | 8640.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.frondgrazer.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.frondgrazer.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.frondgrazer.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.frondgrazer.core.reproduction.birth_interval_s` | 5760.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.frondgrazer.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.frondgrazer.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.frondgrazer.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -2711,9 +2762,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.frondgrazer.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.frondgrazer.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.frondgrazer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.frondgrazer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.frondgrazer.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.frondgrazer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.frondgrazer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.frondgrazer.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.frondgrazer.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.frondgrazer.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.frondgrazer.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.frondgrazer.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
@@ -2745,7 +2797,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.frondgrazer.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.frondgrazer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.000008333333333333334 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.frondgrazer.motor_respiration_per_s` | 0.0000576923076923077 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.frondgrazer.step_up_m` | 0.375 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.frondgrazer.step_down_m` | 0.375 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.frondgrazer.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -2763,6 +2815,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.frondgrazer.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.frondgrazer.founding_count` | 8 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.frondgrazer.arrival_group` | 6 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.frondgrazer.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.frondgrazer.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.frondgrazer.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.frondgrazer.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -2793,8 +2847,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.frondgrazer.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.frondgrazer.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.frondgrazer.yield_by_food.*` | 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.frondgrazer.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.frondgrazer.yield_by_food.*` | 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.frondgrazer.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.frondgrazer.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.frondgrazer.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.frondgrazer.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -2815,12 +2869,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.cadence.pause_max_s` | 3.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.frondgrazer.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.frondgrazer.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.frondgrazer.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.frondgrazer.sleep_upkeep` | 0.3333333333333333 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.frondgrazer.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.frondgrazer.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.frondgrazer.gut.stomach_k` | 0.06 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.frondgrazer.gut.bite_per_body_s` | 0.000346706 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.frondgrazer.gut.digestion_s.*` | 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 346.1145754616303, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.frondgrazer.gut.bite_per_body_s` | 0.0022435897435897434 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.frondgrazer.gut.digestion_s.*` | 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429, 53.48571428571429 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.frondgrazer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.frondgrazer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.frondgrazer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -2843,6 +2897,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.frondgrazer.senses.feeding_sight_fraction` | 0.25 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.frondgrazer.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.frondgrazer.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.frondgrazer.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.frondgrazer.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.frondgrazer.vigilance.flee_start_m` | 4.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -2993,11 +3048,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.frondgrazer.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.frondgrazer.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.frondgrazer.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.frondgrazer.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.frondgrazer.mass_scale` | 110.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.frondgrazer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.frondgrazer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.frondgrazer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.frondgrazer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.frondgrazer.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.frondgrazer.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.frondgrazer.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.frondgrazer.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -3008,6 +3064,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.frondgrazer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.frondgrazer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.frondgrazer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.frondgrazer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.frondgrazer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.frondgrazer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3049,56 +3106,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.frondgrazer.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.frondgrazer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.frondgrazer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.frondgrazer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.frondgrazer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.frondgrazer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.frondgrazer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.frondgrazer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.frondgrazer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.frondgrazer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.frondgrazer.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.frondgrazer.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.frondgrazer.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.frondgrazer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.frondgrazer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.frondgrazer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.frondgrazer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.frondgrazer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.frondgrazer.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.frondgrazer.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.frondgrazer.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.frondgrazer.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.frondgrazer.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.frondgrazer.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.frondgrazer.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.frondgrazer.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.frondgrazer.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.frondgrazer.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.frondgrazer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.frondgrazer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.frondgrazer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.frondgrazer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.frondgrazer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.frondgrazer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.frondgrazer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.frondgrazer.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.frondgrazer.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.frondgrazer.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.frondgrazer.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.frondgrazer.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.frondgrazer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.frondgrazer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.frondgrazer.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.frondgrazer.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.frondgrazer.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.frondgrazer.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.frondgrazer.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.frondgrazer.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.frondgrazer.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.frondgrazer.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.frondgrazer.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.frondgrazer.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.frondgrazer.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.frondgrazer.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.frondgrazer.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.frondgrazer.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.frondgrazer.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.frondgrazer.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.frondgrazer.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -3181,6 +3222,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.frondgrazer.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.frondgrazer.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.frondgrazer.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.frondgrazer.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.frondgrazer.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.frondgrazer.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -3189,9 +3231,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.frondgrazer.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.frondgrazer.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.frondgrazer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.frondgrazer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.frondgrazer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.frondgrazer.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.frondgrazer.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.frondgrazer.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.frondgrazer.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.frondgrazer.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.frondgrazer.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.frondgrazer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.frondgrazer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.frondgrazer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.frondgrazer.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.frondgrazer.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.frondgrazer.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.frondgrazer.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.frondgrazer.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.frondgrazer.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.frondgrazer.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.frondgrazer.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.frondgrazer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.frondgrazer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.frondgrazer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.frondgrazer.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.frondgrazer.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.frondgrazer.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.frondgrazer.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.frondgrazer.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.frondgrazer.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.frondgrazer.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.frondgrazer.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.frondgrazer.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.frondgrazer.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.frondgrazer.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.frondgrazer.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.frondgrazer.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.frondgrazer.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.frondgrazer.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.frondgrazer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.frondgrazer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.frondgrazer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.frondgrazer.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.frondgrazer.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.frondgrazer.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.frondgrazer.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.frondgrazer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.frondgrazer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.frondgrazer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.frondgrazer.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.frondgrazer.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.frondgrazer.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.frondgrazer.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.frondgrazer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.frondgrazer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.frondgrazer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -3207,34 +3300,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.frondgrazer.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.frondgrazer.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.lanternjaw.core.maintenance_per_s` | 0.000009722222222222223 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.lanternjaw.core.bite_half_stock` | 0.0035 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.lanternjaw.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.lanternjaw.core.body_max` | 2.1 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.0006000000000000001 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.lanternjaw.core.body_min` | 0.105 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.lanternjaw.core.birth_body` | 0.735 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.lanternjaw.core.birth_cost` | 0.3 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.lanternjaw.core.reserve_cap` | 0.6 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.lanternjaw.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.lanternjaw.core.maintenance_per_s` | 0.000016983695652173917 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.lanternjaw.core.bite_half_stock` | 0.0007 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.lanternjaw.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.lanternjaw.core.body_max` | 0.42 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.lanternjaw.core.growth_max_per_s` | 0.000028 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.lanternjaw.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.lanternjaw.core.body_min` | 0.0168 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.lanternjaw.core.birth_body` | 0.147 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.lanternjaw.core.birth_cost` | 0.030239999999999996 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.lanternjaw.core.reserve_cap` | 0.35 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.lanternjaw.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.lanternjaw.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.lanternjaw.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.lanternjaw.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.lanternjaw.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.lanternjaw.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.lanternjaw.core.reproduction.surplus_floor` | 0.12 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.lanternjaw.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.lanternjaw.core.lifespan_median_s` | 57600.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.lanternjaw.core.reproduction.surplus_floor` | 0.0050399999999999985 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.lanternjaw.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.lanternjaw.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.lanternjaw.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 43200.0 | s | [0, inf) | 300–86400 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.lanternjaw.core.reproduction.birth_interval_s` | 10080.0 | s | [0, inf) | 300–86400 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_size` | 3 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.125 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.lanternjaw.core.reproduction.egg_organic` | 0.020159999999999994 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.lanternjaw.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
 | `fauna.founders.lanternjaw.core.reproduction.incubation_s` | 0.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
-| `fauna.founders.lanternjaw.core.reproduction.clutch_max` | 7 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.lanternjaw.core.reproduction.clutch_max` | 6 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.lanternjaw.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.lanternjaw.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
 | `fauna.founders.lanternjaw.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
@@ -3242,12 +3335,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.lanternjaw.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.lanternjaw.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s` | 1800.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.lanternjaw.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.lanternjaw.core.reproduction.brood_share` | 0.75 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.lanternjaw.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.lanternjaw.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.lanternjaw.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.lanternjaw.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.lanternjaw.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.lanternjaw.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.lanternjaw.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.lanternjaw.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.lanternjaw.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.lanternjaw.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
@@ -3279,7 +3373,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.lanternjaw.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.lanternjaw.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.lanternjaw.motor_respiration_per_s` | 0.000009722222222222223 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.lanternjaw.motor_respiration_per_s` | 0.000016983695652173917 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.lanternjaw.step_up_m` | 0.45 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.lanternjaw.step_down_m` | 0.45 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.lanternjaw.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -3297,6 +3391,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.lanternjaw.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.lanternjaw.founding_count` | 3 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.lanternjaw.arrival_group` | 2 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.lanternjaw.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.lanternjaw.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.lanternjaw.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.lanternjaw.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -3327,8 +3423,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.lanternjaw.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.lanternjaw.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.lanternjaw.yield_by_food.*` | 0.6, 0.6, 0.8, 0.6, 0.6, 0.6, 0.6, 0.6 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.lanternjaw.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.lanternjaw.yield_by_food.*` | 0.6, 0.6, 0.75, 0.6, 0.6, 0.6, 0.6, 0.6 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.lanternjaw.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.lanternjaw.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.lanternjaw.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.lanternjaw.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -3349,16 +3445,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.lanternjaw.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.lanternjaw.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.lanternjaw.sleep_upkeep` | 0.3 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.lanternjaw.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.lanternjaw.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.lanternjaw.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.lanternjaw.gut.stomach_k` | 0.15 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.lanternjaw.gut.bite_per_body_s` | 0.000226877884 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.lanternjaw.gut.digestion_s.*` | 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 1322.2972407482432, 300.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.lanternjaw.gut.bite_per_body_s` | 0.0009592391304347828 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.lanternjaw.gut.digestion_s.*` | 250.19830028328604, 250.19830028328604, 312.7478753541076, 250.19830028328604, 250.19830028328604, 250.19830028328604, 250.19830028328604, 250.19830028328604 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.lanternjaw.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.lanternjaw.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.lanternjaw.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.lanternjaw.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.lanternjaw.gut.mass_exponent` | 0.65 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.lanternjaw.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.lanternjaw.adult_size_window_factor` | 12.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.lanternjaw.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -3377,6 +3473,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.lanternjaw.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.lanternjaw.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.lanternjaw.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.lanternjaw.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.lanternjaw.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.lanternjaw.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -3527,11 +3624,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.lanternjaw.wade.swim_out` | false | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.lanternjaw.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.lanternjaw.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.lanternjaw.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.lanternjaw.mass_scale` | 11.999999999999998 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.lanternjaw.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.lanternjaw.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.lanternjaw.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.lanternjaw.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.lanternjaw.hunter.prey_min_body_ratio` | 0.0 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.lanternjaw.hunter.strike_reach_length_fraction` | 0.6 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.lanternjaw.hunter.vertical_reach_m` | 0.0 | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.lanternjaw.hunter.jaw_band_height_fraction` | 0.6 | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -3542,6 +3640,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.lanternjaw.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.lanternjaw.hunter.lure_power` | 1.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.lanternjaw.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.lanternjaw.hunter.prey_weight.*` | 0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.lanternjaw.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.lanternjaw.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -3583,56 +3682,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.lanternjaw.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.lanternjaw.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.lanternjaw.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.lanternjaw.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.lanternjaw.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.lanternjaw.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.lanternjaw.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.lanternjaw.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.lanternjaw.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.lanternjaw.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.lanternjaw.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.lanternjaw.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.lanternjaw.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.lanternjaw.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.lanternjaw.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.lanternjaw.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.lanternjaw.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.lanternjaw.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.lanternjaw.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.lanternjaw.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.lanternjaw.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.lanternjaw.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.lanternjaw.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.lanternjaw.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.lanternjaw.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.lanternjaw.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.lanternjaw.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.lanternjaw.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.lanternjaw.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.lanternjaw.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.lanternjaw.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.lanternjaw.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.lanternjaw.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.lanternjaw.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.lanternjaw.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.lanternjaw.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.lanternjaw.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.lanternjaw.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.lanternjaw.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.lanternjaw.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.lanternjaw.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.lanternjaw.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.lanternjaw.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.lanternjaw.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.lanternjaw.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.lanternjaw.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.lanternjaw.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.lanternjaw.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.lanternjaw.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.lanternjaw.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.lanternjaw.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.lanternjaw.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.lanternjaw.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.lanternjaw.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.lanternjaw.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.lanternjaw.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.lanternjaw.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.lanternjaw.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.lanternjaw.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -3715,6 +3798,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.lanternjaw.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.lanternjaw.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.lanternjaw.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.lanternjaw.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.lanternjaw.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.lanternjaw.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -3723,9 +3807,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.lanternjaw.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.lanternjaw.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.lanternjaw.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.lanternjaw.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.lanternjaw.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.lanternjaw.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.lanternjaw.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.lanternjaw.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.lanternjaw.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.lanternjaw.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.lanternjaw.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.lanternjaw.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.lanternjaw.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.lanternjaw.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.lanternjaw.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.lanternjaw.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.lanternjaw.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.lanternjaw.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.lanternjaw.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.lanternjaw.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.lanternjaw.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.lanternjaw.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.lanternjaw.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.lanternjaw.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.lanternjaw.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.lanternjaw.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.lanternjaw.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.lanternjaw.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.lanternjaw.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.lanternjaw.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.lanternjaw.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.lanternjaw.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.lanternjaw.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.lanternjaw.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.lanternjaw.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.lanternjaw.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.lanternjaw.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.lanternjaw.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.lanternjaw.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.lanternjaw.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.lanternjaw.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.lanternjaw.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.lanternjaw.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.lanternjaw.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.lanternjaw.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.lanternjaw.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.lanternjaw.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.lanternjaw.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.lanternjaw.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.lanternjaw.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.lanternjaw.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.lanternjaw.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.lanternjaw.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.lanternjaw.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.lanternjaw.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.lanternjaw.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.lanternjaw.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -3741,34 +3876,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.lanternjaw.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.lanternjaw.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.capgnawer.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.capgnawer.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.capgnawer.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.capgnawer.core.body_max` | 1.2768 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.capgnawer.core.growth_max_per_s` | 0.00034728959999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.capgnawer.core.maintenance_per_s` | 0.000022644927536231884 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.capgnawer.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.capgnawer.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.capgnawer.core.body_max` | 0.204288 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.capgnawer.core.growth_max_per_s` | 0.000019990303030303026 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.capgnawer.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.capgnawer.core.body_min` | 0.3192 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.capgnawer.core.birth_body` | 1.2768 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.capgnawer.core.birth_cost` | 0.6384 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.capgnawer.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.capgnawer.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.capgnawer.core.body_min` | 0.014300160000000001 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.capgnawer.core.birth_body` | 0.0817152 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.capgnawer.core.birth_cost` | 0.025740288000000007 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.capgnawer.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.capgnawer.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.capgnawer.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.capgnawer.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.capgnawer.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.capgnawer.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.capgnawer.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.capgnawer.core.reproduction.surplus_floor` | 0.06384000000000001 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.capgnawer.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.capgnawer.core.lifespan_median_s` | 43200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.capgnawer.core.reproduction.surplus_floor` | 0.004290048 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.capgnawer.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.capgnawer.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.capgnawer.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.capgnawer.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.capgnawer.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.capgnawer.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.capgnawer.core.reproduction.birth_interval_s` | 2304.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.capgnawer.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.capgnawer.core.reproduction.egg_organic` | 0.408576 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.capgnawer.core.reproduction.egg_organic` | 0.017160192 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.capgnawer.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
-| `fauna.founders.capgnawer.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
-| `fauna.founders.capgnawer.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.capgnawer.core.reproduction.incubation_s` | 288.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.capgnawer.core.reproduction.clutch_max` | 3 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.capgnawer.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.capgnawer.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
 | `fauna.founders.capgnawer.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
@@ -3776,16 +3911,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.capgnawer.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.capgnawer.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.capgnawer.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.capgnawer.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.capgnawer.core.reproduction.egg_fungus_radius_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
-| `fauna.founders.capgnawer.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.capgnawer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.capgnawer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.capgnawer.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.capgnawer.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
+| `fauna.founders.capgnawer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.capgnawer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.capgnawer.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.capgnawer.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.capgnawer.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.capgnawer.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.capgnawer.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
-| `fauna.founders.capgnawer.heal_cost` | 0.027 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
+| `fauna.founders.capgnawer.heal_cost` | 0.016508152173913042 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.capgnawer.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.capgnawer.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.capgnawer.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
@@ -3813,7 +3949,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.capgnawer.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.capgnawer.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.capgnawer.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.capgnawer.motor_respiration_per_s` | 0.000022644927536231884 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.capgnawer.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.capgnawer.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.capgnawer.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -3831,6 +3967,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.capgnawer.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.capgnawer.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.capgnawer.arrival_group` | 4 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.capgnawer.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.capgnawer.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.capgnawer.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.capgnawer.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -3861,8 +3999,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.capgnawer.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.capgnawer.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.capgnawer.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.capgnawer.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.capgnawer.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.capgnawer.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.capgnawer.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -3883,16 +4021,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.cadence.pause_max_s` | 2.5 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.capgnawer.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.capgnawer.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.capgnawer.sleep_upkeep` | 0.3 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.capgnawer.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.capgnawer.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.capgnawer.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
-| `fauna.founders.capgnawer.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.00011666666666666665 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.capgnawer.gut.digestion_s.*` | 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 342.8571428571429, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.capgnawer.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
+| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.0006340579710144927 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.capgnawer.gut.digestion_s.*` | 39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.capgnawer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.capgnawer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.capgnawer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.capgnawer.gut.mass_exponent` | 0.5 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.capgnawer.gut.mass_exponent` | 0.55 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.capgnawer.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.capgnawer.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.capgnawer.burr_coat` | 0.8 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -3911,6 +4049,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.capgnawer.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.capgnawer.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.capgnawer.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.capgnawer.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.capgnawer.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.capgnawer.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -4061,11 +4200,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.capgnawer.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.capgnawer.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.capgnawer.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.capgnawer.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.capgnawer.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.capgnawer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.capgnawer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.capgnawer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.capgnawer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.capgnawer.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.capgnawer.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.capgnawer.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.capgnawer.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -4076,6 +4216,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.capgnawer.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.capgnawer.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.capgnawer.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.capgnawer.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.capgnawer.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.capgnawer.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4117,56 +4258,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.capgnawer.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.capgnawer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.capgnawer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.capgnawer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.capgnawer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.capgnawer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.capgnawer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.capgnawer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.capgnawer.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.capgnawer.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.capgnawer.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.capgnawer.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.capgnawer.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.capgnawer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.capgnawer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.capgnawer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.capgnawer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.capgnawer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.capgnawer.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.capgnawer.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.capgnawer.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.capgnawer.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.capgnawer.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.capgnawer.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.capgnawer.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.capgnawer.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.capgnawer.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.capgnawer.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.capgnawer.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.capgnawer.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.capgnawer.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.capgnawer.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.capgnawer.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.capgnawer.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.capgnawer.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.capgnawer.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.capgnawer.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.capgnawer.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.capgnawer.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.capgnawer.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.capgnawer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.capgnawer.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.capgnawer.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.capgnawer.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.capgnawer.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.capgnawer.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.capgnawer.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.capgnawer.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.capgnawer.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.capgnawer.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.capgnawer.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.capgnawer.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.capgnawer.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.capgnawer.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.capgnawer.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.capgnawer.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.capgnawer.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.capgnawer.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.capgnawer.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -4249,6 +4374,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.capgnawer.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.capgnawer.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.capgnawer.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.capgnawer.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.capgnawer.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.capgnawer.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -4257,9 +4383,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.capgnawer.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.capgnawer.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.capgnawer.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.capgnawer.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.capgnawer.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.capgnawer.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.capgnawer.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.capgnawer.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.capgnawer.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.capgnawer.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.capgnawer.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.capgnawer.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.capgnawer.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.capgnawer.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.capgnawer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.capgnawer.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.capgnawer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.capgnawer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.capgnawer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.capgnawer.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.capgnawer.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.capgnawer.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.capgnawer.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.capgnawer.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.capgnawer.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.capgnawer.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.capgnawer.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.capgnawer.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.capgnawer.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.capgnawer.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.capgnawer.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.capgnawer.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.capgnawer.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.capgnawer.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.capgnawer.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.capgnawer.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.capgnawer.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.capgnawer.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.capgnawer.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.capgnawer.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.capgnawer.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.capgnawer.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.capgnawer.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.capgnawer.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.capgnawer.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.capgnawer.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.capgnawer.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.capgnawer.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.capgnawer.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.capgnawer.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.capgnawer.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.capgnawer.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.capgnawer.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.capgnawer.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.capgnawer.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.capgnawer.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.capgnawer.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.capgnawer.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.capgnawer.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.capgnawer.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.capgnawer.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.capgnawer.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -4275,29 +4452,29 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.capgnawer.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.capgnawer.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.loftstrider.core.maintenance_per_s` | 0.000005555555555555556 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.loftstrider.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.loftstrider.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.loftstrider.core.body_max` | 1584.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.loftstrider.core.growth_max_per_s` | 0.30096 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.loftstrider.core.maintenance_per_s` | 0.000045405982905982906 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.loftstrider.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.loftstrider.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.loftstrider.core.body_max` | 36.0 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.loftstrider.core.growth_max_per_s` | 0.00075 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.loftstrider.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.loftstrider.core.body_min` | 158.4 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.loftstrider.core.birth_body` | 950.4000000000001 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.loftstrider.core.birth_cost` | 316.8 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.loftstrider.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.loftstrider.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.loftstrider.core.body_min` | 3.6 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.loftstrider.core.birth_body` | 21.599999999999998 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.loftstrider.core.birth_cost` | 6.480000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.loftstrider.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.loftstrider.core.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.loftstrider.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.loftstrider.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.loftstrider.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.loftstrider.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.loftstrider.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.loftstrider.core.reproduction.surplus_floor` | 158.4 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.loftstrider.core.reproduction.surplus_hold_s` | 1800.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.loftstrider.core.reproduction.surplus_floor` | 1.0799999999999998 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.loftstrider.core.reproduction.surplus_hold_s` | 576.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.loftstrider.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
-| `fauna.founders.loftstrider.core.reproduction.gestation_s` | 3600.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.loftstrider.core.reproduction.gestation_s` | 12960.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.loftstrider.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.loftstrider.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.loftstrider.core.reproduction.birth_interval_s` | 21600.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.loftstrider.core.reproduction.birth_interval_s` | 7200.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.loftstrider.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.loftstrider.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.loftstrider.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -4313,13 +4490,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.loftstrider.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.loftstrider.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.loftstrider.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.loftstrider.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.loftstrider.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.loftstrider.core.reproduction.litters_per_year` | 1 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.loftstrider.core.reproduction.breeding_phase` | 0.8 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.loftstrider.core.reproduction.breeding_window` | 0.15 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.loftstrider.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.loftstrider.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.loftstrider.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.loftstrider.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
-| `fauna.founders.loftstrider.heal_cost` | 0.036 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
+| `fauna.founders.loftstrider.heal_cost` | 0.029423076923076923 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.loftstrider.give_up_vs_memory` | 1.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.loftstrider.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.loftstrider.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
@@ -4347,7 +4525,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.loftstrider.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.loftstrider.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.loftstrider.motor_respiration_per_s` | 0.000005555555555555556 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.loftstrider.motor_respiration_per_s` | 0.000036324786324786323 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.loftstrider.step_up_m` | 1.15 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.loftstrider.step_down_m` | 1.15 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.loftstrider.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -4365,6 +4543,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.mouth_floor_fraction` | 0.235 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.loftstrider.bite_spill_fraction` | 0.25 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.loftstrider.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.loftstrider.arrival_group` | 0 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.loftstrider.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.loftstrider.founding_together` | true | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.loftstrider.founding_min_region_faces` | 500 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.loftstrider.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -4395,8 +4575,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.loftstrider.contact_height_fraction` | 0.15 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.loftstrider.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.loftstrider.yield_by_food.*` | 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.loftstrider.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.loftstrider.yield_by_food.*` | 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.loftstrider.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.loftstrider.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.loftstrider.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.loftstrider.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -4417,12 +4597,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.cadence.pause_max_s` | 3.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.loftstrider.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.loftstrider.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.loftstrider.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.loftstrider.sleep_upkeep` | 0.3333333333333333 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.loftstrider.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.loftstrider.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
-| `fauna.founders.loftstrider.gut.stomach_k` | 0.05 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.loftstrider.gut.bite_per_body_s` | 0.00015555583333333334 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.loftstrider.gut.digestion_s.*` | 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 642.8559949000091, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.loftstrider.gut.stomach_k` | 0.06 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
+| `fauna.founders.loftstrider.gut.bite_per_body_s` | 0.001412630579297246 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.loftstrider.gut.digestion_s.*` | 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386, 84.94789915966386 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.loftstrider.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.loftstrider.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.loftstrider.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -4445,6 +4625,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.loftstrider.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.loftstrider.senses.kin_tracks` | 4 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.loftstrider.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.loftstrider.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.loftstrider.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.loftstrider.vigilance.flee_start_m` | 6.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -4595,11 +4776,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.loftstrider.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.loftstrider.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.loftstrider.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.loftstrider.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.loftstrider.mass_scale` | 204.54545454545453 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.loftstrider.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.loftstrider.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.loftstrider.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.loftstrider.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.loftstrider.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.loftstrider.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.loftstrider.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.loftstrider.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -4610,6 +4792,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.loftstrider.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.loftstrider.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.loftstrider.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.loftstrider.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.loftstrider.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.loftstrider.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -4651,56 +4834,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.loftstrider.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.loftstrider.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.loftstrider.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.loftstrider.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.loftstrider.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.loftstrider.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.loftstrider.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.loftstrider.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.loftstrider.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.loftstrider.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.loftstrider.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.loftstrider.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.loftstrider.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.loftstrider.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.loftstrider.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.loftstrider.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.loftstrider.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.loftstrider.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.loftstrider.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.loftstrider.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.loftstrider.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.loftstrider.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.loftstrider.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.loftstrider.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.loftstrider.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.loftstrider.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.loftstrider.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.loftstrider.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.loftstrider.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.loftstrider.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.loftstrider.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.loftstrider.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.loftstrider.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.loftstrider.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.loftstrider.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.loftstrider.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.loftstrider.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.loftstrider.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.loftstrider.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.loftstrider.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.loftstrider.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.loftstrider.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.loftstrider.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.loftstrider.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.loftstrider.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.loftstrider.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.loftstrider.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.loftstrider.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.loftstrider.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.loftstrider.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.loftstrider.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.loftstrider.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.loftstrider.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.loftstrider.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.loftstrider.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.loftstrider.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.loftstrider.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.loftstrider.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.loftstrider.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -4783,6 +4950,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.loftstrider.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.loftstrider.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.loftstrider.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.loftstrider.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.loftstrider.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.loftstrider.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -4791,9 +4959,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.loftstrider.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.loftstrider.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.loftstrider.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.loftstrider.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.loftstrider.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.loftstrider.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.loftstrider.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.loftstrider.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.loftstrider.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.loftstrider.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.loftstrider.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.loftstrider.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.loftstrider.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.loftstrider.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.loftstrider.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.loftstrider.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.loftstrider.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.loftstrider.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.loftstrider.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.loftstrider.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.loftstrider.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.loftstrider.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.loftstrider.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.loftstrider.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.loftstrider.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.loftstrider.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.loftstrider.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.loftstrider.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.loftstrider.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.loftstrider.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.loftstrider.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.loftstrider.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.loftstrider.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.loftstrider.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.loftstrider.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.loftstrider.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.loftstrider.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.loftstrider.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.loftstrider.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.loftstrider.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.loftstrider.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.loftstrider.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.loftstrider.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.loftstrider.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.loftstrider.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.loftstrider.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.loftstrider.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.loftstrider.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.loftstrider.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.loftstrider.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.loftstrider.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.loftstrider.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.loftstrider.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.loftstrider.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.loftstrider.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.loftstrider.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.loftstrider.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.loftstrider.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.loftstrider.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.loftstrider.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.loftstrider.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.loftstrider.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -4809,34 +5028,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.loftstrider.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.loftstrider.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.ripple-snail.core.maintenance_per_s` | 0.000002777777777777778 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.ripple-snail.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.ripple-snail.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.ripple-snail.core.body_max` | 0.2911104 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.0000791820288 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.ripple-snail.core.maintenance_per_s` | 0.00003396739130434783 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.ripple-snail.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.ripple-snail.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.ripple-snail.core.body_max` | 0.046577664 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.ripple-snail.core.growth_max_per_s` | 0.00000455778909090909 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.ripple-snail.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.ripple-snail.core.body_min` | 0.0727776 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.ripple-snail.core.birth_body` | 0.2911104 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.ripple-snail.core.birth_cost` | 0.1455552 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.ripple-snail.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.ripple-snail.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.ripple-snail.core.body_min` | 0.00326043648 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.ripple-snail.core.birth_body` | 0.0186310656 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.ripple-snail.core.birth_cost` | 0.005868785664000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.ripple-snail.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.ripple-snail.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.ripple-snail.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.ripple-snail.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.ripple-snail.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.ripple-snail.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.ripple-snail.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.ripple-snail.core.reproduction.surplus_floor` | 0.01455552 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.ripple-snail.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.ripple-snail.core.lifespan_median_s` | 43200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.ripple-snail.core.reproduction.surplus_floor` | 0.000978130944 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.ripple-snail.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.ripple-snail.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.ripple-snail.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.ripple-snail.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.ripple-snail.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.ripple-snail.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.ripple-snail.core.reproduction.birth_interval_s` | 2304.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.ripple-snail.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.ripple-snail.core.reproduction.egg_organic` | 0.093155328 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.ripple-snail.core.reproduction.egg_organic` | 0.003912523776 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.ripple-snail.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
-| `fauna.founders.ripple-snail.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
-| `fauna.founders.ripple-snail.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.ripple-snail.core.reproduction.incubation_s` | 288.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.ripple-snail.core.reproduction.clutch_max` | 3 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.ripple-snail.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.ripple-snail.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
 | `fauna.founders.ripple-snail.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
@@ -4844,16 +5063,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.ripple-snail.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.ripple-snail.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.ripple-snail.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.ripple-snail.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.ripple-snail.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
-| `fauna.founders.ripple-snail.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.ripple-snail.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.ripple-snail.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.ripple-snail.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.ripple-snail.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
+| `fauna.founders.ripple-snail.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.ripple-snail.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.ripple-snail.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.ripple-snail.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.ripple-snail.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.ripple-snail.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.ripple-snail.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
-| `fauna.founders.ripple-snail.heal_cost` | 0.018 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
+| `fauna.founders.ripple-snail.heal_cost` | 0.022010869565217396 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.ripple-snail.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.ripple-snail.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.ripple-snail.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
@@ -4881,7 +5101,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.ripple-snail.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.ripple-snail.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.ripple-snail.motor_respiration_per_s` | 0.000002777777777777778 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.ripple-snail.motor_respiration_per_s` | 0.00003396739130434783 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.ripple-snail.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.ripple-snail.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.ripple-snail.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -4899,6 +5119,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.ripple-snail.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.ripple-snail.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.ripple-snail.arrival_group` | 4 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.ripple-snail.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.ripple-snail.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.ripple-snail.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.ripple-snail.water_margin_m` | 0.25 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -4930,7 +5152,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.ripple-snail.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
 | `fauna.founders.ripple-snail.yield_by_food.*` | 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.ripple-snail.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.ripple-snail.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.ripple-snail.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.ripple-snail.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.ripple-snail.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -4951,16 +5173,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.ripple-snail.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.ripple-snail.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.ripple-snail.sleep_upkeep` | 0.3 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.ripple-snail.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.ripple-snail.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.ripple-snail.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
-| `fauna.founders.ripple-snail.gut.stomach_k` | 0.012 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.ripple-snail.gut.bite_per_body_s` | 0.0000777778 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.ripple-snail.gut.digestion_s.*` | 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 308.57134040818846, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.ripple-snail.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
+| `fauna.founders.ripple-snail.gut.bite_per_body_s` | 0.0009510869565217393 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.ripple-snail.gut.digestion_s.*` | 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285, 42.05714285714285 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.ripple-snail.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.ripple-snail.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.ripple-snail.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.ripple-snail.gut.mass_exponent` | 0.5 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.ripple-snail.gut.mass_exponent` | 0.55 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.ripple-snail.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.ripple-snail.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.ripple-snail.burr_coat` | 0.1 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -4979,6 +5201,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.ripple-snail.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.ripple-snail.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.ripple-snail.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.ripple-snail.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.ripple-snail.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.ripple-snail.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -5129,11 +5352,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.ripple-snail.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.ripple-snail.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.ripple-snail.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.ripple-snail.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.ripple-snail.mass_scale` | 9.6 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.ripple-snail.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.ripple-snail.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.ripple-snail.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.ripple-snail.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.ripple-snail.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.ripple-snail.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.ripple-snail.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.ripple-snail.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -5144,6 +5368,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.ripple-snail.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.ripple-snail.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.ripple-snail.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.ripple-snail.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.ripple-snail.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.ripple-snail.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5185,56 +5410,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.ripple-snail.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.ripple-snail.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.ripple-snail.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.ripple-snail.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.ripple-snail.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.ripple-snail.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.ripple-snail.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.ripple-snail.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.ripple-snail.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.ripple-snail.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.ripple-snail.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.ripple-snail.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.ripple-snail.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.ripple-snail.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.ripple-snail.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.ripple-snail.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.ripple-snail.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.ripple-snail.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.ripple-snail.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.ripple-snail.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.ripple-snail.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.ripple-snail.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.ripple-snail.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.ripple-snail.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.ripple-snail.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.ripple-snail.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.ripple-snail.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.ripple-snail.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.ripple-snail.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.ripple-snail.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.ripple-snail.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.ripple-snail.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.ripple-snail.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.ripple-snail.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.ripple-snail.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.ripple-snail.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.ripple-snail.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.ripple-snail.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.ripple-snail.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.ripple-snail.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.ripple-snail.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.ripple-snail.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.ripple-snail.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.ripple-snail.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.ripple-snail.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.ripple-snail.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.ripple-snail.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.ripple-snail.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.ripple-snail.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.ripple-snail.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.ripple-snail.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.ripple-snail.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.ripple-snail.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.ripple-snail.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.ripple-snail.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.ripple-snail.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.ripple-snail.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.ripple-snail.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.ripple-snail.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -5317,6 +5526,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.ripple-snail.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.ripple-snail.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.ripple-snail.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.ripple-snail.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.ripple-snail.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.ripple-snail.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -5325,9 +5535,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.ripple-snail.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.ripple-snail.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.ripple-snail.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.ripple-snail.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.ripple-snail.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.ripple-snail.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.ripple-snail.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.ripple-snail.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.ripple-snail.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.ripple-snail.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.ripple-snail.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.ripple-snail.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.ripple-snail.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.ripple-snail.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.ripple-snail.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.ripple-snail.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.ripple-snail.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.ripple-snail.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.ripple-snail.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.ripple-snail.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.ripple-snail.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.ripple-snail.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.ripple-snail.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.ripple-snail.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.ripple-snail.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.ripple-snail.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.ripple-snail.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.ripple-snail.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.ripple-snail.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.ripple-snail.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.ripple-snail.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.ripple-snail.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.ripple-snail.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.ripple-snail.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.ripple-snail.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.ripple-snail.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.ripple-snail.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.ripple-snail.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.ripple-snail.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.ripple-snail.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.ripple-snail.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.ripple-snail.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.ripple-snail.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.ripple-snail.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.ripple-snail.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.ripple-snail.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.ripple-snail.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.ripple-snail.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.ripple-snail.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.ripple-snail.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.ripple-snail.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.ripple-snail.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.ripple-snail.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.ripple-snail.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.ripple-snail.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.ripple-snail.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.ripple-snail.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -5343,33 +5604,33 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.ripple-snail.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.ripple-snail.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.bellwing.core.maintenance_per_s` | 0.000020833333333333333 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.bellwing.core.bite_half_stock` | 0.002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.bellwing.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.bellwing.core.body_max` | 0.06 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.bellwing.core.growth_max_per_s` | 0.00001632 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.bellwing.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.bellwing.core.body_min` | 0.006 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.bellwing.core.birth_body` | 0.03 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.bellwing.core.birth_cost` | 0.03 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.bellwing.core.reserve_cap` | 0.8 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.bellwing.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.bellwing.core.maintenance_per_s` | 0.00012737771739130434 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.bellwing.core.bite_half_stock` | 0.00002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.bellwing.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.bellwing.core.body_max` | 0.003 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.bellwing.core.growth_max_per_s` | 0.0000009374999999999999 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.bellwing.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.bellwing.core.body_min` | 0.00030000000000000003 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.bellwing.core.birth_body` | 0.0015 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.bellwing.core.birth_cost` | 0.0003780000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.bellwing.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.bellwing.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.bellwing.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.bellwing.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.bellwing.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.bellwing.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.bellwing.core.lifespan_median_s` | 43200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.bellwing.core.reproduction.surplus_floor` | 0.003 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.bellwing.core.reproduction.surplus_hold_s` | 300.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.bellwing.core.lifespan_median_s` | 14400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.bellwing.core.reproduction.surplus_floor` | 0.000007500000000000001 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.bellwing.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.bellwing.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.bellwing.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.bellwing.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.bellwing.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.bellwing.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.bellwing.core.reproduction.birth_interval_s` | 1152.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.bellwing.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.bellwing.core.reproduction.egg_organic` | 0.0006000000000000001 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.bellwing.core.reproduction.egg_organic` | 0.000030000000000000004 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.bellwing.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
-| `fauna.founders.bellwing.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.bellwing.core.reproduction.incubation_s` | 288.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
 | `fauna.founders.bellwing.core.reproduction.clutch_max` | 5 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.bellwing.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.bellwing.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
@@ -5378,12 +5639,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.bellwing.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.bellwing.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.bellwing.core.reproduction.clutch_hold_max_s` | 300.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.bellwing.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.bellwing.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.bellwing.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.bellwing.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.bellwing.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.bellwing.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.bellwing.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.bellwing.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.bellwing.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.bellwing.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.bellwing.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.bellwing.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.bellwing.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
@@ -5394,9 +5656,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva_bite_half_stock` | (absent) | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.bellwing.larva_sight_m` | 0.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.bellwing.larva.vaulttree_share` | 1.0 | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine; between 0 and 1 a clutch with no host of its kind in range goes to the other kind, at 0 or 1 it is held (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
-| `fauna.founders.bellwing.larva.period_s` | 14400.0 | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
-| `fauna.founders.bellwing.larva.death_per_s` | 0.000083 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
-| `fauna.founders.bellwing.larva.crowd_death_per_s` | 0.00011111111111111112 | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
+| `fauna.founders.bellwing.larva.period_s` | 3600.0 | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
+| `fauna.founders.bellwing.larva.death_per_s` | 0.00019999999999999998 | 1/s | [0, inf) |  | - | placeholder | LARVA: background larval death rate (disease, the parasitoids no body plays); 0.3/h with the tree-guard colonies on (COLONY C2, the default: they carry the rest); 0.55/h, set so emergence matched the adults of its day, for a colony-off run; 0.1/h in BW-CYCLE's steady setting, crowding carrying the rest |
+| `fauna.founders.bellwing.larva.crowd_death_per_s` | 0.00044444444444444447 | 1/s | [0, inf) |  | - | placeholder | BW-CYCLE: the death rate disease and parasitoids add when the lineage's larvae stand at crowd_per_m2 over the floor, linear in density (enemies' toll rises with larval density: Varley & Gradwell 1968); the term that holds larval and adult numbers |
 | `fauna.founders.bellwing.larva.crowd_per_m2` | 0.0 | larvae/m2 of floor | [0, inf) |  | - | placeholder | BW-CYCLE: the larval density (eggs included, per m2 of world width x depth) at which crowding adds crowd_death_per_s; 0 off (the default: Wrysk 2026-10-16, a switch to hold bellwings steady in unrelated runs; steady setting 0.5 with death_per_s 0.1/h) |
 | `fauna.founders.bellwing.larva.emerge_body_fraction` | 1.0 | x body_max | (0, inf) |  | - | decision | LARVA: an adult emerges at this body (adult insects do not grow) |
 | `fauna.founders.bellwing.larva.emerge_reserve_fraction` | 0.16666666666666666 | x emerged body | [0, inf) |  | - | placeholder | LARVA: an emerging adult's reserve (a moth's fat body); the larva grows to body x (1 + this) |
@@ -5405,9 +5667,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.larva.visible_count` | 1.0 | larvae | [0, inf) |  | - | placeholder | LARVA: a host is food in sight with at least this many hatched larvae |
 | `fauna.founders.bellwing.larva.step_s` | 10.0 | s | (0, inf) |  | - | placeholder | LARVA: the field's clock (deaths, growth, emergence run this often) |
 | `fauna.founders.bellwing.larva.lay_reach_m` | 0.25 | m | [0, inf) |  | - | placeholder | LARVA: a layer lays at a vaulttree within this of its crown's disc and band |
-| `fauna.founders.bellwing.larva.founding_emerge_per_h` | 15.0 | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
+| `fauna.founders.bellwing.larva.founding_emerge_per_h` | 30.0 | adults/h | [0, inf) |  | - | placeholder | LARVA: founding cohorts are sized for this many adults emerging an hour |
 | `fauna.founders.bellwing.larva.founding_hosts` | 12 | hosts | [0, inf) |  | - | placeholder | LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf |
-| `fauna.founders.bellwing.larva.starve_s` | 1800.0 | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
+| `fauna.founders.bellwing.larva.starve_s` | 450.0 | s | [0, inf) |  | - | placeholder | LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled) |
 | `fauna.founders.bellwing.larva.cover_full` | 0.7 | share | [0, 1] |  | - | placeholder | BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured |
 | `fauna.founders.bellwing.larva.cover_shape` | 2.0 | exponent | (0, inf) |  | - | placeholder | BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear |
 | `fauna.founders.bellwing.larva.lay_least_loaded` | true | switch | [0, 1] |  | - | decision | ECO-BW (Wrysk 2026-11-30, spread clutches to unused leafy crowns): a layer takes the crown in her nest search with the fewest larvae (eggs included) per unit of edible leaf, the nearest among equals, and lays where she is only at that crown; no cap, with every crown loaded she lays on the least loaded (false: the nearest crown) |
@@ -5415,7 +5677,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.bellwing.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.bellwing.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.bellwing.motor_respiration_per_s` | 0.000020833333333333333 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.bellwing.motor_respiration_per_s` | 0.000382133152173913 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.bellwing.step_up_m` | 0.0 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.bellwing.step_down_m` | 0.0 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.bellwing.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -5433,6 +5695,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.bellwing.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.bellwing.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.bellwing.arrival_group` | 9 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.bellwing.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.bellwing.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.bellwing.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.bellwing.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -5463,8 +5727,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.bellwing.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.bellwing.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.bellwing.yield_by_food.*` | 0.5, 0.5, 0.5, 0.5, 0.5, 0.95, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.bellwing.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.bellwing.yield_by_food.*` | 0.45, 0.45, 0.45, 0.45, 0.45, 0.9, 0.45, 0.45 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.bellwing.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.bellwing.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.bellwing.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.bellwing.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -5485,16 +5749,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.bellwing.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.bellwing.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.bellwing.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.bellwing.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.bellwing.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.bellwing.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.bellwing.gut.stomach_k` | 0.03 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.bellwing.gut.bite_per_body_s` | 0.000583334 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.bellwing.gut.digestion_s.*` | 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 102.85702530625679, 30.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.bellwing.gut.bite_per_body_s` | 0.0028306159420289855 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.bellwing.gut.digestion_s.*` | 10.5984, 10.5984, 10.5984, 10.5984, 10.5984, 21.1968, 10.5984, 10.5984 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.bellwing.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.bellwing.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.bellwing.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.bellwing.gut.mass_exponent` | 0.75 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.bellwing.gut.mass_exponent` | 0.65 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.bellwing.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.bellwing.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.bellwing.burr_coat` | 0.3 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -5513,6 +5777,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.senses.loom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.bellwing.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.bellwing.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.bellwing.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.bellwing.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.bellwing.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.bellwing.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -5631,7 +5896,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.bellwing.rest.brain_bout_s` | 1.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
 | `fauna.founders.bellwing.pigment.gain` | 10.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
-| `fauna.founders.bellwing.pigment.half_life_s` | 21600.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
+| `fauna.founders.bellwing.pigment.half_life_s` | 2160.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.bellwing.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.bellwing.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.bellwing.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -5663,11 +5928,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.bellwing.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.bellwing.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.bellwing.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.bellwing.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.bellwing.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.bellwing.mass_scale` | 3.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.bellwing.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.bellwing.taste_reference` | 0.0002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.bellwing.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.bellwing.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.bellwing.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.bellwing.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.bellwing.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.bellwing.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -5678,6 +5944,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.bellwing.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.bellwing.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.bellwing.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.bellwing.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.bellwing.flight.span_m` | 0.375 | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.bellwing.flight.band_max_m` | 2.5 | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -5719,56 +5986,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.bellwing.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.bellwing.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.bellwing.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.bellwing.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.bellwing.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.bellwing.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.bellwing.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.bellwing.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.bellwing.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.bellwing.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.bellwing.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.bellwing.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.bellwing.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.bellwing.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.bellwing.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.bellwing.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.bellwing.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.bellwing.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.bellwing.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.bellwing.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.bellwing.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.bellwing.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.bellwing.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.bellwing.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.bellwing.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.bellwing.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.bellwing.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.bellwing.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.bellwing.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.bellwing.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.bellwing.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.bellwing.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.bellwing.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.bellwing.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.bellwing.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.bellwing.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.bellwing.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.bellwing.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.bellwing.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.bellwing.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.bellwing.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.bellwing.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.bellwing.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.bellwing.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.bellwing.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.bellwing.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.bellwing.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.bellwing.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.bellwing.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.bellwing.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.bellwing.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.bellwing.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.bellwing.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.bellwing.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.bellwing.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.bellwing.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.bellwing.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.bellwing.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.bellwing.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -5851,6 +6102,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.bellwing.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.bellwing.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.bellwing.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.bellwing.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.bellwing.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.bellwing.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -5859,9 +6111,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.bellwing.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.bellwing.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.bellwing.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.bellwing.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.bellwing.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.bellwing.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.bellwing.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.bellwing.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.bellwing.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.bellwing.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.bellwing.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.bellwing.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.bellwing.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.bellwing.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.bellwing.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.bellwing.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.bellwing.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.bellwing.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.bellwing.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.bellwing.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.bellwing.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.bellwing.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.bellwing.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.bellwing.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.bellwing.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.bellwing.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.bellwing.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.bellwing.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.bellwing.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.bellwing.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.bellwing.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.bellwing.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.bellwing.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.bellwing.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.bellwing.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.bellwing.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.bellwing.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.bellwing.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.bellwing.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.bellwing.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.bellwing.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.bellwing.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.bellwing.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.bellwing.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.bellwing.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.bellwing.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.bellwing.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.bellwing.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.bellwing.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.bellwing.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.bellwing.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.bellwing.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.bellwing.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.bellwing.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.bellwing.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.bellwing.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.bellwing.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.bellwing.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.bellwing.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.bellwing.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.bellwing.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.bellwing.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -5877,29 +6180,29 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.bellwing.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.bellwing.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.seedporter.core.maintenance_per_s` | 0.000011111111111111112 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.seedporter.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.seedporter.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.seedporter.core.body_max` | 0.7111111111111111 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.seedporter.core.growth_max_per_s` | 0.00013511111111111113 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.seedporter.core.maintenance_per_s` | 0.00012019230769230769 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.seedporter.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.seedporter.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.seedporter.core.body_max` | 0.45000000000000007 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.seedporter.core.growth_max_per_s` | 0.0000196875 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.seedporter.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.seedporter.core.body_min` | 0.07111111111111111 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.seedporter.core.birth_body` | 0.4266666666666667 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.seedporter.core.birth_cost` | 0.14222222222222222 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.seedporter.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.seedporter.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.seedporter.core.body_min` | 0.02475 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.seedporter.core.birth_body` | 0.27 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.seedporter.core.birth_cost` | 0.044550000000000006 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.seedporter.core.reserve_cap` | 0.25 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.seedporter.core.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.seedporter.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.seedporter.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.seedporter.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.seedporter.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.seedporter.core.lifespan_median_s` | 115200.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.seedporter.core.reproduction.surplus_floor` | 0.07111111111111111 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.seedporter.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.seedporter.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.seedporter.core.reproduction.surplus_floor` | 0.011250000000000001 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.seedporter.core.reproduction.surplus_hold_s` | 576.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.seedporter.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
-| `fauna.founders.seedporter.core.reproduction.gestation_s` | 14400.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.seedporter.core.reproduction.gestation_s` | 10080.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.seedporter.core.reproduction.young_per_birth` | 2 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.seedporter.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.seedporter.core.reproduction.birth_interval_s` | 1440.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.seedporter.core.reproduction.birth_interval_s` | 4320.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.seedporter.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.seedporter.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.seedporter.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -5915,17 +6218,18 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.seedporter.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.seedporter.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.seedporter.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.seedporter.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.seedporter.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.seedporter.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.seedporter.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.seedporter.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.seedporter.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.seedporter.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
-| `fauna.founders.seedporter.fruit_bite_half_stock` | 0.00001 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
+| `fauna.founders.seedporter.fruit_bite_half_stock` | 0.000002 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.seedporter.give_up_fraction` | 0.05 | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
 | `fauna.founders.seedporter.heal_cost` | (absent) | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.seedporter.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.seedporter.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.seedporter.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
-| `fauna.founders.seedporter.larva_bite_half_stock` | 0.01 | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
+| `fauna.founders.seedporter.larva_bite_half_stock` | 0.0005 | org-units of visible larvae | [0, inf) |  | - | decision | larva-only K override for a larva eater's bite; absent uses core.bite_half_stock |
 | `fauna.founders.seedporter.larva_sight_m` | 2.0 | m | [0, inf) |  | - | decision | LARVA: a host's hatched larvae are seen within this (close visual search; 0 never looks for larvae) |
 | `fauna.founders.seedporter.larva.vaulttree_share` | (absent) | chance | [0, 1] |  | - | decision | LARVA: a clutch goes to a crowned vaulttree with this chance, else a latticevine; between 0 and 1 a clutch with no host of its kind in range goes to the other kind, at 0 or 1 it is held (his split 0.5; 1.0 for now, BW-OUTBREAK 2026-10-27, until vines pay for being eaten) |
 | `fauna.founders.seedporter.larva.period_s` | (absent) | s | (0, inf) |  | - | decision | LARVA: hatch to emergence size at full food (today's hatch-to-adult median, 4 h) |
@@ -5949,7 +6253,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.seedporter.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.seedporter.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.seedporter.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.seedporter.motor_respiration_per_s` | 0.00009615384615384615 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.seedporter.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.seedporter.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.seedporter.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -5967,6 +6271,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.seedporter.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.seedporter.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.seedporter.arrival_group` | 4 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.seedporter.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.seedporter.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.seedporter.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.seedporter.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -5997,8 +6303,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.seedporter.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.seedporter.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.seedporter.yield_by_food.*` | 0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.6, 0.8 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.seedporter.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.seedporter.yield_by_food.*` | 0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.seedporter.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.seedporter.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.seedporter.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.seedporter.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -6019,12 +6325,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.cadence.pause_max_s` | 2.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.seedporter.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.seedporter.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.seedporter.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.seedporter.sleep_upkeep` | 0.3333333333333333 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.seedporter.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.seedporter.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.seedporter.gut.stomach_k` | 0.05 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.seedporter.gut.bite_per_body_s` | 0.00025926000000000004 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.seedporter.gut.digestion_s.*` | 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803, 385.71318367661803 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.seedporter.gut.bite_per_body_s` | 0.002588757396449704 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.seedporter.gut.digestion_s.*` | 26.742857142857147, 26.742857142857147, 44.571428571428584, 26.742857142857147, 26.742857142857147, 26.742857142857147, 38.62857142857143, 44.571428571428584 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.seedporter.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.seedporter.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.seedporter.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -6047,6 +6353,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.seedporter.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.seedporter.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.seedporter.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.seedporter.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.seedporter.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.seedporter.vigilance.flee_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -6080,9 +6387,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.bowel.spread` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: each body's threshold is the mean x (1 + this x its fixed draw in -1..1 from its id) |
 | `fauna.founders.seedporter.bowel.age_drop` | 0.3 | fraction | [0, 1] |  | - | placeholder | LATRINE: the threshold falls by this share at the end of its drawn lifespan, linearly with age (older bodies go more often) |
 | `fauna.founders.seedporter.bowel.capacity_x` | 3.0 | x threshold | [0, inf) |  | - | placeholder | LATRINE: past this x its threshold the bowel voids where the body stands (an accident), whatever the colony says |
-| `fauna.founders.seedporter.nursing.weaning_age_s` | 7200.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
+| `fauna.founders.seedporter.nursing.weaning_age_s` | 5760.0 | s | [0, inf) |  | - | placeholder | SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year |
 | `fauna.founders.seedporter.nursing.nurse_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length |
-| `fauna.founders.seedporter.nursing.nurse_rate_per_s` | 0.000022 | 1/s | [0, inf) |  | - | derived | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her |
+| `fauna.founders.seedporter.nursing.nurse_rate_per_s` | 0.00014423076923076922 | 1/s | [0, inf) |  | - | derived | SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her |
 | `fauna.founders.seedporter.nursing.nurse_reserve_floor` | 0.25 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: she never nurses below this fraction of her reserve cap; a mother in poor condition cuts milk |
 | `fauna.founders.seedporter.nursing.nurse_efficiency` | 0.8 | fraction | [0, 1] |  | - | placeholder | SP-NURSE: the share of what she passes the young receives, the rest respired; milk synthesis is ~80 % efficient |
 | `fauna.founders.seedporter.nursing.follow_m` | 0.4 | m | [0, inf) |  | - | placeholder | SP-NURSE: a dependent young sensing its mother beyond this drifts back toward her instead of the troop (0: troop only); inside the contact radius |
@@ -6197,11 +6504,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.drop.water_max_m` | 4.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.seedporter.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.seedporter.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.seedporter.mass_scale` | 60.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.seedporter.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.seedporter.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.seedporter.mass_scale` | 37.96875 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.seedporter.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.seedporter.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.seedporter.hunter.strike_power` | 4.0 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.seedporter.hunter.prey_max_ratio` | 1.0 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.seedporter.hunter.prey_min_body_ratio` | 0.0 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.seedporter.hunter.strike_reach_length_fraction` | 0.8 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.seedporter.hunter.vertical_reach_m` | 0.0 | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.seedporter.hunter.jaw_band_height_fraction` | 2.0 | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -6212,6 +6520,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.hunter.recovery_s` | 1.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.seedporter.hunter.strike_cost_s` | 2.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.seedporter.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.seedporter.hunter.leaves_own_dead` | false | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.seedporter.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.seedporter.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.seedporter.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6253,56 +6562,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.gut_seeds.seeds_per_fruit_organic` | 0.1 | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.seedporter.gut_seeds.gut_transit_s` | 900.0 | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.seedporter.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.seedporter.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.seedporter.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.seedporter.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.seedporter.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.seedporter.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.seedporter.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.seedporter.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.seedporter.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.seedporter.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.seedporter.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.seedporter.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.seedporter.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.seedporter.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.seedporter.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.seedporter.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.seedporter.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.seedporter.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.seedporter.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.seedporter.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.seedporter.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.seedporter.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.seedporter.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.seedporter.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.seedporter.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.seedporter.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.seedporter.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.seedporter.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.seedporter.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.seedporter.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.seedporter.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.seedporter.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.seedporter.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.seedporter.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.seedporter.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.seedporter.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.seedporter.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.seedporter.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.seedporter.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.seedporter.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.seedporter.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.seedporter.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.seedporter.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.seedporter.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.seedporter.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.seedporter.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.seedporter.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.seedporter.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.seedporter.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.seedporter.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.seedporter.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.seedporter.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.seedporter.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.seedporter.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.seedporter.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.seedporter.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.seedporter.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.seedporter.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -6385,6 +6678,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.seedporter.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.seedporter.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.seedporter.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.seedporter.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.seedporter.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.seedporter.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -6393,9 +6687,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.seedporter.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.seedporter.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.seedporter.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.seedporter.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.seedporter.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.seedporter.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.seedporter.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.seedporter.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.seedporter.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.seedporter.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.seedporter.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.seedporter.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.seedporter.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.seedporter.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.seedporter.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.seedporter.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.seedporter.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.seedporter.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.seedporter.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.seedporter.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.seedporter.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.seedporter.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.seedporter.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.seedporter.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.seedporter.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.seedporter.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.seedporter.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.seedporter.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.seedporter.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.seedporter.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.seedporter.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.seedporter.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.seedporter.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.seedporter.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.seedporter.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.seedporter.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.seedporter.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.seedporter.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.seedporter.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.seedporter.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.seedporter.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.seedporter.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.seedporter.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.seedporter.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.seedporter.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.seedporter.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.seedporter.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.seedporter.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.seedporter.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.seedporter.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.seedporter.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.seedporter.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.seedporter.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.seedporter.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.seedporter.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.seedporter.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.seedporter.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.seedporter.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.seedporter.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.seedporter.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.seedporter.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.seedporter.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -6411,29 +6756,29 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.seedporter.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.seedporter.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.chorister.core.maintenance_per_s` | 0.000011111111111111112 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.chorister.core.bite_half_stock` | 0.0035 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.chorister.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.chorister.core.body_max` | 411.59999999999997 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.chorister.core.growth_max_per_s` | 0.029399999999999996 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.chorister.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.chorister.core.body_min` | 39.983999999999995 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.chorister.core.birth_body` | 246.95999999999995 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.chorister.core.birth_cost` | 79.96799999999999 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.chorister.core.reserve_cap` | 1.0 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.chorister.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.chorister.core.maintenance_per_s` | 0.00006677350427350428 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.chorister.core.bite_half_stock` | 0.0007 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.chorister.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.chorister.core.body_max` | 7.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.chorister.core.growth_max_per_s` | 0.0003350694444444444 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.chorister.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.chorister.core.body_min` | 0.2625 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.chorister.core.birth_body` | 4.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.chorister.core.birth_cost` | 0.47250000000000003 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.chorister.core.reserve_cap` | 0.35 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.chorister.core.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.chorister.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.chorister.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.chorister.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.chorister.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.chorister.core.lifespan_median_s` | 86400.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.chorister.core.reproduction.surplus_floor` | 41.16 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.chorister.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.chorister.core.reproduction.surplus_floor` | 0.26249999999999996 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.chorister.core.reproduction.surplus_hold_s` | 576.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.chorister.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
-| `fauna.founders.chorister.core.reproduction.gestation_s` | 6000.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.chorister.core.reproduction.gestation_s` | 5184.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.chorister.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.chorister.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.chorister.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.chorister.core.reproduction.birth_interval_s` | 2880.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.chorister.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.chorister.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.chorister.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -6449,9 +6794,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.chorister.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.chorister.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.chorister.core.reproduction.litters_per_year` | 1 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.chorister.core.reproduction.breeding_phase` | 0.2 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.chorister.core.reproduction.breeding_window` | 0.15 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.chorister.core.reproduction.litters_per_year` | 1 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.chorister.core.reproduction.breeding_phase` | 0.2 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.chorister.core.reproduction.breeding_window` | 0.15 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.chorister.core.reproduction.breeding_after_dry_days` | 2.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.chorister.core.reproduction.gestation_upkeep_factor` | 1.5 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.chorister.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.chorister.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
@@ -6483,7 +6829,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.chorister.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.chorister.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.chorister.motor_respiration_per_s` | 0.000011111111111111112 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.chorister.motor_respiration_per_s` | 0.000053418803418803426 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.chorister.step_up_m` | 0.6 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.chorister.step_down_m` | 0.6 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.chorister.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -6501,6 +6847,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.chorister.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.chorister.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.chorister.arrival_group` | 0 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.chorister.arrival_effort` | 1.48 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.chorister.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.chorister.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.chorister.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -6531,8 +6879,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.chorister.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.chorister.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.chorister.yield_by_food.*` | 0.5, 0.5, 0.81, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.chorister.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.chorister.yield_by_food.*` | 0.5, 0.5, 0.82, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.chorister.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.chorister.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.chorister.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.chorister.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -6553,16 +6901,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.cadence.pause_max_s` | 3.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.chorister.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.chorister.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.chorister.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.chorister.sleep_upkeep` | 0.3333333333333333 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.chorister.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.chorister.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.chorister.gut.stomach_k` | 0.2 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.chorister.gut.bite_per_body_s` | 0.0003111106666666667 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.chorister.gut.digestion_s.*` | 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 1285.7161224516035, 300.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.chorister.gut.bite_per_body_s` | 0.0014657598499061913 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.chorister.gut.digestion_s.*` | 166.4, 166.4, 272.896, 166.4, 166.4, 166.4, 166.4, 166.4 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.chorister.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.chorister.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.chorister.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
-| `fauna.founders.chorister.gut.mass_exponent` | 0.5 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
+| `fauna.founders.chorister.gut.mass_exponent` | 0.65 | exponent | (0, 1] | 0.5–1 | - | placeholder | e: intake at a full stomach goes as body^e (tau x (body/body_max)^(1-e), bite x (body/body_max)^(e-1)); 1 is the adult's per-mass gut at every size |
 | `fauna.founders.chorister.armour` | 0.0 | fraction | [0, 1] |  | - | placeholder | a hit is reduced by 1 - armour |
 | `fauna.founders.chorister.adult_size_window_factor` | 1.0 | x own body | [1, inf) | 1–30 log | - | placeholder | LANTERNJAW-LIFE: a body at or past birth_body counts as this x its body in every hunter's size window (formidable when grown; 1 its own size) |
 | `fauna.founders.chorister.burr_coat` | 0.5 | factor | [0, 1] |  | - | placeholder | how readily a grass burr holds to this coat: multiplies the plant's per-contact pickup chance |
@@ -6580,7 +6928,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.senses.cyan_m` | 0.0 | m | [0, inf) |  | - | placeholder | FLOWER-FRUIT: a still cyan light (a glowcap) draws only within this (3D); 0: light_m alone |
 | `fauna.founders.chorister.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.chorister.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
-| `fauna.founders.chorister.senses.kin_tracks` | 4 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.chorister.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.chorister.senses.kin_bonded_share` | 0.5 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.chorister.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.chorister.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.chorister.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -6731,11 +7080,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.drop.water_max_m` | 0.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.chorister.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.chorister.agility` | 0.0 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.chorister.mass_scale` | 4500.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.chorister.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.chorister.mass_scale` | 81.99708454810497 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.chorister.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.chorister.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.chorister.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.chorister.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.chorister.hunter.prey_min_body_ratio` | 0.05 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.chorister.hunter.strike_reach_length_fraction` | 0.6 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.chorister.hunter.vertical_reach_m` | 2.25 | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.chorister.hunter.jaw_band_height_fraction` | 0.6 | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -6746,6 +7096,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.hunter.recovery_s` | 3.0 | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.chorister.hunter.strike_cost_s` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.chorister.hunter.lure_power` | 0.0 | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.chorister.hunter.leaves_own_dead` | true | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.chorister.hunter.prey_weight.*` | 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.chorister.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.chorister.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -6787,56 +7138,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.chorister.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.chorister.pack.pack_radius_m` | 6.0 | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.chorister.pack.pack_size` | 4 | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.chorister.pack.pack_size` | 4 | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.chorister.pack.den_cover_m` | 3.0 | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.chorister.pack.drag_home_m` | 10.0 | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.chorister.pack.drag_max_body_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.chorister.pack.drag_speed_fraction` | 0.3 | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.chorister.pack.pup_travel_age_fraction` | 0.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.chorister.pack.pup_kill_m` | 30.0 | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.chorister.pack.pup_flee_hold_s` | 60.0 | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.chorister.pack.pup_follow_m` | 3.0 | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.chorister.pack.pup_follow_lost_s` | 10.0 | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.chorister.pack.litter_interval_s` | 21600.0 | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.chorister.pack.independence_age_s` | 21600.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.chorister.pack.litter_interval_s` | 2880.0 | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
+| `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.chorister.pack.founder_age_min` | 1.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.chorister.pack.founder_age_max` | 1.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.chorister.pack.provision_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
-| `fauna.founders.chorister.pack.provision_rate_per_s` | 0.000088 | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
+| `fauna.founders.chorister.pack.provision_rate_per_s` | 0.00010016025641025642 | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.chorister.pack.provision_efficiency` | 0.7 | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.chorister.pack.territory_radius_m` | 10.0 | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.chorister.pack.flank_offset_m` | 1.5 | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.chorister.pack.chase_give_up_s` | 20.0 | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.chorister.pack.chase_progress_m` | 0.5 | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.chorister.pack.switch_margin` | 1.5 | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.chorister.pack.switch_stall_s` | 10.0 | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.chorister.pack.close_in_m` | 2.5 | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.chorister.pack.stand_off_reach_fraction` | 0.0 | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.chorister.pack.pit_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.chorister.pack.route_swing_voxels` | 0.25 | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.chorister.pack.herd_shun_m` | 3.0 | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.chorister.pack.route_reach_fraction` | 0.8 | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.chorister.pack.den_flood_wade_fraction` | 0.1 | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.chorister.pack.route_refresh_s` | 60.0 | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.chorister.pack.chase_reserve_floor` | 0.3 | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.chorister.pack.call_s` | 1.0 | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.chorister.pack.den_search_m` | 8.0 | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.chorister.pack.den_reach_share` | 1.0 | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.chorister.pack.follow_radius_m` | 3.0 | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.chorister.pack.rest_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.chorister.pack.home_reserve_share` | 0.5 | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.chorister.pack.stalk_margin` | 0.7 | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.chorister.pack.breed_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.chorister.pack.breed_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.chorister.pack.regurgitate_reserve_fraction` | 0.5 | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.chorister.pack.commit_m` | 2.5 | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.chorister.pack.select_kin_m` | 3.0 | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.chorister.pack.select_kin_factor` | 0.8 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.chorister.pack.select_kin_max` | 4 | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.chorister.pack.select_aware_factor` | 0.5 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.chorister.pack.select_wound_gain` | 2.0 | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.chorister.pack.select_airborne_factor` | 0.25 | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.chorister.pack.select_body_exp` | 0.5 | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.chorister.pack.select_judge_m` | 6.0 | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.chorister.pack.select_straggler_m` | 6.0 | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.chorister.pack.select_straggler_gain` | 1.0 | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.chorister.pack.select_min_prospect` | 0.1 | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.chorister.pack.break_off_below` | 0.05 | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.chorister.pack.shun_s` | 120.0 | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.chorister.pack.tactics.meat_exp` | 3.0 | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.chorister.pack.tactics.meat_by_mass` | true | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -6919,6 +7254,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.w_harry` | 2.5 | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.chorister.pack.tactics.role_damp` | 1.0 | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.chorister.pack.tactics.cue_caller_m` | 2.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.chorister.pack.tactics.foreign_ground_risk` | 0.5 | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.chorister.pack.tactics.cue_heading_deg` | 30.0 | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.chorister.pack.tactics.howl_keep_s` | 120.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.chorister.pack.tactics.follow_m` | 3.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -6927,9 +7263,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.time_strikes` | true | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.chorister.pack.tactics.lead_close` | true | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.chorister.pack.tactics.kill_site_m` | 2.0 | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.chorister.pack.tactics.whelp_leave_hunger` | 0.5 | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.chorister.pack.tactics.whelp_join_hunt` | true | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.chorister.pack.tactics.whelp_leave_deg` | 90.0 | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.chorister.pack.tactics.hold_term_share` | 0.3333333333333333 | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.chorister.pack.tactics.meet_m` | 8.0 | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.chorister.pack.tactics.display_s` | 10.0 | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.chorister.pack.tactics.yield_ratio` | 0.8 | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.chorister.pack.tactics.chase_max_m` | 15.0 | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.chorister.pack.tactics.chase_speed` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.chorister.pack.tactics.resolve_den` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.chorister.pack.tactics.resolve_young` | 1.0 | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.chorister.pack.tactics.resolve_meat` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.chorister.pack.tactics.resolve_ally` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.chorister.pack.tactics.resolve_old` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.chorister.pack.tactics.old_age` | 4.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.chorister.pack.tactics.resolve_wound_half` | 0.5 | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.chorister.pack.tactics.rival_factor` | 0.5 | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.chorister.pack.tactics.rival_keep_s` | 3.0 | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.chorister.pack.tactics.yield_keep_off_s` | 60.0 | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.chorister.pack.tactics.feed_carrier` | true | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.chorister.pack.tactics.search_reserve` | 0.7 | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.chorister.pack.tactics.border_cross_reserve` | 0.3 | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.chorister.pack.tactics.lean_reserve` | 0.4 | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.chorister.pack.tactics.lean_warn_m` | 2.0 | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.chorister.pack.tactics.lean_warn_hold_s` | 20.0 | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.chorister.social.bond_slots` | 8 | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.chorister.social.bond_near_m` | 4.0 | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.chorister.social.familiar_after_days` | 5.0 | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.chorister.social.half_fade_days` | 20.0 | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.chorister.social.together_rest_weight` | 2.0 | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.chorister.social.care_weight` | 2.0 | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.chorister.social.familiar_level` | 0.25 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.chorister.social.group_level` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.chorister.social.bond_drop` | 0.05 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.chorister.social.birth_bond` | 1.0 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.chorister.social.birth_bond_others` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.chorister.social.littermate_bond` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.chorister.social.pair_level` | 0.5 | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.chorister.social.pair_check_s` | 10.0 | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.chorister.social.kin_close_r` | 0.25 | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.chorister.social.kin_bar_r` | 0.5 | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.chorister.social.kin_known_r` | 0.25 | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.chorister.social.kin_patience_days` | 10.0 | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.chorister.social.mate_recent_days` | 2.0 | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.chorister.social.orphan_days` | 0.5 | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.chorister.social.den_forget_days` | 10.0 | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.chorister.social.den_term_share` | 0.5 | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.chorister.social.abundance_reserve_fraction` | 0.85 | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.chorister.social.abundance_days` | 2.0 | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.chorister.social.abundance_share` | 0.8 | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.chorister.social.mark_cell_m` | 2.0 | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.chorister.social.mark_half_life_days` | 2.0 | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.chorister.social.mark_fresh` | 0.25 | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.chorister.social.mark_refresh_days` | 0.5 | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.chorister.social.found_den_spacing_m` | 20.0 | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.chorister.social.odour_match` | 0.6 | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.chorister.social.odour_take_days` | 3.0 | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.chorister.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.chorister.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.chorister.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -6945,34 +7332,34 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.chorister.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.chorister.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.colony.core.maintenance_per_s` | 0.000004166666666666667 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.colony.core.bite_half_stock` | 0.00125 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.colony.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.colony.core.body_max` | 0.039 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.colony.core.growth_max_per_s` | 0.0000034 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
-| `fauna.founders.colony.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.colony.core.body_min` | 0.00065 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.colony.core.birth_body` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.colony.core.birth_cost` | 0.0026 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.colony.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.colony.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.colony.core.maintenance_per_s` | 0.000025475543478260868 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.colony.core.bite_half_stock` | 0.0002 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.colony.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.colony.core.body_max` | 0.00195 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.colony.core.growth_max_per_s` | 0.0000012231691919191918 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colony.core.growth_reserve_floor` | 0.25 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
+| `fauna.founders.colony.core.body_min` | 0.0000325 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.colony.core.birth_body` | 0.00013 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.colony.core.birth_cost` | 0.00013 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.colony.core.reserve_cap` | 0.3 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.colony.core.fuel_cap` | 0.15 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.colony.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.colony.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.colony.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.colony.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
 | `fauna.founders.colony.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.colony.core.reproduction.surplus_floor` | 0.0026 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.colony.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.colony.core.reproduction.surplus_floor` | 0.00013 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.colony.core.reproduction.surplus_hold_s` | 432.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.colony.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
 | `fauna.founders.colony.core.reproduction.gestation_s` | 0.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.colony.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.colony.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.colony.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.colony.core.reproduction.birth_interval_s` | 2304.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.colony.core.reproduction.clutch_size` | 1 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
-| `fauna.founders.colony.core.reproduction.egg_organic` | 0.00065 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
+| `fauna.founders.colony.core.reproduction.egg_organic` | 0.0000325 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.colony.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
-| `fauna.founders.colony.core.reproduction.incubation_s` | 300.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
-| `fauna.founders.colony.core.reproduction.clutch_max` | 0 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
+| `fauna.founders.colony.core.reproduction.incubation_s` | 288.0 | s | [0, inf) | 60–6000 log | B | placeholder | a clutch incubates this long |
+| `fauna.founders.colony.core.reproduction.clutch_max` | 3 | eggs | [0, inf) | 0–8 | - | placeholder | clutch from surplus: most eggs a clutch holds, sized at laying from the reserve above the floor (0: the fixed clutch_size) |
 | `fauna.founders.colony.core.reproduction.nest_radius_m` | 0.0 | m | [0, inf) | 0.25–3 | - | placeholder | nest-site brake: radius an egg-layer counts its own lineage (bodies and unhatched eggs) in (0 off) |
 | `fauna.founders.colony.core.reproduction.nest_crowd_max` | 0 | bodies and eggs | [0, inf) | 1–30 | - | placeholder | nest-site brake: more of its own lineage than this within the radius refuses a clutch |
 | `fauna.founders.colony.core.reproduction.nest_retry_s` | 60.0 | s | [0, inf) | 5–600 log | - | placeholder | a refused layer (nest site, body ceiling) waits this long before trying again |
@@ -6980,16 +7367,17 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.reproduction.nest_seek_m` | 3.0 | m | [0, inf) | 0.5–8 | - | placeholder | SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height) |
 | `fauna.founders.colony.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.colony.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
-| `fauna.founders.colony.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
+| `fauna.founders.colony.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.colony.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
-| `fauna.founders.colony.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.colony.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.colony.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.colony.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.colony.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
+| `fauna.founders.colony.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.colony.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.colony.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.colony.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.colony.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
 | `fauna.founders.colony.fruit_bite_half_stock` | (absent) | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.colony.give_up_fraction` | (absent) | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
-| `fauna.founders.colony.heal_cost` | 0.027 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
+| `fauna.founders.colony.heal_cost` | 0.016508152173913042 | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.colony.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
 | `fauna.founders.colony.foliage_handling` | 1.0 | fraction of the gut's full bite | [0, 1] | 0.1–1 | - | placeholder | LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it) |
 | `fauna.founders.colony.strip_exponent` | 0.0 | exponent | [0, inf) | 0–4 | - | placeholder | LS-BROWSE: a foliage bite x share^this, share = edible foliage of the layers the mouth reaches over their edible foliage when the stand is full (its own alpha x wood): easy leaves first, so a stripped tree's bites shrink and the leave rule moves the body on (0 off; the loftstrider presets set it) |
@@ -7017,7 +7405,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.colony.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.colony.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.colony.motor_respiration_per_s` | 0.000004166666666666667 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.colony.motor_respiration_per_s` | 0.000025475543478260868 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.colony.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.colony.step_down_m` | 0.25 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.colony.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -7035,6 +7423,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.colony.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.colony.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.colony.arrival_group` | 0 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.colony.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.colony.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.colony.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.colony.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -7065,8 +7455,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.colony.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.colony.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.colony.yield_by_food.*` | 0.5, 0.5, 0.8, 0.5, 0.5, 0.5, 0.5, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.colony.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.colony.yield_by_food.*` | 0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.colony.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.colony.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.colony.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.colony.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -7087,11 +7477,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.cadence.pause_max_s` | 0.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.colony.cadence.speed_min` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.colony.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.colony.sleep_upkeep` | 0.3 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.colony.sleep_upkeep` | 0.19999999999999998 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.colony.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.colony.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.colony.gut.stomach_k` | 0.02 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.colony.gut.bite_per_body_s` | 0.0003333333333333333 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.colony.gut.bite_per_body_s` | 0.0003333333333333333 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
 | `fauna.founders.colony.gut.digestion_s.*` | 120.0, 120.0, 120.0, 120.0, 120.0, 120.0, 120.0, 120.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.colony.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.colony.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
@@ -7115,6 +7505,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.colony.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.colony.senses.kin_tracks` | 1 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.colony.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.colony.senses.still_gain` | 1.0 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.colony.senses.still_settle_s` | 0.0 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.colony.vigilance.flee_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -7266,10 +7657,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.colony.agility` | 0.3 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
 | `fauna.founders.colony.mass_scale` | 1.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.colony.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.colony.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.colony.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colony.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.colony.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.colony.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.colony.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.colony.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.colony.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -7280,6 +7672,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colony.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colony.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.colony.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colony.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colony.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colony.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -7321,56 +7714,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.colony.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.colony.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.colony.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.colony.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.colony.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.colony.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.colony.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.colony.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.colony.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.colony.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.colony.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.colony.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.colony.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.colony.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.colony.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.colony.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colony.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colony.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.colony.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.colony.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.colony.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.colony.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.colony.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.colony.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.colony.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.colony.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.colony.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.colony.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.colony.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.colony.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.colony.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.colony.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.colony.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.colony.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.colony.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.colony.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.colony.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.colony.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.colony.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.colony.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.colony.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.colony.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.colony.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.colony.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.colony.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.colony.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.colony.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.colony.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.colony.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.colony.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.colony.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.colony.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.colony.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.colony.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.colony.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.colony.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.colony.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.colony.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.colony.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -7453,6 +7830,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.colony.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.colony.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.colony.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.colony.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.colony.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.colony.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -7461,9 +7839,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.colony.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.colony.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.colony.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.colony.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.colony.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.colony.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.colony.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.colony.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.colony.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.colony.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.colony.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.colony.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.colony.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.colony.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.colony.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.colony.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.colony.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.colony.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.colony.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.colony.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.colony.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.colony.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.colony.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.colony.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.colony.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.colony.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.colony.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.colony.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.colony.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.colony.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.colony.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.colony.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.colony.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.colony.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.colony.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.colony.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.colony.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.colony.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.colony.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.colony.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.colony.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.colony.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.colony.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.colony.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.colony.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.colony.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.colony.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.colony.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colony.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.colony.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.colony.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.colony.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.colony.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.colony.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.colony.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.colony.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.colony.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.colony.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.colony.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.colony.temperament.amplitude.bold` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.colony.temperament.amplitude.social` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.colony.temperament.amplitude.restless` | 0.0 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -7479,29 +7908,29 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.brain.switch_margin` | 0.1 | probability | [0, 1] |  | - | placeholder | TWO-LAYER: a brain's proposal must beat the held choice's probability by this, both at `temperature` |
 | `fauna.founders.colony.brain.temperature` | 1.0 | - | (0, inf) |  | - | placeholder | TWO-LAYER: fixed softmax temperature the brain's hold and margin read probabilities at |
 | `fauna.founders.colony.brain.intent_time_scale_s` | 10.0 | s | (0, inf) |  | - | placeholder | TWO-LAYER: the brain's time-in-intent input is 1 - exp(-t / this) |
-| `fauna.founders.colonist.core.maintenance_per_s` | 0.000009305555555555555 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
-| `fauna.founders.colonist.core.bite_half_stock` | 0.005 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
-| `fauna.founders.colonist.core.n_tissue` | 0.05 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
-| `fauna.founders.colonist.core.body_max` | 292.5 | org-units | [0, inf) |  | D | placeholder | adult structure |
-| `fauna.founders.colonist.core.growth_max_per_s` | 0.055575 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
+| `fauna.founders.colonist.core.maintenance_per_s` | 0.00007478632478632479 | org-units/s per unit body | [0, inf) | 0.0000005–0.004 log | B | placeholder | basal upkeep, paid from reserve then body: daily need f / 7200 s |
+| `fauna.founders.colonist.core.bite_half_stock` | 0.0004 | org-units at the mouth | [0, inf) | 0.0001–0.05 log | C | tuned | K: a bite is want * E / (E + K) |
+| `fauna.founders.colonist.core.n_tissue` | 0.035 | mineral per org-unit | [0, inf) | 0.01–0.12 log | A | placeholder | tissue stoichiometry: a bite builds at most mineral / n_tissue |
+| `fauna.founders.colonist.core.body_max` | 3.575 | org-units | [0, inf) |  | D | placeholder | adult structure |
+| `fauna.founders.colonist.core.growth_max_per_s` | 0.000089375 | org-units/s | [0, inf) | 0.000001–0.01 log | B | derived | fastest structure grows from the reserve |
 | `fauna.founders.colonist.core.growth_reserve_floor` | 0.5 | fraction of reserve cap | [0, 1] | 0–1 | D | placeholder | a young body's (under birth_body) reserve buffer held back from growth; its rate rises from zero here to full at capacity; overlaps brood |
-| `fauna.founders.colonist.core.body_min` | 29.25 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
-| `fauna.founders.colonist.core.birth_body` | 175.5 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
-| `fauna.founders.colonist.core.birth_cost` | 58.5 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
-| `fauna.founders.colonist.core.reserve_cap` | 0.5 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
-| `fauna.founders.colonist.core.fuel_cap` | 0.2 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
+| `fauna.founders.colonist.core.body_min` | 0.35750000000000004 | org-units | (0, inf) | yes | B | placeholder | death threshold, and a newborn's body |
+| `fauna.founders.colonist.core.birth_body` | 2.145 | org-units | [0, inf) | yes | B | placeholder | structure at which it can pay for a birth |
+| `fauna.founders.colonist.core.birth_cost` | 0.6435000000000001 | org-units | [0, inf) | yes | B | placeholder | a gestation's package: the newborn's body_min plus its reserve |
+| `fauna.founders.colonist.core.reserve_cap` | 0.25 | fraction of body | [0, inf) | 0.2–5 | A | placeholder | ceiling on new intake into the reserve |
+| `fauna.founders.colonist.core.fuel_cap` | 0.1 | fraction of body | [0, inf) | yes | A | derived | nitrogen-free fat/sugar capacity; birds carry roughly 10–40% of lean mass as fat |
 | `fauna.founders.colonist.core.n_pool_half_life_s` | 900.0 | s | [0, inf) | 60–10800 log | C | placeholder | N-POOL: absorbed N not built into tissue decays to the dung at this half-life; ~3 h amino-acid oxidation on the 7200 s physiological day (Swick & Benevenga 1977; Waterlow 2006) |
 | `fauna.founders.colonist.core.n_pool_cap` | 0.05 | tissue it funds per unit body | [0, inf) | 0.005–0.2 log | C | placeholder | N-POOL: the absorbed-N pool holds at most this x n_tissue x body; free amino acids ~1 % of body protein plus labile protein a few % (Waterlow 2006) |
 | `fauna.founders.colonist.core.drown_depth_m` | 0.2 | m | [0, inf) |  | D | placeholder | standing water that kills the heuristic body and a clutch |
 | `fauna.founders.colonist.core.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | N | placeholder | energy an introduced animal arrives with |
-| `fauna.founders.colonist.core.lifespan_median_s` | 172800.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
-| `fauna.founders.colonist.core.reproduction.surplus_floor` | 29.25 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
-| `fauna.founders.colonist.core.reproduction.surplus_hold_s` | 900.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
+| `fauna.founders.colonist.core.lifespan_median_s` | 144000.0 | s | [0, inf) | 3600–172800 log | B | derived | median lifespan (0: none) |
+| `fauna.founders.colonist.core.reproduction.surplus_floor` | 0.08937500000000002 | org-units above the package | [0, inf) | yes | C | placeholder | reserve margin above the package that counts as surplus |
+| `fauna.founders.colonist.core.reproduction.surplus_hold_s` | 576.0 | s | [0, inf) | 60–3600 log | C | derived | the window a surplus is judged over |
 | `fauna.founders.colonist.core.reproduction.surplus_share` | 0.8 | fraction of the hold | [0, 1] |  | - | decision | share of the hold spent in surplus before breeding |
-| `fauna.founders.colonist.core.reproduction.gestation_s` | 180.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
+| `fauna.founders.colonist.core.reproduction.gestation_s` | 8640.0 | s | [0, inf) | 60–36000 log | D | placeholder | a gestation's length |
 | `fauna.founders.colonist.core.reproduction.young_per_birth` | 1 | young | [0, inf) | yes | B | decision | young per live birth for a non-pack lineage; seedporter 2 (marmosets usually bear twins) |
 | `fauna.founders.colonist.core.reproduction.gestation_loss_fraction` | 0.25 | fraction | [0, 1] | 0–1 | C | placeholder | organic respired when a gestation fails |
-| `fauna.founders.colonist.core.reproduction.birth_interval_s` | 1800.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
+| `fauna.founders.colonist.core.reproduction.birth_interval_s` | 5760.0 | s | [0, inf) | 300–10000 log | B | derived | refractory after a birth or a laying |
 | `fauna.founders.colonist.core.reproduction.clutch_size` | 0 | eggs | [0, inf) | yes | D | derived | eggs per clutch (an egg-layer's at least 1) |
 | `fauna.founders.colonist.core.reproduction.egg_organic` | 0.0 | org-units per egg | [0, inf) | yes | D | placeholder | one egg; at least the lineage's body_min |
 | `fauna.founders.colonist.core.reproduction.litter_min` | 0.0 | organic units | [0, inf) | 0–0.2 | - | placeholder | litter an egg-layer's face must hold (more than this) for it to lay |
@@ -7517,11 +7946,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
 | `fauna.founders.colonist.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
 | `fauna.founders.colonist.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
-| `fauna.founders.colonist.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per Cubarium year, a pack's counted per pack (0: no season) |
-| `fauna.founders.colonist.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: the year phase its window opens at (0: a dry season's start) |
-| `fauna.founders.colonist.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the window's width (1 or more: the whole year) |
+| `fauna.founders.colonist.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
+| `fauna.founders.colonist.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
+| `fauna.founders.colonist.core.reproduction.breeding_window` | 0.0 | share of the year | [0, inf) |  | - | placeholder | breeding season: the calendar window's width (1 or more: the whole year) |
+| `fauna.founders.colonist.core.reproduction.breeding_after_dry_days` | 0.0 | world days | [0, inf) |  | - | placeholder | breeding season: world days after a Core dry season ends during which conception opens, still capped by litters_per_year per biological year (0: use biological-year calendar window) |
 | `fauna.founders.colonist.core.reproduction.gestation_upkeep_factor` | 1.0 | x basal upkeep | [0, inf) |  | - | placeholder | pregnancy: a gestating body's basal upkeep is multiplied by this (1: no raise) |
-| `fauna.founders.colonist.fruit_bite_half_stock` | 0.00001 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
+| `fauna.founders.colonist.fruit_bite_half_stock` | 0.000002 | org-units at the mouth | [0, inf) |  | - | derived | fruit-only K override; absent uses core.bite_half_stock, other foods retain core K |
 | `fauna.founders.colonist.give_up_fraction` | 0.05 | fraction of the fill rate | [0, inf) |  | - | derived | lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up |
 | `fauna.founders.colonist.heal_cost` | (absent) | organic per wound per body | [0, inf) |  | - | derived | CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed |
 | `fauna.founders.colonist.give_up_vs_memory` | 0.0 | factor | [0, inf) |  | - | placeholder | LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off) |
@@ -7551,7 +7981,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.dispersal.group_max` | 0 | bodies | [0, inf) |  | - | placeholder | closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY) |
 | `fauna.founders.colonist.dispersal.enabled` | false | switch | [0, 1] |  | - | placeholder | closed-world dispersal switch (false by default; true enables it) |
 | `fauna.founders.colonist.dispersal.at` | "adult" | transition | [0, inf) |  | - | placeholder | closed-world dispersal transition: adult (breeding size) or independent (pack pup age) |
-| `fauna.founders.colonist.motor_respiration_per_s` | 0.000009305555555555555 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
+| `fauna.founders.colonist.motor_respiration_per_s` | 0.00005982905982905983 | org-units/s per unit body at full cruise | [0, inf) | 0.00002–0.01 log | B | placeholder | paid motion |
 | `fauna.founders.colonist.step_up_m` | 0.25 | m | [0, inf) | 0.1–1.5 | B | measured, digest | tallest riser stepped (rounded down to voxels) |
 | `fauna.founders.colonist.step_down_m` | 0.5 | m | [0, inf) | yes | C | measured, digest | deepest drop stepped |
 | `fauna.founders.colonist.wall_climb_cost_factor` | 2.0 | x walking cost | [0, inf) |  | - | derived | motor cost of a second on a wall |
@@ -7569,6 +7999,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.mouth_floor_fraction` | 0.0 | x body height | [0, inf) |  | - | decision | the mouth band's floor (ground pools are taken whatever it is) |
 | `fauna.founders.colonist.bite_spill_fraction` | 0.0 | fraction of a bite | [0, 1] |  | - | decision | share of each bite's withdrawn tissue spilt as litter at the standing face |
 | `fauna.founders.colonist.founding_count` | 0 | bodies (clutches for an egg bank) | [0, inf) |  | - | decision | how many a fresh world founds (a new lineage's default 0) |
+| `fauna.founders.colonist.arrival_group` | 0 | bodies (clutches, packs) | [0, inf) |  | - | decision | arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed) |
+| `fauna.founders.colonist.arrival_effort` | 0.3 | fraction of cruise motor | [0, inf) |  | - | measured | arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend |
 | `fauna.founders.colonist.founding_together` | false | switch | [0, 1] |  | - | decision | AtFood bodies share one walkable region; a giraffe herd or family shares a range |
 | `fauna.founders.colonist.founding_min_region_faces` | 0 | walkable faces | [0, inf) |  | - | decision | minimum AtFood founding region size; a home range must be big enough to live in |
 | `fauna.founders.colonist.water_margin_m` | 0.0 | m | [0, inf) |  | - | decision | an aquatic body's step needs standing water within this of its destination face |
@@ -7599,8 +8031,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.colonist.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.colonist.mouth_reach_length_fraction` | 1.0 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.colonist.yield_by_food.*` | 0.5, 0.5, 0.6, 0.5, 0.5, 0.5, 0.6, 0.5 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
-| `fauna.founders.colonist.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65, 0.75, 0.8, 0.5, 0.8 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
+| `fauna.founders.colonist.yield_by_food.*` | 0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.7, 0.45 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.colonist.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.colonist.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.colonist.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
 | `fauna.founders.colonist.catch_ceiling_m` | 0.4 | m above hunter base | [0, inf) |  | - | placeholder | MIMIC: highest bellwing base a catch can reach |
@@ -7621,12 +8053,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.cadence.pause_max_s` | 3.0 | s | [0, inf) |  | - | placeholder | stop and go: a pause's longest |
 | `fauna.founders.colonist.cadence.speed_min` | 0.7 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's slowest pace (uniform draw) |
 | `fauna.founders.colonist.cadence.speed_max` | 1.0 | x asked forward | [0, inf) |  | - | placeholder | stop and go: a bout's fastest pace |
-| `fauna.founders.colonist.sleep_upkeep` | 0.5 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
+| `fauna.founders.colonist.sleep_upkeep` | 0.3333333333333333 | x basal upkeep | [0, 1] | 0.1–1 | - | decision | upkeep while asleep (and a flyer perched out the rain) |
 | `fauna.founders.colonist.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.colonist.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.colonist.gut.stomach_k` | 0.05 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.colonist.gut.bite_per_body_s` | 0.0002171296296296297 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.01 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.colonist.gut.digestion_s.*` | 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 460.5543710021321, 60.0 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.colonist.gut.bite_per_body_s` | 0.001396011396011396 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.colonist.gut.digestion_s.*` | 42.9795918367347, 42.9795918367347, 71.6326530612245, 42.9795918367347, 42.9795918367347, 42.9795918367347, 66.85714285714285, 42.9795918367347 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.colonist.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.colonist.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.colonist.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -7649,6 +8081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.senses.loom_m` | 0.0 | m | [0, inf) |  | - | placeholder | a moving body of another lineage within this (3D) looms: a shadow falling on it (0: none) |
 | `fauna.founders.colonist.senses.feeding_sight_fraction` | 1.0 | fraction | [0, inf) |  | - | placeholder | S2: head down cropping between scans, sight reaches this fraction of its range (1: no change) |
 | `fauna.founders.colonist.senses.kin_tracks` | 6 | bodies | [0, inf) |  | - | placeholder | S2: at most this many of its own lineage weighed per remote sensing, nearest first |
+| `fauna.founders.colonist.senses.kin_bonded_share` | 0.0 | fraction | [0, 1] |  | - | placeholder | BONDS: this share of kin_tracks (rounded up) goes first to the strongest bonds in range, dependent young first; the rest nearest first |
 | `fauna.founders.colonist.senses.still_gain` | 1.25 | factor | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still for still_settle_s, its sight, hearing and tremor reach this x farther and hear and feel this x fainter (1: no change) |
 | `fauna.founders.colonist.senses.still_settle_s` | 0.5 | s | [0, inf) |  | - | placeholder | RHYTHMS-CADENCE: still this long before still_gain applies |
 | `fauna.founders.colonist.vigilance.flee_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | S2: flight starts with threats (seen moving or near, heard, felt) within this |
@@ -7799,11 +8232,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.drop.water_max_m` | 3.0 | m | [0, inf) |  | - | placeholder | SP-CRAVE: deepest jump into water an adult takes, to the surface (a smaller body: x its height / the adult's); only into water it swims or wades out of, the wound from the height over the surface; last, after every dry jump (0: never into water) |
 | `fauna.founders.colonist.wade.swim_out` | true | switch | [0, 1] |  | - | placeholder | WADE-OUT: held in water past its depth (or in a pocket ringed by it), it swims the least-deep way out within its drown clock (false: it stays) |
 | `fauna.founders.colonist.agility` | 0.5 | fraction | [0, 1] |  | - | placeholder | the dodge's species factor |
-| `fauna.founders.colonist.mass_scale` | 9000.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
-| `fauna.founders.colonist.taste_reference_food` | 1.5 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
-| `fauna.founders.colonist.taste_reference` | 0.02 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
+| `fauna.founders.colonist.mass_scale` | 110.0 | x placeholder mass | (0, inf) |  | - | decision, digest | the org-unit mass scale the body was built at |
+| `fauna.founders.colonist.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
+| `fauna.founders.colonist.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colonist.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
 | `fauna.founders.colonist.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
+| `fauna.founders.colonist.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.colonist.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
 | `fauna.founders.colonist.hunter.vertical_reach_m` | (absent) | m | [0, inf) |  | - | placeholder | rearing and jumping reach above the standing surface; 0 uses only the jaw band |
 | `fauna.founders.colonist.hunter.jaw_band_height_fraction` | (absent) | x body height | [0, inf) |  | - | placeholder | the jaw band's top |
@@ -7814,6 +8248,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.hunter.recovery_s` | (absent) | s | [0, inf) |  | - | placeholder | the recovery, at half speed and unable to strike |
 | `fauna.founders.colonist.hunter.strike_cost_s` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | a strike's cost, hit or miss |
 | `fauna.founders.colonist.hunter.lure_power` | (absent) | x awake upkeep | [0, inf) |  | - | placeholder | a lit lure's cost |
+| `fauna.founders.colonist.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.colonist.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.colonist.flight.span_m` | (absent) | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
 | `fauna.founders.colonist.flight.band_max_m` | (absent) | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
@@ -7855,56 +8290,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.gut_seeds.seeds_per_fruit_organic` | (absent) | org-units per org-unit of fruit | [0, 1] |  | - | placeholder | share of a fruit meal that is the source's seeds, carried in the gut |
 | `fauna.founders.colonist.gut_seeds.gut_transit_s` | (absent) | s | [0, inf) |  | - | placeholder | a meal's seeds are voided at the body's face this long after it |
 | `fauna.founders.colonist.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
-| `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
+| `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per bonded group at founding (the first two a mated pair, the rest their grown young) |
 | `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
-| `fauna.founders.colonist.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
-| `fauna.founders.colonist.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
-| `fauna.founders.colonist.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
+| `fauna.founders.colonist.pack.pup_travel_age_fraction` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-EAT: a dependent pup at least this share of independence_age_s old travels to a kill within pup_kill_m of its den; a younger one keeps to pup_feast_m |
+| `fauna.founders.colonist.pack.pup_kill_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-EAT: a pup old enough to travel goes to a kill within this of its den, where a grown packmate feeds or a regroup howl of its pack came from |
+| `fauna.founders.colonist.pack.pup_flee_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFLEE: a dependent pup that senses a grown Veilhound not of its pack (by odour) runs home to its den and stays within den_radius_m while it senses one and this long after |
+| `fauna.founders.colonist.pack.pup_follow_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a hungry pup old enough to travel, at its den, trails a grown packmate it sees walk out from the den hungry, keeping this far behind it and within pup_kill_m of the den; it turns back if that one runs. 0: pups trail no one |
+| `fauna.founders.colonist.pack.pup_follow_lost_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-PUPFOLLOW: a trailing pup that has not sensed its carer for this long gives it up and walks home; until then it walks to where it last sensed it |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
-| `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
+| `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | a pair's litters are at least this far apart (either partner's last litter) |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
+| `fauna.founders.colonist.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
+| `fauna.founders.colonist.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
 | `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
-| `fauna.founders.colonist.pack.territory_radius_m` | (absent) | m | [0, inf) |  | - | decision | a pack never paths within this of another pack's den |
-| `fauna.founders.colonist.pack.flank_offset_m` | (absent) | m | [0, inf) |  | - | placeholder | flankers go this far either side of the target |
 | `fauna.founders.colonist.pack.chase_give_up_s` | (absent) | s | [0, inf) |  | - | decision | a chase is dropped after this long without progress (closing or working the target) |
-| `fauna.founders.colonist.pack.chase_progress_m` | (absent) | m | [0, inf) |  | - | placeholder | CHURN: closing this much nearer than the pack's nearest so far restarts the give-up clock |
 | `fauna.founders.colonist.pack.switch_margin` | (absent) | ratio | [0, inf) |  | - | placeholder | CHURN: in a stalled chase, another target takes the hunt only when worth this many times the current one (prospect x body) |
-| `fauna.founders.colonist.pack.switch_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | CHURN2: a chase is open to a switch only after this long without progress (below chase_give_up_s) |
 | `fauna.founders.colonist.pack.close_in_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE: within this of its target, on its level, a member leaves its route and steers to its stand-off facing the prey (0: off) |
 | `fauna.founders.colonist.pack.stand_off_reach_fraction` | (absent) | fraction of the strike's reach | [0, 1] |  | - | placeholder | STRIKE: the stand-off is the jaw's reach plus this share of the strike's reach from the prey |
 | `fauna.founders.colonist.pack.pit_search_m` | (absent) | m | [0, inf) |  | - | placeholder | PIT: a member off its route graph walks back onto it by its own body's shortest way, searched this far (0: off) |
 | `fauna.founders.colonist.pack.route_swing_voxels` | (absent) | voxels per controller period | [0, inf) |  | - | placeholder | PIT-2: turning onto its route's next leg, a member walks no faster than carries it this far across its line in a period (0: no limit) |
-| `fauna.founders.colonist.pack.herd_shun_m` | (absent) | m | [0, inf) |  | - | placeholder | STRIKE-2: a pack dropping an armoured target alive also shuns its armoured kin within this (0: the target alone) |
 | `fauna.founders.colonist.pack.route_reach_fraction` | (absent) | fraction | [0, 1] |  | - | placeholder | prey is taken only within this share of cruise x chase_give_up_s by route |
 | `fauna.founders.colonist.pack.den_flood_wade_fraction` | (absent) | fraction of an adult's wade depth | [0, inf) |  | - | placeholder | DEN-FLOOD: a den counts as flooded when its standing water is deeper than this share of an adult's wade depth |
 | `fauna.founders.colonist.pack.route_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | how often a litter away from its den is read for a den nearer it (the route components themselves are kept current) |
-| `fauna.founders.colonist.pack.chase_reserve_floor` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a chase is dropped when a member's reserve falls under this |
-| `fauna.founders.colonist.pack.call_s` | (absent) | s | [0, inf) |  | - | decision | a member calls this long after the target changes or it strikes |
 | `fauna.founders.colonist.pack.den_search_m` | (absent) | m | [0, inf) |  | - | decision | den search radius around founding/current range; dry reachable roofs, darkest first |
-| `fauna.founders.colonist.pack.den_reach_share` | (absent) | fraction of grown members on the route graph | [0, 1] |  | - | placeholder | DEN-REACH: a den this share of the pack cannot walk to is re-chosen where most can (0: the breeder's reach alone) |
 | `fauna.founders.colonist.pack.follow_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an idle adult walks back to within this of the breeder |
 | `fauna.founders.colonist.pack.rest_radius_m` | (absent) | m | [0, inf) |  | - | placeholder | an adult rests or sleeps this close to the den centre, on its level (capped by den_radius_m) |
 | `fauna.founders.colonist.pack.home_reserve_share` | (absent) | fraction of reserve above emergency floor | [0, 1] |  | - | placeholder | the route home may spend this share on awake upkeep and motor cost |
 | `fauna.founders.colonist.pack.stalk_margin` | (absent) | fraction of the prey's hearing floor | [0, inf) |  | - | placeholder | S2: beyond commit_m a member closes no louder than this share of its prey's hearing floor (0: no stalk) |
-| `fauna.founders.colonist.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | the breeder conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
+| `fauna.founders.colonist.pack.breed_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | a carrier conceives only with its reserve at this fraction of its cap or more (0: the surplus rule alone) |
 | `fauna.founders.colonist.pack.regurgitate_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | PUP: an adult at the den regurgitates its meal to a pup only with its own reserve at this fraction of its cap or more; below it it keeps the meal (0: its condition never matters) |
 | `fauna.founders.colonist.pack.commit_m` | (absent) | m | [0, inf) |  | - | placeholder | S2: ...and rushes within this of its prey |
-| `fauna.founders.colonist.pack.select_kin_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: kin of a target's lineage within this lower its prospect |
-| `fauna.founders.colonist.pack.select_kin_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: each such kin multiplies the prospect by this |
-| `fauna.founders.colonist.pack.select_kin_max` | (absent) | kin | [0, inf) |  | - | placeholder | PACK-TUNE: ...counting at most this many |
-| `fauna.founders.colonist.pack.select_aware_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target aware of a member: prospect x this |
-| `fauna.founders.colonist.pack.select_wound_gain` | (absent) | x wound | [0, inf) |  | - | placeholder | PACK-TUNE: a wounded target: prospect x (1 + this x wound) |
-| `fauna.founders.colonist.pack.select_airborne_factor` | (absent) | factor | [0, 1] |  | - | placeholder | PACK-TUNE: a target in flight (in reach): prospect x this |
-| `fauna.founders.colonist.pack.select_body_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | PACK-TUNE: score = prospect x body^this / (1 + distance / select_judge_m) |
-| `fauna.founders.colonist.pack.select_judge_m` | (absent) | m | [0, inf) |  | - | placeholder | PACK-TUNE: ...the distance that halves the score |
-| `fauna.founders.colonist.pack.select_straggler_m` | (absent) | m | [0, inf) |  | - | placeholder | HERD-PULL: score x (1 + select_straggler_gain x min(d, this) / this), d the prey's nearest awake kin (0: off) |
-| `fauna.founders.colonist.pack.select_straggler_gain` | (absent) | factor | [0, inf) |  | - | placeholder | HERD-PULL: ...the gain for a prey with no kin within select_straggler_m (0: off) |
-| `fauna.founders.colonist.pack.select_min_prospect` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: a pack commits only to a prospect of at least this |
-| `fauna.founders.colonist.pack.break_off_below` | (absent) | fraction | [0, 1] |  | - | placeholder | PACK-TUNE: in a chase, a target whose prospect falls under this is broken off |
 | `fauna.founders.colonist.pack.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | PACK-TUNE: a target dropped alive is not taken again for this |
 | `fauna.founders.colonist.pack.tactics.meat_exp` | (absent) | exponent | [0, inf) |  | - | placeholder | VH-TACTICS: a prey of length l is worth (l / own length)^this meals (mass as length cubed) |
 | `fauna.founders.colonist.pack.tactics.meat_by_mass` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: a prey is worth the organic matter its lineage carries at the seen length over the hound's own body (false: meat_exp on lengths) |
@@ -7987,6 +8406,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.w_harry` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: the harry option's score (encircled, an opening) |
 | `fauna.founders.colonist.pack.tactics.role_damp` | (absent) | logit | (-inf, inf) |  | - | placeholder | VH-TACTICS: off an option a packmate already takes |
 | `fauna.founders.colonist.pack.tactics.cue_caller_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a packmate in sight within this of where a hunt cue came from is its caller |
+| `fauna.founders.colonist.pack.tactics.foreign_ground_risk` | (absent) | meals | [0, inf) |  | - | placeholder | BONDS: a chase's value carries this cost while the hound stands on foreign ground (fresh marks of others, none of its own group's) |
 | `fauna.founders.colonist.pack.tactics.cue_heading_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-TACTICS: a hearer adopts a prey only with the caller seen heading at it within this |
 | `fauna.founders.colonist.pack.tactics.howl_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: it remembers where a regroup howl came from this long |
 | `fauna.founders.colonist.pack.tactics.follow_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a call from within this is not worth walking to |
@@ -7995,9 +8415,60 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.time_strikes` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: with its target in the capsule, a hound strikes only when the lunge it would start now lands on the target as it senses it moving (false: at once) |
 | `fauna.founders.colonist.pack.tactics.lead_close` | (absent) | switch | [0, 1] |  | - | placeholder | VH-FIX: the last metres' approach adds a moving target's sensed pace away from the hound, so it closes on a fleeing body instead of trailing it (false: the plain approach) |
 | `fauna.founders.colonist.pack.tactics.kill_site_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: a carcass within this of the target's last-known point, the target gone from its senses, is its kill |
-| `fauna.founders.colonist.pack.tactics.whelp_leave_hunger` | (absent) | fraction | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves its den hold to hunt once its own hunger (1 - reserve fraction) is at least this (1: only an emergency releases it) |
-| `fauna.founders.colonist.pack.tactics.whelp_join_hunt` | (absent) | switch | [0, 1] |  | - | placeholder | VH-HOLD: a hungry breeder carrying a litter leaves with a hunt it senses: a hunt cue heard, one in hand, or a packmate seen walking away from the den outside its radius (false: hunger only) |
-| `fauna.founders.colonist.pack.tactics.whelp_leave_deg` | (absent) | deg | [0, inf) |  | - | placeholder | VH-HOLD: ...a packmate heading within this of straight away from the den is leaving |
+| `fauna.founders.colonist.pack.tactics.hold_term_share` | (absent) | fraction of gestation | [0, 1] |  | - | placeholder | BONDS-STAY: a carrier with this share or less of its gestation left holds its den (with whelp_at_den): hungry, it does not leave to hunt or patrol, only in its emergency, and is fed there by its packmates, as a mother with young under the travel age is (0: no carrier holds; 1: the whole gestation) |
+| `fauna.founders.colonist.pack.tactics.meet_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS P4: a grown hound that senses a grown Veilhound not of its pack by odour (a neighbour or stranger) within this starts a meeting with the nearest |
+| `fauna.founders.colonist.pack.tactics.display_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS P4: ...it displays (stands facing it, a regroup howl as it starts) this long before it may strike one facing it or chase one out of touch; BONDS-CHASE: one it sees breaking off (turned away) ends the display and is chased at once |
+| `fauna.founders.colonist.pack.tactics.yield_ratio` | (absent) | ratio | [0, inf) |  | - | placeholder | BONDS P4: ...at every step it yields (breaks off home, writes the other a rival it lost to) while its resolve is under this x the other side's apparent strength (resolve_ally, + resolve_old for an old one, per grown opponent sensed, x its length over the hound's) |
+| `fauna.founders.colonist.pack.tactics.chase_max_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-RESOLVE: ...one that does not yield chases the other anywhere, no farther than this from where the chase began, and strikes it in touch |
+| `fauna.founders.colonist.pack.tactics.chase_speed` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught) |
+| `fauna.founders.colonist.pack.tactics.resolve_den` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its den within 2 x den_radius_m |
+| `fauna.founders.colonist.pack.tactics.resolve_young` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS P4: resolve added with its own dependent young sensed |
+| `fauna.founders.colonist.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
+| `fauna.founders.colonist.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
+| `fauna.founders.colonist.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
+| `fauna.founders.colonist.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.colonist.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
+| `fauna.founders.colonist.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
+| `fauna.founders.colonist.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
+| `fauna.founders.colonist.pack.tactics.yield_keep_off_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back) |
+| `fauna.founders.colonist.pack.tactics.feed_carrier` | (absent) | switch | [0, 1] |  | - | placeholder | BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded) |
+| `fauna.founders.colonist.pack.tactics.search_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency) |
+| `fauna.founders.colonist.pack.tactics.border_cross_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back |
+| `fauna.founders.colonist.pack.tactics.lean_reserve` | (absent) | fraction of reserve cap | [0, 1] |  | - | placeholder | BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean) |
+| `fauna.founders.colonist.pack.tactics.lean_warn_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this |
+| `fauna.founders.colonist.pack.tactics.lean_warn_hold_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack |
+| `fauna.founders.colonist.social.bond_slots` | (absent) | slots | [0, inf) |  | - | placeholder | BONDS: the most bodies one remembers (a capacity and the cost bound) |
+| `fauna.founders.colonist.social.bond_near_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: a sensed relative this near, both calm, counts as time together |
+| `fauna.founders.colonist.social.familiar_after_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: time together that takes a stranger's tie towards group_level (s <- s + dt / this x w x (1 - s)); the social dial scales it by at most its amplitude |
+| `fauna.founders.colonist.social.half_fade_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: half-life of a tie while apart, applied when the slot is read |
+| `fauna.founders.colonist.social.together_rest_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: resting or eating within bond_near_m counts this many times plain time together |
+| `fauna.founders.colonist.social.care_weight` | (absent) | x time together | [0, inf) |  | - | placeholder | BONDS: each tick of a food transfer counts this many times time together, on both care ties |
+| `fauna.founders.colonist.social.familiar_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie at or above this is not a stranger's; a full table replaces its weakest slot only below this |
+| `fauna.founders.colonist.social.group_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a dependent young's care tie never reads under this while it is dependent |
+| `fauna.founders.colonist.social.bond_drop` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a tie faded under this frees its slot |
+| `fauna.founders.colonist.social.birth_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the carrier's and the newborn's tie at birth |
+| `fauna.founders.colonist.social.birth_bond_others` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: the newborn's tie with its carrier's mate |
+| `fauna.founders.colonist.social.littermate_bond` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: littermates' tie at birth |
+| `fauna.founders.colonist.social.pair_level` | (absent) | strength 0-1 | [0, 1] |  | - | placeholder | BONDS: a companion's tie needed to court it |
+| `fauna.founders.colonist.social.pair_check_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS: how often an unpaired grown adult weighs its candidates |
+| `fauna.founders.colonist.social.kin_close_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS: a candidate this related or more waits for kin_patience_days |
+| `fauna.founders.colonist.social.kin_bar_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: a candidate this related or more (parent and young, full siblings at 0.5) is never taken as a mate |
+| `fauna.founders.colonist.social.kin_known_r` | (absent) | relatedness | [0, 1] |  | - | placeholder | BONDS-ODOUR: kin this related or more is known for life by the pedigree: a known neighbour, never a stranger (in another pack it still meets the full ladder) |
+| `fauna.founders.colonist.social.kin_patience_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: time unpaired as an adult before a close relative is accepted |
+| `fauna.founders.colonist.social.mate_recent_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a conception needs the mate met within this |
+| `fauna.founders.colonist.social.orphan_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a dependent that met no carer this long follows any grown body of its lineage |
+| `fauna.founders.colonist.social.den_forget_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a den not slept at this long is forgotten |
+| `fauna.founders.colonist.social.den_term_share` | (absent) | share of a gestation | [0, 1] |  | - | placeholder | BONDS-DENS: a carrier's den is active (its packmates without a litter of their own converge on it) once at most this share of its gestation is left; dependent pups make a den active too |
+| `fauna.founders.colonist.social.abundance_reserve_fraction` | (absent) | fraction of the reserve cap | [0, 1] |  | - | placeholder | BONDS-SECOND: a grown Veilhound's tick counts as abundant while its reserve is at least this share of its cap and it is not hungry; a pair conceiving while another pair's brood is in its pack, or leaving the family den to found its own, needs both mates in abundance |
+| `fauna.founders.colonist.social.abundance_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-SECOND: the span abundance is read over (one big meal is not abundance) |
+| `fauna.founders.colonist.social.abundance_share` | (absent) | share of the span | [0, 1] |  | - | placeholder | BONDS-SECOND: a Veilhound is in abundance when at least this share of the last abundance_days was abundant (0 lifts the gate) |
+| `fauna.founders.colonist.social.mark_cell_m` | (absent) | m | (0, inf) |  | - | placeholder | BONDS: side of a scent-mark cell (columns, x wraps, height ignored); a changed value drops the laid marks |
+| `fauna.founders.colonist.social.mark_half_life_days` | (absent) | world days | (0, inf) |  | - | placeholder | BONDS: read-time half-life of a scent mark; marks never diffuse |
+| `fauna.founders.colonist.social.mark_fresh` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS: a mark counts while its fade is above this |
+| `fauna.founders.colonist.social.mark_refresh_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS: a body re-marks its own cell no sooner than this |
+| `fauna.founders.colonist.social.found_den_spacing_m` | (absent) | m | [0, inf) |  | - | placeholder | BONDS: founding and arrival place a new group's den at least this far from the dens living bodies remember |
+| `fauna.founders.colonist.social.odour_match` | (absent) | overlap 0-1 | [0, 1] |  | - | placeholder | BONDS-ODOUR: two Veilhounds are one pack when their odours overlap (over keys, the smaller weight) at least this much |
+| `fauna.founders.colonist.social.odour_take_days` | (absent) | world days | [0, inf) |  | - | placeholder | BONDS-ODOUR: a hound asleep beside sleeping kin moves its odour toward theirs by its sensing interval over this (sensed sleep); alone or awake its odour never changes |
 | `fauna.founders.colonist.temperament.amplitude.bold` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a bold-shy score of +-1 shifts each knob it maps (flight and calm distances, the defence's weights, a hound's test, commitment and give-up) by up to this share of itself (0: inert) |
 | `fauna.founders.colonist.temperament.amplitude.social` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a social-loner score of +-1 shifts each knob it maps (herd comfort and pull, the young's roam and excursions, the nursing leash, curiosity) by up to this share of itself (0: inert) |
 | `fauna.founders.colonist.temperament.amplitude.restless` | 0.4 | share of the knob | [0, 1] |  | - | decision | TEMPERAMENT: a restless-patient score of +-1 shifts each knob it maps (rest bouts, pauses, deep sleep, ambush waits, commitment, patch leaving) by up to this share of itself (0: inert) |
@@ -8016,7 +8487,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.colony.attack_m2_per_h` | 0.12 | leaf m2 per worker-hour | [0, inf) |  | - | placeholder | COLONY: search rate per worker (the Holling a) |
 | `fauna.colony.handling_s` | 360.0 | s per larva | [0, inf) |  | - | placeholder | COLONY: handling time per larva (the Holling Th) |
 | `fauna.colony.colony_yield` | 0.13 | brood org per larva org | [0, inf) |  | - | placeholder | COLONY: brood made per organic unit of larva killed |
-| `fauna.colony.worker_organic` | 0.00013 | org-units | (0, inf) |  | - | placeholder | COLONY: one worker's organic matter; body = workers x this |
+| `fauna.colony.worker_organic` | 0.0000065 | org-units | (0, inf) |  | - | placeholder | COLONY: one worker's organic matter; body = workers x this |
 | `fauna.colony.worker_death_per_s` | 0.000139 | 1/s | [0, inf) |  | - | placeholder | COLONY: worker turnover, the colony's upkeep |
 | `fauna.colony.brood_s` | 3600.0 | s | [0, inf) |  | - | placeholder | COLONY: the brood lag, three stages of brood_s / 3 |
 | `fauna.colony.sap_workers_per_m2` | 0.4 | workers per leaf m2 | [0, inf) |  | - | placeholder | COLONY: the sap or fruit top-up |
@@ -8029,7 +8500,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.colony.swarm_per_h` | 0.1 | 1/h | [0, inf) |  | - | placeholder | COLONY: share of the excess over the split moved to the pool an hour |
 | `fauna.colony.deter_below` | 0.4 | fraction | [0, 1] |  | - | placeholder | COLONY: the heuristic defends a bitten crown under this foliage fraction |
 | `fauna.colony.deter` | 0.5 | fraction | [0, 1] |  | - | placeholder | COLONY: share of a foliage bite a defended crown withholds |
-| `fauna.colony.leaf_m2_per_foliage` | 5.46 | leaf m2 per foliage unit | [0, inf) |  | - | derived | COLONY: leaf area per unit of edible foliage (0.42 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 55 m2) |
+| `fauna.colony.leaf_m2_per_foliage` | 13.0 | leaf m2 per kg dry foliage | [0, inf) |  | - | derived | COLONY: leaf area per kg dry edible foliage (1.0 kg per unit x SLA 13 m2/kg: a full vaulttree's 4.2 kg is 54.6 m2) |
 | `fauna.colony.bud_range_m` | 0.0 | m | [0, inf) |  | - | placeholder | COLONY: how far a bud may go (0: anywhere, nearest first) |
 | `fauna.colony.big_vine_leaf` | 0.5 | x full vaulttree crown foliage | [0, inf) |  | - | placeholder | COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown |
 | `fauna.colony.defend_cost` | 0.01 | workers per deterred bite | [0, inf) |  | - | placeholder | COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3) |
@@ -8043,28 +8514,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.yield_hold_s` | 60.0 | s | [0, inf) |  | N | placeholder | COLONY P1: a fleeing colonist keeps its job's reservations this long, then releases them |
 | `fauna.settlement.reach_m` | 0.5 | m | (0, inf) |  | N | placeholder | COLONY P1: how far from a target a colonist works it, sets a carry down or picks one up |
 | `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
-| `fauna.settlement.store_organic` | 500.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
+| `fauna.settlement.store_organic` | 210.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
 | `fauna.settlement.store_cells` | 320.0 | cells | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil |
 | `fauna.settlement.store_m3` | 0.4 | m3 | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for water |
 | `fauna.settlement.trip_margin` | 2.0 | x trip cost | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost |
 | `fauna.settlement.travel_progress_s` | 20.0 | s | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress) |
 | `fauna.settlement.travel_progress_steps` | 4 | route steps | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s |
 | `fauna.settlement.travel_shun_s` | 120.0 | s | [0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a colonist whose travel was dropped for no progress leaves that work this long before taking it again |
-| `fauna.settlement.units.fruit` | 0.5 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
-| `fauna.settlement.units.wood` | 2.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
+| `fauna.settlement.units.fruit` | 0.02 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one fruit portion |
+| `fauna.settlement.units.wood` | 0.84 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
 | `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |
-| `fauna.settlement.units.meat` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
-| `fauna.settlement.units.meal` | 1.0 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
+| `fauna.settlement.units.meat` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
+| `fauna.settlement.units.meal` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
 | `fauna.settlement.units.spoil` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one load of spoil |
 | `fauna.settlement.units.water` | 0.01 | m3 per item | (0, inf) |  | N | placeholder | COLONY P1 display: cubic metres in one water load |
-| `fauna.settlement.gather.fruit_s_per_org` | 20.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
-| `fauna.settlement.gather.wood_s_per_org` | 10.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered |
+| `fauna.settlement.gather.fruit_s_per_org` | 500.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
+| `fauna.settlement.gather.wood_s_per_org` | 25.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of dead wood gathered |
 | `fauna.settlement.gather.carry_body_fraction` | 0.2 | x body | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carrier's load (gather, and a butcher's cut), organic units, as a share of its own body |
 | `fauna.settlement.gather.wood_yield` | 1.0 | fraction | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: what an organic unit of dead wood is worth on the trip's scale (food counts at its eater's yield) |
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.landing.party` | 3 | colonists | (0, inf) |  | N | placeholder | LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3) |
-| `fauna.settlement.landing.provisions_days` | 1.5 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
-| `fauna.settlement.stations.rack_keep_days` | 1.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
+| `fauna.settlement.landing.provisions_days` | 5.0 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
+| `fauna.settlement.stations.rack_keep_days` | 3.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
 | `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
 | `fauna.settlement.stations.muster_s` | 120.0 | s | [0, inf) |  | N | placeholder | HUNT-PARTY: game seconds a mustering hunt party waits at the rack for its seats to fill; then the order closes, its joiners go free, and the holder sets the quarry aside until its next hunt |
@@ -8084,15 +8555,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.pile.gap_m` | 0.25 | m | [0, inf) |  | N | placeholder | DIRT-PILE: the clear walkway kept round a pile's footprint (no building, plan cell, order cell or other pile) |
 | `fauna.settlement.pile.retry_s` | 30.0 | s | [0, inf) |  | N | placeholder | DIRT-PILE: after a placement found no footprint, seconds before it looks again |
 | `fauna.settlement.latrine.max_hold_days` | 1.0 | world days | (0, inf) |  | N | placeholder | LATRINE: a colonist holding anything this long needs to go however little it holds (Wrysk: at least once a game day) |
-| `fauna.settlement.latrine.urgent_after_s` | 600.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
-| `fauna.settlement.latrine.hold_s` | 300.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |
+| `fauna.settlement.latrine.urgent_after_s` | 60.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds a due need waits for the colonist's job to end before it is urgent and the colonist drops its work |
+| `fauna.settlement.latrine.hold_s` | 30.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds an urgent colonist has to reach its place before it goes where it stands (an accident) |
 | `fauna.settlement.latrine.use_s` | 30.0 | s | [0, inf) |  | N | placeholder | LATRINE: game seconds going takes (latrine, away from camp, or where it stands by choice) |
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
 | `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
-| `fauna.settlement.landing.ready.days` | 3.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
+| `fauna.settlement.landing.ready.days` | 5.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
 | `fauna.settlement.landing.ready.prey_take` | 0.25 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: share of the standing huntable meat in reach (not carcasses) the party counts on |
 | `fauna.settlement.landing.ready.prey_share` | 0.5 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from prey |
 | `fauna.settlement.landing.ready.fruit_share` | 0.05 | fraction | [0, 1] |  | N | placeholder | SUMMON-READY: least share of the need that must come from fruit (what the reach sets over the days) |
@@ -8115,11 +8586,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.dump_s` | 1.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to set one dumped cell |
 | `fauna.settlement.dig.build_s` | 4.0 | s per cell | [0, inf) |  | N | placeholder | COLONY P1: work to build one blueprint cell from its supplied stock |
 | `fauna.settlement.dig.load_cells` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: cells of stone or spoil a colonist carries at most |
-| `fauna.settlement.dig.load_wood` | 2.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
+| `fauna.settlement.dig.load_wood` | 0.84 | org-units | (0, inf) |  | N | placeholder | COLONY P1: wood a colonist fetches at most for supply |
 | `fauna.settlement.dig.crews` | 3 | designations | (0, inf) |  | N | placeholder | COLONY P1: how many colonists build one blueprint at once (its designations) |
 | `fauna.settlement.dig.refusals_max` | 3 | ops | (0, inf) |  | N | placeholder | COLONY P1: refusals of one cell's op in a row before a job gives the cell up |
-| `fauna.settlement.dig.walls.timber.per_m3` | 4.6082041355652406 | org-units per m3 | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts) |
-| `fauna.settlement.dig.walls.timber.work_s_per_unit` | 666.6371344730347 | s per org-unit | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
+| `fauna.settlement.dig.walls.timber.per_m3` | 1.9354457369374012 | org-units per m3 | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's stock per m3 of wall (a grown vaulttree's wood per m3 of its woody parts) |
+| `fauna.settlement.dig.walls.timber.work_s_per_unit` | 1587.2312725548445 | s per org-unit | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall's build work per unit of its stock (earth 1 : timber 1.5 : stone 4 per cell) |
 | `fauna.settlement.dig.walls.timber.soak_life_s` | 36000.0 | s of full soak | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life soaked full (pore water above field capacity); 0 never wears |
 | `fauna.settlement.dig.walls.timber.flow_life_s` | 36000.0 | s of free water against it | [0, inf) |  | N | placeholder | WALL-MATERIALS: timber wall cell's life with free water at a face; 0 never wears |
 | `fauna.settlement.dig.walls.timber.sleep_saving` | 0.3 | fraction of sleep upkeep | [0, 1] |  | N | placeholder | WALL-MATERIALS: share of a sleeper's upkeep a complete timber shelter saves (comfort; proposal) |
@@ -8144,8 +8615,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.dig.bench_x` | 2 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along x |
 | `fauna.settlement.dig.bench_z` | 1 | cells | (0, inf) |  | N | placeholder | COLONY P1: a workbench's footprint along z |
 | `fauna.settlement.wood_meat.fell_s` | 30.0 | s | [0, inf) |  | N | placeholder | COLONY P1: work at the stump before a stand is felled |
-| `fauna.settlement.wood_meat.wood_load` | 4.0 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
-| `fauna.settlement.wood_meat.meat_s_per_org` | 2.5 | s per org-unit | [0, inf) |  | N | placeholder | FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes |
+| `fauna.settlement.wood_meat.wood_load` | 1.68 | org-units | (0, inf) |  | N | placeholder | COLONY P1: a felled stand's wood is laid at the stump in loose loads of at most this |
+| `fauna.settlement.wood_meat.meat_s_per_org` | 15.0 | s per org-unit | [0, inf) |  | N | placeholder | FOOD-STAPLE-3: work seconds at a carcass per organic unit of the cut it takes |
 | `fauna.settlement.wood_meat.scavenge_radius_m` | 0.0 | m | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a carcass pool this near a store on its ground gets a butcher designation by itself (0: never, the default since 2026-10-24: meat comes from hunts) |
 | `fauna.settlement.wood_meat.scavenge_period_s` | 5.0 | s | (0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: how often the colony looks for carcass pools near its stores |
 | `fauna.settlement.wood_meat.strike_ask_m` | 1.5 | m | (0, inf) |  | N | placeholder | COLONY P1: a hunter this near its prey faces it, closes straight and asks the act for a strike |
@@ -8182,12 +8653,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.predation.dodge_condition_floor` | 0.5 | fraction | [0, 1] | 0.1–1 | - | decision | the dodge's condition factor is the reserve fraction clamped to [this, 1] |
 | `fauna.predation.egg_footfall_min` | 2 | distinct prey | [0, inf) | 1–6 | - | placeholder | lowest footfall threshold a dormant egg draws |
 | `fauna.predation.egg_footfall_max` | 10 | distinct prey | [0, inf) | 4–20 | - | placeholder | highest footfall threshold a dormant egg draws |
-| `fauna.predation.egg_viability_median_s` | 43200.0 | s | (0, inf) | 3600–172800 log | - | placeholder | median viability of a dormant egg |
+| `fauna.predation.egg_viability_median_s` | 14400.0 | s | (0, inf) | 3600–172800 log | - | placeholder | median viability of a dormant egg |
 | `fauna.predation.egg_viability_spread` | 2.0 | factor | [1, inf) | 1–4 | - | placeholder | the viability draw's multiplicative spread each way |
-| `fauna.predation.wound_heal_per_s` | 0.000046296296296296294 | wound/s | [0, inf) | 0.000001–0.01 log | - | decision | the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s |
-| `fauna.predation.heal_cost` | 0.072 | organic per wound per body | [0, inf) | 0–1 | - | derived | organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body |
+| `fauna.predation.wound_heal_per_s` | 0.000462962962962963 | wound/s | [0, inf) | 0.000001–0.01 log | - | decision | the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s |
+| `fauna.predation.heal_cost` | 0.047 | organic per wound per body | [0, inf) | 0–1 | - | derived | organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body |
 | `fauna.predation.heal_reserve_floor` | 0.25 | fraction | [0, 1] |  | - | decision | CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty) |
-| `fauna.predation.egg_upkeep_per_s` | 0.00000155 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
+| `fauna.predation.egg_upkeep_per_s` | 0.000002 | per s | [0, inf) | 0.0000001–0.0001 log | - | placeholder | what a dormant egg respires per unit of its own organic matter |
 | `fauna.predation.alert_s` | 60.0 | s | [0, inf) | 0–600 | - | placeholder | how long a hit keeps its prey awake |
 | `fauna.predation.wound_slow` | 0.5 | per wound | [0, 1] | 0–1 | - | decision | speed is multiplied by 1 - this x wound |
 | `fauna.predation.recovery_speed` | 0.5 | x speed | [0, 1] | 0.1–1 | - | decision | a strike's recovery is walked at this fraction of the speed |
@@ -8205,8 +8676,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.life.arriving_age_min` | 0.1 | x median | [0, 1] | 0–0.4 | C | placeholder | an arriving founder is at least this old (stands for its age at maturity); its age is a steady population's above it, a young adult's exactly this |
 | `fauna.life.wall_friction` | 0.0 | fraction | [0, 1] | 0–1 | - | placeholder | share of a walk's along-wall component a wall takes away (0 slides freely, 1 stops) |
 | `fauna.life.shallows_search_m` | 8.0 | m | [0, inf) |  | - | placeholder | a heuristic walker in water deeper than it wades heads for the nearest wadeable face within this (a world query, not a sense) |
-| `fauna.life.ecological_day_s` | 7200.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |
-| `fauna.cue.emit_reference` | 0.05 | organic units | (0, inf) |  | C | placeholder | detritus stock at which a scent source emits at full strength |
+| `fauna.life.ecological_day_s` | 720.0 | s | (0, inf) |  | - | decision | the day per-day physiology is written in (daily need, a rider's take); fixed, not the picture clock |
+| `fauna.cue.emit_reference` | 0.005 | organic units | (0, inf) |  | C | placeholder | detritus stock at which a scent source emits at full strength |
 | `fauna.cue.half_life_s` | 2.0 | s | (0, inf) | 0.5–60 log | C | placeholder | cue half-life |
 | `fauna.cue.fungal_half_life_s` | 2.0 | s | (0, inf) | 2–1200 log | - | placeholder | the fungal field's half-life (the capgnawer's Chem(fungal)): a longer scent reaches farther groves |
 | `fauna.cue.diffuse_fraction` | 0.4 | fraction per update | [0, 1] | 0.05–0.9 | C | placeholder | convex nearest-neighbour diffusion mix |
@@ -8310,10 +8781,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.scent.diffuse_fraction` | 0.5 | fraction per update | [0, 1] | 0.05–1 | - | placeholder | the share of a node's difference to its neighbours mixed in per 0.5 s update |
 | `fauna.scent.threshold` | 0.000001 | scent units | [0, inf) |  | - | placeholder | levels below this are dropped after an update |
 | `fauna.scent.deposit_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what a standing body lays, by its organic matter |
-| `fauna.scent.carrion_per_s` | 1.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what carrion lays, by its stock |
+| `fauna.scent.carrion_per_s` | 30.0 | scent units per organic unit per s | [0, inf) | 0.1–10 log | - | placeholder | what carrion lays, by its stock |
 | `fauna.scent.step_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | neighbouring surface faces connect within this height difference, with open air over the lower one |
 | `fauna.scent.nectar_per_s` | 2.25 | scent units per s | [0, inf) | 0.1–10 log | - | placeholder | what a flower holding nectar_full nectar units gives off at its bloom (the nectar plume in the air); any flower in proportion to its nectar |
-| `fauna.scent.nectar_full` | 0.02 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
+| `fauna.scent.nectar_full` | 0.0002 | nectar units held by a full flower | [0, inf) |  | - | placeholder | the reference nectar stock for a flower giving off nectar_per_s; when not positive, every flower gives the full rate |
 | `fauna.remains.spent_fraction` | 0.02 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body's record ends at or below this; the rest goes to the ground's carrion under its footprint |
 | `fauna.remains.collapsed_fraction` | 0.3 | fraction of the body's organic matter | [0, 1] |  | - | placeholder | a dead body below this draws as remains, not the body (drawing only) |
 | `fauna.remains.decay_every_s` | 2.0 | s | (0, inf) |  | - | placeholder | seconds between the dead bodies' decomposition steps (each covers the time since the last) |
@@ -8348,17 +8819,24 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founding.arrival_body` | 1.0 | fraction of adult body | [0, 1] | 0.3–1 | - | decision | a seeded founder arrives at this fraction of its adult body |
 | `fauna.founding.arrival_reserve` | 1.0 | fraction of reserve cap | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its reserve cap |
 | `fauna.founding.arrival_stomach` | 1.0 | fraction of stomach capacity K | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its stomach capacity, of its first food |
-| `fauna.founding.starter_litter_organic` | 0.2 | organic units | [0, inf) | 0.05–1 | - | placeholder | leaf litter laid under each seeded littershredder |
+| `fauna.founding.starter_litter_organic` | 0.06 | kg dry | [0, inf) | 0.005–0.2 | - | placeholder | leaf litter laid under each seeded littershredder |
 | `fauna.founding.starter_litter_mineral_fraction` | 0.02 | fraction of organic | [0, 1] | 0.005–0.1 | - | placeholder | mineral share of the starter litter |
 | `fauna.founding.starter_litter_energy_density` | 2.0 | energy per organic unit | [0, inf) | 0.5–4 | - | placeholder | retained energy density of the starter litter |
-| `fauna.founding.accept_founder_hours` | 1.0 | founder-hours | [0, inf) | 0.1–6 | - | placeholder | founder-hours of adult upkeep a component's stock must cover per founder |
+| `fauna.founding.accept_founder_hours` | 0.05 | founder-hours | [0, inf) | 0.01–6 | - | placeholder | founder-hours of adult upkeep a component's stock must cover per founder |
 | `fauna.founding.clearance_margin_m` | 0.03 | m | [0, inf) |  | - | placeholder | slack added to the founder's disc radius when choosing where founders may be placed |
 | `fauna.founding.reference_land_m2` | 0.0 | m2 | [0, inf) |  | - | decision | dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written) |
+| `fauna.founding.arrival.plant_take_share` | 0.2 | fraction of yearly production | [0, 1] |  | - | decision | arrival by capacity: the share of its reachable foods' yearly production a plant-eater's group may take |
+| `fauna.founding.arrival.hunter_take_share` | 0.25 | fraction of yearly prey yield | [0, 1] |  | - | decision | arrival by capacity: the share of its prey's yearly yield a hunter's group may take |
+| `fauna.founding.arrival.sustain_days` | 1.0 | world days | [0, inf) |  | - | decision | arrival by capacity: how long a lineage must stay ready before its group arrives |
+| `fauna.founding.arrival.check_days` | 1.0 | world days | (0, inf) |  | - | decision | arrival by capacity: world days between readiness checks; production is metered over each interval |
+| `fauna.founding.arrival.rearrive` | false | switch | [0, 1] |  | - | decision | arrival by capacity: a lineage that died out goes back on the pending roster |
+| `fauna.founding.arrival.fill` | true | switch | [0, 1] |  | - | decision | arrival by capacity: the group that arrives is what the supply carries at the take share, between arrival_group and the founding count scaled by land (off: exactly arrival_group) |
+| `fauna.founding.arrival.carcass_reserve` | 0.5 | fraction of reserve cap | [0, 1] |  | - | placeholder | arrival by capacity: the reserve a prey carcass carries beyond its body, for a hunter's prey yield (pyramid carcass_reserve) |
 | `fauna.hatch_chance_per_dusk` | 0.6666666666666666 | probability per dusk | [0, 1] |  | - | placeholder | a dormant egg past its footfall gate hatches at one dusk |
 | `fauna.parasite_attach_radius_m` | 0.3 | m | [0, inf) | 0.099–2 | N | placeholder | host search radius from a hatching egg |
 | `fauna.parasite_max_per_host` | 1 | count | [0, inf) | 0–4 | N | placeholder | riders one host carries (0: no hatchling rides; with hatch_quest off, dormant eggs never hatch) |
-| `fauna.parasite_take_body_per_day` | 1.0 | rider's own body per ecological day | [0, inf) | 0.125–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider |
-| `fauna.parasite_host_bear_per_day` | 0.35 | host body per ecological day | [0, inf) | 0.1–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
+| `fauna.parasite_take_body_per_day` | 0.15 | rider's own body per ecological day | [0, inf) | 0.01–8 log | N | placeholder | LANTERNJAW-LIFE: a rider's take withdrawn from its host; grows with the rider |
+| `fauna.parasite_host_bear_per_day` | 0.06 | host body per ecological day | [0, inf) | 0.01–2 log | N | placeholder | LANTERNJAW-LIFE: the most a host gives a rider; a rider wanting more has outgrown it and drops off, a host that cannot bear a hatchling is no host |
 | `fauna.parasite_detach_body_fraction` | 0.09 | fraction of lineage body_max | (0, 1] | 0.05–0.5 | N | placeholder | a rider drops off at this size |
 | `fauna.parasite_switch` | true | switch | [0, 1] |  | N | decision | LJ-HOSTSWITCH: a rider that outgrew its host below drop-off size looks for one that bears it before going free (false: it goes free) |
 | `fauna.parasite_switch_radius_m` | 1.0 | m | [0, inf) | 1–8 | N | placeholder | LJ-HOSTSWITCH: how far an outgrown rider senses a host that bears it and walks to it |

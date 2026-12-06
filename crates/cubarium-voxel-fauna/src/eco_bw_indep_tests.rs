@@ -184,8 +184,10 @@ const HOUR: u32 = 72_000;
 fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
     let mut world = world(64, 64, 16);
     let mut fc = flora_config();
-    fc.bloomcrown.nectar_per_s = 1e-3;
-    fc.bloomcrown.nectar_cap = 1e-2;
+    // Scale the fixture's generous flower to the 1 kg-dry bellwing (0.003 kg, 10× smaller
+    // than pre-C1 x30) so the stand's C1 reserve easily sustains it and ratios stay matched.
+    fc.bloomcrown.nectar_per_s = 1e-4;
+    fc.bloomcrown.nectar_cap = 1e-3;
     let mut flora = Flora::new(fc);
     let tree = vaulttree(&mut flora, &world, tree_col, ROW);
     let wood = flora.config().species(Plant::Bloomcrown).wood_max;

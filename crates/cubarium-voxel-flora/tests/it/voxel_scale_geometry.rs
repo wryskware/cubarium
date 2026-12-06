@@ -2,9 +2,9 @@ use cubarium_voxel_flora::{FloraConfig, Species};
 
 #[test]
 fn fine_voxels_keep_bloomcrown_crown_height_physical() {
-    let wood = 0.2;
     let coarse_config = FloraConfig::default();
     let coarse = coarse_config.species(Species::Bloomcrown);
+    let wood = coarse.wood_max / 3.0;
     let fine_config = FloraConfig::for_voxel_size(0.125);
     let fine = fine_config.species(Species::Bloomcrown);
 

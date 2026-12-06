@@ -253,7 +253,14 @@ fn bellwing_at(fauna: &mut Fauna, world: &World, x: f64, z: f64, y_m: f64) -> u6
 fn strikes_on_bellwing(hunter_lineage: Founder, lift_m: f64, ahead_m: f64) -> (u64, MobilityMode) {
     let world = clock_off(44);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(patrol_config(HuntConfig::default()));
+    let mut c = patrol_config(HuntConfig::default());
+    // A mechanism fixture: the Veilhound's smallest prey worth its while off, so it still
+    // strikes a bellwing (ARRIVAL-2's shipped 0.05 leaves bellwings off its list; that rule
+    // has its own test, `prey_size_tests`).
+    if let Some(h) = c.founders[Founder::Chorister.index()].hunter.as_mut() {
+        h.prey_min_body_ratio = 0.0;
+    }
+    let mut fauna = Fauna::new(c);
     let bw = bellwing_at(&mut fauna, &world, STRIKER_X + ahead_m, LANE_Z, SURFACE_M + lift_m.min(1.0));
     animal_mut(&mut fauna, bw).pose.y_m = SURFACE_M + lift_m;
     let mode = animal(&fauna, bw).mobility.mode;

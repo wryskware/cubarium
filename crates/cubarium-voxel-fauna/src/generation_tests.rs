@@ -44,6 +44,7 @@ fn breeder(e: f64, share: f64) -> FaunaConfig {
     let max = p.core.body_max;
     p.core.birth_body = 0.4 * max;
     p.core.body_min = 0.12 * max;
+    p.core.reserve_cap = 0.5;
     p.core.lifespan_median_s = 0.0;
     // Growth as fast as the live presets' is beside their gut: never the limit, so the
     // reserve above the brood is built into structure the tick it is there.

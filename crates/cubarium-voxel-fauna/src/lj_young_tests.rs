@@ -202,14 +202,16 @@ fn a_young_hatched_on_a_host_rides_it_and_takes_no_ground_carrion() {
     carcass_at(&mut fauna, x, z, 0.5);
     let id = hatch(&mut fauna, &world, &mut flora);
     assert_eq!(animal(&fauna, id).attached.map(|h| h.host), Some(host), "a host in contact takes the hatchling");
-    let reserve0 = animal(&fauna, id).reserve;
+    let a0 = animal(&fauna, id);
+    let mass0 = a0.body + a0.reserve;
     for _ in 0..600 {
         fauna.step_with(&world, &mut flora, 1);
         assert_eq!(animal(&fauna, id).attached.map(|h| h.host), Some(host), "it rides on");
     }
     assert_eq!(eaten(&fauna), 0.0, "a rider takes nothing off the ground");
     assert!(fauna.ledger.parasite_taken_organic > 0.0, "its host fed it");
-    assert!(animal(&fauna, id).reserve > reserve0, "its reserve grew on its host's take");
+    let a1 = animal(&fauna, id);
+    assert!(a1.body + a1.reserve > mass0, "its stores grew on its host's take");
 }
 
 /// The compute pool with workers, for the thread cases.
@@ -276,6 +278,8 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
     c.hatchling_carrion_throughput_fraction = 0.5;
     let meat = crate::Food::Carrion.index();
     let p = &mut c.founders[LJ.index()];
+    p.core.body_max = 2.1;
+    p.core.birth_cost = 0.3;
     p.core.body_min = 0.125;
     p.core.birth_body = 0.625;
     p.core.reproduction.egg_organic = 0.15;

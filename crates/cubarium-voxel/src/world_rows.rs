@@ -269,17 +269,39 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 1800.0)
             .grade("C")
             .prov("decision"),
-        // The dry season (DRY-SEASON, 2026-10-06; the switch `climate.dry_season` is a bool).
-        p("climate.dry_season_every_days", "world days", nonneg, "one dry season starts every this many world days (0: none)")
+        // Biological year and Core dry-season cycle (DRY-SEASON -> CORE-SEASON -> ECO-C2).
+        p("climate.bio_year_days", "world days", nonneg, "biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle")
+            .search(10.0, 120.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days)"),
+        p("climate.dry_season_every_days", "world days", nonneg, "base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none)")
             .search(3.0, 20.0)
             .grade("C")
-            .prov("model:meadow §11.6"),
-        p("climate.dry_season_len_days", "world days", nonneg, "how long a dry season lasts (0: none)")
-            .search(0.25, 2.0)
+            .prov("tuned (ECO-C2 working default; Wrysk 5-10 day first dry window)"),
+        p("climate.dry_season_len_days", "world days", nonneg, "cycle-0 dry season length in world days (0: none)")
+            .search(0.25, 5.0)
             .grade("C")
-            .prov("model:meadow §11.6"),
-        p("climate.dry_season_phase_days", "world days", nonneg, "world days from the founding to the first season")
-            .prov("decision"),
+            .prov("tuned (ECO-C2 working default)"),
+        p("climate.dry_season_phase_days", "world days", nonneg, "world days from founding to the first dry season")
+            .search(3.0, 15.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-02: first dry season 5-10 days in)"),
+        p("climate.dry_season_len_step_days", "world days per cycle", nonneg, "additional world days added to each subsequent dry season (0: flat)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("tuned (ECO-C2 working default; Wrysk: dry seasons lengthen over time)"),
+        p("climate.dry_season_len_max_days", "world days", nonneg, "upper cap on a progressive dry season's length")
+            .search(1.0, 15.0)
+            .grade("C")
+            .prov("tuned (ECO-C2 working default)"),
+        p("climate.dry_season_wet_step_days", "world days per cycle", nonneg, "world days subtracted from each subsequent wet spell (0: flat)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("tuned (ECO-C2 working default; Wrysk: wet seasons shorten over time)"),
+        p("climate.dry_season_wet_min_days", "world days", nonneg, "lower floor on a progressive wet spell's length")
+            .search(1.0, 10.0)
+            .grade("C")
+            .prov("tuned (ECO-C2 working default)"),
         p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier inside a season (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")
@@ -364,6 +386,16 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.cloud_downpour_r0", "x R0", nonneg, "cloud stage: the cloud's own rain reads as a downpour at this rate")
             .prov("visual"),
         p("climate.opening_min_s", "s", nonneg_inf, "the host's opening rain falls at least this long").grade("N").prov("preset"),
+        // Ecological clock/production scaling (ECO-C4a / CLOCK-KNOBS): the two cross-layer
+        // derivation inputs beside `world.day.*` and `world.climate.bio_year_days`.
+        p("ecology.k_metab_over_day", "K_metab / K_day", positive, "animal metabolic clock ratio over the world day (drives derived fauna upkeep, motor respiration, sleep upkeep, gut throughput, and healing cost)")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("decision (ECO-C4a P4: 180x metabolic / 120x day = 1.5)"),
+        p("ecology.p_world", "x Earth NPP", positive, "world primary-production multiplier over Earth tropical/subtropical NPP (drives derived plant assimilation, growth, fruit/nectar, glassfilm, and latticevine rates)")
+            .search(1.0, 20.0)
+            .grade("C")
+            .prov("decision (ECO-C4a P4: 6x Earth tropical NPP)"),
     ];
     // ROCK-FOUNDING (2026-10-19): a fresh world's rock moisture (`hydrate::RockFounding`;
     // its `enabled` switch is a bool, which like the world's other switches has no row).

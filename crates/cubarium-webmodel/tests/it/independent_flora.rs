@@ -438,9 +438,10 @@ fn the_take_spread_over_zones_conserves_what_was_taken() {
     let mut b = two_zones(&fc, &p, 10.0, t0);
     let turf = Species::Springturf.index();
     let pad = Species::Velvetpad.index();
+    let turf_take = 0.25 * edible_of(&b, turf);
     let pad_edible = edible_of(&b, pad);
     b.take.litter = 0.4;
-    b.take.foliage[turf] = 0.05;
+    b.take.foliage[turf] = turf_take;
     b.take.foliage[pad] = 10.0 * pad_edible.max(1e-6); // more than there is
     b.take.nectar = 0.03;
     b.take.fruit = 0.05;
@@ -465,7 +466,7 @@ fn the_take_spread_over_zones_conserves_what_was_taken() {
         let d = fol(&a, s) - fol(&b, s);
         assert!((d - b.c.taken.foliage[s]).abs() <= 1e-9 * fol(&a, s).max(1e-9), "{:?}: foliage fell {d}, taken {}", Species::ALL[s], b.c.taken.foliage[s]);
     }
-    assert!(close(b.c.taken.foliage[turf], 0.05, 1e-12), "the turf take is met");
+    assert!(close(b.c.taken.foliage[turf], turf_take, 1e-12), "the turf take is met");
     assert!(b.c.taken.foliage[pad] < b.take.foliage[pad] && b.c.taken.foliage[pad] > 0.0, "a take over the stock takes the stock");
     let held = |m: &Model, nectar: bool| m.z.iter().flat_map(|z| z.cohorts.iter().flatten()).map(|c| c.n * if nectar { c.st.nectar } else { c.st.fruit }).sum::<f64>();
     assert!(close(held(&a, true) - held(&b, true), b.c.taken.nectar, 1e-9), "nectar");
@@ -754,10 +755,16 @@ fn config_flow_foliage_rate_sets_the_reflush() {
 /// mat in dim light, where no cap binds, fixes twice as much in a step at twice the knob.
 #[test]
 fn config_flow_assimilation_is_linear_under_its_caps() {
-    let (p, base) = resolved();
+    let (p, mut base) = resolved();
     let dm = DayModel::of(&p.world, base.upkeep_q10);
     let noon = minute_at(&dm, 1.0);
     let s = Species::Springturf;
+    // Isolate assimilation from maintenance dieback, leaf turnover, and foliage/wood growth
+    // (otherwise sub-stepping grows `foliage` mid-step and adds an O(dt²) term to income).
+    base.species_mut(s).maintenance = 0.0;
+    base.species_mut(s).senescence = 0.0;
+    base.species_mut(s).foliage_rate = 0.0;
+    base.species_mut(s).wood_rate = 0.0;
     let fixed = |fc: &FloraConfig| {
         // A rich site, so the pool's draw cap `nutrient_draw_max · N · dt` stays above it.
         let f = faces(fc, 0, 100, 0.2, 4.0, &[(s, 1.0, 60)]);

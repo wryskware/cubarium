@@ -67,7 +67,7 @@ fn main() -> Result<(), String> {
     let mut packf = std::fs::File::create(out.join("pack.csv")).map_err(|e| e.to_string())?;
     writeln!(
         packf,
-        "t_s,day_phase,id,stage,body,size,fullness,hunger,eating,emergency,state,partic,mates_r,window,target,feast,breeder,drawn,abandoned,lj20,lj20_young,lj20_fit,lj_near_d,lj_near_size,lj_fit_d,lj_fit_size,prey20_fit,prey_fit_d,prey_fit_who"
+        "t_s,day_phase,id,stage,body,size,fullness,hunger,eating,emergency,state,partic,mates_r,window,target,feast,lj20,lj20_young,lj20_fit,lj_near_d,lj_near_size,lj_fit_d,lj_fit_size,prey20_fit,prey_fit_d,prey_fit_who"
     )
     .map_err(|e| e.to_string())?;
     // Per body: founder, samples, held samples, excused samples (staged::Window::sample's count).
@@ -121,7 +121,7 @@ fn main() -> Result<(), String> {
             let Some(f) = a.founder else { continue };
             let steer = fauna.steer_of(a.id);
             let freezes = fauna.config().founder(f).vigilance.mode == VigilMode::Freeze;
-            let reason = still_reason_of(a, steer, freezes, fauna.lying_up(a.id));
+            let reason = still_reason_of(fauna.config(), a, steer, freezes, fauna.lying_up(a.id));
             let sampled = steer.is_some() || reason.is_some();
             let is_held = reason.is_none() && a.state != State::Cropping && a.still_ticks >= hz;
             if sampled && n <= check * per_min {
@@ -135,9 +135,11 @@ fn main() -> Result<(), String> {
             }
             let cadence = fauna.config().manifest(f).cadence_ticks();
             let ring = sim.world().config().wrap_m();
-            let den_d = a.pack.and_then(|m| fauna.pack(m.pack)).map_or(-1.0, |p| {
+            let group = cubarium_voxel_fauna::social::group_of(fauna, a.id);
+            let dependent = cubarium_voxel_fauna::social::dependent(fauna.config(), a);
+            let den_d = fauna.den_of(a.id).map_or(-1.0, |den| {
                 let vm = sim.world().config().voxel_m;
-                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(p.den.x) + 0.5) * vm, (f64::from(p.den.z) + 0.5) * vm));
+                let (dx, dz) = ring.delta((a.pose.x, a.pose.z), ((f64::from(den.x) + 0.5) * vm, (f64::from(den.z) + 0.5) * vm));
                 (dx * dx + dz * dz).sqrt()
             });
             let fb = a.founder_state.feedback;
@@ -163,8 +165,8 @@ fn main() -> Result<(), String> {
                 a.mobility.mode,
                 u8::from(a.hunkered),
                 u8::from(a.rest.is_some()),
-                a.pack.map_or(0, |p| p.pack),
-                u8::from(a.pack.is_some_and(|p| p.pup)),
+                group.unwrap_or(0),
+                u8::from(dependent),
                 a.homing_ticks,
                 a.hunt.mode,
                 menu.name(usize::from(a.intent.held)),
@@ -187,7 +189,11 @@ fn main() -> Result<(), String> {
                 crop.get(&a.id).copied().unwrap_or(0),
             )
             .map_err(|e| e.to_string())?;
-            if let (Some(m), Some(rec), Some(pk)) = (a.pack, a.pack.and_then(|m| fauna.pack(m.pack)), fauna.config().founder(f).pack) {
+            if let (Some(rules), Some(pk)) = (cubarium_voxel_fauna::bonds::Rules::of(fauna.config(), f), fauna.config().founder(f).pack) {
+                let bonds = fauna.bonds_of(a.id);
+                let mate = |id| bonds.iter().any(|b| b.peer == id
+                    && b.strength >= rules.social.group_level
+                    && !matches!(b.kind, cubarium_voxel_fauna::bonds::BondKind::Rival { .. }));
                 let cfg = fauna.config();
                 let phys = cfg.founder(f);
                 let sc = cubarium_voxel_fauna::effective_config(cfg, a);
@@ -204,10 +210,10 @@ fn main() -> Result<(), String> {
                     (dx * dx + dz * dz).sqrt()
                 };
                 let partic = |o: &cubarium_voxel_fauna::Animal| {
-                    o.pack.is_some_and(|om| om.pack == m.pack && !om.pup) && o.state != State::Asleep && (o.eating || o.emergency)
+                    mate(o.id) && !cubarium_voxel_fauna::social::dependent(cfg, o) && o.state != State::Asleep && (o.eating || o.emergency)
                 };
                 let size_of = |o: &cubarium_voxel_fauna::Animal| o.founder.map_or(o.body, |g| cfg.founder(g).size(o.body));
-                let near_pack: Vec<_> = v.animals.iter().filter(|o| o.id != a.id && o.pack.is_some_and(|om| om.pack == m.pack && !om.pup) && dist(o) <= pk.pack_radius_m).collect();
+                let near_pack: Vec<_> = v.animals.iter().filter(|o| o.id != a.id && mate(o.id) && !cubarium_voxel_fauna::social::dependent(cfg, o) && dist(o) <= pk.pack_radius_m).collect();
                 let partic_n = near_pack.iter().filter(|o| partic(o)).count();
                 let window = size_of(a) + near_pack.iter().filter(|o| partic(o)).map(|o| size_of(o)).sum::<f64>();
                 let ratio = phys.active_hunter().map_or(0.0, |h| h.prey_max_ratio);
@@ -225,15 +231,15 @@ fn main() -> Result<(), String> {
                 let mut prey: Vec<(f64, &str)> = v
                     .animals
                     .iter()
-                    .filter(|o| o.id != a.id && o.pack.is_none() && hunts(o) && fits(o) && dist(o) <= 20.0)
+                    .filter(|o| o.id != a.id && o.founder != Some(Founder::Chorister) && hunts(o) && fits(o) && dist(o) <= 20.0)
                     .map(|o| (dist(o), o.founder.map_or("?", |g| g.name())))
                     .collect();
                 prey.sort_by(|p, q| p.0.total_cmp(&q.0));
-                let stage = if m.pup { "pup" } else if sc.holds_growth_floor(a.body) { "young" } else { "grown" };
+                let stage = if dependent { "pup" } else if sc.holds_growth_floor(a.body) { "young" } else { "grown" };
                 let opt = |x: Option<u64>| x.map_or("-".to_string(), |x| x.to_string());
                 writeln!(
                     packf,
-                    "{t:.0},{:.4},{},{stage},{:.4},{:.4},{fullness:.3},{hunger:.3},{},{},{:?},{partic_n},{},{window:.4},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    "{t:.0},{:.4},{},{stage},{:.4},{:.4},{fullness:.3},{hunger:.3},{},{},{:?},{partic_n},{},{window:.4},{},{},{},{},{},{},{},{},{},{},{},{}",
                     sim.world().day_phase(),
                     a.id,
                     a.body,
@@ -242,11 +248,8 @@ fn main() -> Result<(), String> {
                     u8::from(a.emergency),
                     a.state,
                     near_pack.len(),
-                    opt(rec.target),
-                    rec.feast.map_or("-".to_string(), |c| format!("body{c}")),
-                    opt(rec.breeder),
-                    opt(rec.drawn),
-                    opt(rec.abandoned),
+                    opt(fauna.hound(a.id).and_then(|m| m.target)),
+                    fauna.hound(a.id).and_then(|m| m.carcass).map_or("-".to_string(), |c| format!("body{c}")),
                     lj.len(),
                     lj.iter().filter(|x| x.2).count(),
                     lj.iter().filter(|x| x.3).count(),

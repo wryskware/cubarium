@@ -37,11 +37,19 @@ fn tiny() -> cubarium_voxel::Config {
     config
 }
 
+/// The shipped layers at the tiny ring's cell, its founders placed at founding (the
+/// at-founding mode by name, ARRIVAL-2): these fixtures act on founders from tick 0.
+fn tiny_layers() -> LayerConfig {
+    let mut layers = LayerConfig::new(&Params::defaults(), tiny().voxel_m);
+    layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+    layers
+}
+
 /// The tiny ring founded on an asked-for seed, mid-shower water captured.
 fn landscape() -> Landscape {
     let founded = found::found(
         &tiny(),
-        &LayerConfig::new(&Params::defaults(), tiny().voxel_m),
+        &tiny_layers(),
         [3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         found::Seeds::Asked(TINY_SEED),
         true,
@@ -306,7 +314,7 @@ fn start_faces_follow_the_verdicts_walk_graph_labels_not_the_plain_route_map() {
     use cubarium_voxel_fauna::{RouteGraph, RouteMap};
     let founded = found::found(
         &tiny(),
-        &LayerConfig::new(&Params::defaults(), tiny().voxel_m),
+        &tiny_layers(),
         [3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         found::Seeds::Asked(TINY_SEED),
         false,
@@ -373,7 +381,7 @@ fn start_faces_follow_the_verdicts_walk_graph_labels_not_the_plain_route_map() {
 fn acting_bodies_start_on_drawn_faces_of_the_judged_components() {
     let founded = found::found(
         &tiny(),
-        &LayerConfig::new(&Params::defaults(), tiny().voxel_m),
+        &tiny_layers(),
         [3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         found::Seeds::Asked(TINY_SEED),
         true,

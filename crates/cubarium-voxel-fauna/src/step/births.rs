@@ -94,8 +94,9 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
 /// newborns as pending spawns with their controllers.
 fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dusk: bool, parents: usize, pre: &[Option<LaySite>]) {
     let mut newborns: Vec<Animal> = Vec::new();
-    // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
+    // LIFE-HISTORY: the biological year and Core dry-season clock, for seasonal breeders.
     let year = view.year();
+    let dry = view.dry_season_clock();
     debug_assert_eq!(fauna.animals.len(), parents, "the lane's bodies are the frozen roster's");
     // ECO-BW-2: the crown hosts laid on so far this tick, in body order ([`lay`]).
     let mut laid_on: Vec<crate::larva::LarvaHost> = Vec::new();
@@ -107,7 +108,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
             crate::BirthMode::Gestation => {
                 #[cfg(feature = "profile")]
                 let (at, before) = (cubarium_voxel::profile::now(), newborns.len());
-                gestate(fauna, i, &sc, &rule, (view.config.seed, year), &mut newborns);
+                gestate_in(fauna, i, &sc, &rule, (view.config.seed, year, dry), &mut newborns);
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
@@ -195,12 +196,35 @@ pub(super) fn eligibility_tick(a: &mut Animal, sc: &SpeciesConfig, rule: &crate:
 
 /// One gestating body's tick: open an escrow when the hold has elapsed, pay this tick's
 /// instalment, and hand back the newborn at term. `None` on every other tick.
+#[cfg(test)]
 pub(super) fn gestate(
     fauna: &mut crate::live::Cx<'_>,
     i: usize,
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
     (seed, year): (u64, Option<cubarium_voxel::weather::Year>),
+    newborns: &mut Vec<Animal>,
+) {
+    gestate_in(
+        fauna,
+        i,
+        sc,
+        rule,
+        (seed, year, cubarium_voxel::weather::DrySeasonClock::Off),
+        newborns,
+    );
+}
+
+pub(super) fn gestate_in(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    sc: &SpeciesConfig,
+    rule: &crate::Reproduction,
+    (seed, year, dry): (
+        u64,
+        Option<cubarium_voxel::weather::Year>,
+        cubarium_voxel::weather::DrySeasonClock,
+    ),
     newborns: &mut Vec<Animal>,
 ) {
     let a = &fauna.animals[i];
@@ -218,17 +242,28 @@ pub(super) fn gestate(
             Litter::Of(n) => n,
             Litter::Not => return,
         };
+        // BONDS stage 1: a social lineage's carrier conceives with its mate (`pair_ready`).
+        let mate = crate::bonded::pair_ready(fauna, i).and_then(|m| fauna.animals.index_of(m));
         // LIFE-HISTORY: a breeding season conceives only inside its window, and no more
-        // than `litters_per_year` times a year (a pack's count is the pack's).
-        if !rule.season_allows(year, season_of(fauna, i)) {
+        // than `litters_per_year` times a year; BONDS stage 1: counted on both partners.
+        let allows = |fauna: &crate::live::Cx<'_>, k: usize| rule.season_allows_in(year, dry, season_of(fauna, k));
+        if !allows(fauna, i) || mate.is_some_and(|m| !allows(fauna, m)) {
             fauna.ledger_mut().season_waits += 1;
             return;
         }
         if let Some(y) = year.filter(|_| rule.litters_per_year > 0) {
             count_season(fauna, i, y.number);
+            if let Some(m) = mate {
+                count_season(fauna, m, y.number);
+            }
         }
+        let sire = mate.map(|m| {
+            let id = fauna.animals[m].id;
+            (id, fauna.side.kin.get(&id).copied().unwrap_or(crate::kin::Kin::founder(id)))
+        });
         fauna.animals[i].reproduction.escrow = Some(crate::Escrow {
             young,
+            sire,
             ..crate::Escrow::default()
         });
         fauna.ledger_mut().gestations_opened += 1;
@@ -294,7 +329,7 @@ pub(super) fn gestate(
     if let (Some(r), Some(f)) = (core.census_readout_mut(), a.founder) {
         r.organic_given[f.index()] += e.organic;
     }
-    let (site, species, pose, founder, pack, mother) = (a.site, a.species, a.pose, a.founder, a.pack, a.id);
+    let (site, species, pose, founder, mother) = (a.site, a.species, a.pose, a.founder, a.id);
     let dials = a.temperament;
     // A litter's parcel is split evenly; the last young takes what division left, so the
     // parcels sum to the escrow exactly.
@@ -329,46 +364,85 @@ pub(super) fn gestate(
         );
         // SP-NURSE: the young knows its mother ([`crate::nurse`]).
         n.mother = Some(mother);
-        // Born into the parent's pack, a pup.
-        if let Some(m) = pack {
-            n.pack = Some(crate::PackMember {
-                pack: m.pack,
-                pup: true,
-                calling_ticks: 0,
-            });
-        }
         newborns.push(n);
     }
-    if let Some(m) = pack {
-        let tick = fauna.tick;
-        if let Some(p) = fauna.pack_mut(m.pack) {
-            p.last_litter_tick = Some(tick);
-        }
+    if founder.is_some_and(|f| fauna.config.founder(f).pack.is_some()) {
+        let litter: Vec<u64> = newborns[newborns.len() - young as usize..].iter().map(|n| n.id).collect();
+        born_social(fauna, view_den(fauna, mother), mother, e.sire, &litter);
         fauna.ledger_mut().litters += 1;
         fauna.ledger_mut().pups_born += u64::from(young);
     }
 }
 
-/// [`Fauna::whelp`] (PUP's scenario control): a litter of `young` born now at pack `pack`'s den,
-/// paid out of its breeder's reserve at the lineage's package per pup.
-pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, pack: u64, young: u32) -> Result<Vec<u64>, String> {
-    let rec = fauna.pack(pack).ok_or_else(|| format!("no pack {pack}"))?;
-    let (den, breeder) = (rec.den, rec.breeder.ok_or("the pack has no breeder")?);
-    let i = fauna.animals.iter().position(|a| a.id == breeder).ok_or("the breeder is gone")?;
+/// Body `id`'s den (BONDS stage 1).
+fn view_den(fauna: &crate::live::Cx<'_>, id: u64) -> Option<Site> {
+    fauna.side.place_memory.get(&id).and_then(|m| m.den)
+}
+
+/// **A litter's social start** (BONDS stage 1, the bond plan §2): newborns `litter` of
+/// `carrier`, whose den is `den`, sired by `sire` (its id and its pedigree at conception):
+/// - each newborn's pedigree from its carrier and its sire ([`crate::kin::Kin::of_birth`]);
+/// - each newborn's den is its carrier's;
+/// - each newborn's odour is its carrier's (BONDS-ODOUR: the den smell, [`crate::odour`]),
+///   and always one (a carrier carrying none, which no world path makes: its own key);
+/// - the birth's bonds ([`crate::bonds::on_birth`]): carrier and newborns, the sire (if it is
+///   still the carrier's living mate) and newborns, littermates;
+/// - the carrier's and the sire's last litter is now.
+///
+/// A serial stage (the births lane): it writes several bodies' side tables, the newborns'
+/// while they are pending spawns.
+pub(crate) fn born_social(fauna: &mut crate::live::Cx<'_>, den: Option<Site>, carrier: u64, sire: Option<(u64, crate::kin::Kin)>, litter: &[u64]) {
+    let now = fauna.tick;
+    let Some(ci) = fauna.animals.index_of(carrier) else { return };
+    let c = fauna.animals[ci];
+    let Some(r) = crate::bonds::Rules::of_body(&fauna.config, &c) else { return };
+    let ckin = fauna.side.kin.get(&carrier).copied();
+    // The carrier's den keeps its age for the young born to it (BONDS-DENS).
+    let since = fauna.side.place_memory.get(&carrier).filter(|m| m.den.is_some() && m.den == den).map_or(now, |m| m.den_since);
+    let smell = fauna.side.odour.get(&carrier).copied();
+    for &n in litter {
+        let k = crate::kin::Kin::of_birth(n, (carrier, ckin.as_ref()), sire.as_ref().map(|(m, k)| (*m, Some(k))));
+        fauna.side.kin.insert(n, k);
+        fauna.side.place_memory.entry(n).or_default().adopt_den(den, since, now);
+        fauna.side.odour.insert(n, smell.unwrap_or_else(|| crate::odour::arrival_odour(n)));
+    }
+    let mate = crate::bonded::living_mate(fauna, carrier).filter(|&m| sire.is_some_and(|s| s.0 == m));
+    let care_ticks = c
+        .founder
+        .and_then(|f| fauna.config.founder(f).pack)
+        .map_or(0, |t| (t.independence_age_s / DT).ceil().max(0.0) as u64);
+    crate::bonds::on_birth(&mut fauna.side.bonds, &r, now, care_ticks, carrier, mate, litter);
+    fauna.animals[ci].reproduction.last_litter_tick = Some(now);
+    if let Some(m) = sire.and_then(|(m, _)| fauna.animals.index_of(m)) {
+        fauna.animals[m].reproduction.last_litter_tick = Some(now);
+    }
+}
+
+/// [`Fauna::whelp`] (PUP's scenario control): a litter of `young` born now to `carrier` at its
+/// den, paid out of its reserve at the lineage's package per young, sired by its living mate
+/// if it has one (BONDS stage 1: keyed by its carrier, not a pack).
+pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, carrier: u64, young: u32) -> Result<Vec<u64>, String> {
+    let i = fauna.animals.index_of(carrier).ok_or_else(|| format!("no body {carrier}"))?;
+    let den = view_den(fauna, carrier).ok_or("the carrier has no den")?;
     let young = young.max(1);
     let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
     let rule = sc.reproduction;
     let cost = rule.package_cost(&sc) * f64::from(young);
     if !(cost > sc.body_min) || fauna.animals[i].reserve < cost {
-        return Err(format!("the breeder's reserve {:.3} cannot pay {cost:.3}", fauna.animals[i].reserve));
+        return Err(format!("the carrier's reserve {:.3} cannot pay {cost:.3}", fauna.animals[i].reserve));
     }
     let paid = take_from_reserve(&mut fauna.animals[i], cost);
     if let Some(f) = fauna.animals[i].founder {
         fauna.ledger_mut().reproduction_by_founder[f.index()] += paid.organic;
     }
+    let mate = crate::bonded::living_mate(fauna, carrier);
     if let Some(y) = view.year().filter(|_| rule.litters_per_year > 0) {
         count_season(fauna, i, y.number);
+        if let Some(m) = mate.and_then(|m| fauna.animals.index_of(m)) {
+            count_season(fauna, m, y.number);
+        }
     }
+    let sire = mate.map(|m| (m, fauna.side.kin.get(&m).copied().unwrap_or(crate::kin::Kin::founder(m))));
     let (mut core, animals) = fauna.split();
     let a = &mut animals[i];
     a.reproduction.refractory_ticks = rule.interval_ticks();
@@ -386,50 +460,40 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, pack:
     pose.y_m = crate::surface_m(den.y, v);
     let mut ids = Vec::new();
     let f = 1.0 / f64::from(young);
+    let mut born = Vec::new();
     for _ in 0..young {
         let share = Taken { organic: paid.organic * f, mineral: paid.mineral * f, energy: paid.energy * f };
         let mut n = newborn(fauna, (species, founder), (den, pose), sc.body_min, share, sc.lifespan_median_s, Some(dials));
-        n.pack = Some(crate::PackMember { pack, pup: true, calling_ticks: 0 });
-        n.mother = Some(breeder);
+        n.mother = Some(carrier);
         ids.push(n.id);
+        born.push(n);
+    }
+    for n in born {
         let fd = n.founder;
+        let id = n.id;
         fauna.insert(n);
         if let Some(fd) = fd {
             if let Some(c) = fauna.factories.make(fd) {
-                fauna.controllers.set(ids[ids.len() - 1], c);
+                fauna.controllers.set(id, c);
             }
         }
     }
-    let tick = fauna.tick;
-    if let Some(p) = fauna.pack_mut(pack) {
-        p.last_litter_tick = Some(tick);
-    }
+    born_social(fauna, Some(den), carrier, sire, &ids);
     fauna.ledger_mut().litters += 1;
     fauna.ledger_mut().pups_born += u64::from(young);
     Ok(ids)
 }
 
-/// The breeding season a body's conceptions count against (LIFE-HISTORY): its pack's for a
-/// pack member, its own otherwise.
+/// The breeding season a body's conceptions count against (LIFE-HISTORY): its own. BONDS
+/// stage 1: a pair's conception counts on both partners'.
 pub(super) fn season_of(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> crate::Season {
     let fauna = &fauna.see();
-    let a = &fauna.animals[i];
-    match a.pack.and_then(|m| fauna.pack(m.pack)) {
-        Some(p) => p.season,
-        None => a.reproduction.season,
-    }
+    fauna.animals[i].reproduction.season
 }
 
-/// Count one conception in `year` against [`season_of`]'s season.
+/// Count one conception in `year` against body `i`'s season.
 pub(super) fn count_season(fauna: &mut crate::live::Cx<'_>, i: usize, year: i64) {
-    match fauna.animals[i].pack.map(|m| m.pack) {
-        Some(pack) if fauna.pack(pack).is_some() => {
-            if let Some(p) = fauna.pack_mut(pack) {
-                p.season.count(year);
-            }
-        }
-        _ => fauna.animals[i].reproduction.season.count(year),
-    }
+    fauna.animals[i].reproduction.season.count(year);
 }
 
 /// What a gestating lineage's next conception carries (roster R3).
@@ -446,8 +510,9 @@ pub(super) enum Litter {
 /// Stream key for the litter-size draw.
 pub(super) const DOMAIN_LITTER: u64 = 0x11_77E2;
 
-/// R3: a pack lineage's conception rule. Only the pack's breeder conceives, and no
-/// sooner than `litter_interval_s` after its last litter. The litter is drawn uniform on
+/// R3: a pack lineage's conception rule. BONDS stage 1: only a carrier with its living mate
+/// at their shared den conceives ([`crate::bonded::pair_ready`]: one brood per den, the better
+/// fed carries), no sooner than `litter_interval_s` after either partner's last litter. The litter is drawn uniform on
 /// 2..=`litter_size_max` (keyed by the world seed, the breeder and the tick), and is
 /// never more young than its reserve above the surplus floor funds; with too little for
 /// two, it waits.
@@ -466,16 +531,11 @@ pub(super) fn litter_size(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, 
             Litter::One
         };
     };
-    let Some(m) = a.pack.filter(|m| !m.pup) else {
+    // BONDS stage 1: only a carrier with its mate, at their den, conceives ([`crate::bonded::pair_ready`]).
+    let Some(mate) = crate::bonded::pair_ready(fauna, i).and_then(|m| fauna.animal_by_id(m)) else {
         return Litter::Not;
     };
-    let Some(record) = fauna.pack(m.pack) else {
-        return Litter::Not;
-    };
-    if record.breeder != Some(a.id) {
-        return Litter::Not;
-    }
-    if let Some(last) = record.last_litter_tick {
+    for last in [a.reproduction.last_litter_tick, mate.reproduction.last_litter_tick].into_iter().flatten() {
         if fauna.tick.saturating_sub(last) < cubarium_voxel::ticks_at_least_one(t.litter_interval_s) {
             return Litter::Not;
         }
@@ -572,7 +632,6 @@ pub(crate) fn newborn(
         attached: None,
         last_bloom: None,
         gut_seeds: crate::GutSeedLots::default(),
-        pack: None,
         homing_ticks: 0,
         rest_ticks: 0,
         doze: crate::sleep::Doze::default(),
@@ -971,7 +1030,8 @@ pub(super) fn lay(
     // LIFE-HISTORY: a layer with a breeding season lays only inside its window. Gated before
     // the clutch wait (FINDINGS-FIX-2), so the wait is not spent while the window is shut.
     let year = view.year();
-    if !rule.season_allows(year, season_of(fauna, i)) {
+    let dry = view.dry_season_clock();
+    if !rule.season_allows_in(year, dry, season_of(fauna, i)) {
         fauna.ledger_mut().season_waits += 1;
         return;
     }

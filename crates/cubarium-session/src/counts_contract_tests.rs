@@ -81,6 +81,7 @@ fn publication(tick: u64, animals: &[(&str, u32)], series: &mut CountSeries) {
         sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 0.0, night: true,
         year: None, dry_season: false,
     }, &Populations {
+        social: Default::default(),
         tick, animals: counts, plants: vec![], vines: VineCount { vines: 0, faces: 0 },
         ground: GroundStocks { litter: 0.0, dead_wood: 0.0, carrion: 0.0, film: 0.0 },
     });
@@ -217,6 +218,7 @@ fn clock_publication(series: &mut CountSeries, tick: u64, mode: &str, day_start:
         sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 1.0, night: false,
         year: None, dry_season: false,
     }, &Populations {
+        social: Default::default(),
         tick, animals: vec![], plants: vec![], vines: VineCount { vines: 0, faces: 0 },
         ground: GroundStocks { litter: 0.0, dead_wood: 0.0, carrion: 0.0, film: 0.0 },
     });

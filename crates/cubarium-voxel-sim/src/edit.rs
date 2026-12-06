@@ -14,7 +14,7 @@
 use cubarium_voxel::World;
 use cubarium_voxel::keyed::KeyedRng;
 use cubarium_voxel_fauna::larva::LarvaHost;
-use cubarium_voxel_fauna::{BodySpec, BodyStage, Fauna, Founder, Group, Lifted, Placed, Spot};
+use cubarium_voxel_fauna::{ArrivalAge, BodySpec, BodyStage, Fauna, Founder, Group, Lifted, Placed, Spot};
 use cubarium_voxel_flora::{Flora, LiftedStand, PlantPlaced, PlantStage, Site, Species};
 use serde::{Deserialize, Serialize};
 
@@ -516,8 +516,8 @@ impl<'a> Edit<'a> {
     ///   other body is its own group;
     /// - whole groups go, in a shuffled order, while that leaves at least `keep`;
     /// - then, to land exactly on `keep`, the next group loses members — young first (the
-    ///   youngest first), then adults other than a pack's breeder — so it keeps at least one
-    ///   adult and no young is left without one.
+    ///   youngest first), then unpaired adults, then the pair. This keeps at least one
+    ///   adult with any dependent young.
     ///
     /// A host removed frees its riders (they are their own lineage's bodies). Eggs are not
     /// bodies and stay.
@@ -531,23 +531,27 @@ impl<'a> Edit<'a> {
         if before <= keep {
             return out;
         }
-        // The groups, each with its label and trim order (young youngest first, then adults,
-        // the breeder last).
+        // The groups, each with its label and trim order.
         let mut groups: Vec<(String, Vec<u64>)> = Vec::new();
         let mut grouped: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
         let young = |a: &cubarium_voxel_fauna::Animal| a.body < birth;
-        if phys.pack.is_some() {
-            for p in self.fauna.packs().iter().filter(|p| p.lineage == founder) {
-                let mut m: Vec<&cubarium_voxel_fauna::Animal> =
-                    bodies.iter().filter(|a| a.pack.is_some_and(|k| k.pack == p.id)).collect();
-                if m.is_empty() {
+        if phys.social.is_some() {
+            for p in cubarium_voxel_fauna::social::groups(self.fauna).groups {
+                let mut members: Vec<_> = bodies.iter()
+                    .filter(|a| p.grown.contains(&a.id) || p.dependants.contains(&a.id))
+                    .collect();
+                if members.is_empty() {
                     continue;
                 }
-                m.sort_by_key(|a| (!young(a), Some(a.id) == p.breeder, if young(a) { a.age_ticks } else { u64::MAX - a.age_ticks }, a.id));
-                for a in &m {
-                    grouped.insert(a.id, groups.len());
+                members.sort_by_key(|a| {
+                    let dependent = p.dependants.contains(&a.id);
+                    let paired = p.pairs.iter().any(|&(l, r)| a.id == l || a.id == r);
+                    (!dependent, paired, a.age_ticks, a.id)
+                });
+                groups.push((format!("pack {}", p.label), members.iter().map(|a| a.id).collect()));
+                for a in members {
+                    grouped.insert(a.id, groups.len() - 1);
                 }
-                groups.push((format!("pack {}", p.id), m.iter().map(|a| a.id).collect()));
             }
         } else if phys.herding.young_only && phys.herding.comfort_m > 0.0 {
             // The herd, as dispersal counts it: chains within comfort_m, x wrapping.
@@ -657,28 +661,41 @@ impl<'a> Edit<'a> {
                     continue;
                 }
                 let k = pack_size.map_or(1, |k| k.min(n - placed));
-                let first = BodySpec { group: if pack_size.is_some() { Group::New } else { spec.group }, ..spec };
-                match self
-                    .fauna
-                    .place_body(self.world, self.flora, founder, Spot::Face(s), first)
+                if pack_size.is_some() {
+                    let core = self.fauna.config().founder(founder).core;
+                    let mut stores = crate::habitat::founder_arrival(&self.fauna.config().founding);
+                    stores.body = stores.body.max(core.birth_body / core.body_max);
+                    stores.reserve = spec.fullness.unwrap_or(stores.reserve).clamp(0.0, 1.0);
+                    let stomach = spec.stomach.or(spec.fullness).unwrap_or(self.fauna.config().founding.arrival_stomach);
+                    match crate::habitat::found_group_at(self.world, self.fauna, founder, s, stores, Some(k), spec.heading_rad) {
+                        Ok(members) => {
+                            taken.push(s);
+                            placed += members.len();
+                            let label = members[0];
+                            for id in members {
+                                self.fauna.set_arrival_stomach(id, stomach);
+                                // BONDS-FOUNDERS: a pack lineage's founders are already young
+                                // adults in their founder age band.
+                                if spec.age == ArrivalAge::Young && self.fauna.config().founder(founder).pack.is_none() {
+                                    let lifespan = cubarium_voxel_fauna::draw_young_lifespan_ticks(
+                                        &self.fauna.config().life, core.lifespan_median_s, id, rng.next_u64(),
+                                    );
+                                    self.fauna.body_mut(id).lifespan_ticks = lifespan;
+                                }
+                                out.placed.push(Placed::Body { id, pack: Some(label) });
+                            }
+                        }
+                        Err(e) => out.shortfall = Some(e),
+                    }
+                    continue;
+                }
+                match self.fauna.place_body(self.world, self.flora, founder, Spot::Face(s), spec)
                     .and_then(|p| join_colony(self.fauna, founder, &p).map(|()| p))
                 {
                     Ok(p) => {
                         taken.push(s);
                         placed += 1;
                         out.placed.push(p);
-                        if let Placed::Body { pack: Some(pack), .. } = p {
-                            for _ in 1..k {
-                                let join = BodySpec { group: Group::Join(pack), ..spec };
-                                match self.fauna.place_body(self.world, self.flora, founder, Spot::Face(s), join) {
-                                    Ok(q) => {
-                                        placed += 1;
-                                        out.placed.push(q);
-                                    }
-                                    Err(e) => out.shortfall = Some(e),
-                                }
-                            }
-                        }
                     }
                     Err(e) => out.shortfall = Some(e),
                 }
@@ -706,6 +723,7 @@ impl<'a> Edit<'a> {
         let top = |s: Site| ((f64::from(s.x) + 0.5) * v, f64::from(s.y + 1) * v, (f64::from(s.z) + 0.5) * v);
         let mut out = Picked::default();
         let fv = self.fauna.view();
+        let groups = cubarium_voxel_fauna::social::groups(self.fauna);
         for a in fv.animals {
             let d = dist(a.pose.x, a.pose.y_m, a.pose.z);
             if d > radius_m {
@@ -728,7 +746,7 @@ impl<'a> Edit<'a> {
                 y_m: a.pose.y_m,
                 z_m: a.pose.z,
                 distance_m: d,
-                pack: a.pack.map(|m| m.pack),
+                pack: groups.group_of(a.id),
                 rider_of: a.attached.map(|h| h.host),
             });
         }

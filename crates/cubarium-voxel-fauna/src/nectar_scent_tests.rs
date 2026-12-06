@@ -22,6 +22,7 @@ const BW: Founder = Founder::Bellwing;
 fn flower_scene(hour: f64, seed: u64) -> (World, Flora, (f64, f64, f64)) {
     let mut world = plain_of_height(DayClock { start_hour: hour, ..DayClock::default() }, seed, 24);
     let mut fc = FloraConfig::default();
+    fc.bloomcrown.wood_max = 0.6;
     fc.bloomcrown.nectar_per_s = 1e-3;
     fc.bloomcrown.nectar_cap = 2e-3;
     let mut flora = Flora::new(fc);
@@ -246,6 +247,7 @@ fn indexed_plume_matches_complete_sources() {
 fn indexed_bloom_contact_matches_uncached_geometry() {
     let world = plain_of_height(DayClock::default(), 807, 24);
     let mut fc = FloraConfig::default();
+    fc.bloomcrown.wood_max = 0.6;
     fc.bloomcrown.nectar_per_s = 1e-3;
     fc.bloomcrown.nectar_cap = 2e-3;
     let mut flora = Flora::new(fc);

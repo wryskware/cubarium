@@ -47,13 +47,21 @@ pub const BELLWING_PIGMENT_GAIN: f64 = 10.0;
 /// days", the brief; Wrysk left how fast the blush fades open).
 pub const BELLWING_PIGMENT_HALF_LIFE_DAYS: f64 = 3.0;
 
-/// The lineage's pigment uptake: the bellwing's, off for every other lineage. The half-life is
-/// stated in the ecological day every other default here is written in (`body::DAY_S`).
+/// The lineage's pigment uptake at the default clocks: the bellwing's, off for every other
+/// lineage ([`uptake_derived`] at `EcologyClocks::DEFAULT`, whose day is `body::DAY_S`).
 pub fn uptake_of(founder: Founder) -> PigmentUptake {
+    uptake_derived(founder, cubarium_voxel::weather::EcologyClocks::DEFAULT)
+}
+
+/// The lineage's pigment uptake under `clocks`: the half-life is stated in world days, so it
+/// follows `clocks.day_s` as every other day-stated default does
+/// ([`crate::FounderPhysiology::derived`]); the gain is per adult body mass of nectar and does
+/// not move with the clocks.
+pub fn uptake_derived(founder: Founder, clocks: cubarium_voxel::weather::EcologyClocks) -> PigmentUptake {
     match founder {
         Founder::Bellwing => PigmentUptake {
             gain: BELLWING_PIGMENT_GAIN,
-            half_life_s: BELLWING_PIGMENT_HALF_LIFE_DAYS * crate::body::DAY_S,
+            half_life_s: BELLWING_PIGMENT_HALF_LIFE_DAYS * clocks.day_s,
         },
         _ => PigmentUptake::default(),
     }

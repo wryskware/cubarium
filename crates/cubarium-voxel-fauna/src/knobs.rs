@@ -156,13 +156,13 @@ impl Default for PredationConfig {
             dodge_condition_floor: 0.5,
             egg_footfall_min: 2,
             egg_footfall_max: 10,
-            egg_viability_median_s: 12.0 * 3600.0,
+            egg_viability_median_s: 0.5 * 28_800.0,
             egg_viability_spread: 2.0,
-            wound_heal_per_s: 0.5 / 10_800.0,
-            heal_cost: 0.072,
+            wound_heal_per_s: 0.5 / (1.5 * 720.0),
+            heal_cost: 0.047,
             heal_reserve_floor: 0.25,
-            // A 0.125 egg can fund 0.105 structure past the longest desktop viability draw.
-            egg_upkeep_per_s: 1.55e-6,
+            // ECO-C3: scaled for the 8-h biological year (viability median 4 h, max 8 h).
+            egg_upkeep_per_s: 2.0e-6,
             alert_s: 60.0,
             wound_slow: 0.5,
             recovery_speed: 0.5,
@@ -272,7 +272,7 @@ impl Default for LifeConfig {
             arriving_age_min: 0.1,
             wall_friction: 0.0,
             shallows_search_m: 8.0,
-            ecological_day_s: 7200.0,
+            ecological_day_s: 720.0,
         }
     }
 }
@@ -313,7 +313,7 @@ pub struct CueConfig {
 impl Default for CueConfig {
     fn default() -> CueConfig {
         CueConfig {
-            emit_reference: 0.05,
+            emit_reference: 0.005,
             half_life_s: 2.0,
             fungal_half_life_s: default_fungal_half_life_s(),
             diffuse_fraction: 0.4,
@@ -767,6 +767,82 @@ pub struct FoundingConfig {
     /// letting its placement fail (scenario maps, 2026-10-04).
     #[serde(default)]
     pub reference_land_m2: f64,
+    /// **Arrival by capacity** ([`ArrivalConfig`], Wrysk 2026-12-03, `design/direction.md`):
+    /// whether the animal lineages are placed at founding or arrive when the level below
+    /// can carry their smallest viable group.
+    #[serde(default)]
+    pub arrival: ArrivalConfig,
+}
+
+/// **How the animal lineages enter a fresh world** ([`ArrivalConfig::mode`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivalMode {
+    /// **Arrival by capacity** (the default): no animal lineage is placed at founding.
+    /// Each waits on a pending roster with its smallest viable group, and arrives when the
+    /// level below can carry that group (`cubarium_voxel_sim::arrival`).
+    #[default]
+    ByCapacity,
+    /// **Everything at founding**, as before arrival by capacity: every lineage's founders
+    /// are placed when the world is founded. The rate probe, tests and study tools that
+    /// need animals at minute 0 select this by name (`fauna.founding.arrival.mode =
+    /// "at_founding"`).
+    AtFounding,
+}
+
+/// **Arrival by capacity** (Wrysk, 2026-12-03: "arrival by capacity sounds fine"; the
+/// arithmetic is `design/7_Research/food-pyramid-2026-12-03.md`). Once every
+/// `check_days` world days the live world is read: a plant-eater is ready when
+/// `plant_take_share` of the yearly production of the foods it reaches (metered over the
+/// last check interval) covers what its group must take, a hunter when `hunter_take_share`
+/// of its prey's yearly yield covers its group's need. A lineage ready for `sustain_days`
+/// arrives, fed, by the founding's own placement; after that it grows only by breeding.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArrivalConfig {
+    /// At founding, or by capacity (the default).
+    pub mode: ArrivalMode,
+    /// The share of its foods' yearly production a plant-eating lineage's group may take.
+    pub plant_take_share: f64,
+    /// The share of its prey's yearly yield a hunting lineage's group may take.
+    pub hunter_take_share: f64,
+    /// World days a lineage must stay ready, check after check, before its group arrives.
+    pub sustain_days: f64,
+    /// World days between readiness checks; production is metered over each interval.
+    pub check_days: f64,
+    /// A lineage that has arrived and died out goes back on the pending roster (off: it
+    /// stays gone).
+    pub rearrive: bool,
+    /// **How many arrive** (ARRIVAL-3): on, the group that arrives is what the arriving
+    /// check's supply carries at the take share, `floor(supply / need of one unit)`, no
+    /// fewer than `arrival_group` and no more than the founding count the world would have
+    /// placed (scaled by land unless founded per world). Off: exactly `arrival_group`.
+    pub fill: bool,
+    /// The share of its reserve cap a prey carcass carries beyond its body, for the prey
+    /// yield a hunter's readiness reads (the pyramid tool's `carcass_reserve`).
+    pub carcass_reserve: f64,
+}
+
+impl Default for ArrivalConfig {
+    fn default() -> ArrivalConfig {
+        ArrivalConfig {
+            mode: ArrivalMode::ByCapacity,
+            plant_take_share: 0.20,
+            hunter_take_share: 0.25,
+            sustain_days: 1.0,
+            check_days: 1.0,
+            rearrive: false,
+            fill: true,
+            carcass_reserve: 0.5,
+        }
+    }
+}
+
+impl ArrivalConfig {
+    /// Whether the animal lineages arrive by capacity rather than at founding.
+    pub fn by_capacity(&self) -> bool {
+        self.mode == ArrivalMode::ByCapacity
+    }
 }
 
 fn default_arrival_stomach() -> f64 {
@@ -785,12 +861,18 @@ impl Default for FoundingConfig {
             // first sleep at f0 = 1 (was 0.5).
             arrival_reserve: 1.0,
             arrival_stomach: 1.0,
-            starter_litter_organic: 0.2,
+            // ECO-C1 (1 org = 1 kg dry): ~0.5× a 0.12 kg adult littershredder body
+            // (~3 hours of basal upkeep), keeping the pre-kg 0.5-body founding margin.
+            starter_litter_organic: 0.06,
             starter_litter_mineral_fraction: 0.02,
             starter_litter_energy_density: 2.0,
-            accept_founder_hours: 1.0,
+            // ECO-C4a: restored to 0.05 real hours (~3 real min = 0.25 world days of adult upkeep
+            // per founder) now that fresh worlds seed realistic starting plant cover instead of
+            // ~1% pioneer clumps.
+            accept_founder_hours: 0.05,
             clearance_margin_m: 0.03,
             reference_land_m2: 0.0,
+            arrival: ArrivalConfig::default(),
         }
     }
 }
@@ -1119,10 +1201,13 @@ impl Default for ScentConfig {
             diffuse_fraction: 0.5,
             threshold: 1e-6,
             deposit_per_s: 1.0,
-            carrion_per_s: 1.0,
+            // ECO-C1 (1 org = 1 kg dry): a carcass carries much stronger odour than a living body
+            // of equal kg, so a 5-7 kg kill is smelled past a hunter's direct scan and around walls.
+            carrion_per_s: 30.0,
             step_m: 0.5,
             nectar_per_s: 2.25,
-            nectar_full: 0.02,
+            // ECO-C1 (1 org = 1 kg dry): a full bloomcrown/vine flower holds ~2e-4 kg dry nectar.
+            nectar_full: 0.0002,
         }
     }
 }
@@ -1275,5 +1360,143 @@ impl Default for LightConfig {
             expect_min: 0.1,
             loom_tau_s: 1.0,
         }
+    }
+}
+
+/// **A lineage's social memory** (BONDS stage 1, `fauna.founders.<lineage>.social`): the bond
+/// table each body keeps of the others it knows, the pedigree it reads relatedness from, and the
+/// identified scent marks it lays on its ground. `None` for a lineage that keeps no bonds; the
+/// Veilhound's are [`Social::VEILHOUND`]. Time knobs are in world days
+/// ([`LifeConfig::ecological_day_s`]), so they follow the world's day as the pack's times do.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+// A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
+#[serde(default)]
+pub struct Social {
+    /// The most bodies one remembers, slots: a capacity and the cost bound. 8.
+    pub bond_slots: u32,
+    /// A sensed relative this near, both calm, counts as time together, metres. 4.
+    pub bond_near_m: f64,
+    /// Time together that takes a stranger's tie towards `group_level`, world days. 5.
+    pub familiar_after_days: f64,
+    /// Half-life of a tie while apart, world days. 20.
+    pub half_fade_days: f64,
+    /// Resting or eating within `bond_near_m` counts this many times plain time together. 2.
+    pub together_rest_weight: f64,
+    /// Each tick of a food transfer counts this many times time together, on both care ties. 2.
+    pub care_weight: f64,
+    /// A tie at or above this is no longer a stranger's, strength 0-1. 0.25.
+    pub familiar_level: f64,
+    /// A dependent young's care tie never reads under this while it is dependent, strength
+    /// 0-1. 0.5.
+    pub group_level: f64,
+    /// A tie faded under this frees its slot, strength 0-1. 0.05.
+    pub bond_drop: f64,
+    /// The carrier's and the newborn's tie at birth, strength 0-1. 1.
+    pub birth_bond: f64,
+    /// The newborn's tie with its carrier's mate, strength. 0.5.
+    pub birth_bond_others: f64,
+    /// Littermates' tie at birth, strength. 0.5.
+    pub littermate_bond: f64,
+    /// A companion's tie needed to court it, strength. 0.5.
+    pub pair_level: f64,
+    /// How often an unpaired grown adult weighs its candidates, seconds. 10.
+    pub pair_check_s: f64,
+    /// A candidate this related or more waits for `kin_patience_days`, relatedness. 0.25.
+    pub kin_close_r: f64,
+    /// A candidate this related or more is never taken as a mate, relatedness (BONDS-ODOUR,
+    /// Wrysk 2026-12-06). 0.5: parent and young and full siblings; wolves avoid such pairings
+    /// almost completely.
+    pub kin_bar_r: f64,
+    /// Kin this related or more is known for life by the pedigree (a known neighbour, never a
+    /// stranger), relatedness (BONDS-ODOUR). 0.25: parents, young, siblings, half siblings,
+    /// grandparents, aunts and uncles — the family a hound grows up among.
+    pub kin_known_r: f64,
+    /// Time unpaired as an adult before a close relative is accepted, world days. 10.
+    pub kin_patience_days: f64,
+    /// A conception needs the mate met within this, world days. 2.
+    pub mate_recent_days: f64,
+    /// A dependent that met no carer this long follows any grown body of its lineage, world
+    /// days. 0.5.
+    pub orphan_days: f64,
+    /// A den not slept at this long is forgotten, world days. 10.
+    pub den_forget_days: f64,
+    /// A carrier's gestation makes its den **active** (BONDS-DENS: a den that holds a litter,
+    /// the one its packmates converge on) once at most this share of the gestation is left,
+    /// fraction (1: from conception). 0.5.
+    pub den_term_share: f64,
+    /// **Abundance** (BONDS-SECOND, Wrysk 2026-12-05: a second pair breeds "only if theres
+    /// really an abundance of food"): a grown hound's tick counts as abundant while its reserve
+    /// is at or above this share of its cap and it is not hungry ([`crate::pack::hungry`]),
+    /// fraction. Well above the carrier's `pack.breed_reserve_fraction`. 0.85.
+    pub abundance_reserve_fraction: f64,
+    /// The span abundance is read over, world days: one big meal is not abundance. 2.
+    pub abundance_days: f64,
+    /// A hound is in abundance when at least this share of the last `abundance_days` was
+    /// abundant (the conception hold's reading, [`crate::SurplusWindow`]), fraction; 0 lifts
+    /// the gate. 0.8.
+    pub abundance_share: f64,
+    /// Side of a mark cell, metres (columns; height ignored). 2.
+    pub mark_cell_m: f64,
+    /// Read-time half-life of a mark, world days. 2.
+    pub mark_half_life_days: f64,
+    /// A mark counts while its fade is above this fraction. 0.25 (about two half-lives).
+    pub mark_fresh: f64,
+    /// A body re-marks its own cell no sooner than this, world days. 0.5.
+    pub mark_refresh_days: f64,
+    /// Founding and arrival place a new group's den at least this far from the dens living
+    /// bodies remember, metres. 20.
+    pub found_den_spacing_m: f64,
+    /// **Pack odour** (BONDS-ODOUR, [`crate::odour`]): two hounds are one pack when their
+    /// odours overlap at least this much, fraction. 0.6: above one half, so a hound matches
+    /// one pure pack at most, and a newcomer counts once most of its smell is the pack's.
+    pub odour_match: f64,
+    /// A hound asleep beside sleeping kin moves its odour toward theirs by its sensing
+    /// interval over this, world days of sensed sleep (a time constant: it passes
+    /// `odour_match` after about 0.9 of it). 3: a few nights' sleep together, ahead of the
+    /// five days of time together that make a companion familiar.
+    pub odour_take_days: f64,
+}
+
+impl Social {
+    /// The Veilhound's table (the stage-1 bond plan, 2026-12-04).
+    pub const VEILHOUND: Social = Social {
+        bond_slots: 8,
+        bond_near_m: 4.0,
+        familiar_after_days: 5.0,
+        half_fade_days: 20.0,
+        together_rest_weight: 2.0,
+        care_weight: 2.0,
+        familiar_level: 0.25,
+        group_level: 0.5,
+        bond_drop: 0.05,
+        birth_bond: 1.0,
+        birth_bond_others: 0.5,
+        littermate_bond: 0.5,
+        pair_level: 0.5,
+        pair_check_s: 10.0,
+        kin_close_r: 0.25,
+        kin_bar_r: 0.5,
+        kin_known_r: 0.25,
+        kin_patience_days: 10.0,
+        mate_recent_days: 2.0,
+        orphan_days: 0.5,
+        den_forget_days: 10.0,
+        den_term_share: 0.5,
+        abundance_reserve_fraction: 0.85,
+        abundance_days: 2.0,
+        abundance_share: 0.8,
+        mark_cell_m: 2.0,
+        mark_half_life_days: 2.0,
+        mark_fresh: 0.25,
+        mark_refresh_days: 0.5,
+        found_den_spacing_m: 20.0,
+        odour_match: 0.6,
+        odour_take_days: 3.0,
+    };
+}
+
+impl Default for Social {
+    fn default() -> Social {
+        Social::VEILHOUND
     }
 }

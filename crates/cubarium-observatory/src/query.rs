@@ -361,7 +361,7 @@ fn core_of<'c>(config: &'c FaunaConfig, a: &Animal) -> &'c SpeciesConfig {
 pub fn stage_of(config: &FaunaConfig, a: &Animal) -> LifeStage {
     if a.attached.is_some() {
         LifeStage::Rider
-    } else if a.pack.is_some_and(|p| p.pup) {
+    } else if cubarium_voxel_fauna::social::dependent(config, a) {
         LifeStage::Pup
     } else if a.body >= core_of(config, a).birth_body {
         LifeStage::Adult
@@ -438,6 +438,30 @@ pub struct Populations {
     pub plants: Vec<PlantPopulation>,
     pub vines: VineCount,
     pub ground: GroundStocks,
+    #[serde(default)]
+    pub social: SocialCensus,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocialCensus {
+    pub packs: usize,
+    pub pairs: usize,
+    pub loners: usize,
+    pub strays: usize,
+    pub dependants_by_group: Vec<(u64, usize)>,
+}
+
+impl SocialCensus {
+    pub fn of(fauna: &Fauna) -> Self {
+        let read = cubarium_voxel_fauna::social::groups(fauna);
+        Self {
+            packs: read.groups.len(),
+            pairs: read.pairs(),
+            loners: read.loners.len(),
+            strays: read.strays.len(),
+            dependants_by_group: read.groups.iter().map(|g| (g.label, g.dependants.len())).collect(),
+        }
+    }
 }
 
 /// [`Populations`] of the two layers. Every lineage and species is listed, a dead one
@@ -536,6 +560,7 @@ pub fn populations(flora: &Flora, fauna: &Fauna) -> Populations {
         plants[seed.species.index()].seed_bank += seed.organic;
     }
     Populations {
+        social: SocialCensus::of(fauna),
         tick: av.tick,
         animals,
         plants,
@@ -625,10 +650,20 @@ pub struct AnimalRow {
     /// The support face it stands on, as voxel indices.
     pub site: [u32; 3],
     pub pack: Option<u64>,
+    /// BONDS-ODOUR: its pack odour, `(founding label, weight)` heaviest first; empty for a
+    /// body that carries none. The read-out groups packs by it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub odour: Vec<(u64, f64)>,
 }
 
 /// [`AnimalRow`] of one body.
 pub fn animal_row(fauna: &Fauna, a: &Animal) -> AnimalRow {
+    let group = a.founder.filter(|&f| fauna.config().founder(f).social.is_some())
+        .and_then(|_| cubarium_voxel_fauna::social::group_of(fauna, a.id));
+    row_with_group(fauna, a, group)
+}
+
+fn row_with_group(fauna: &Fauna, a: &Animal, group: Option<u64>) -> AnimalRow {
     let config = fauna.config();
     let core = core_of(config, a);
     let cap = core.reserve_of(a.body);
@@ -655,13 +690,17 @@ pub fn animal_row(fauna: &Fauna, a: &Animal) -> AnimalRow {
         z_m: a.pose.z,
         heading_rad: a.pose.heading_rad,
         site: [a.site.x, a.site.y, a.site.z],
-        pack: a.pack.map(|p| p.pack),
+        pack: group,
+        odour: fauna
+            .odour_of(a.id)
+            .map_or_else(Vec::new, |o| o.entries().map(|(k, w)| (cubarium_voxel_fauna::odour::Odour::label(k), w)).collect()),
     }
 }
 
 /// Every living body, by id.
 pub fn animals(fauna: &Fauna) -> Vec<AnimalRow> {
-    fauna.view().animals.iter().map(|a| animal_row(fauna, a)).collect()
+    let groups = cubarium_voxel_fauna::social::groups(fauna);
+    fauna.animals().iter().map(|a| row_with_group(fauna, a, groups.group_of(a.id))).collect()
 }
 
 /// One stomach pool, by food.
@@ -669,6 +708,14 @@ pub fn animals(fauna: &Fauna) -> Vec<AnimalRow> {
 pub struct FoodAmount {
     pub food: String,
     pub organic: f64,
+}
+
+/// A bond as shown by the inspector, at its current strength.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimalBond {
+    pub peer: u64,
+    pub kind: cubarium_voxel_fauna::bonds::BondKind,
+    pub strength: f64,
 }
 
 /// A living body in full: its row, and what the row leaves out.
@@ -698,9 +745,17 @@ pub struct AnimalDetail {
     pub given: f64,
     /// Born in the world (not founded or introduced).
     pub native: bool,
-    /// A pack body's den face and whether it is a pup.
+    /// The den face this body remembers.
     pub den: Option<[u32; 3]>,
     pub pup: bool,
+    #[serde(default)]
+    pub mate: Option<u64>,
+    /// Relatedness to the mate from the two pedigrees ([`Fauna::relatedness`]): 0.5 for
+    /// parent and young or full siblings, 0 for no shared ancestor.
+    #[serde(default)]
+    pub mate_relatedness: Option<f64>,
+    #[serde(default)]
+    pub bonds: Vec<AnimalBond>,
 }
 
 /// [`AnimalDetail`] of the living body `id`, or `None` when no body of that id lives.
@@ -712,11 +767,27 @@ pub fn animal(fauna: &Fauna, id: u64) -> Option<AnimalDetail> {
 /// [`animal`] for a body already in hand (one of `fauna`'s): a publication walks every body
 /// and need not look each one up again by id.
 pub fn animal_detail(fauna: &Fauna, a: &Animal) -> AnimalDetail {
+    detail_with_row(fauna, a, animal_row(fauna, a))
+}
+
+pub(crate) fn animal_details(fauna: &Fauna) -> Vec<AnimalDetail> {
+    let groups = cubarium_voxel_fauna::social::groups(fauna);
+    fauna.animals().iter().map(|a| {
+        detail_with_row(fauna, a, row_with_group(fauna, a, groups.group_of(a.id)))
+    }).collect()
+}
+
+fn detail_with_row(fauna: &Fauna, a: &Animal, row: AnimalRow) -> AnimalDetail {
+    use cubarium_voxel_fauna::bonds::BondKind;
+
     let id = a.id;
     let tick = fauna.view().tick;
-    let den = a.pack.and_then(|m| fauna.packs().iter().find(|p| p.id == m.pack)).map(|p| [p.den.x, p.den.y, p.den.z]);
+    let den = fauna.den_of(id).map(|s| [s.x, s.y, s.z]);
+    let bonds = a.founder.filter(|&f| fauna.config().founder(f).social.is_some())
+        .map_or_else(Vec::new, |_| fauna.bonds_of(id));
+    let mate = bonds.iter().find(|b| b.kind == BondKind::Mate).map(|b| b.peer);
     AnimalDetail {
-        row: animal_row(fauna, a),
+        row,
         reserve: a.reserve,
         mineral: a.mineral,
         stomach: Food::ALL
@@ -735,6 +806,9 @@ pub fn animal_detail(fauna: &Fauna, a: &Animal) -> AnimalDetail {
         given: a.reproduction.given,
         native: a.reproduction.native,
         den,
-        pup: a.pack.is_some_and(|p| p.pup),
+        pup: cubarium_voxel_fauna::social::dependent(fauna.config(), a),
+        mate,
+        mate_relatedness: mate.and_then(|m| fauna.relatedness(id, m)),
+        bonds: bonds.into_iter().map(|b| AnimalBond { peer: b.peer, kind: b.kind, strength: b.strength }).collect(),
     }
 }

@@ -86,6 +86,9 @@ use cubarium_voxel_fauna::{Fauna, FaunaParam, Senses};
 use cubarium_voxel_flora::Flora;
 
 mod arena;
+pub mod arrival;
+#[cfg(test)]
+mod arrival_tests;
 pub mod colony_start;
 pub mod edit;
 pub mod engagement;
@@ -107,6 +110,7 @@ mod grown_tests;
 mod genome_tests;
 pub mod habitat;
 pub mod params;
+pub mod pyramid;
 #[cfg(test)]
 mod introduce_tests;
 pub mod saved;
@@ -117,7 +121,7 @@ pub mod staged;
 pub use arena::{
     ARENA_BYSTANDERS, ARENA_FOUNDERS, ARENA_DEPTH, ARENA_HEIGHT, ARENA_VOXEL_M, ARENA_WIDTH, Arena, ArenaGrid,
     arena_start_hour,
-    BROWSER_FOLIAGE_PER_STAND, FOUNDER_START, GROUND_Y, PatchKind, Placement,
+    BROWSER_FOLIAGE_PER_STAND, FOUNDER_START, GROUND_Y, LITTER_PER_TILE, PatchKind, Placement,
     REACQUISITION_INITIAL_PATCH_FRACTION, REACQUISITION_LITTER_PER_PATCH, ReacquisitionArena,
     SuccessorBand, edible_stock, populate,
 };
@@ -816,6 +820,12 @@ impl Sim {
     ///   over `threads`. Left serial: the chained tick's withdrawals (each a world command),
     ///   the feed's pool withdrawals, deaths, decomposition, the seed bank and propagation.
     pub fn step(&mut self) {
+        // ARRIVAL: once a world day, between ticks, the pending roster's readiness check
+        // (`arrival::check`); a lineage that arrives is introduced before the reconcile below
+        // gives its bodies their entities. Every other tick this is one comparison.
+        if matches!(self.mode, ScheduleMode::Live) && self.fauna.arrivals().due(arrival::now_s(self.world())) {
+            self.with_layers_mut(|world, flora, fauna| arrival::check(world, flora, fauna));
+        }
         // ECS-S1b: what a host changed between ticks (an introduction, an edit) gets its
         // entities before the tick's first component-mode stage.
         self.fauna.reconcile();

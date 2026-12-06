@@ -38,7 +38,7 @@ fn world(w: u32, d: u32) -> World {
         height: 24,
         depth: d,
         voxel_m: V,
-        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, length_min: 120.0, ..Default::default() },
         ..VoxelConfig::default()
     });
     for z in 0..d {

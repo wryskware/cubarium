@@ -707,16 +707,16 @@ pub(crate) fn teacher_label_of(
             }
             S::Pack => {
                 let name = fauna.side.pack_hint().get(&a.id).copied().unwrap_or("search");
-                let target = a.pack.and_then(|m| fauna.pack(m.pack)).and_then(|p| p.target);
+                let target = crate::pack::tactics::memory(fauna, a.id).target;
                 let subject = match (name, target) {
                     ("stalk" | "drive", Some(id)) => body_subject(fauna, rec, id),
-                    ("den", _) => a.pack.and_then(|m| fauna.pack(m.pack)).map_or(Subject::None, |p| {
+                    ("den", _) => crate::pack::den_of(fauna, a.id).map_or(Subject::None, |den| {
                         let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
                         Subject::Place {
                             kind: PlaceKind::Den,
-                            x: (f64::from(p.den.x) + 0.5) * v,
-                            z: (f64::from(p.den.z) + 0.5) * v,
-                            y_m: crate::surface_m(p.den.y, v),
+                            x: (f64::from(den.x) + 0.5) * v,
+                            z: (f64::from(den.z) + 0.5) * v,
+                            y_m: crate::surface_m(den.y, v),
                             seen_tick: fauna.tick,
                         }
                     }),

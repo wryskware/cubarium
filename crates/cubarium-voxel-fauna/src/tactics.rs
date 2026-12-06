@@ -3,16 +3,16 @@
 //! brief `design/handoffs/vh-tactics-2026-10-12.md`).
 //!
 //! A child of [`crate::pack`]: it reuses the pack's walking, routing and strike-approach rules
-//! (`route_go`, `route_step`, `close_in`, `way_home`, `keep_out`). With [`Tactics::enabled`]
-//! (the Veilhound's default) [`crate::pack::steer`] runs [`tactic`] in place of the old pack
-//! tactic, which stays behind the switch as the comparison arm.
+//! (`route_go`, `route_step`, `close_in`, `way_home`). [`crate::pack::steer`] always runs
+//! [`tactic`] (BONDS stage 1 removed the old pack tactic and its switch).
 //!
 //! # What a hound reads (§2.1, §11.2)
 //!
 //! Its own body (pose, size, wound, reserve, stamina), its own percept record (prey, kin and
 //! threat tracks with what sight saw of them, the carcasses it scanned, the scent), the calls
-//! it heard ([`crate::calls`]), its den (a home place it always knows), the other packs' dens
-//! (their scent-marked territories) and its own tactical memory ([`Hound`]). Never another
+//! it heard ([`crate::calls`]), its den (a home place it always knows), the ground under it as
+//! its marks read ([`crate::marks::Ground`]; BONDS stage 1) and its own tactical memory
+//! ([`Hound`]). Never another
 //! body's record or hunger, a packmate it does not sense, a true position, the pack's target
 //! or feast. What it sees of a sensed body is read off the track (size, lame, posture,
 //! heading, moving) or, for a visible act, off that body only while a sight track of it is
@@ -61,8 +61,10 @@ use crate::perception::{SIGHT, posture};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tactics {
-    /// On: this module's tactic. Off: the old pack tactic (the comparison arm). A switch.
-    pub enabled: bool,
+    /// **Foreign ground** (BONDS stage 1, [`crate::marks::Ground::is_foreign`]): a chase's
+    /// value carries this cost, meals, while the hound stands on ground freshly marked by
+    /// others and not by its own. It replaced the old territory rule, which read every den.
+    pub foreign_ground_risk: f64,
     /// **Meat**: a prey of length `l` is worth `(l / own length)^meat_exp` (mass goes as
     /// length cubed).
     pub meat_exp: f64,
@@ -305,16 +307,112 @@ pub struct Tactics {
     /// A carcass within this of where its target was last sensed, when the target is gone
     /// from its senses, is its kill. Metres.
     pub kill_site_m: f64,
-    /// **The breeder's den hold** (VH-HOLD; PIT-2's `Pack::whelp_at_den`): a hungry breeder
-    /// carrying a litter stays at its den, but leaves to hunt once its own hunger (1 − its
-    /// reserve fraction) is at or past this, 0..1 (1: only an emergency releases it; 0: never
-    /// held hungry).
-    pub whelp_leave_hunger: f64,
-    /// ...and leaves with a hunt it senses (a switch): a hunt cue it hears, a hunt already in
-    /// hand, or a grown packmate it sees walking away from the den outside the den radius,
-    /// heading within `whelp_leave_deg` of straight away from it. Degrees.
-    pub whelp_join_hunt: bool,
-    pub whelp_leave_deg: f64,
+    /// **BONDS-STAY, the den hold near term** (Wrysk 2026-12-05: "she stays and is fed like
+    /// wolves do"; PIT-2's `Pack::whelp_at_den`, [`crate::pack::holds_den`]): a carrier whose
+    /// gestation has this share or less of its length left holds its den — hungry, it does not
+    /// leave to hunt or patrol, only in its emergency — and relies on its packmates to feed it
+    /// ([`crate::pack::provision`]), as a mother with young under the travel age does. 0..1
+    /// (0: no carrier holds; 1: the whole gestation). Fraction of the gestation.
+    pub hold_term_share: f64,
+    /// **BONDS P4, the meeting ladder** ([`meeting`]): a grown hound that senses a grown
+    /// Veilhound not of its pack by odour (a neighbour or a stranger)
+    /// within this starts a meeting with the nearest. Metres.
+    pub meet_m: f64,
+    /// ...it displays (stands facing it; a regroup howl as it starts) for this long before it
+    /// may strike one facing it or chase one out of touch; one it sees breaking off (turned
+    /// away from it) ends the display there and is chased at once (BONDS-CHASE, Wrysk
+    /// 2026-12-06). Seconds.
+    pub display_s: f64,
+    /// ...at every step it yields (breaks off home and writes the other as a rival it lost to)
+    /// while its resolve is under this × the other side's apparent strength
+    /// (`resolve_ally`, + `resolve_old` for an old one, per grown opponent it senses, × that
+    /// one's length over its own). Ratio.
+    pub yield_ratio: f64,
+    /// ...one that does not yield chases the other, anywhere (BONDS-RESOLVE, Wrysk
+    /// 2026-12-05: "chase anywhere up to the limit like wolves do"), no farther than this from
+    /// where the chase began, and strikes it in touch. Metres.
+    pub chase_max_m: f64,
+    /// **BONDS-CHASE, the chase's pace** (Wrysk 2026-12-06): a fraction between the body's
+    /// cruise (0) and its sprint (1, [`crate::gait::sprint_forward`]; held as the sprint gate
+    /// allows) at which it runs at the other in the chase. A placeholder: the higher, the more
+    /// dangerous the chase (at 0 an unhurt hound breaking off at its sprint is not caught).
+    /// Fraction.
+    pub chase_speed: f64,
+    /// **Resolve** (BONDS-RESOLVE, Wrysk 2026-12-05: "follow the wolves": numbers and old
+    /// hounds decide, own ground does not), added: its den within 2 × `den_radius_m`, its own
+    /// dependent young sensed, and `resolve_ally` for itself and per grown packmate sensed
+    /// (`resolve_ally` + `resolve_old` for an old one; a packmate's × its length over the
+    /// hound's own, as an opponent's: BONDS-BATCH3, Wrysk 2026-12-06). Resolve.
+    pub resolve_den: f64,
+    pub resolve_young: f64,
+    /// ...**its mouth on the meat** (BONDS-RIVAL-MEAT, Wrysk 2026-12-06: "1, mouth on the meat
+    /// adds resolve"): added while its mouth is on the meat ([`crate::hunt::mouth_at_meat`]: a
+    /// usable carcass under its mouth from where it stands, facing it; eating now or not:
+    /// BONDS-RIVAL-MEAT2). Unlike the den, it shows: it
+    /// also counts on the other side for an opponent that sees it so (sight among the senses
+    /// that last detected it), so whoever is back on the meat first holds it. Resolve.
+    pub resolve_meat: f64,
+    pub resolve_ally: f64,
+    /// ...an **old** grown hound (itself, a packmate or an opponent: its age, read as
+    /// [`old_hound`] does, at or past `old_age` × its lineage's `independence_age_s`) counts
+    /// this much more than `resolve_ally` on its side. Resolve.
+    pub resolve_old: f64,
+    /// ...the age at which a grown hound is old, in multiples of `independence_age_s`.
+    pub old_age: f64,
+    /// ...× 0.5^(its own wound / this): a wounded hound yields sooner. Wound.
+    pub resolve_wound_half: f64,
+    /// ...× (1 + this) against a rival it beat, × (1 − this) against one it lost to (its own
+    /// rival slot), so the same two settle at display next time. Fraction.
+    pub rival_factor: f64,
+    /// **BONDS-RIVAL, the rival kept through a short loss of the senses** (Wrysk 2026-12-06:
+    /// "the meeting goes on until one side yields, the loser leaves and the winner eats"): a
+    /// hound in a meeting it has not yielded that no longer senses its rival (turned away, the
+    /// rival behind it) keeps the meeting this long from the tick it last sensed it, turning to
+    /// face where it last sensed it ([`Meeting::seen`]); sensed again, the meeting goes on.
+    /// Past it, the meeting ends as before. 0: it ends at once. A placeholder. Seconds.
+    pub rival_keep_s: f64,
+    /// **BONDS-RIVAL-MEAT3, a hound that yielded keeps off** (what yielding means; the parent's
+    /// rule on Wrysk's standing go, 2026-12-06): for this long from its yield
+    /// ([`Meeting::keep_off`]) it does not come within `meet_m` of the one it yielded to while
+    /// it senses it: inside, it breaks off again (at its sprint); within a body length beyond,
+    /// it stands facing it; farther, it does as it would. Its real need (its reserve, less what
+    /// it holds back, under `border_cross_reserve` of its cap) ends it early. 0: it may come
+    /// straight back. A placeholder. Seconds.
+    pub yield_keep_off_s: f64,
+    /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
+    /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
+    /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there by the paths,
+    /// floors and ration that feed a wounded packmate, after the begging pups and (BONDS-STAY,
+    /// Wrysk 2026-12-05, "1, pups then the mother then wounded") before the wounded. Off: only
+    /// pups and the wounded are fed. A switch, read on the giver's lineage.
+    pub feed_carrier: bool,
+    /// **BONDS-GORGE, a well-stocked hound rests** (Wrysk 2026-12-05: "gorge then rest like
+    /// wolves do"; [`crate::pack::searches`]): a hound whose appetite is open
+    /// ([`crate::pack::hungry`]: its stomach) gets up to look for food — stays up or wakes out
+    /// of its hours ([`crate::pack::wants_rest`]) and patrols ([`search`]) — only while its
+    /// reserve, less what it holds back ([`crate::step::hunger`]), is under this share of its
+    /// cap. At or above it, it rests on an empty stomach. Its appetite still decides whether
+    /// it eats. 1: any reserve short of full gets it up; 0: only its emergency. Fraction.
+    pub search_reserve: f64,
+    /// **BONDS-BATCH2, the patrol keeps off foreign ground** (Wrysk 2026-12-05: "1, keep off
+    /// unless in real need like wolves do"; [`keeps_off`]): a searching hound standing on ground
+    /// another pack marked fresh ([`crate::pack::foreign_to`]) turns back and patrols elsewhere
+    /// while its reserve, less what it holds back ([`crate::step::hunger`]), is at or above this
+    /// share of its cap; under it, it crosses. 0: it never crosses; 1: it crosses unless its
+    /// reserve is full. Fraction.
+    pub border_cross_reserve: f64,
+    /// **BONDS-ODOUR, lean parents cut grown young off kills** (Wrysk 2026-12-06, decided:
+    /// "in lean times parents cut their grown young off kills"; [`lean_warning`]): a parent at
+    /// a kill whose reserve, less what it holds back ([`crate::step::hunger`]), is under this
+    /// share of its cap warns off a grown young of its own by display, never a strike. 0: never
+    /// lean. Fraction.
+    pub lean_reserve: f64,
+    /// ...a grown young of its own (by the pedigree) within this of it is warned off. Metres.
+    pub lean_warn_m: f64,
+    /// ...a warned young keeps off, standing clear of the parent by more than `lean_warn_m`,
+    /// for this long after the last warning it saw ([`warned_off`]). It stays of the pack.
+    /// Seconds.
+    pub lean_warn_hold_s: f64,
 }
 
 impl Default for Tactics {
@@ -342,7 +440,7 @@ impl Tactics {
     /// - encircle beyond a kick's reach (0.6 of the kicker's length) plus 0.5 m, repulsion
     ///   inside 1.5 × that (Escobedo et al. 2014: `da = 1.5 dc`).
     pub const VEILHOUND: Tactics = Tactics {
-        enabled: true,
+        foreign_ground_risk: 0.5,
         meat_exp: 3.0,
         meat_by_mass: true,
         usable_meals: true,
@@ -446,12 +544,59 @@ impl Tactics {
         time_strikes: true,
         lead_close: true,
         kill_site_m: 2.0,
-        // VH-HOLD (placeholders): a breeder holds hungry at the den down to half its reserve,
-        // and leaves with a hunt it hears or sees leave (a packmate heading within a right
-        // angle of straight away from the den).
-        whelp_leave_hunger: 0.5,
-        whelp_join_hunt: true,
-        whelp_leave_deg: 90.0,
+        // BONDS-STAY (a placeholder): the last third of the gestation, about the last three of
+        // a wolf's nine weeks, when the mother keeps to the den while the others bring food.
+        hold_term_share: 1.0 / 3.0,
+        // BONDS P4 (placeholders, the bond plan's §6): a meeting from 8 m, ten seconds of
+        // display, a yield under 0.8 of the other side, a chase of at most 15 m; own young
+        // count a whole unit, the den and each grown hound half; resolve halves at a wound of
+        // a half; a rival met before moves it by half. BONDS-RESOLVE (placeholders): in 121
+        // Yellowstone encounters an extra old wolf (6+ years) raised the odds of winning about
+        // as much as an extra wolf (x2.5 against x2.4), so an old hound counts as two
+        // (`resolve_old` = `resolve_ally`); old from 4 x the age of independence, 80 days of
+        // the shipped clocks' 120-day median life (its last third).
+        meet_m: 8.0,
+        display_s: 10.0,
+        yield_ratio: 0.8,
+        chase_max_m: 15.0,
+        // BONDS-CHASE (a placeholder): the chase at cruise, as before.
+        chase_speed: 0.0,
+        resolve_den: 0.5,
+        resolve_young: 1.0,
+        // BONDS-RIVAL-MEAT (a placeholder; wolves respect a wolf in possession of food, but a
+        // larger pack takes a carcass): as the den, half a grown hound. A lone unhurt feeder
+        // then reads 0.5 + 0.5 = 1 against one equal arrival's 0.5, and the arrival reads
+        // 0.5 under 0.8 x (0.5 + 0.5) = 0.8 and yields at the display; two arrivals read
+        // 1.0, not under 0.8 x 1, so numbers still decide.
+        resolve_meat: 0.5,
+        resolve_ally: 0.5,
+        resolve_old: 0.5,
+        old_age: 4.0,
+        resolve_wound_half: 0.5,
+        rival_factor: 0.5,
+        // BONDS-RIVAL (a placeholder): a few seconds, time for a standing hound to turn about
+        // and look again; short enough that a rival truly gone is let go.
+        rival_keep_s: 3.0,
+        // BONDS-RIVAL-MEAT3 (a placeholder): a minute, long enough that the winner of a carcass
+        // gets a real feed before a hungry loser tries again, not so long that it gives the meat up.
+        yield_keep_off_s: 60.0,
+        // BONDS-CARRIER: packmates feed a hungry carrier at the den.
+        feed_carrier: true,
+        // BONDS-GORGE (placeholder): a day's awake basal upkeep is about 1.4 of a grown
+        // hound's reserve cap (`maintenance_per_s` x 7200 s / `reserve_cap`), so no line keeps
+        // a day in hand; 0.7 gets it up with about 60 world minutes of awake upkeep left, some
+        // seven times the old 10 % emergency point.
+        search_reserve: 0.7,
+        // BONDS-BATCH2 (placeholder): real need, well under the search line and three times the
+        // old 10 % emergency point.
+        border_cross_reserve: 0.3,
+        // BONDS-ODOUR (placeholders): lean above the border line (0.3, real need), so a parent
+        // keeps a kill from its grown young before it would cross into another pack's ground;
+        // two body lengths of a grown hound for the warning; the hold about one display and a
+        // meal's first bites, so the young is warned again if the parent is still lean.
+        lean_reserve: 0.4,
+        lean_warn_m: 2.0,
+        lean_warn_hold_s: 20.0,
     };
 }
 
@@ -520,18 +665,11 @@ pub struct Hound {
     /// give-up clock runs on through a load as in the running world (LOAD-EQUAL).
     #[serde(default)]
     pub trail: [u64; 2],
-    /// **VH-DRAG** ([`drag_home`]): the kill it drags home, by remains id (REMAINS), and the
-    /// tick that kill was made. Saved by name (`#[serde(default)]`): a load continues the
-    /// drag. Saved under a new name (REMAINS): an older save's drag face is ignored.
-    #[serde(default, rename = "drag_id")]
-    pub drag: Option<u64>,
+    /// **BONDS-PATROL, the spent trail** ([`carrion_trail`]): it gave a carrion trail up and
+    /// has smelled carrion ever since, so the scent it smells is the one it gave up; cleared
+    /// the first sample it smells none. Saved by name.
     #[serde(default)]
-    pub drag_since: u64,
-    /// Its last decision was a drag step, so its walk carries the carcass ([`drag_carcasses`]).
-    /// Saved by name: a decision holds until the next one, so a load between two carries the
-    /// body on the next step as the running world does (LOAD-EQUAL).
-    #[serde(default)]
-    pub dragging: bool,
+    pub trail_spent: bool,
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
     /// latch started running (0: clock reset). A meal that builds reserve resets it before
     /// desperation only; the latch going off always resets it.
@@ -547,6 +685,105 @@ pub struct Hound {
     /// emergency latch goes off. Older saves start without this latch set.
     #[serde(default)]
     pub desperate: bool,
+    /// **Its feast** (BONDS stage 1, the bookkeeping the pack record held): the kill it last
+    /// ate at, by remains id, and the carrion it ate there since; a readout for the census
+    /// ([`crate::PackEvent::FeastEnd`]), read by no rule. By name.
+    #[serde(default)]
+    pub feast: Option<u64>,
+    #[serde(default)]
+    pub feast_eaten: f64,
+    /// **Its meeting** (BONDS P4, [`meeting`]): the grown non-packmate it faces and the step
+    /// it stands at. By name; a save without it reads no meeting.
+    #[serde(default)]
+    pub meet: Meeting,
+    /// **BONDS-PUPFLEE, the stranger a pup sensed** ([`pup_alarmed`]): the last tick this
+    /// dependent pup sensed a grown Veilhound not of its pack (0: never); it
+    /// keeps to its den while that is within `pup_flee_hold_s`. By name; a save without it
+    /// reads no stranger.
+    #[serde(default)]
+    pub stranger_tick: u64,
+    /// **BONDS-PUPFOLLOW, the carer a pup trails** ([`pup_trail`]): the grown packmate this
+    /// travelling pup follows out from its den (`None`: none), where it last sensed it and the
+    /// tick it did. By name; a save without them reads no carer.
+    #[serde(default)]
+    pub carer: Option<u64>,
+    #[serde(default)]
+    pub carer_at: [f64; 2],
+    #[serde(default)]
+    pub carer_tick: u64,
+    /// **BONDS-ODOUR, the grown young this lean parent warns off its kill** ([`lean_warning`]),
+    /// and the tick it last did (0: never). By name.
+    #[serde(default)]
+    pub warns: Option<u64>,
+    #[serde(default)]
+    pub warn_tick: u64,
+}
+
+/// The step a hound stands at in a meeting ([`meeting`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MeetPhase {
+    #[default]
+    None,
+    /// Standing, facing the other.
+    Display,
+    /// Running at the other, anywhere, within `chase_max_m` of where the chase began.
+    Chase,
+    /// In touch after the display, the other facing it or caught in the chase: striking it.
+    Fight,
+    /// Breaking off home.
+    Yield,
+}
+
+/// **A hound's meeting** (BONDS P4): its own, in its tactical memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meeting {
+    /// The one it faces.
+    pub rival: Option<u64>,
+    pub phase: MeetPhase,
+    /// The tick the meeting began (its display's start).
+    pub since: u64,
+    /// Its chase began (once a meeting), and where.
+    pub chased: bool,
+    pub chase_from: [f64; 2],
+    /// Its fight began (counted once a meeting, however often a chase and a fight alternate).
+    pub fought: bool,
+    /// Where it last sensed the other.
+    pub seen: [f64; 2],
+    /// **BONDS-RIVAL:** the tick it last sensed the other ([`Tactics::rival_keep_s`]). By name;
+    /// a save without it reads 0 (the hold run out).
+    pub seen_tick: u64,
+    /// The other was last seen turned away from it (heading within `flee_deg` of straight
+    /// away): breaking off.
+    pub away: bool,
+    /// **BONDS-RIVAL-MEAT3:** the one it last yielded to and the tick it yielded
+    /// ([`Tactics::yield_keep_off_s`]); kept when the meeting ends ([`Meeting::over`]), cleared
+    /// when the keep-off has run or its real need ends it. By name; a save without it reads none.
+    pub keep_off: Option<(u64, u64)>,
+    /// **BONDS-RIVAL-LAND:** where it last sensed the one it keeps off ([`Meeting::keep_off`]):
+    /// with that one out of its senses it walks on until it is `meet_m` from here. Kept when the
+    /// meeting ends, as `keep_off` is. By name; a save without it reads the origin.
+    pub keep_off_seen: [f64; 2],
+    /// **BONDS-RIVAL-END:** the one its last meeting that it did not yield ended on: while that
+    /// one keeps off it by its own yield record ([`Meeting::keep_off`]) it does not open a meeting
+    /// with it again. Kept when the meeting ends; cleared once that record is gone. By name; a
+    /// save without it reads none.
+    pub ran_off: Option<u64>,
+}
+
+impl Meeting {
+    /// The meeting over: no rival, no phase; what it keeps of the yield ([`Meeting::keep_off`])
+    /// carried.
+    pub fn over(self) -> Meeting {
+        Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, ran_off: self.ran_off, ..Meeting::default() }
+    }
+
+    /// Whether this hound is in a contest with body `other`: every meeting is one (it
+    /// displays, chases, fights or yields). Time in a contest is not calm time together: its
+    /// tie to the one it contests does not grow (`perception::social_sense`).
+    pub fn contests(&self, other: u64) -> bool {
+        self.phase != MeetPhase::None && self.rival == Some(other)
+    }
 }
 
 impl Hound {
@@ -729,14 +966,15 @@ fn sizes_est(config: &crate::FaunaConfig, t: &Track) -> (f64, f64) {
 }
 
 /// The kin tracks a hound reads as its grown packmates: own lineage, not young-looking,
-/// fresh within the subject's expiry.
+/// fresh within the subject's expiry, and (BONDS-ODOUR) a packmate by odour
+/// ([`crate::pack::packmate`]), so two groups that meet never hunt as one.
 fn mates_of(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, tac: &Tactics, lost_s: f64) -> Vec<Track> {
     let fauna = &fauna.see();
     let now = fauna.tick;
     fauna.percept(me).map_or_else(Vec::new, |p| {
         p.tracks()
             .iter()
-            .filter(|t| t.known && t.class == class::KIN && !looks_young(&fauna.config, tac, t) && age_s(t, now) <= lost_s)
+            .filter(|t| t.known && t.class == class::KIN && !looks_young(&fauna.config, tac, t) && age_s(t, now) <= lost_s && crate::pack::packmate(fauna, me, t.id))
             .copied()
             .collect()
     })
@@ -913,6 +1151,15 @@ fn takes(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, h: &crate::Hunter
     if h.prey_juveniles_only[pf.index()] && adult {
         return false;
     }
+    // ARRIVAL-2: a prey it judges too small to be worth its while is not a target
+    // ([`crate::Hunter::worth_hunting`], its estimated size against its lineage's adult's).
+    let own_adult = fauna.animals[i].founder.map_or(0.0, |f| {
+        let p = fauna.config.founder(f);
+        p.size(p.core.body_max)
+    });
+    if !h.worth_hunting(sizes_est(&fauna.config, t).0, own_adult) {
+        return false;
+    }
     // TEMPERAMENT: a bold hound takes on relatively bigger prey.
     let ratio = crate::temperament::Dials::of(&fauna.config, &fauna.animals[i]).hunter(h).prey_max_ratio;
     sizes_est(&fauna.config, t).1 <= ratio * window
@@ -939,23 +1186,23 @@ pub(crate) fn choose(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, exclu
     let tac = crate::temperament::Dials::of(&fauna.config, a).tactics(&pk.tactics);
     let h = phys.active_hunter()?;
     let lost = phys.intent.subject_lost_s;
-    let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
     let ring = fauna.geometry_wrap();
     let me = Me::of(fauna, a);
     let mem = memory(fauna, a.id);
     let prey = prey_of(fauna, a.id, lost);
     let mates = mates_of(fauna, a.id, &tac, lost);
     let window = sensed_window(fauna, a, &mates, &pk, ring);
-    let own = a.pack.map(|m| m.pack);
+    // BONDS stage 1: on foreign ground a chase costs `foreign_ground_risk` meals.
+    let foreign = fauna.percept(a.id).is_some_and(|p| p.ground.is_foreign());
     let mut best: Option<Pick> = None;
     for t in &prey {
         if exclude.contains(&t.id) || mem.shuns(t.id, fauna.tick) || !takes(fauna, i, &h, t, window) {
             continue;
         }
-        if own.is_some_and(|own| trespass(fauna, own, t.x, t.z, &pk, v, ring)) {
-            continue;
+        let mut s = assess(&fauna.config, &tac, &pk, &me, &mem, t, &prey, &mates, fauna.tick, ring);
+        if foreign {
+            s.value -= tac.foreign_ground_risk;
         }
-        let s = assess(&fauna.config, &tac, &pk, &me, &mem, t, &prey, &mates, fauna.tick, ring);
         if best.is_some_and(|b| b.assess.value > s.value || (b.assess.value == s.value && b.track.id < t.id)) {
             continue;
         }
@@ -995,6 +1242,54 @@ pub(crate) fn values(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Vec
     let a = &fauna.animals[i];
     let Some(phys) = a.founder.map(|f| fauna.config.founder(f)) else { return Vec::new() };
     prey_of(fauna, id, phys.intent.subject_lost_s).iter().filter_map(|t| assess_of(fauna, i, t.id).map(|p| (t.id, p.assess))).collect()
+}
+
+/// **The prey hound `id` would choose now** ([`choose`], before the route check) and the grown
+/// packmates it holds (a readout: the BONDS-FEED trace; no rule reads it).
+pub(crate) fn choice(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> (Option<(u64, Assess)>, usize) {
+    let see = fauna.see();
+    let Ok(i) = see.animals.binary_search_by_key(&id, |a| a.id) else { return (None, 0) };
+    let mates = see.animals.iter().filter(|b| crate::pack::packmate(&see, id, b.id) && !crate::social::dependent(&see.config, b)).count();
+    (choose(fauna, i, &[]).map(|p| (p.track.id, p.assess)), mates)
+}
+
+/// **Why hound `id` passes over each prey it senses** (a readout: the BONDS-FEED trace; no
+/// rule reads it): per fresh prey track, `(id, lineage, estimated size, window, reason)`,
+/// the reason the first of [`choose`]'s and [`takes`]' gates that refuses it (`shun`, `list`,
+/// `reach`, `juv_only`, `small`, `big`), or `ok`.
+pub(crate) fn refusals(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Vec<(u64, u8, f64, f64, &'static str)> {
+    let see = fauna.see();
+    let fauna = &see;
+    let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else { return Vec::new() };
+    let a = &fauna.animals[i];
+    let Some(f) = a.founder else { return Vec::new() };
+    let phys = fauna.config.founder(f);
+    let (Some(pk), Some(h)) = (phys.pack, phys.active_hunter()) else { return Vec::new() };
+    let tac = crate::temperament::Dials::of(&fauna.config, a).tactics(&pk.tactics);
+    let lost = phys.intent.subject_lost_s;
+    let ring = fauna.geometry_wrap();
+    let mem = memory(fauna, id);
+    let mates = mates_of(fauna, id, &tac, lost);
+    let window = sensed_window(fauna, a, &mates, &pk, ring);
+    let own_adult = phys.size(phys.core.body_max);
+    let ratio = crate::temperament::Dials::of(&fauna.config, a).hunter(&h).prey_max_ratio;
+    prey_of(fauna, id, lost)
+        .iter()
+        .map(|t| {
+            let (size, top) = sizes_est(&fauna.config, t);
+            let why = match crate::Founder::ALL.get(usize::from(t.lineage)) {
+                None => "list",
+                Some(_) if mem.shuns(t.id, fauna.tick) => "shun",
+                Some(&pf) if !h.hunts(pf) => "list",
+                Some(_) if !crate::pack::takeable(fauna, i, t) => "reach",
+                Some(&pf) if h.prey_juveniles_only[pf.index()] && body_est(&fauna.config, t) >= fauna.config.founder(pf).core.birth_body => "juv_only",
+                Some(_) if !h.worth_hunting(size, own_adult) => "small",
+                Some(_) if top > ratio * window => "big",
+                Some(_) => "ok",
+            };
+            (t.id, t.lineage, size, window, why)
+        })
+        .collect()
 }
 
 /// Why a hound gives a hunt up.
@@ -1088,21 +1383,6 @@ fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> 
             && now.saturating_sub(mem.starving_tick) as f64 * DT >= tac.desperate_s;
     }
     mem.desperate
-}
-
-/// Restore an adult pack member from a save predating the lie-up field.
-pub(crate) fn seed_lying_up(config: &crate::FaunaConfig, a: &Animal, sides: &mut crate::side::SavedSides) {
-    if !a.pack.is_some_and(|m| !m.pup) {
-        return;
-    }
-    let Some(pk) = a.founder.and_then(|f| config.founder(f).pack) else { return };
-    if pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound) {
-        sides.lying_up = Some(Some(crate::side::On));
-        let m = sides.hounds.get_or_insert_with(Default::default);
-        if m.gave_up_tick == 0 {
-            m.gave_up_at = [a.pose.x, a.pose.z];
-        }
-    }
 }
 
 // ------------------------------------------------------------------ positioning (pure)
@@ -1270,7 +1550,7 @@ pub(crate) fn felt_kick(fauna: &mut crate::live::Cx<'_>, target: u64, kicker: u6
     let now = fauna.tick;
     let Ok(j) = fauna.animals.binary_search_by_key(&target, |a| a.id) else { return };
     let a = &fauna.animals[j];
-    let on = a.pack.is_some() && a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.enabled && pk.tactics.keep_clear);
+    let on = a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.keep_clear);
     if on {
         fauna.side.hounds.entry(target).or_default().saw_kick(kicker, now);
     }
@@ -1552,7 +1832,10 @@ fn give_up_carcass(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'
 /// memory's fruitless places, [`crate::hunt::HuntMemory::near_fruitless`]), or when this trail
 /// has run `carrion_trail_give_up_s` without its scan finding a carcass: then the place is
 /// remembered fruitless for `fruitless_memory_s`. A trail is one run of samples with no gap
-/// over two controller periods.
+/// over two controller periods. BONDS-PATROL: after a give-up it takes no trail until it has
+/// smelled no carrion once ([`Hound::trail_spent`]): the scent it still smells is the one it
+/// gave up, and a hungry hound's patrol would otherwise carry it out past the shunned place and
+/// back up the same scent.
 fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<(f64, f64)> {
     let ring = ring.into();
     let a = fauna.animals[i];
@@ -1564,7 +1847,13 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     let floor = fauna.config.founder(founder).senses.smell_min;
     let r = fauna.percept(a.id)?.scent[crate::ScentChannel::Carrion.index()];
     let g = (r.gx * r.gx + r.gz * r.gz).sqrt();
-    if !(r.level >= floor && g > 0.0 && g.is_finite()) {
+    if !(r.level >= floor) {
+        if memory(fauna, a.id).trail_spent {
+            fauna.side.hounds.entry(a.id).or_default().trail_spent = false;
+        }
+        return None;
+    }
+    if !(g > 0.0 && g.is_finite()) || memory(fauna, a.id).trail_spent {
         return None;
     }
     let to = (a.pose.x + r.gx / g, a.pose.z + r.gz / g);
@@ -1580,6 +1869,7 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     }
     if now.saturating_sub(mem.trail[0]) as f64 * DT >= cfg.carrion_trail_give_up_s {
         mem.trail = [0, 0];
+        mem.trail_spent = true;
         fauna.side.hounds.insert(a.id, mem);
         let until = now + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s);
         fauna.animals[i].hunt.remember_fruitless(a.pose.x, a.pose.z, until);
@@ -1592,13 +1882,14 @@ fn carrion_trail(fauna: &mut crate::live::Cx<'_>, i: usize, ring: impl Into<cuba
     Some(to)
 }
 
-/// **A hunt cue heard** (§11.2): the freshest one's point, if any.
+/// **A hunt cue heard** (§11.2): the freshest one's point, if any. BONDS stage 1: only a
+/// packmate's cue (or its mother's or young's) is heeded ([`crate::calls::from_own`]).
 fn cue_heard(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, keep_s: f64) -> Option<crate::calls::CallRecord> {
     let fauna = &fauna.see();
     let now = fauna.tick;
     crate::calls::heard(fauna, me)
         .iter()
-        .filter(|r| usize::from(r.kind) == HUNT_CUE && now.saturating_sub(r.tick) as f64 * DT <= keep_s)
+        .filter(|r| usize::from(r.kind) == HUNT_CUE && crate::calls::from_own(r) && now.saturating_sub(r.tick) as f64 * DT <= keep_s)
         .max_by_key(|r| r.tick)
         .copied()
 }
@@ -1634,17 +1925,27 @@ fn call_kind(fauna: &mut crate::live::Cx<'_>, i: usize, kind: usize) -> u8 {
 
 // ------------------------------------------------------------------ bookkeeping
 
-/// **Bookkeeping, a chase begins** (census and harness readouts; read by no rule): the pack's
-/// record names the target and logs [`crate::PackEvent::ChaseStart`] when it is new to it.
-fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, pick: &Pick) {
+/// The grown hounds `me` holds as packmates ([`crate::pack::packmate`]), in id order
+/// (bookkeeping only).
+fn packmates_of(fauna: &(impl crate::live::AsSee + ?Sized), me: u64) -> Vec<u64> {
+    let fauna = &fauna.see();
+    fauna.animals.iter().filter(|b| crate::pack::packmate(fauna, me, b.id)).map(|b| b.id).collect()
+}
+
+/// **Bookkeeping, a chase begins** (census and harness readouts; read by no rule; BONDS stage
+/// 1: the hound's own, not a pack record's): counted and logged as
+/// [`crate::PackEvent::ChaseStart`] when neither the hound nor a packmate already chases the
+/// target (holds it committed); `prev` is the hound's own last target.
+fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, pick: &Pick) {
     let a = fauna.animals[i];
     let now = fauna.tick;
-    let prev = fauna.pack(own).and_then(|p| p.target);
-    if prev != Some(pick.track.id) {
-        if let Some(p) = fauna.pack_mut(own) {
-            p.target = Some(pick.track.id);
-            p.chase_since_tick = now;
-        }
+    let tid = pick.track.id;
+    let prev = fauna.side.hounds.get(&a.id).and_then(|h| h.target);
+    // A chase already held: the hound's or a packmate's committed target (a test's target is
+    // not a chase).
+    let chasing = |id: u64| fauna.side.hounds.get(&id).filter(|h| h.committed).and_then(|h| h.target);
+    let held = chasing(a.id) == Some(tid) || packmates_of(fauna, a.id).into_iter().any(|m| chasing(m) == Some(tid));
+    if !held {
         fauna.ledger_mut().pack_chases += 1;
         for (k, bit) in crate::perception::MODALITIES.iter().enumerate() {
             if pick.track.modes & bit != 0 {
@@ -1653,23 +1954,23 @@ fn bookkeep_start(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, pick: &Pi
         }
         fauna.log_pack_event(crate::PackEvent::ChaseStart {
             tick: now,
-            pack: own,
+            hound: a.id,
             participants: pick.assess.hounds,
             taker: a.id,
-            target: pick.track.id,
+            target: tid,
             score: pick.assess.value,
             prev,
             prev_score: None,
         });
     }
-    crate::perception::approach(fauna, a.id, pick.track.id);
+    crate::perception::approach(fauna, a.id, tid);
 }
 
-/// **Bookkeeping, a hound drops `tid`** (`why`): logged on the pack's record when no other
-/// hound of the pack still hunts it (their memories, read for the readout only).
-fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64, why: crate::ChaseEnd) {
+/// **Bookkeeping, a hound drops `tid`** (`why`): logged when no packmate of it still hunts it
+/// (their memories, read for the readout only).
+fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, tid: u64, why: crate::ChaseEnd) {
     let me = fauna.animals[i].id;
-    let still = fauna.animals.iter().any(|b| b.id != me && b.pack.is_some_and(|m| m.pack == own) && fauna.side.hounds.get(&b.id).is_some_and(|h| h.target == Some(tid)));
+    let still = packmates_of(fauna, me).into_iter().any(|m| fauna.side.hounds.get(&m).is_some_and(|h| h.target == Some(tid)));
     if still {
         return;
     }
@@ -1680,32 +1981,22 @@ fn bookkeep_end(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64, w
         crate::ChaseEnd::Killed => fauna.ledger_mut().pack_chase_kills += 1,
         _ => {}
     }
-    if let Some(p) = fauna.pack_mut(own) {
-        if p.target == Some(tid) {
-            p.target = None;
-        }
-        if !matches!(why, crate::ChaseEnd::Killed | crate::ChaseEnd::Gone) {
-            p.abandoned = Some(tid);
-        }
-    }
-    fauna.log_pack_event(crate::PackEvent::ChaseEnd { tick: now, pack: own, why, target: tid, by: me });
+    fauna.log_pack_event(crate::PackEvent::ChaseEnd { tick: now, hound: me, why, target: tid, by: me });
 }
 
-/// **Bookkeeping, a kill**, dead body `c`: the pack's feast record for the census and its
-/// pups' provisioning readout (read by no rule of this tactic).
-fn bookkeep_feast(fauna: &mut crate::live::Cx<'_>, own: u64, c: u64) {
+/// **Bookkeeping, a kill eaten**, dead body `c`: hound `me`'s own feast record for the census
+/// ([`Hound::feast`]; read by no rule of this tactic). A new feast ends the last one.
+fn bookkeep_feast(fauna: &mut crate::live::Cx<'_>, me: u64, c: u64) {
     let now = fauna.tick;
-    let old = fauna.pack(own).and_then(|p| p.feast).filter(|&f| f != c);
-    if let Some(old) = old {
-        let eaten = fauna.pack(own).map_or(0.0, |p| p.feast_eaten);
-        fauna.log_pack_event(crate::PackEvent::FeastEnd { tick: now, pack: own, remains: old, eaten, why: crate::FeastEnd::Replaced });
+    let h = fauna.side.hounds.get(&me).copied().unwrap_or_default();
+    if let Some(old) = h.feast.filter(|&f| f != c) {
+        fauna.log_pack_event(crate::PackEvent::FeastEnd { tick: now, hound: me, remains: old, eaten: h.feast_eaten, why: crate::FeastEnd::Replaced });
     }
-    if let Some(p) = fauna.pack_mut(own) {
-        if p.feast != Some(c) {
-            p.feast_eaten = 0.0;
-        }
-        p.feast = Some(c);
+    let m = fauna.side.hounds.entry(me).or_default();
+    if m.feast != Some(c) {
+        m.feast_eaten = 0.0;
     }
+    m.feast = Some(c);
 }
 
 /// The lineage ([`crate::Founder::index`]) of body `id`, from the world (bookkeeping only).
@@ -1714,25 +2005,23 @@ fn lineage_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<usi
     fauna.animals.binary_search_by_key(&id, |a| a.id).ok().and_then(|j| fauna.animals[j].founder).map(|f| f.index())
 }
 
-/// Whether a hound of pack `own` other than `me` holds a target of lineage `lineage` (their
-/// memories and the world, read for the readout only).
-fn pack_holds(fauna: &(impl crate::live::AsSee + ?Sized), own: u64, me: u64, lineage: usize) -> bool {
+/// Whether a packmate of `me` holds a target of lineage `lineage` (their memories and the
+/// world, read for the readout only).
+fn pack_holds(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, lineage: usize) -> bool {
     let fauna = &fauna.see();
-    fauna.animals.iter().any(|b| {
-        b.id != me
-            && b.pack.is_some_and(|m| m.pack == own)
-            && fauna.side.hounds().get(&b.id).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage)
-    })
+    packmates_of(fauna, me)
+        .into_iter()
+        .any(|b| fauna.side.hounds().get(&b).and_then(|h| h.target).and_then(|t| lineage_of(fauna, t)) == Some(lineage))
 }
 
 /// **Bookkeeping, hound `i` takes `tid`** (a test or a chase; HOUND-KICKS): a pack hunt on
 /// its lineage begins unless the hound or a packmate already holds one
 /// ([`crate::FaunaLedger::pack_hunts_by_prey`]). Call before its memory names `tid`.
-fn bookkeep_take(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64) {
+fn bookkeep_take(fauna: &mut crate::live::Cx<'_>, i: usize, tid: u64) {
     let me = fauna.animals[i].id;
     let Some(l) = lineage_of(fauna, tid) else { return };
     let held = memory(fauna, me).target.and_then(|t| lineage_of(fauna, t)) == Some(l);
-    if !held && !pack_holds(fauna, own, me, l) {
+    if !held && !pack_holds(fauna, me, l) {
         fauna.ledger_mut().pack_hunts_by_prey[l] += 1;
     }
 }
@@ -1740,9 +2029,9 @@ fn bookkeep_take(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, tid: u64) 
 /// **Bookkeeping, hound `i` gave up a body of lineage `lineage`** (a test broken off or a
 /// chase given up; HOUND-KICKS): the pack's hunt on that lineage ends in a standoff when no
 /// packmate still holds one ([`crate::FaunaLedger::pack_standoffs_by_prey`]).
-fn bookkeep_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, lineage: usize) {
+fn bookkeep_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, lineage: usize) {
     let me = fauna.animals[i].id;
-    if lineage < crate::Founder::COUNT && !pack_holds(fauna, own, me, lineage) {
+    if lineage < crate::Founder::COUNT && !pack_holds(fauna, me, lineage) {
         fauna.ledger_mut().pack_standoffs_by_prey[lineage] += 1;
     }
 }
@@ -1812,201 +2101,237 @@ fn label(fauna: &mut crate::live::Cx<'_>, id: u64, name: &'static str, subject: 
 /// target memory.
 fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>) -> Vec<u64> {
     let see = fauna.see();
-    let Some(member) = a.pack else { return Vec::new() };
     let lost = a.founder.map_or(0.0, |f| see.config.founder(f).intent.subject_lost_s);
     see.percept(a.id).map_or_else(Vec::new, |p| p.tracks().iter().filter_map(|t| {
         if !t.known || t.modes & SIGHT == 0 || age_s(t, see.tick) > lost {
             return None;
         }
         let b = see.animal_by_id(t.id)?;
-        if b.id == a.id || !b.pack.is_some_and(|m| m.pack == member.pack && !m.pup)
+        if b.id == a.id || !crate::pack::packmate(&see, a.id, b.id) || crate::social::dependent(&see.config, b)
             || b.founder_state.held.feed <= 0.0 {
             return None;
         }
         let geometry = see.config.founder(b.founder?).body_at(b.body);
         let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
-        crate::body::mouth_remains(&see.remains, view, &cols, b.site.y).map(|(c, _)| c)
+        let f = b.founder?;
+        crate::body::mouth_remains(&see.remains, view, &cols, b.site.y, see.config.founder(f).dead_left(f)).map(|(c, _)| c)
     }).collect())
 }
 
-// ------------------------------------------------------------------ VH-DRAG
-
-/// **VH-DRAG, who drags** the kill, dead body `c` holding `carrion` (Wrysk 2026-10-26: kills
-/// come back within 10 m of the den, unless too big to move): the killer when its own body can
-/// move it (`carrion` at most `drag_max_body_ratio` times its body), else the first grown
-/// member of its pack in id order whose mouth is on it ([`mouth_on`]) and whose body can.
-/// `None`: no one there can, and it stays where it fell. One hound drags; strength is not
-/// pooled.
-fn dragger(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, killer: &Animal, pk: &Pack, own: u64, c: u64, carrion: f64) -> Option<u64> {
-    let can = |b: &Animal| carrion <= pk.drag_max_body_ratio * b.body;
-    if can(killer) {
-        return Some(killer.id);
+/// A regroup howl body `id` hears from its own (mother, young or packmate) is remembered with
+/// where it came from ([`Hound::howl`]), the latest kept.
+fn remember_howl(fauna: &mut crate::live::Cx<'_>, id: u64) {
+    if let Some(r) = crate::calls::heard(fauna, id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL && crate::calls::from_own(r)).max_by_key(|r| r.tick).copied() {
+        let mm = fauna.side.hounds.entry(id).or_default();
+        if r.tick > mm.howl_tick {
+            mm.howl = [r.x, r.z];
+            mm.howl_tick = r.tick;
+        }
     }
-    let see = fauna.see();
-    see.animals
-        .iter()
-        .filter(|b| b.id != killer.id && b.pack.is_some_and(|m| m.pack == own && !m.pup) && can(b) && mouth_on(fauna, view, b, c))
-        .map(|b| b.id)
-        .min()
 }
 
-/// **VH-DRAG, a kill judged** when the pack first knows it (`first`: the killer's word of it
-/// made it the pack's feast): dead body `c`, weighed by what it holds (REMAINS: the whole
-/// body's record). Within `drag_home_m` of the den it stays; farther, its dragger
-/// ([`dragger`]) takes it in hand ([`Hound::drag`]), or none can and it is left. The ledger's
-/// readouts count each.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, own: u64, (dcx, dcz): (f64, f64), c: u64, first: bool) {
-    if !first || !(pk.drag_home_m > 0.0) {
-        return;
+/// **BONDS-EAT, a pup old enough to travel**: a dependent at least `pup_travel_age_fraction`
+/// of `independence_age_s` old ([`Pack::pup_travel_age_fraction`]).
+pub(crate) fn pup_travels(pk: &Pack, a: &Animal) -> bool {
+    a.age_ticks as f64 * DT >= pk.pup_travel_age_fraction.max(0.0) * pk.independence_age_s
+}
+
+/// **BONDS-PUPFLEE, a stranger near the litter** (Wrysk 2026-12-05: "pups run home when
+/// strangers show up"): whether dependent pup `a` senses, by its own percept (fresh within
+/// `lost_s`), a grown Veilhound — alive, not young-looking ([`looks_young`]) — that is not of
+/// its pack by odour ([`crate::pack::packmate`], BONDS-ODOUR: a neighbour or a stranger, as the
+/// meeting ladder tells a non-packmate; one of its pack it never met is no stranger). Sensing one, it writes the tick to its own
+/// memory ([`Hound::stranger_tick`]). True while it senses one and for `pup_flee_hold_s` after
+/// it last did.
+fn pup_alarmed(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics, pk: &Pack, lost_s: f64) -> bool {
+    let now = fauna.tick;
+    let Some(lineage) = a.founder.map(|f| f.index() as u8) else { return false };
+    let senses = {
+        let see = fauna.see();
+        see.percept(a.id).is_some_and(|p| {
+            p.tracks().iter().any(|t| {
+                t.known
+                    && t.class == class::KIN
+                    && t.lineage == lineage
+                    && t.id != a.id
+                    && age_s(t, now) <= lost_s
+                    && !looks_young(&see.config, tac, t)
+                    && see.animal_by_id(t.id).is_some()
+                    && !crate::pack::packmate(&see, a.id, t.id)
+            })
+        })
+    };
+    if senses {
+        fauna.side.hounds.entry(a.id).or_default().stranger_tick = now;
+        return true;
     }
-    let Some((site, carrion)) = lying(fauna, c) else { return };
+    let last = memory(fauna, a.id).stranger_tick;
+    last != 0 && now.saturating_sub(last) as f64 * DT <= pk.pup_flee_hold_s.max(0.0)
+}
+
+/// **BONDS-EAT, a travelling pup to its pack's howl**: pup `a`'s remembered regroup howl
+/// ([`Hound::howl`]) heard within `howl_keep_s`, from farther than `den_radius_m` and at most
+/// `reach_m` from its den centre `(dcx, dcz)`: the step of its litter's wading way there
+/// (`pup_way_to`, on the route node nearest the howl). Within `follow_m` of it the howl is
+/// spent (forgotten) and `None`; `None` too with no wading way.
+#[allow(clippy::too_many_arguments)]
+fn pup_to_howl(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: crate::Founder, a: &Animal, tac: &Tactics, pk: &Pack, geometry: &crate::Body, h: &crate::Hunter, (dcx, dcz): (f64, f64), reach_m: f64) -> Option<Actions> {
+    let now = fauna.tick;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
-    let (x, z) = centre(site, v);
-    let (dx, dz) = ring.delta((dcx, dcz), (x, z));
-    if (dx * dx + dz * dz).sqrt() <= pk.drag_home_m {
-        fauna.ledger_mut().hound_kills_home += 1;
-        return;
+    let mem = memory(fauna, a.id);
+    if mem.howl_tick == 0 || now.saturating_sub(mem.howl_tick) as f64 * DT > tac.howl_keep_s {
+        return None;
     }
-    let killer = fauna.animals[i];
-    match dragger(fauna, view, &killer, pk, own, c, carrion) {
-        Some(d) => {
-            let now = fauna.tick;
-            let l = fauna.ledger_mut();
-            l.hound_kills_drag += 1;
-            l.hound_kills_drag_organic += carrion;
-            let mm = fauna.side.hounds.entry(d).or_default();
-            mm.drag = Some(c);
-            mm.drag_since = now;
-            mm.carcass = Some(c);
+    let (hx, hz) = (mem.howl[0], mem.howl[1]);
+    let (dx, dz) = ring.delta((dcx, dcz), (hx, hz));
+    let from_den = (dx * dx + dz * dz).sqrt();
+    if from_den <= pk.den_radius_m || from_den > reach_m {
+        return None;
+    }
+    if gap(a.pose.x, a.pose.z, hx, hz, ring).2 <= tac.follow_m {
+        fauna.side.hounds.entry(a.id).or_default().howl_tick = 0;
+        return None;
+    }
+    let graph = fauna.pack_routes(view, founder);
+    let (own_r, _) = node_radii(geometry, h, v);
+    let col = |m: f64, n: u32| ((m / v).floor() as i64).rem_euclid(i64::from(n.max(1))) as u32;
+    let guess = Site { x: col(hx, view.config.width), y: a.site.y, z: col(hz, view.config.depth) };
+    let goal = graph.faces[graph.node_near(guess, (hx, hz), own_r + 1)?];
+    let to = pup_way_to(fauna, view, founder, a, goal)?;
+    Some(route_go(fauna, view, a, founder, to, ring, 0.0))
+}
+
+/// What a pup reads of a grown packmate it senses now ([`pup_trail`]).
+struct Carer {
+    id: u64,
+    /// Where it senses it, and how far its eye is from it.
+    x: f64,
+    z: f64,
+    d_m: f64,
+    /// Seen (not only heard or felt).
+    seen: bool,
+    /// Walking out: hungry (its eating latch), moving no faster than its cruise, its heading
+    /// away from the pup's den.
+    walks_out: bool,
+    /// Running: its forward above cruise (a rush or a sprint: a hunt).
+    runs: bool,
+}
+
+/// **BONDS-PUPFOLLOW, a pup trails its carer out to a kill** (Wrysk 2026-12-05: pups follow a
+/// carer out to a known kill, "i mean i had imagined 2 tbh"; the howl path stays). A hungry pup
+/// old enough to travel `a`, within `den_radius_m` of its den centre `(dcx, dcz)`, that SEES a
+/// grown packmate (by odour, [`crate::pack::packmate`]; not a dependent) WALKING OUT
+/// (that one's eating latch on, its held forward above 0 and at most 1, cruise, and its sensed
+/// heading pointing away from the den centre) takes it as its carer ([`Hound::carer`], its own
+/// memory). It reads nothing of the carer's memory: where it goes is wherever the carer walks.
+/// Trailing, it walks after the carer by its litter's wading way (`pup_way_to`) and stands,
+/// facing it, within `pup_follow_m` of it. It gives the carer up and `None` (the caller's
+/// home rule walks it back) when: the carer RUNS (sensed by any sense, held forward above 1:
+/// a hunt is no place for a pup), the pup is `reach_m` (`pup_kill_m`) or farther from the den,
+/// it has not sensed the carer for `pup_follow_lost_s` (until then it walks to where it last
+/// sensed it), or it has no wading way there. A feeding carer in sight is the existing
+/// [`pup_feasts`] escort's, which comes first. `pup_follow_m` 0: no trail.
+#[allow(clippy::too_many_arguments)]
+fn pup_trail(
+    fauna: &mut crate::live::Cx<'_>,
+    view: &VoxelView<'_>,
+    founder: crate::Founder,
+    a: &Animal,
+    pk: &Pack,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+    (dcx, dcz): (f64, f64),
+    d_den: f64,
+    reach_m: f64,
+    lost_s: f64,
+) -> Option<Actions> {
+    let now = fauna.tick;
+    let ring = view.config.wrap_m();
+    let mem = memory(fauna, a.id);
+    let give_up = |fauna: &mut crate::live::Cx<'_>| {
+        if let Some(m) = fauna.side.hounds.get_mut(&a.id) {
+            m.carer = None;
         }
+    };
+    if !(pk.pup_follow_m > 0.0) || (mem.carer.is_none() && d_den > pk.den_radius_m) {
+        if mem.carer.is_some() {
+            give_up(fauna);
+        }
+        return None;
+    }
+    let carers: Vec<Carer> = {
+        let see = fauna.see();
+        see.percept(a.id).map_or_else(Vec::new, |p| {
+            p.tracks()
+                .iter()
+                .filter_map(|t| {
+                    if !t.known || t.class != class::KIN || t.id == a.id || age_s(t, now) > lost_s {
+                        return None;
+                    }
+                    let b = see.animal_by_id(t.id)?;
+                    if crate::social::dependent(&see.config, b) || !crate::pack::packmate(&see, a.id, b.id) {
+                        return None;
+                    }
+                    let fwd = b.founder_state.held.forward;
+                    let (ox, oz) = ring.delta((dcx, dcz), (t.x, t.z));
+                    let away = ox * t.heading.sin() + oz * t.heading.cos() > 0.0;
+                    Some(Carer {
+                        id: b.id,
+                        x: t.x,
+                        z: t.z,
+                        d_m: t.d_m,
+                        seen: t.modes & SIGHT != 0,
+                        walks_out: b.eating && fwd > 0.0 && fwd <= 1.0 && away,
+                        runs: fwd > 1.0,
+                    })
+                })
+                .collect()
+        })
+    };
+    let carer = match mem.carer {
+        Some(c) => c,
         None => {
-            let l = fauna.ledger_mut();
-            l.hound_kills_left += 1;
-            l.hound_kills_left_organic += carrion;
-        }
-    }
-}
-
-/// **VH-DRAG, the drag step** for hound `i` holding a kill ([`Hound::drag`]): with the dead
-/// body in its jaws (within its body length and a voxel of where it lies) it walks home at
-/// `drag_speed_fraction` of its pace, and the act carries the body along
-/// ([`drag_carcasses`]); out of reach it walks back to it. It lets go (`None`, the drag
-/// cleared) once the body lies within `drag_home_m` of the den, is gone, has grown too big
-/// for it, or is one it shuns. In an emergency it eats first (`None`, the drag kept): the
-/// others eat at the body where it comes to rest.
-#[allow(clippy::too_many_arguments)]
-fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, founder: crate::Founder, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Option<Actions> {
-    let a = fauna.animals[i];
-    let id = a.id;
-    let mut mem = memory(fauna, id);
-    let c = mem.drag?;
-    let now = fauna.tick;
-    let v = view.config.voxel_m;
-    let ring = view.config.wrap_m();
-    let (dcx, dcz) = centre(den, v);
-    let held_by = crate::remains::find(&fauna.remains, c).filter(|r| r.edible()).map(|r| (r.site, r.pose.x, r.pose.z, r.held.organic));
-    let let_go = match held_by {
-        None => true,
-        Some((_, sx, sz, carrion)) => {
-            let (dx, dz) = ring.delta((dcx, dcz), (sx, sz));
-            (dx * dx + dz * dz).sqrt() <= pk.drag_home_m || carrion > pk.drag_max_body_ratio * a.body || shuns_carcass(&a, &mem, c, now)
+            let c = carers.iter().filter(|c| c.seen && c.walks_out && !c.runs).min_by(|p, q| p.d_m.total_cmp(&q.d_m).then(p.id.cmp(&q.id)))?;
+            c.id
         }
     };
-    if let_go {
-        mem.drag = None;
-        fauna.side.hounds.insert(id, mem);
+    if d_den >= reach_m {
+        give_up(fauna);
         return None;
     }
-    let Some((s, sx, sz, _)) = held_by else { return None };
-    if a.emergency {
-        return None;
-    }
-    let reach = geometry.length_m + v;
-    let held = distance(&a, sx, sz, ring) <= reach;
-    let act = if held {
-        let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
-        let go = if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
-        Actions { forward: go.forward * pk.drag_speed_fraction.max(0.0), ..go }
-    } else {
-        walk_to(fauna, view, founder, &a, geometry, h, pk, (sx, sz), s.y, 1.0, 0.0, 0.0)
+    let (tx, tz) = match carers.iter().find(|c| c.id == carer) {
+        Some(c) if c.runs => {
+            give_up(fauna);
+            return None;
+        }
+        Some(c) => {
+            let m = fauna.side.hounds.entry(a.id).or_default();
+            m.carer = Some(carer);
+            m.carer_at = [c.x, c.z];
+            m.carer_tick = now;
+            (c.x, c.z)
+        }
+        None if now.saturating_sub(mem.carer_tick) as f64 * DT > pk.pup_follow_lost_s.max(0.0) => {
+            give_up(fauna);
+            return None;
+        }
+        None => (mem.carer_at[0], mem.carer_at[1]),
     };
-    mem.dragging = held;
-    fauna.side.hounds.insert(id, mem);
-    label(fauna, id, "den", Subject::None);
-    Some(act)
-}
-
-/// **VH-DRAG, the dead body carried** (the act's serial lane, in id order, after every body's
-/// bite and motion): each hound whose last decision was a drag step ([`Hound::dragging`])
-/// carries the body it drags to where it stands, when the body is in its jaws (within its body
-/// length and a voxel of where it lies) and its body can still move it. REMAINS: a drag is a
-/// **pose change** ([`crate::remains::drag_to`]): the record comes to lie at the hound's point
-/// on its support face, heading kept, and the faces under its footprint are read again there;
-/// everything it holds, its rot and its time of death go with it. A hound standing on no
-/// support face does not carry it (the drag is refused, [`crate::remains::drag_to`]).
-/// **The claim**: a body moves once a tick; the first in id order to carry it wins, and a
-/// later hound holding the same body lets go. Home within `drag_home_m` of the den, the drag
-/// ends.
-pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
-    let mut drags: Vec<(u64, u64)> = fauna.side.hounds.iter().filter_map(|(&id, m)| m.drag.filter(|_| m.dragging).map(|c| (id, c))).collect();
-    if drags.is_empty() {
-        return;
+    if gap(a.pose.x, a.pose.z, tx, tz, ring).2 <= pk.pup_follow_m {
+        return Some(face_point(a, tx, tz, ring, 0.0));
     }
-    drags.sort_unstable();
     let v = view.config.voxel_m;
-    let ring = view.config.wrap_m();
-    let now = fauna.tick;
-    // The bodies moved this tick.
-    let mut claimed: Vec<u64> = Vec::new();
-    for (id, c) in drags {
-        if claimed.contains(&c) {
-            let mut mm = memory(fauna, id);
-            mm.drag = None;
-            mm.dragging = false;
-            fauna.side.hounds.insert(id, mm);
-            continue;
-        }
-        let Some(k) = fauna.animals.index_of(id) else { continue };
-        let a = fauna.animals[k];
-        let (Some(m), Some(founder)) = (a.pack, a.founder) else { continue };
-        let phys = *fauna.config.founder(founder);
-        let Some(pk) = phys.pack else { continue };
-        let Some(den) = fauna.pack(m.pack).map(|p| p.den) else { continue };
-        let Some((from, carrion)) = crate::remains::find(&fauna.remains, c).filter(|r| r.edible()).map(|r| ((r.pose.x, r.pose.z), r.held.organic)) else { continue };
-        let to = (a.pose.x, a.pose.z);
-        if a.attached.is_some() || to == from {
-            continue;
-        }
-        if distance(&a, from.0, from.1, ring) > phys.body_at(a.body).length_m + v || carrion > pk.drag_max_body_ratio * a.body {
-            continue;
-        }
-        // A hound standing where nothing holds the body (swimming, mid-jump) does not carry it
-        // there: the body stays, and the drag goes on from its next step.
-        let mut list = std::mem::take(&mut fauna.remains);
-        let moved = crate::remains::find_mut(&mut list, c).is_some_and(|r| crate::remains::drag_to(r, view, &fauna.config, to, a.site));
-        fauna.remains = list;
-        if !moved {
-            continue;
-        }
-        claimed.push(c);
-        let (mx, mz) = ring.delta(from, to);
-        let (hx, hz) = ring.delta(centre(den, v), to);
-        let home = (hx * hx + hz * hz).sqrt() <= pk.drag_home_m;
-        let mut mm = memory(fauna, id);
-        mm.carcass = Some(c);
-        mm.drag = (!home).then_some(c);
-        mm.dragging &= !home;
-        let since = mm.drag_since;
-        fauna.side.hounds.insert(id, mm);
-        let l = fauna.ledger_mut();
-        l.hound_drag_m += (mx * mx + mz * mz).sqrt();
-        if home {
-            l.hound_drags_home += 1;
-            l.hound_drag_ticks += now.saturating_sub(since);
-        }
-    }
+    let graph = fauna.pack_routes(view, founder);
+    let (own_r, _) = node_radii(geometry, h, v);
+    let col = |m: f64, n: u32| ((m / v).floor() as i64).rem_euclid(i64::from(n.max(1))) as u32;
+    let guess = Site { x: col(tx, view.config.width), y: a.site.y, z: col(tz, view.config.depth) };
+    let way = graph.node_near(guess, (tx, tz), own_r + 1).and_then(|n| pup_way_to(fauna, view, founder, a, graph.faces[n]));
+    let Some(to) = way else {
+        give_up(fauna);
+        return None;
+    };
+    Some(route_go(fauna, view, a, founder, to, ring, 0.0))
 }
 
 /// **The Veilhound's tactic** (module note) for pack body `i`, over its own heuristic's
@@ -2023,15 +2348,17 @@ pub(crate) fn tactic(
     occupancy: Option<crate::senses::Occ<'_>>,
 ) -> Option<Actions> {
     let a = fauna.animals[i];
-    let m = a.pack?;
     let founder = a.founder?;
     let phys = *fauna.config.founder(founder);
     let pk = phys.pack?;
     // TEMPERAMENT: its own tactics, its dials on the lineage's.
     let tac = crate::temperament::Dials::of(&fauna.config, &a).tactics(&pk.tactics);
     let h = phys.active_hunter()?;
-    let den = fauna.pack(m.pack)?.den;
-    let own = m.pack;
+    // BONDS stage 1: its own den; a hound with none hunts alone and rests in the field (its
+    // own face stands for the den: it is always home).
+    let den_held = crate::pack::den_of(fauna, a.id);
+    let den = den_held.unwrap_or(a.site);
+    let own = a.id;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let (dcx, dcz) = centre(den, v);
@@ -2057,8 +2384,49 @@ pub(crate) fn tactic(
     let at = |fauna: &crate::live::Cx<'_>, c: u64| lies_at(fauna, c).map_or((f64::INFINITY, f64::INFINITY), |s| centre(s, v));
 
     // A hungry pup keeps its den-radius path, or follows a visible feeding adult out.
-    if m.pup {
+    if crate::social::dependent(&fauna.config, &a) {
         label(fauna, id, "den", Subject::None);
+        // BONDS stage 1, the orphan rule: a dependent that has met no carer for `orphan_days`
+        // follows the nearest grown hound it sees (any group's), so it reaches a den and is fed.
+        let orphan = crate::bonded::orphan(fauna, &a);
+        if orphan {
+            let lost = phys.intent.subject_lost_s;
+            let lead = fauna.percept(id).and_then(|p| {
+                p.tracks()
+                    .iter()
+                    .filter(|t| t.known && t.class == class::KIN && t.modes & SIGHT != 0 && age_s(t, now) <= lost && !looks_young(&fauna.config, &tac, t))
+                    .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+                    .copied()
+            });
+            if let Some(t) = lead {
+                label(fauna, id, "follow", Subject::None);
+                return Some(go_to(&a, t.x, t.z, ring, pk.rest_radius_m.max(geometry.length_m), 0.0));
+            }
+        }
+        // BONDS-PUPFLEE (Wrysk 2026-12-05, "pups run home when strangers show up"): a pup with a
+        // den, not an orphan (that one seeks out any grown hound), that senses a grown
+        // Veilhound not of its pack, or did within `pup_flee_hold_s` ([`pup_alarmed`]),
+        // keeps to its den: outside `den_radius_m` it drops what it is doing, hungry or not, and
+        // runs home at its sprint; within it, it sets out for no kill and no howl (below).
+        let alarmed = den_held.is_some() && !orphan && pup_alarmed(fauna, &a, &tac, &pk, phys.intent.subject_lost_s);
+        if alarmed && d_den > pk.den_radius_m {
+            let top = crate::gait::sprint_forward(&fauna.config, founder);
+            let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
+            return Some(if routed {
+                route_run(fauna, view, &a, founder, to, ring, top, 0.0)
+            } else {
+                let act = go_to(&a, to.0, to.1, ring, 0.0, 0.0);
+                Actions { forward: act.forward * top, ..act }
+            });
+        }
+        // BONDS-EAT (Wrysk 2026-12-05, "pups can come out of the den to eat at the kill"): a
+        // pup old enough to travel ([`pup_travels`]) goes to a kill within `pup_kill_m` of its
+        // den; a younger one keeps to `pup_feast_m` and is fed at the den.
+        let travels = pup_travels(&pk, &a);
+        let reach_m = if travels { pk.pup_kill_m.max(pk.pup_feast_m) } else { pk.pup_feast_m };
+        if travels {
+            remember_howl(fauna, id);
+        }
         if a.eating {
             crate::perception::refresh(fauna, i, view, None, crate::perception::Want { carcasses: true, ..Default::default() });
             // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
@@ -2066,7 +2434,8 @@ pub(crate) fn tactic(
             let near = fauna.percept(id).and_then(|p| p.carcass_ids().chain(escorted.iter().copied()).filter(|&c| {
                 let (x, z) = at(fauna, c);
                 let (dx, dz) = ring.delta((dcx, dcz), (x, z));
-                feast_left(fauna, c) && (in_den(fauna, c) || ((dx * dx + dz * dz).sqrt() <= pk.pup_feast_m && escorted.contains(&c)))
+                // BONDS-PUPFLEE: alarmed, only a carcass within the den.
+                feast_left(fauna, c) && (in_den(fauna, c) || (!alarmed && (dx * dx + dz * dz).sqrt() <= reach_m && escorted.contains(&c)))
             }).min_by(|p, q| {
                 let (px, pz) = at(fauna, *p);
                 let (qx, qz) = at(fauna, *q);
@@ -2082,6 +2451,32 @@ pub(crate) fn tactic(
                     return Some(route_go(fauna, view, &a, founder, to, ring, 1.0));
                 }
             }
+            // BONDS-EAT: no feeding packmate in sight, a regroup howl of its pack (the pack at
+            // a kill) heard within `howl_keep_s`, from beyond the nursery and within
+            // `pup_kill_m` of the den: it walks there by its litter's wading way, where the
+            // feeding adults are its escort. Reached (within `follow_m`), that howl is spent.
+            if travels && tac.heed_howl && !alarmed {
+                if let Some(act) = pup_to_howl(fauna, view, founder, &a, &tac, &pk, &geometry, &h, (dcx, dcz), reach_m) {
+                    label(fauna, id, "follow", Subject::None);
+                    return Some(act);
+                }
+            }
+            // BONDS-PUPFOLLOW (Wrysk 2026-12-05, pups follow a carer out to a kill): no feeding
+            // packmate in sight and no howl to walk to, a travelling pup trails a grown packmate
+            // it saw walk out from the den hungry, at a walk, within `pup_kill_m` ([`pup_trail`]).
+            if travels && !alarmed {
+                let lost = phys.intent.subject_lost_s;
+                if let Some(act) = pup_trail(fauna, view, founder, &a, &pk, &geometry, &h, (dcx, dcz), d_den, reach_m, lost) {
+                    label(fauna, id, "follow", Subject::None);
+                    return Some(act);
+                }
+            }
+        }
+        // BONDS-PUPFOLLOW: sated, too young or alarmed, it trails no one.
+        if !(a.eating && travels && !alarmed) {
+            if let Some(m) = fauna.side.hounds.get_mut(&id) {
+                m.carer = None;
+            }
         }
         if d_den > 0.5 * pk.den_radius_m {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
@@ -2090,24 +2485,10 @@ pub(crate) fn tactic(
         return Some(Actions { forward: 0.0, turn: held.turn, feed: held.feed });
     }
 
-    // VH-DRAG: a walk carries its carcass only while this decision says so ([`drag_home`]).
-    if let Some(mm) = fauna.side.hounds.get_mut(&id) {
-        mm.dragging = false;
-    }
     crate::perception::refresh(fauna, i, view, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
-    let manifest = fauna.config.manifest(founder);
-    let guard = manifest.cruise_m_per_s * manifest.controller_period_s + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
-    let clamp = |fauna: &crate::live::Cx<'_>, act: Actions| keep_out(fauna, i, own, act, &pk, guard, v, ring);
     let lost_s = phys.intent.subject_lost_s;
     observe_kicks(fauna, id);
-    // A regroup howl it hears is remembered with where it came from.
-    if let Some(r) = crate::calls::heard(fauna, id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL).max_by_key(|r| r.tick).copied() {
-        let mm = fauna.side.hounds.entry(id).or_default();
-        if r.tick > mm.howl_tick {
-            mm.howl = [r.x, r.z];
-            mm.howl_tick = r.tick;
-        }
-    }
+    remember_howl(fauna, id);
     let hungry = a.eating || a.emergency;
     // HOUND-WOUND: wounded at `lie_up_wound` it starts no hunt until healed under
     // `hunt_again_wound` (its own body, [`lies_up`]).
@@ -2127,7 +2508,7 @@ pub(crate) fn tactic(
     let (feed_site, weighed): (Option<(u64, Site)>, Option<Weighed>) = {
         let mem = memory(fauna, id);
         let resting_off = mem.gave_up_tick > 0 && now.saturating_sub(mem.gave_up_tick) as f64 * DT < tac.rest_s;
-        let feeds = a.eating && (a.emergency || !wants_rest(fauna, i, clock_on, daylight)) && !mem.committed && !resting_off;
+        let feeds = a.eating && (a.emergency || !wants_rest(fauna, i, view, clock_on, daylight)) && !mem.committed && !resting_off;
         let scan = fauna.config.hunt.carcass_scan_m.max(0.0);
         let c = feeds.then(|| mem.carcass.filter(|&c| feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))).flatten().or_else(|| {
             feeds.then(|| fauna.percept(id).and_then(|p| {
@@ -2152,48 +2533,74 @@ pub(crate) fn tactic(
         // judges not worth the kicks: the carcass is given up (shunned, rest off).
         if let (Some(cs), Some(w)) = (feed_site, weighed.as_ref().filter(|w| !w.dare && !a.emergency)) {
             let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, cs, &w.kicker);
-            return Some(clamp(fauna, act));
+            return Some(act);
         }
         label(fauna, id, "give_up", Subject::of_track(&k));
-        return Some(clamp(fauna, act));
+        return Some(act);
     }
 
-    // VH-DRAG: a kill in hand is dragged home before rest or a meal.
-    if let Some(act) = drag_home(fauna, i, view, founder, &pk, &h, &geometry, den) {
-        return Some(clamp(fauna, act));
+    // BONDS P4: a grown hound it does not hold as a packmate, near: the meeting ladder.
+    if let Some(act) = meeting(fauna, i, view, &tac, &pk, &h, &geometry, den_held, lost_s) {
+        return Some(act);
     }
 
-    // Fed or out of phase: home to rest; a hunt in hand is dropped.
-    if !a.emergency && (wants_rest(fauna, i, clock_on, daylight) || !a.eating) {
-        drop_hunt(fauna, i, own, crate::ChaseEnd::Spent);
+    // Fed or out of phase: home to rest; a hunt in hand is dropped. BONDS-GORGE: a hound
+    // kept up by its hunger ([`crate::pack::stays_up`]: one that searches, or one gorging at
+    // a carcass) is never out of phase ([`wants_rest`]): it hunts or eats, and rests once fed.
+    if !a.emergency && (wants_rest(fauna, i, view, clock_on, daylight) || !a.eating) {
+        drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         if must_walk_home(fauna, i, view) {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
             if routed {
                 label(fauna, id, "den", Subject::None);
-                return Some(clamp(fauna, route_go(fauna, view, &a, founder, to, ring, 0.0)));
+                return Some(route_go(fauna, view, &a, founder, to, ring, 0.0));
             }
         }
         label(fauna, id, "rest", Subject::None);
         return Some(Actions::REST);
     }
 
-    // The breeder carrying a litter stays home (PIT-2), eating a carcass it knows by the den;
-    // VH-HOLD: unless its own hunger or a hunt it senses releases it ([`whelp_leaves`]).
-    if pk.whelp_at_den
-        && fauna.pack(own).is_some_and(|p| p.breeder == Some(id))
-        && a.reproduction.escrow.is_some()
-        && !a.emergency
-        && !whelp_leaves(fauna, &a, &tac, phys.calls.keep_s, lost_s, (dcx, dcz, pk.den_radius_m), ring)
-    {
-        drop_hunt(fauna, i, own, crate::ChaseEnd::Spent);
+    // BONDS-ODOUR (Wrysk 2026-12-06, "in lean times parents cut their grown young off kills"):
+    // a lean parent at a kill warns off a grown young of its own by display; a young so warned
+    // keeps clear of it. Neither strikes, and the young stays of the pack.
+    if let Some(act) = lean_warning(fauna, i, view, &tac, lost_s, ring) {
+        return Some(act);
+    }
+    if let Some(act) = warned_off(fauna, i, &tac, lost_s, ring) {
+        return Some(act);
+    }
+
+    // BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): a carrier near
+    // term and a mother with young under the travel age hold the den ([`crate::pack::holds_den`],
+    // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows within its
+    // reach of the den and is fed there by its packmates ([`crate::pack::provision`]); only
+    // its emergency takes it out, and it comes home once that clears.
+    // BONDS-BATCH2 (Wrysk 2026-12-06, "she may go to a meal she knows of within the 10 m her
+    // young pups can reach, and they come with her"): its reach is `pup_feast_m` about the den
+    // centre (never less than `den_radius_m`), the ring a young pup may walk to a carcass in
+    // ([`pup_feasts`]: a hungry young pup that sees her feeding there goes to her). A meal it
+    // knows: a carcass it remembers or senses, or (none of those in reach) a regroup howl of
+    // its own pack it heard from inside the ring ([`meal_known`]'s reading). Fed, it walks
+    // straight home (the fed rule above). OPEN: a carrier near term gets the same reach (one
+    // rule for whatever holds the den); whether only a nursing mother should is undecided.
+    if !a.emergency && crate::pack::holds_den(fauna, &a) {
+        drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         label(fauna, id, "den", Subject::None);
+        let reach_m = pk.den_radius_m.max(pk.pup_feast_m);
+        let in_ring = |x: f64, z: f64| {
+            let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+            (dx * dx + dz * dz).sqrt() <= reach_m
+        };
         if a.eating {
             let mem = memory(fauna, id);
             let mut sites: Vec<(f64, u64)> = mem
                 .carcass
                 .into_iter()
                 .chain(fauna.percept(id).map(|p| p.carcass_ids().collect::<Vec<_>>()).unwrap_or_default())
-                .filter(|&c| in_den(fauna, c) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
+                .filter(|&c| lies_at(fauna, c).is_some_and(|s| {
+                    let (x, z) = centre(s, v);
+                    in_ring(x, z)
+                }) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
                 .map(|c| {
                     let (x, z) = at(fauna, c);
                     (distance(&a, x, z, ring), c)
@@ -2208,31 +2615,38 @@ pub(crate) fn tactic(
                 let s = lies_at(fauna, c).expect("a carcass weighed lies somewhere");
                 if !a.emergency {
                     let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
-                    return Some(clamp(fauna, act));
+                    return Some(act);
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
-                return Some(clamp(fauna, wait_off(&a, s, v, ring)));
+                return Some(wait_off(&a, s, v, ring));
             }
             sites.retain(|(_, c)| !held_off.iter().any(|(h, _)| h == c));
             if let Some(&(_, c)) = sites.first() {
                 label(fauna, id, "feed", Subject::None);
                 if at_feast(fauna, c) {
-                    return Some(clamp(fauna, eat));
+                    return Some(eat);
                 }
                 if fauna.config.hunt.meal_first {
                     if let Some(go) = crate::hunt::meal_step_to(fauna, i, view, c) {
-                        return Some(clamp(fauna, go));
+                        return Some(go);
                     }
                 } else {
                     let (x, z) = at(fauna, c);
-                    return Some(clamp(fauna, go_to(&a, x, z, ring, 0.0, 1.0)));
+                    return Some(go_to(&a, x, z, ring, 0.0, 1.0));
                 }
+            }
+            // BONDS-BATCH2: no carcass in reach that it knows, a regroup howl of its own pack
+            // (a packmate's feast call, [`remember_howl`]) heard within `howl_keep_s` from inside
+            // the ring, farther than `follow_m`: it walks there, where its scan finds the meal.
+            if sites.is_empty() && tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && in_ring(mem.howl[0], mem.howl[1]) && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+                label(fauna, id, "feed", Subject::None);
+                return Some(walk_to(fauna, view, founder, &a, &geometry, &h, &pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0));
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
             let (to, routed) = way_home(fauna, view, founder, &a, &geometry, &h, den);
             let go = if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
-            return Some(clamp(fauna, go));
+            return Some(go);
         }
         return Some(Actions::REST);
     }
@@ -2263,20 +2677,15 @@ pub(crate) fn tactic(
             mem.drop_target();
             mem.carcass = Some(c);
             fauna.side.hounds.insert(id, mem);
-            bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Killed);
-            // VH-DRAG: the pack's first word of this kill judges whether it is dragged home.
-            let first = fauna.pack(own).and_then(|p| p.feast) != Some(c);
-            bookkeep_feast(fauna, own, c);
-            judge_kill(fauna, i, view, &pk, own, (dcx, dcz), c, first);
-            // VH-DRAG: a kill judged movable is dragged from this tick on, not bitten first.
-            if let Some(act) = drag_home(fauna, i, view, founder, &pk, &h, &geometry, den) {
-                return Some(clamp(fauna, act));
-            }
+            bookkeep_end(fauna, i, tid, crate::ChaseEnd::Killed);
+            // BONDS-EAT (Wrysk 2026-12-05, "eat at the kill like wolves do"): the kill stays
+            // where it fell; the pack eats there and carries food home in the stomach.
+            bookkeep_feast(fauna, id, c);
         } else if lastk.is_none_or(|k| age_s(&k, now) > lost_s) {
             mem.drop_target();
             mem.shun(tid, now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
             fauna.side.hounds.insert(id, mem);
-            bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Lost);
+            bookkeep_end(fauna, i, tid, crate::ChaseEnd::Lost);
         } else if let Some(k) = lastk {
             // Progress and the velocity estimate, from its own sightings: closing by
             // `progress_m` past its nearest so far (a breakaway out of contact restarts the
@@ -2313,12 +2722,12 @@ pub(crate) fn tactic(
                 let gt = if desperate { Tactics { give_up_wound: f64::INFINITY, ..tac } } else { tac };
                 if let Some(why) = give_up(&gt, &Me::of(fauna, &a), s, stalled) {
                     let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, why);
-                    return Some(clamp(fauna, act));
+                    return Some(act);
                 }
             } else if barred {
                 // HOUND-WOUND: a test in hand is broken off (it would end in a commitment).
                 let act = start_give_up(fauna, i, view, own, &tac, &pk, &h, &geometry, k, GiveUp::Wound);
-                return Some(clamp(fauna, act));
+                return Some(act);
             }
         }
     }
@@ -2328,7 +2737,7 @@ pub(crate) fn tactic(
     if mem.gave_up_tick > 0 && now.saturating_sub(mem.gave_up_tick) as f64 * DT < tac.rest_s {
         let act = rest_off(fauna, i, view, &tac, &pk, &h, &geometry, mem, den);
         label(fauna, id, "give_up", Subject::None);
-        return Some(clamp(fauna, act));
+        return Some(act);
     }
 
     // ---- a carcass it knows: feed (and howl the pack to it once).
@@ -2345,22 +2754,22 @@ pub(crate) fn tactic(
             if let Some(k) = holds_off(fauna, i, &tac, c, v, ring) {
                 if !a.emergency {
                     let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
-                    return Some(clamp(fauna, act));
+                    return Some(act);
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
-                return Some(clamp(fauna, wait_off(&a, s, v, ring)));
+                return Some(wait_off(&a, s, v, ring));
             }
             if at_feast(fauna, c) {
                 let call = call_kind(fauna, i, REGROUP_HOWL);
                 teach(fauna, id, "feed", "feed", Subject::None, call);
-                return Some(clamp(fauna, eat));
+                return Some(eat);
             }
             if let Some(go) = if fauna.config.hunt.meal_first { crate::hunt::meal_step_to(fauna, i, view, c) } else {
                 let (x, z) = centre(s, v);
                 Some(go_to(&a, x, z, ring, 0.0, 1.0))
             } {
                 label(fauna, id, "feed", Subject::None);
-                return Some(clamp(fauna, go));
+                return Some(go);
             }
         }
         if mem.target.is_none() {
@@ -2393,10 +2802,10 @@ pub(crate) fn tactic(
                 let s = lies_at(fauna, c).expect("a carcass weighed lies somewhere");
                 if !a.emergency {
                     let act = give_up_carcass(fauna, i, view, &tac, &pk, &h, &geometry, den, (c, s), &k);
-                    return Some(clamp(fauna, act));
+                    return Some(act);
                 }
                 label(fauna, id, "give_up", Subject::of_track(&k));
-                return Some(clamp(fauna, wait_off(&a, s, v, ring)));
+                return Some(wait_off(&a, s, v, ring));
             } else {
                 None
             };
@@ -2417,12 +2826,13 @@ pub(crate) fn tactic(
             };
             if let Some(go) = step {
                 // The carcass it fed at becomes one it knows.
-                let fed_at = crate::body::mouth_remains(&fauna.remains, view, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y).map(|(c, _)| c);
+                let left = fauna.config.founder(founder).dead_left(founder);
+                let fed_at = crate::body::mouth_remains(&fauna.remains, view, &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y, left).map(|(c, _)| c);
                 if let Some(c) = fed_at {
                     fauna.side.hounds.entry(id).or_default().carcass = Some(c);
                 }
                 label(fauna, id, "feed", Subject::None);
-                return Some(clamp(fauna, go));
+                return Some(go);
             }
         }
     }
@@ -2436,7 +2846,7 @@ pub(crate) fn tactic(
             fauna.side.hounds.entry(id).or_default().gave_up_at = at;
         }
         let act = lie_up(fauna, i, view, &tac, &pk, &h, &geometry, den);
-        return Some(clamp(fauna, act));
+        return Some(act);
     }
 
     // ---- a hunt cue it hears: adopt the caller's quarry, with its own track on it.
@@ -2445,7 +2855,7 @@ pub(crate) fn tactic(
         if let Some(r) = cue_heard(fauna, id, keep) {
             if let Some(q) = adopt_from_cue(fauna, id, &r, &tac, lost_s, ring) {
                 if let Some(p) = assess_of(fauna, i, q).filter(|p| !mem.shuns(q, now) && p.assess.value >= tac.test_floor) {
-                    commit(fauna, i, own, &p, &tac);
+                    commit(fauna, i, &p, &tac);
                     mem = memory(fauna, id);
                 }
             }
@@ -2471,7 +2881,7 @@ pub(crate) fn tactic(
             if p.assess.in_group && p.assess.value >= tac.test_floor {
                 // A group: test it.
                 fauna.ledger_mut().hound_tests += 1;
-                bookkeep_take(fauna, i, own, p.track.id);
+                bookkeep_take(fauna, i, p.track.id);
                 let mm = fauna.side.hounds.entry(id).or_default();
                 mm.target = Some(p.track.id);
                 mm.committed = false;
@@ -2485,7 +2895,7 @@ pub(crate) fn tactic(
                 fauna.side.percepts.entry(id).or_default().set_focus(p.track.id, now);
             } else if !p.assess.in_group && p.assess.value >= tac.commit_value {
                 // A lone prey worth it: stalk it (committed: it is the hunt).
-                commit(fauna, i, own, &p, &tac);
+                commit(fauna, i, &p, &tac);
             }
         }
         mem = memory(fauna, id);
@@ -2494,7 +2904,7 @@ pub(crate) fn tactic(
     // ---- the test.
     if mem.target.is_some() && !mem.committed {
         let act = test_step(fauna, i, view, own, &tac, &pk, &h, &geometry, mem);
-        return Some(clamp(fauna, act));
+        return Some(act);
     }
 
     // ---- the chase: score the committed intents, hold one, run its skill.
@@ -2506,46 +2916,648 @@ pub(crate) fn tactic(
             if let Some(q) = choose(fauna, i, &[tid]).filter(|_| !barred).filter(|q| q.assess.value >= tac.switch_ratio * cur.max(1e-9) && q.assess.value >= tac.commit_value) {
                 let old = tid;
                 fauna.side.hounds.entry(id).or_default().drop_target();
-                bookkeep_end(fauna, i, own, old, crate::ChaseEnd::Switched);
-                commit(fauna, i, own, &q, &tac);
+                bookkeep_end(fauna, i, old, crate::ChaseEnd::Switched);
+                commit(fauna, i, &q, &tac);
             } else {
                 fauna.side.hounds.entry(id).or_default().until_tick = now + cubarium_voxel::ticks_at_least_one(tac.commit_s);
             }
             mem = memory(fauna, id);
         }
         if let Some(act) = chase(fauna, i, view, own, &tac, &pk, &h, &geometry, mem) {
-            return Some(clamp(fauna, act));
+            return Some(act);
         }
     }
 
     // ---- search.
     let act = search(fauna, i, view, fv, &tac, &pk, &h, &geometry, held, occupancy, den);
-    Some(clamp(fauna, act))
+    Some(act)
 }
 
-/// **VH-HOLD, the breeder's release** from its den hold (hungry, carrying a litter, not in an
-/// emergency): its own hunger at or past `whelp_leave_hunger`; or, with `whelp_join_hunt`, a
-/// hunt it senses — one in hand (its own target: it joined a hunt and keeps it), a hunt cue it
-/// heard within `keep_s`, or a grown packmate it sees (fresh within `lost_s`) moving outside
-/// the den radius and heading within `whelp_leave_deg` of straight away from the den (§2.1:
-/// a visible departure). Reads only its own body, memory, hearing and sight, never the pack's
-/// record or a packmate's hunger.
-pub(crate) fn whelp_leaves(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, tac: &Tactics, keep_s: f64, lost_s: f64, (dcx, dcz, den_r): (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+// ------------------------------------------------------------------ lean parents (BONDS-ODOUR)
+
+/// Whether body `young` is a young of body `parent` by the pedigree ([`crate::kin`]).
+fn young_of(fauna: &(impl crate::live::AsSee + ?Sized), young: u64, parent: u64) -> bool {
+    let see = fauna.see();
+    see.side.kin().get(&young).is_some_and(|k| k.parents.contains(&parent))
+}
+
+/// Whether grown hound `a` is lean: its reserve, less what it holds back, under `lean_reserve`
+/// of its cap.
+fn lean(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, tac: &Tactics) -> bool {
+    let see = fauna.see();
+    let Some(f) = a.founder else { return false };
+    1.0 - crate::step::hunger(a, &see.config.founder(f).core) < tac.lean_reserve
+}
+
+/// **A lean parent at a kill warns off its grown young** (BONDS-ODOUR; Wrysk 2026-12-06,
+/// decided: "in lean times parents cut their grown young off kills"; wolves restrict older
+/// young's food when it is scarce): grown hound `i`, lean ([`lean`]) with its mouth on a dead
+/// body it knows or senses, sensing (fresh within `lost_s`) a grown young of its own by the
+/// pedigree within `lean_warn_m`, stops feeding and stands facing the nearest (a display, no
+/// strike), writing it and the tick to its own memory ([`Hound::warns`]). `None`: no warning.
+fn lean_warning(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, lost_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
     let ring = ring.into();
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    if !(tac.lean_reserve > 0.0) || !lean(fauna, &a, tac) {
+        return None;
+    }
+    let lineage = a.founder?.index() as u8;
+    let young = {
+        let see = fauna.see();
+        let p = see.percept(a.id)?;
+        let at_kill = memory(&see, a.id).carcass.into_iter().chain(p.carcass_ids()).any(|c| mouth_on(&see, view, &a, c));
+        if !at_kill {
+            return None;
+        }
+        p.tracks()
+            .iter()
+            .filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != a.id && age_s(t, now) <= lost_s)
+            .filter(|t| gap(a.pose.x, a.pose.z, t.x, t.z, ring).2 <= tac.lean_warn_m)
+            .filter(|t| see.animal_by_id(t.id).is_some_and(|b| !crate::social::dependent(&see.config, b)) && young_of(&see, t.id, a.id))
+            .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+            .copied()?
+    };
+    let mut mem = memory(fauna, a.id);
+    mem.warns = Some(young.id);
+    mem.warn_tick = now;
+    fauna.side.hounds.insert(a.id, mem);
+    label(fauna, a.id, "feed", Subject::of_track(&young));
+    Some(face_point(&a, young.x, young.z, ring, 0.0))
+}
+
+/// **A grown young warned off a kill** (BONDS-ODOUR, [`lean_warning`]'s other side): grown
+/// hound `i` sensing (fresh within `lost_s`) a parent of its own by the pedigree whose memory
+/// says it warned this hound within `lean_warn_hold_s` keeps clear of that parent: within
+/// `1.5 × lean_warn_m` of it, it walks straight away from it; farther, it stands turned to
+/// watch it. No meeting and no strike: it stays of the pack. `None`: not warned.
+fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Option<Actions> {
+    let ring = ring.into();
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    let hold = tac.lean_warn_hold_s.max(0.0);
+    let parent = {
+        let see = fauna.see();
+        let p = see.percept(a.id)?;
+        p.tracks()
+            .iter()
+            .filter(|t| t.known && t.id != a.id && age_s(t, now) <= lost_s && young_of(&see, a.id, t.id))
+            .filter(|t| {
+                let m = memory(&see, t.id);
+                m.warns == Some(a.id) && m.warn_tick > 0 && now.saturating_sub(m.warn_tick) as f64 * DT <= hold
+            })
+            .min_by(|x, y| x.d_m.total_cmp(&y.d_m).then(x.id.cmp(&y.id)))
+            .copied()?
+    };
+    label(fauna, a.id, "give_way", Subject::of_track(&parent));
+    let (dx, dz, d) = gap(a.pose.x, a.pose.z, parent.x, parent.z, ring);
+    let clear = 1.5 * tac.lean_warn_m;
+    if d < clear && d > 1e-9 {
+        // Straight away from the parent, to `clear` off it.
+        let (ux, uz) = (dx / d, dz / d);
+        return Some(go_to(&a, parent.x - ux * clear, parent.z - uz * clear, ring, 0.0, 0.0));
+    }
+    Some(face_point(&a, parent.x, parent.z, ring, 0.0))
+}
+
+// ------------------------------------------------------------------ meetings (BONDS P4)
+
+/// **The meeting ladder** (BONDS P4; the bond plan §2 "Meeting ladder"; BONDS-RESOLVE, Wrysk
+/// 2026-12-05: "follow the wolves") of the grown hound at `i`, from its own senses, its own
+/// slots and its own memory ([`Hound::meet`]):
+/// - **Who**: the grown Veilhounds it senses (fresh within `lost_s`, not young-looking) that
+///   are not its packmates by odour ([`crate::odour::relation`]: a neighbour or a stranger). A
+///   meeting starts with the nearest within `meet_m` and holds that one.
+/// - **Resolve**: `resolve_den` with its den within 2 × `den_radius_m`, `resolve_young` with
+///   its own dependent young sensed, `resolve_meat` with its mouth on the meat
+///   ([`crate::hunt::mouth_at_meat`]: from where it stands, eating now or not; BONDS-RIVAL-MEAT,
+///   Wrysk 2026-12-06: "1, mouth on the meat adds resolve"), `resolve_ally` for itself, and per grown packmate
+///   sensed `resolve_ally` × that one's length over its own (BONDS-BATCH3, Wrysk 2026-12-06:
+///   "1, count size on both sides."), + `resolve_old` for each of those that is old
+///   ([`old_hound`]; a packmate's also × its length over its own); × the bold dial;
+///   × 0.5^(wound / `resolve_wound_half`); × (1 ± `rival_factor`) against a rival it beat or
+///   lost to. Where it stands (its own ground or another's) does not count.
+/// - **The other side**: per grown opponent it senses, `resolve_ally` (+ `resolve_old` when
+///   that one is old), × that one's length over its own (their apparent number, age and size),
+///   + `resolve_meat` for one it sees with its mouth on the meat (sight among the senses that
+///   last detected it; a den does not show, a hound at the meat does). Only the rival and the
+///   sensed hounds that are the rival's packmates by odour count (BONDS-THIRD: two strange
+///   packs are not allies).
+/// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
+///   other as a rival it lost to (when its yielded meeting ends one-sided, the other's table
+///   gets it as one it beat: BONDS-RIVAL-MEAT4, [`yielded_meeting_over`]) and breaks off home
+///   ([`yield_home`]) at its
+///   sprint while it senses the other; with the other out of its senses (turned away), on at
+///   a walk until `meet_m` from where it last sensed it. Not while it stood in the chase at its
+///   last step (BONDS-RIVAL-MEAT3: the other has broken off; it assesses again when the chase
+///   ends, or at a catch).
+/// - **A draw** (BONDS-RIVAL-MEAT3): the second of the two to yield in one meeting (the other's
+///   yield record names it, [`Meeting::keep_off`]) writes no loss and turns both rival slots
+///   neutral, never absent ([`crate::bonds::on_draw`]).
+/// - **The keep-off** (BONDS-RIVAL-MEAT3, [`Tactics::yield_keep_off_s`]): after its meeting,
+///   for that long from its yield, while it senses the one it yielded to it does not come
+///   within `meet_m` of it (it breaks off again inside, stands facing it within a body length
+///   beyond); with it out of its senses, on at a walk until `meet_m` from where it last sensed
+///   it ([`Meeting::keep_off_seen`], BONDS-RIVAL-LAND); its real need (`border_cross_reserve`)
+///   ends it. Within the body length beyond `meet_m` it stands facing the other only when it is
+///   not already leaving (BONDS-RIVAL-END: turning to face a chaser there, it had to turn
+///   straight back when the chaser crossed `meet_m`). It is from that one only (BONDS-THIRD):
+///   it steers the hound only when no meeting has a claim. A meeting it holds with another
+///   hound, or one it would open with another hound within `meet_m`, comes first; the opener
+///   never picks the one its record names, and a meeting step does not walk it toward that one
+///   within a body length beyond `meet_m` of it ([`step_off_kept`]).
+/// - **Run off** (BONDS-RIVAL-END): a hound that has chased and whose chase is over, with the
+///   other seen turned away or keeping off it by its own yield record, ends its meeting (a
+///   rival it beat when seen turned away), and opens none with that one again while it keeps
+///   off ([`Meeting::ran_off`]).
+/// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
+///   howl as it starts; it ends at once when it sees the other breaking off (turned away from
+///   it: BONDS-CHASE, Wrysk 2026-12-06), whether or not `display_s` has run.
+/// - **Fight**: after the display, the other within `close_in_m` (touch) and not seen
+///   breaking off (turned away from it), or caught in the chase: it closes and strikes
+///   ([`close_in`]); the strike rule lets it strike only that body ([`strike_rule`],
+///   [`contest_rival`]) and the strike and its wound go the normal path.
+/// - **Chase**: begins once a meeting, the moment it sees the other breaking off, or after the
+///   display with the other out of touch; anywhere, until it is `chase_max_m` from where it
+///   began: it runs at the other out of touch (between its cruise and its sprint by
+///   `chase_speed`) and strikes it in touch (a catch). It goes on through a catch, and
+///   ends for the meeting when it stands again (the limit reached): past it, it lets one
+///   breaking off go unstruck.
+/// - **The hold** (BONDS-RIVAL, Wrysk 2026-12-06: "the meeting goes on until one side
+///   yields"): a hound that has not yielded and no longer senses the other at all keeps the
+///   meeting for `rival_keep_s` from the tick it last sensed it ([`Meeting::seen_tick`]),
+///   standing and turning to face where it last sensed it ([`Meeting::seen`]). The meeting
+///   comes before its eating, so a hungry hound at a carcass does not settle to feed with its
+///   rival behind it.
+/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses past the
+///   hold. A hound that did not yield and last saw the other turned away from it, or saw its
+///   dead body, writes it as a rival it beat.
+///
+/// A hunt in hand is not broken: the meeting waits for it to end. Any other step it takes
+/// drops the hunt ([`crate::ChaseEnd::Trespass`]). `None`: no meeting; the tactic goes on.
+// Out of line: the tactic's own frame does not take the meeting's locals.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, lost_s: f64) -> Option<Actions> {
+    let a = fauna.animals[i];
+    let founder = a.founder?;
+    let id = a.id;
+    let now = fauna.tick;
+    let ring = view.config.wrap_m();
+    let r = crate::bonds::Rules::of_body(&fauna.config, &a)?;
+    let mut mem = memory(fauna, id);
+    let before = mem.meet;
+    // A hunt in hand runs on by the hunt's own rules.
+    if mem.committed {
+        if before != before.over() {
+            yielded_meeting_over(fauna, id, &before, &r, now);
+            mem.meet = before.over();
+            fauna.side.hounds.insert(id, mem);
+        }
+        return None;
+    }
+    // What it senses: the grown others (nearest first, the lower id on a tie; each with
+    // whether it is old and whether it is seen with its mouth on the meat), its grown
+    // packmates' weight, its own dependent young.
+    let len = geometry.length_m.max(1e-9);
+    let lineage = founder.index() as u8;
+    let weight = |old: bool| tac.resolve_ally + if old { tac.resolve_old } else { 0.0 };
+    let (opp, allies, young) = {
+        let bonds = fauna.side.bonds.get(&id);
+        let who = |x: u64| crate::odour::Who { id: x, odour: fauna.side.odour.get(&x), bonds: fauna.side.bonds.get(&x), kin: fauna.side.kin.get(&x) };
+        let mut opp: Vec<(f64, Track, bool, bool)> = Vec::new();
+        let (mut allies, mut young) = (0.0f64, false);
+        if let Some(p) = fauna.percept(id) {
+            for t in p.tracks().iter().filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != id && age_s(t, now) <= lost_s) {
+                if bonds.and_then(|b| b.get(t.id, now, &r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Young && b.dependent_care(now)) {
+                    young = true;
+                    continue;
+                }
+                if looks_young(&fauna.config, tac, t) {
+                    continue;
+                }
+                // The dead are no one to contest: a record can still hold the last track of a
+                // body that has since died (a deep sleeper's does), and with the dead one's slot
+                // forgotten at the death its id would read as a stranger's.
+                let Some(body) = fauna.animal_by_id(t.id) else { continue };
+                let old = old_hound(pk, tac, body);
+                match crate::odour::relation(&r, now, who(id), who(t.id)) {
+                    // BONDS-BATCH3 (Wrysk 2026-12-06: "1, count size on both sides."): a
+                    // packmate's weight × its sensed length over its own, as an opponent's.
+                    crate::odour::Relation::Packmate => allies += weight(old) * t.size_m / len,
+                    crate::odour::Relation::Neighbour | crate::odour::Relation::Stranger => {
+                        // BONDS-RIVAL-MEAT: a hound at the meat shows it (a den does not): read
+                        // by eye, as its posture is.
+                        let meat = t.modes & SIGHT != 0 && fauna.see().animals.index_of(t.id).is_some_and(|j| crate::hunt::mouth_at_meat(&*fauna, j, view));
+                        opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old, meat));
+                    }
+                    crate::odour::Relation::Itself => {}
+                }
+            }
+        }
+        opp.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.id.cmp(&q.1.id)));
+        (opp, allies, young)
+    };
+    // BONDS-THIRD (the parent's rule on Wrysk's standing go, 2026-12-06: the keep-off is from the
+    // rival the hound yielded to, only): its yield record while it binds (within
+    // `yield_keep_off_s` of the yield, its real need not on it), and the one it names when sensed
+    // within a body length beyond `meet_m` of it and not the hound the step is about
+    // ([`step_off_kept`]: a meeting with another hound may not walk it in toward that one).
+    let stocked = 1.0 - crate::step::hunger(&a, &fauna.config.founder(founder).core);
+    let keep_live = mem.meet.keep_off.filter(|&(_, at)| (now.saturating_sub(at) as f64 * DT) < tac.yield_keep_off_s && stocked >= tac.border_cross_reserve);
+    let near_kept = |other: u64| keep_live.filter(|&(k, _)| k != other).and_then(|(k, _)| opp.iter().find(|(d, t, ..)| t.id == k && *d <= tac.meet_m + len)).map(|&(_, t, ..)| t);
+    if let Some((_, t, ..)) = keep_live.and_then(|(k, _)| opp.iter().find(|(_, t, ..)| t.id == k)) {
+        mem.meet.keep_off_seen = [t.x, t.z];
+    }
+    // The meeting it holds goes on while the other is within `meet_m`, or it chases it.
+    let from_chase = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
+    let chasing = mem.meet.phase == MeetPhase::Chase && from_chase <= tac.chase_max_m;
+    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t, ..)| t.id == rv).map(|&(d, t, ..)| (d, t))).filter(|&(d, _)| d <= tac.meet_m || chasing);
+    let (d, t) = match held {
+        Some(x) => x,
+        // Breaking off, the other out of its senses (turned away, it no longer sees it): on
+        // until it is `meet_m` from where it last sensed it.
+        None if mem.meet.phase == MeetPhase::Yield
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv))
+            && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
+        {
+            let kept = mem.meet.rival.and_then(near_kept);
+            fauna.side.hounds.insert(id, mem);
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            let act = yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen, 1.0);
+            return Some(step_off_kept(&a, act, kept, ring));
+        }
+        // BONDS-RIVAL (Wrysk 2026-12-06: "the meeting goes on until one side yields"): not
+        // yielded, the other out of its senses (not sensed at all; one sensed beyond `meet_m`
+        // out of a chase goes, as before) and not seen dead, within `rival_keep_s` of the tick
+        // it last sensed it: the meeting holds; it stands and turns to face where it last
+        // sensed it, so it senses it again if it is still there. Its eating waits. Not once the
+        // other is run off (BONDS-RIVAL-END: it chased, the chase is over, and the other was last
+        // seen turned away or keeps off it by its own yield record): nothing is left to settle.
+        None if matches!(mem.meet.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
+            && !mem.meet.rival.is_some_and(|rv| mem.meet.chased && mem.meet.phase != MeetPhase::Chase && (mem.meet.away || keeps_off_from(fauna, rv, id, now, tac)))
+            && now.saturating_sub(mem.meet.seen_tick) as f64 * DT < tac.rival_keep_s =>
+        {
+            fauna.side.hounds.insert(id, mem);
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            return Some(face_point(&a, mem.meet.seen[0], mem.meet.seen[1], ring, 0.0));
+        }
+        None => {
+            // Over: the other went, seen turned away or dead, and it did not yield: a rival it
+            // beat.
+            if let Some(rv) = mem.meet.rival {
+                let dead = fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv));
+                if mem.meet.phase != MeetPhase::Yield && (mem.meet.away || dead) {
+                    fauna.side.bonds.entry(id).or_default().note(rv, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
+                }
+            }
+            yielded_meeting_over(fauna, id, &mem.meet, &r, now);
+            let ran_off = mem.meet.rival.filter(|_| mem.meet.phase != MeetPhase::Yield).or(mem.meet.ran_off);
+            mem.meet = Meeting { ran_off, ..mem.meet.over() };
+            // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06: a hound
+            // that yielded keeps off): within `yield_keep_off_s` of its yield, while it senses
+            // the one it yielded to, it does not come within `meet_m` of it: inside, it breaks
+            // off again (no meeting: it is not contesting); within a body length beyond, it
+            // stands facing it; farther, it goes on as it would. Its real need ends the keep-off.
+            // BONDS-RIVAL-LAND (the parent's rule on Wrysk's standing go, 2026-12-06): with that
+            // one out of its senses it does not stop where it is: it walks on until it is
+            // `meet_m` from where it last sensed it ([`Meeting::keep_off_seen`]), as a hound
+            // breaking off inside its meeting does (the `MeetPhase::Yield` arm above).
+            // BONDS-THIRD (the parent's rule on Wrysk's standing go, 2026-12-06: the keep-off is
+            // from the rival the hound yielded to, only): the keep-off steers it only when nothing
+            // else in the meeting code has a claim. A meeting it holds with another hound runs
+            // above; a hound it would open a meeting with now (the opener below) comes first too.
+            // The keep-off still bars the one its record names from the opener, and the meeting
+            // steps keep it from walking in toward that one ([`step_off_kept`]). Before it, a hound in
+            // the band beyond its winner's `meet_m` stood facing it and never met a third hound
+            // 3 m off.
+            let mut keep_step: Option<Option<Track>> = None;
+            if mem.meet.keep_off.is_some() {
+                if keep_live.is_none() {
+                    mem.meet.keep_off = None;
+                    mem.meet.keep_off_seen = [0.0; 2];
+                } else {
+                    let rv = mem.meet.keep_off.map(|(k, _)| k);
+                    let sensed = opp.iter().find(|(_, t, ..)| Some(t.id) == rv).copied();
+                    if let Some((_, t, ..)) = sensed.filter(|(d, ..)| *d <= tac.meet_m + len) {
+                        keep_step = Some(Some(t));
+                    } else if sensed.is_none() && gap(a.pose.x, a.pose.z, mem.meet.keep_off_seen[0], mem.meet.keep_off_seen[1], ring).2 <= tac.meet_m {
+                        keep_step = Some(None);
+                    }
+                }
+            }
+            // BONDS-RIVAL-END: not again with the one its last meeting ended on while that one
+            // keeps off it by its own yield record ([`Meeting::ran_off`]): it has yielded and been
+            // run off, and nothing is left to settle until its keep-off runs out or its need ends
+            // it (coming back then is a new meeting). Without this, a winner whose meeting ended on
+            // a loser turned away inside `meet_m` met it again at the next tick. A yield it never
+            // met (the other broke off before this one opened) still opens a meeting: the chase
+            // starts at the break-off (BONDS-CHASE), and a second yield there is a draw.
+            if mem.meet.ran_off.is_some_and(|o| !keeps_off_from(fauna, o, id, now, tac)) {
+                mem.meet.ran_off = None;
+            }
+            // The one it opens with: the nearest sensed hound within `meet_m` (the lower id on a
+            // tie), not the one its last meeting ran off, not the one its own yield record keeps
+            // it off.
+            let settled = mem.meet.ran_off;
+            let kept = mem.meet.keep_off.map(|(k, _)| k);
+            let Some(&(d, t, ..)) = opp.iter().find(|(d, t, ..)| *d <= tac.meet_m && settled != Some(t.id) && kept != Some(t.id)) else {
+                match keep_step {
+                    // Within a body length beyond `meet_m` of the one it keeps off.
+                    Some(Some(t)) => {
+                        fauna.side.hounds.insert(id, mem);
+                        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+                        // BONDS-RIVAL-END (the hesitation): within the body length beyond
+                        // `meet_m` it stands facing the other only if it is not already leaving
+                        // (its heading with a component away from it). A hound breaking off that
+                        // turned there to face a chaser had to turn straight back the moment the
+                        // chaser crossed `meet_m` (two targets, either side of one line): it stood
+                        // turning about 1.7 s and was caught. One leaving goes on, out of the
+                        // band, at its sprint.
+                        let (ox, oz, d) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
+                        let leaving = angle_between(a.pose.heading_rad, (-ox).atan2(-oz)) < FRAC_PI_2;
+                        if d <= tac.meet_m || leaving {
+                            let top = crate::gait::sprint_forward(&fauna.config, founder);
+                            return Some(yield_home(fauna, i, view, pk, h, geometry, None, [t.x, t.z], top));
+                        }
+                        return Some(face_point(&a, t.x, t.z, ring, 0.0));
+                    }
+                    // Out of its senses, still within `meet_m` of where it last sensed it.
+                    Some(None) => {
+                        fauna.side.hounds.insert(id, mem);
+                        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+                        return Some(yield_home(fauna, i, view, pk, h, geometry, None, mem.meet.keep_off_seen, 1.0));
+                    }
+                    None => {}
+                }
+                if before != mem.meet {
+                    fauna.side.hounds.insert(id, mem);
+                }
+                return None;
+            };
+            mem.meet = Meeting { rival: Some(t.id), phase: MeetPhase::Display, since: now, ..mem.meet };
+            fauna.ledger_mut().meetings += 1;
+            (d, t)
+        }
+    };
+    mem.meet.seen = [t.x, t.z];
+    mem.meet.seen_tick = t.tick;
+    if mem.meet.keep_off.is_some_and(|(k, _)| k == t.id) {
+        mem.meet.keep_off_seen = [t.x, t.z];
+    }
+    {
+        let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
+        mem.meet.away = t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
+    }
+    // Its resolve, and the other side as it sees it.
+    let near_den = den.is_some_and(|s| {
+        let (x, z) = centre(s, view.config.voxel_m);
+        gap(a.pose.x, a.pose.z, x, z, ring).2 <= 2.0 * pk.den_radius_m
+    });
+    let on = |b: bool, w: f64| if b { w } else { 0.0 };
+    // BONDS-RIVAL-MEAT (Wrysk 2026-12-06: "1, mouth on the meat adds resolve"): its mouth on
+    // the meat from where it stands (BONDS-RIVAL-MEAT2: where it stands, not whether it is
+    // eating: the meeting itself stops its meal and turns it to face the other).
+    let meat = crate::hunt::mouth_at_meat(&*fauna, i, view);
+    let mut resolve = on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + on(meat, tac.resolve_meat) + weight(old_hound(pk, tac, &a)) + allies;
+    resolve = crate::temperament::Dials::of(&fauna.config, &a).mul(crate::temperament::Trait::Bold, crate::temperament::Sign::Up, resolve);
+    if tac.resolve_wound_half > 0.0 {
+        resolve *= 0.5f64.powf(a.wound.max(0.0) / tac.resolve_wound_half);
+    }
+    match fauna.side.bonds.get(&id).and_then(|b| b.get(t.id, now, &r)).map(|b| b.kind) {
+        Some(crate::bonds::BondKind::Rival { won: true }) => resolve *= 1.0 + tac.rival_factor,
+        Some(crate::bonds::BondKind::Rival { won: false }) => resolve *= (1.0 - tac.rival_factor).max(0.0),
+        _ => {}
+    }
+    // BONDS-RIVAL-MEAT: + `resolve_meat` for one seen at the meat (unscaled, as on its own side).
+    // BONDS-THIRD (the parent's rule on Wrysk's standing go, 2026-12-06: two strange packs are
+    // not allies): the other side is the rival `t` and the sensed hounds that are its packmates
+    // by odour ([`crate::pack::packmate`] from the rival: their pack odours overlap at its
+    // `odour_match`), nothing else. Before it every sensed hound not of its own pack counted, so
+    // with three packs in sight a hound read two strange packs as one side.
+    let other: f64 = opp.iter().filter(|(_, o, ..)| o.id == t.id || crate::pack::packmate(&*fauna, t.id, o.id)).map(|&(_, o, old, meat)| weight(old) * o.size_m / len + on(meat, tac.resolve_meat)).sum();
+    // The one its yield record keeps it off, when that is another hound sensed near (the band).
+    let kept = near_kept(t.id);
+
+    // Yield, at any step; and a hound that has yielded stays yielded for this meeting (its
+    // resolve moves tick to tick as packmates pass in and out of its senses: it does not turn
+    // back and forth with it).
+    // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06): a hound that
+    // stood in the chase at its last step does not yield: the other has broken off, and its
+    // assessment waits until the chase ends (a catch, the fight inside the chase, assesses).
+    let chasing_now = mem.meet.phase == MeetPhase::Chase;
+    if mem.meet.phase == MeetPhase::Yield || (!chasing_now && resolve < tac.yield_ratio * other) {
+        if mem.meet.phase != MeetPhase::Yield {
+            mem.meet.phase = MeetPhase::Yield;
+            mem.meet.keep_off = Some((t.id, now));
+            mem.meet.keep_off_seen = [t.x, t.z];
+            // BONDS-RIVAL-MEAT3, a draw (the parent's rule on Wrysk's standing go,
+            // 2026-12-06: when both sides of one meeting yield, neither holds the other as a
+            // rival it lost to or beat from it): the other has yielded to it in this meeting
+            // already: its yield record ([`Meeting::keep_off`]) names this hound, made at or
+            // after this meeting began or while the other's own meeting still stands at its
+            // yield against this one (its meeting may have begun a tick before this one's). The
+            // second to yield books the contest's ending for both, as `bonds::on_contest` does
+            // (the tactic runs on the serial lane): each one's rival slot for the other turns
+            // neutral, a fresh neutral one where it has none ([`crate::bonds::on_draw`]).
+            // Otherwise it writes the other as a rival it lost to (the other's win is written
+            // when this yielded meeting ends one-sided: [`yielded_meeting_over`]).
+            let om = memory(fauna, t.id).meet;
+            let drew = om.keep_off.is_some_and(|(o, at)| o == id && (at >= mem.meet.since || (om.rival == Some(id) && om.phase == MeetPhase::Yield)));
+            if drew {
+                crate::bonds::on_draw(&mut fauna.side.bonds, &r, now, id, t.id);
+                fauna.ledger_mut().meeting_draws += 1;
+            } else {
+                fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
+            }
+            fauna.ledger_mut().meeting_yields += 1;
+        }
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        // BONDS-RESOLVE-FINISH (OPEN: the decisions do not say how a yielder leaves): it
+        // breaks off at its sprint while it senses the one it yielded to, so a hound that
+        // yields unhurt is not caught by a chaser at the same top speed; a wounded one is
+        // slower (`wound_slow`) and may be.
+        let top = crate::gait::sprint_forward(&fauna.config, founder);
+        let act = yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z], top);
+        return Some(step_off_kept(&a, act, kept, ring));
+    }
+    let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
+    // The chase (BONDS-RESOLVE-FINISH: "the winner chases anywhere up to `chase_max_m` and
+    // strikes a hound it catches"): it begins, once a meeting, the moment it sees the other
+    // breaking off (turned away from it), the display cut short (BONDS-CHASE, Wrysk
+    // 2026-12-06: "the chase starts the moment the loser breaks off"), or after the display
+    // with the other out of touch; it lasts while it is within `chase_max_m` of where it
+    // began. A hound breaking off is struck only as a catch inside that chase: past the limit
+    // the winner stands and lets it go.
+    let began = !mem.meet.chased && (mem.meet.away || (shown && d > pk.close_in_m));
+    if began {
+        mem.meet.chased = true;
+        mem.meet.chase_from = [a.pose.x, a.pose.z];
+        fauna.ledger_mut().meeting_chases += 1;
+    }
+    let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
+    let chase_on = mem.meet.chased && far <= tac.chase_max_m && (began || matches!(mem.meet.phase, MeetPhase::Chase | MeetPhase::Fight));
+    // BONDS-RIVAL-END (the parent's rule on Wrysk's standing go, 2026-12-06: the meeting goes
+    // on until one side yields, the loser leaves and the winner eats): its chase run and over,
+    // and the other seen turned away from it or keeping off it by its own yield record, the
+    // other has yielded and been run off; nothing is left to settle and its meeting ends here.
+    // Seen turned away, it writes the other as a rival it beat (as at any end); the yielder's own
+    // end writes it too ([`yielded_meeting_over`]). It does not meet that one again while it
+    // keeps off (the opener above). Before it, the winner stood displaying at a loser turned
+    // away 2.48 m off to the end of the den scene.
+    if mem.meet.chased && !chase_on && (mem.meet.away || keeps_off_from(fauna, t.id, id, now, tac)) {
+        if mem.meet.away {
+            fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
+        }
+        mem.meet = Meeting { ran_off: Some(t.id), ..mem.meet.over() };
+        fauna.side.hounds.insert(id, mem);
+        return None;
+    }
+    // Fight: in touch after the display, the other facing it, or caught in the chase.
+    if d <= pk.close_in_m && ((shown && !mem.meet.away) || chase_on) {
+        if !mem.meet.fought {
+            mem.meet.fought = true;
+            fauna.ledger_mut().meeting_fights += 1;
+        }
+        mem.meet.phase = MeetPhase::Fight;
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        let act = close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0));
+        return Some(step_off_kept(&a, act, kept, ring));
+    }
+    // Chase, out of touch, while it lasts: through a catch it goes on; once it stood again
+    // (the limit reached) it is over for this meeting.
+    if chase_on && d > pk.close_in_m {
+        mem.meet.phase = MeetPhase::Chase;
+        fauna.side.hounds.insert(id, mem);
+        drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+        let cruise = fauna.config.manifest(founder).cruise_m_per_s;
+        // BONDS-CHASE: its pace, `chase_speed` of the way from its cruise (1) to its sprint.
+        let sprint = crate::gait::sprint_forward(&fauna.config, founder).max(1.0);
+        let top = 1.0 + tac.chase_speed.clamp(0.0, 1.0) * (sprint - 1.0);
+        let act = match route_step(fauna, view, founder, id, pk, cruise, &a, &t, geometry, h, (t.x, t.z)) {
+            Some(p) => route_run(fauna, view, &a, founder, p, ring, top, 0.0),
+            None => {
+                let act = go_to(&a, t.x, t.z, ring, 0.5 * geometry.length_m, 0.0);
+                Actions { forward: act.forward * top, ..act }
+            }
+        };
+        return Some(step_off_kept(&a, act, kept, ring));
+    }
+    // Display: stand facing it; a regroup howl as it starts.
+    mem.meet.phase = MeetPhase::Display;
+    fauna.side.hounds.insert(id, mem);
+    drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+    if mem.meet.since == now {
+        let _ = call_kind(fauna, i, REGROUP_HOWL);
+    }
+    Some(face_point(&a, t.x, t.z, ring, 0.0))
+}
+
+/// **A yielded meeting's end, one-sided** (BONDS-RIVAL-MEAT4; the parent's rule, 2026-12-06: "a
+/// one-sided yield writes lost on the yielder and won on the other"): body `id`'s meeting `m`
+/// ending while it stands yielded to its rival, with its own slot for that rival still a rival's
+/// it lost to (a draw has turned it a companion's, [`crate::bonds::on_draw`]): the rival's
+/// table gets `id` as a rival it beat, at `familiar_level` or its tie if stronger, as
+/// [`crate::bonds::on_contest`] writes it. The winner no longer has to see its own meeting end
+/// with the yielder turned away (it stays the winner's only other way to a win): a yielder
+/// keeping off out of the winner's senses can stand inside `meet_m`, turned away, and the
+/// winner's meeting then holds without end (the BONDS P4 den case). Written at the yielder's
+/// end, not at its yield: a win written at the yield (× `1 + rival_factor` at once) lifted the
+/// other over its line in the same tick, and two hounds that both read under it (the draw case)
+/// no longer drew. Two bodies' tables, on the serial lane, as `on_draw`.
+fn yielded_meeting_over(fauna: &mut crate::live::Cx<'_>, id: u64, m: &Meeting, r: &crate::bonds::Rules, now: u64) {
+    let Some(rv) = m.rival.filter(|_| m.phase == MeetPhase::Yield) else { return };
+    let lost = fauna.side.bonds.get(&id).and_then(|b| b.get(rv, now, r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Rival { won: false });
+    if lost && fauna.animal_by_id(rv).is_some() {
+        fauna.side.bonds.entry(rv).or_default().note(id, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, r, 0);
+    }
+}
+
+/// **A meeting step kept clear of the one its yield record names** (BONDS-THIRD): body `a`, in
+/// a meeting with another hound, sensing `kept` (the one it yielded to) within a body length
+/// beyond `meet_m` of it, does not step toward it (its heading with a component toward it): it
+/// stands there and turns as the step turns. Any other step goes on as it is.
+fn step_off_kept(a: &Animal, act: Actions, kept: Option<Track>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Actions {
+    let Some(k) = kept else { return act };
+    let (dx, dz, dd) = gap(a.pose.x, a.pose.z, k.x, k.z, ring);
+    if act.forward > 0.0 && dd > 1e-9 && angle_between(a.pose.heading_rad, dx.atan2(dz)) < FRAC_PI_2 { Actions { forward: 0.0, ..act } } else { act }
+}
+
+/// **Whether body `other` keeps off body `id`** (BONDS-RIVAL-END; [`Meeting::keep_off`]): its
+/// own yield record names `id` and is within `yield_keep_off_s` of the yield (its need clears
+/// the record early, on its own step). Read off the other's tactical memory on the serial lane,
+/// as the draw reads it ([`meeting`]).
+fn keeps_off_from(fauna: &(impl crate::live::AsSee + ?Sized), other: u64, id: u64, now: u64, tac: &Tactics) -> bool {
+    memory(fauna, other).meet.keep_off.is_some_and(|(k, at)| k == id && (now.saturating_sub(at) as f64 * DT) < tac.yield_keep_off_s)
+}
+
+/// **Whether grown hound `b` is old** (BONDS-RESOLVE, [`Tactics::old_age`]): its age at or
+/// past `old_age` × `independence_age_s` of the pack table `pk`. Its age is the time it has
+/// lived in this world (`age_ticks`) and, for an arrival (no real mother: a founder, whose
+/// drawn age is carried only as a shortened `lifespan_ticks`), the least age a grown founder
+/// arrives at, `founder_age_min` × `independence_age_s` ([`crate::draw_banded_lifespan_ticks`]),
+/// so an arrival reads at most `founder_age_max − founder_age_min` independence ages young.
+fn old_hound(pk: &Pack, tac: &Tactics, b: &Animal) -> bool {
+    let arrived = if crate::mother_body(b).is_none() { pk.founder_age_min.max(0.0) * pk.independence_age_s } else { 0.0 };
+    b.age_ticks as f64 * DT + arrived >= tac.old_age * pk.independence_age_s
+}
+
+/// **A yield** ([`meeting`]): home to its den by its way home, else (no den, or at it) off the
+/// point `from` (where it sensed the other) along its route graph ([`walk_off`]), else
+/// straight away from it; at `top` times its walk (1: the walk; its sprint while it still
+/// senses the one it yielded to).
+#[allow(clippy::too_many_arguments)]
+fn yield_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Option<Site>, from: [f64; 2], top: f64) -> Actions {
+    let a = fauna.animals[i];
+    let founder = a.founder.expect("a pack lineage");
+    let ring = view.config.wrap_m();
+    let pace = |act: Actions| Actions { forward: act.forward * top.max(1.0), ..act };
+    if let Some(den) = den {
+        let (x, z) = centre(den, view.config.voxel_m);
+        if gap(a.pose.x, a.pose.z, x, z, ring).2 > pk.den_radius_m {
+            let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+            return if routed { route_run(fauna, view, &a, founder, to, ring, top, 0.0) } else { pace(go_to(&a, to.0, to.1, ring, 0.0, 0.0)) };
+        }
+    }
+    if let Some(act) = walk_off(fauna, view, founder, &a, from, ring) {
+        return pace(act);
+    }
+    let (dx, dz, d) = gap(from[0], from[1], a.pose.x, a.pose.z, ring);
+    let (ux, uz) = if d > 1e-9 { (dx / d, dz / d) } else { (a.pose.heading_rad.sin(), a.pose.heading_rad.cos()) };
+    pace(go_to(&a, a.pose.x + ux * pk.den_radius_m.max(1.0), a.pose.z + uz * pk.den_radius_m.max(1.0), ring, 0.0, 0.0))
+}
+
+/// **The grown hound a contest lets body `i` strike** (BONDS P4): the one its meeting holds
+/// while it stands at the fight ([`MeetPhase::Fight`]), when that body is alive, of a pack
+/// lineage and grown — never a dependent young, whatever the meeting holds. `None` otherwise
+/// (only the heuristic's tactic writes a meeting).
+pub(crate) fn contest_rival(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Option<u64> {
     let fauna = &fauna.see();
-    if 1.0 - reserve_fraction(fauna, a) >= tac.whelp_leave_hunger {
-        return true;
+    let a = &fauna.animals[i];
+    if !crate::pack::grown_hound(&fauna.config, a) {
+        return None;
     }
-    if !tac.whelp_join_hunt {
-        return false;
-    }
-    if memory(fauna, a.id).target.is_some() || cue_heard(fauna, a.id, keep_s).is_some() {
-        return true;
-    }
-    mates_of(fauna, a.id, tac, lost_s).iter().any(|m| {
-        let (dx, dz, d) = gap(dcx, dcz, m.x, m.z, ring);
-        m.modes & SIGHT != 0 && m.moving && d > den_r && angle_between(m.heading, dx.atan2(dz)) <= tac.whelp_leave_deg.to_radians()
-    })
+    let m = fauna.side.hounds().get(&a.id)?.meet;
+    let rv = m.rival.filter(|_| m.phase == MeetPhase::Fight)?;
+    fauna.animal_by_id(rv).filter(|o| crate::pack::grown_hound(&fauna.config, o)).map(|o| o.id)
+}
+
+/// **A meeting holds the mouth of body `i`** (BONDS-RIVAL-MEAT2; the parent's reading of
+/// Wrysk's "the meeting goes on until one side yields", 2026-12-06: snatching mouthfuls
+/// mid-fight is out): a grown hound whose meeting names a rival and stands at its display or
+/// its fight ([`MeetPhase::Display`], [`MeetPhase::Fight`]) takes no mouthful. Its fight's
+/// held feed is a strike request ([`close_in`]); with no strike to start (one under way, or
+/// the rival out of its jaws) the feed would otherwise fall through to a bite of the carcass
+/// under it. A hound that has yielded, or whose meeting is over (it won), feeds by the rules as
+/// before; a chase asks no feed.
+pub(crate) fn meeting_holds_mouth(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> bool {
+    let fauna = &fauna.see();
+    let a = &fauna.animals[i];
+    crate::pack::grown_hound(&fauna.config, a)
+        && fauna.side.hounds().get(&a.id).is_some_and(|h| h.meet.rival.is_some() && matches!(h.meet.phase, MeetPhase::Display | MeetPhase::Fight))
 }
 
 /// Whether hound `a` can reach prey `t` on foot within the chase (the strike node on its
@@ -2567,10 +3579,7 @@ pub(crate) fn patrol_engages<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
     let a = fauna.animal(i);
     let Some(founder) = a.founder else { return true };
     let phys = *fauna.layer().core().config.founder(founder);
-    let (Some(pk), Some(h)) = (phys.pack.filter(|p| p.tactics.enabled), phys.active_hunter()) else { return true };
-    if a.pack.is_none() {
-        return true;
-    }
+    let (Some(pk), Some(h)) = (phys.pack, phys.active_hunter()) else { return true };
     let routes = fauna.routes(view, founder);
     reachable_on(&fauna.layer(), &routes, view.config.voxel_m, founder, &pk, &phys.body_at(a.body), &h, &a, t)
 }
@@ -2617,11 +3626,13 @@ pub(crate) fn reach(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: 
 }
 
 /// **Commit** hound `i` to `p` (a chase): its memory, focus, the hunt cue, and bookkeeping.
-fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, p: &Pick, tac: &Tactics) {
+fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, p: &Pick, tac: &Tactics) {
     let a = fauna.animals[i];
     let now = fauna.tick;
     let ring = fauna.geometry_wrap();
-    bookkeep_take(fauna, i, own, p.track.id);
+    // Bookkeeping reads the chase state before this commitment (BONDS stage 1: the hound's own).
+    bookkeep_start(fauna, i, p);
+    bookkeep_take(fauna, i, p.track.id);
     let mm = fauna.side.hounds.entry(a.id).or_default();
     let fresh = mm.target != Some(p.track.id);
     mm.target = Some(p.track.id);
@@ -2642,11 +3653,10 @@ fn commit(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, p: &Pick, tac: &T
     if call > 0 {
         fauna.side.hound_teach.entry(a.id).or_default().call = call;
     }
-    bookkeep_start(fauna, i, own, p);
 }
 
 /// Drop hound `i`'s hunt (fed, resting, whelping): bookkeeping with `why`.
-fn drop_hunt(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, why: crate::ChaseEnd) {
+fn drop_hunt(fauna: &mut crate::live::Cx<'_>, i: usize, why: crate::ChaseEnd) {
     let id = fauna.animals[i].id;
     let mut mem = memory(fauna, id);
     let Some(tid) = mem.target else { return };
@@ -2654,7 +3664,7 @@ fn drop_hunt(fauna: &mut crate::live::Cx<'_>, i: usize, own: u64, why: crate::Ch
     mem.drop_target();
     fauna.side.hounds.insert(id, mem);
     if committed {
-        bookkeep_end(fauna, i, own, tid, why);
+        bookkeep_end(fauna, i, tid, why);
     }
 }
 
@@ -2674,11 +3684,11 @@ fn start_give_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>
     mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([k.x, k.z], |q| [q.x, q.z]);
     fauna.side.hounds.insert(a.id, mem);
     fauna.ledger_mut().hound_give_ups += 1;
-    bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
-    bookkeep_end(fauna, i, own, tid, why.chase_end());
+    bookkeep_give_up(fauna, i, lineage_of(fauna, tid).unwrap_or(usize::from(k.lineage)));
+    bookkeep_end(fauna, i, tid, why.chase_end());
     let call = call_kind(fauna, i, REGROUP_HOWL);
     teach(fauna, a.id, "give_up", "give_up", Subject::of_track(&k), call);
-    let den = fauna.pack(own).map(|p| p.den).unwrap_or(a.site);
+    let den = crate::pack::den_of(fauna, own).unwrap_or(a.site);
     rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
@@ -2843,7 +3853,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
     // One that bolts and is worth it is taken at once (selection by pursuit).
     if let Some(q) = best.filter(|q| q.assess.value >= tac.commit_value && (q.assess.fleeing || !q.assess.in_group)) {
         fauna.ledger_mut().hound_test_commits += 1;
-        commit(fauna, i, own, &q, tac);
+        commit(fauna, i, &q, tac);
         return chase(fauna, i, view, own, tac, pk, h, geometry, memory(fauna, a.id)).unwrap_or(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
     }
     let since = now.saturating_sub(mem.phase_tick) as f64 * DT;
@@ -2893,7 +3903,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
                 match best.filter(|q| q.assess.value >= tac.commit_value) {
                     Some(q) => {
                         fauna.ledger_mut().hound_test_commits += 1;
-                        commit(fauna, i, own, &q, tac);
+                        commit(fauna, i, &q, tac);
                         return chase(fauna, i, view, own, tac, pk, h, geometry, memory(fauna, a.id)).unwrap_or(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
                     }
                     None => return break_off(fauna, i, view, own, tac, pk, h, geometry, mem, &t, &group),
@@ -2928,11 +3938,11 @@ fn break_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
     mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
     fauna.side.hounds.insert(a.id, mem);
     fauna.ledger_mut().hound_give_ups += 1;
-    bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
-    bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
+    bookkeep_give_up(fauna, i, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
+    bookkeep_end(fauna, i, tid, crate::ChaseEnd::BrokeOff);
     let call = call_kind(fauna, i, REGROUP_HOWL);
     teach(fauna, a.id, "test", "give_up", Subject::of_track(t), call);
-    let den = fauna.pack(own).map(|p| p.den).unwrap_or(a.site);
+    let den = crate::pack::den_of(fauna, own).unwrap_or(a.site);
     rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
@@ -3173,7 +4183,8 @@ fn drive_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, o
 }
 
 /// **Search** (nothing to hunt): a hunt cue it heard (toward the caller), a regroup howl it
-/// remembers, the scent, the nearest packmate it sees beyond `follow_m`, the patrol; at its
+/// remembers, the scent, the nearest packmate it sees beyond `follow_m`, the patrol; one that
+/// does not search ([`crate::pack::searches`]) with no hunt in hand rests (home first); at its
 /// den, hungry, it howls now and then.
 #[allow(clippy::too_many_arguments)]
 fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, held: Actions, occupancy: Option<crate::senses::Occ<'_>>, den: Site) -> Actions {
@@ -3205,6 +4216,21 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     if tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
         return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
     }
+    // BONDS-BATCH2 (Wrysk 2026-12-05, "1, keep off unless in real need like wolves do"): on
+    // foreign ground, not in real need, it turns back home and patrols elsewhere ([`keeps_off`]).
+    // Its pack's calls above still take it across.
+    if keeps_off(fauna, view, &a, tac, den) {
+        let until = now + cubarium_voxel::ticks_at_least_one(fauna.config.hunt.fruitless_memory_s);
+        let m = &mut fauna.animals[i].hunt;
+        if m.mode != crate::hunt::HuntMode::Idle {
+            m.remember_fruitless(m.patch.0, m.patch.1, until);
+        }
+        m.mode = crate::hunt::HuntMode::Idle;
+        m.samples = 0;
+        label(fauna, a.id, "den", Subject::None);
+        let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+        return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+    }
     if let Some((x, z)) = scent_step(fauna, i, founder) {
         return go_to(&a, x, z, ring, 0.0, 1.0);
     }
@@ -3215,19 +4241,80 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
             return walk_to(fauna, view, founder, &a, geometry, h, pk, (m.x, m.z), m.site.1, 1.0, pk.follow_radius_m, 0.0);
         }
     }
-    // VH-BOLD: the patrol, for a starving hound (its emergency latch, which the pack's and
-    // the staged check's hunger read) that its heuristic holds still or creeping, with or
-    // without feed: the lanternjaw's wait beside a crown holds feed off, and a starving hound
-    // held there beside bellwings it could not strike stood for whole windows. Its emergency,
-    // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
-    // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
-    let starving = a.emergency;
-    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry) {
+    // BONDS-PATROL (Wrysk 2026-12-04, "definitely 1"): the patrol, for a hungry hound that
+    // its heuristic holds still or creeping, with or without feed: the lanternjaw's wait
+    // beside a crown holds feed off, and a hungry hound held there (or at its den) stood until
+    // its reserve ran into its emergency (VH-BOLD's gate was that emergency). Its hunger, not
+    // the hold's feed, sends it out over its ground. BONDS-GORGE (Wrysk 2026-12-05, "gorge
+    // then rest like wolves do"): only one that searches ([`crate::pack::searches`]: its
+    // emergency, or an empty stomach and a reserve under `search_reserve`); a well-stocked one
+    // stays. BONDS-GORGE-FIX: the hold's feed (on whenever its eating latch is) no longer
+    // opens the patrol, which let a well-stocked hound patrol in its hours.
+    if fauna.config.hunt.patrol && crate::pack::searches(&fauna.config, &a) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(&fauna.remains, view, &a, geometry, fauna.config.founder(founder).dead_left(founder)) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }
     }
+    // BONDS-GORGE-INDEP (Wrysk 2026-12-05, "gorge then rest like wolves do"): one that does not
+    // search, with no hunt in hand and nothing above to go to, does not walk on its heuristic's
+    // own walk (the ambush teacher's walk to a crown, its move on from a fruitless wait), which
+    // took a well-stocked hungry hound 3-4 m off its den in its hours: it rests, walking home
+    // first as a fed hound does.
+    if !crate::pack::searches(&fauna.config, &a) && mem.target.is_none() {
+        if crate::pack::must_walk_home(fauna, i, view) {
+            let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+            if routed {
+                label(fauna, a.id, "den", Subject::None);
+                return route_go(fauna, view, &a, founder, to, ring, 0.0);
+            }
+        }
+        label(fauna, a.id, "rest", Subject::None);
+        return Actions::REST;
+    }
     held
+}
+
+/// **BONDS-BATCH2, whether searching hound `a` keeps off the ground it stands on** (Wrysk
+/// 2026-12-05: "the patrol turns back at fresh foreign marks and crosses only when its reserve
+/// is low (a knob)", "1, keep off unless in real need like wolves do"). All of, read off the
+/// frozen layer and its own body and bonds:
+/// - its own face is foreign ground to it ([`crate::pack::foreign_to`]: in its mark cell a mark
+///   of a body it does not hold as a packmate, fresher than `social.mark_fresh` — a fade
+///   `0.5^(age / mark_half_life_days)` above it — and no fresh mark of its own or a
+///   packmate's);
+/// - its own den's face is not ([`crate::pack::foreign_to`]): a hound whose den lies on
+///   foreign ground, or with no den (its own face stands for one), does not turn back;
+/// - its reserve, less what it holds back (`1 −` [`crate::step::hunger`], the reading
+///   [`crate::pack::searches`] takes), is at or above `border_cross_reserve` of its cap: under
+///   it, it is in real need and crosses.
+///
+/// A lineage with no social table never reads foreign ground.
+pub(crate) fn keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
+    let see = fauna.see();
+    minds_borders(&see, view, a, tac, den) && crate::pack::foreign_to(&see, a, a.site, view)
+}
+
+/// **Whether searching hound `a` minds other packs' ground** ([`keeps_off`] but for where it
+/// stands): its reserve, less what it holds back, at or above `border_cross_reserve` of its
+/// cap, and its den's face (`den`) not foreign to it.
+fn minds_borders(see: &crate::live::See<'_>, view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
+    let Some(f) = a.founder else { return false };
+    let stocked = 1.0 - crate::step::hunger(a, &see.config.founder(f).core);
+    stocked >= tac.border_cross_reserve && !crate::pack::foreign_to(see, a, den, view)
+}
+
+/// **BONDS-BATCH3, whether the patrol of body `a` passes over foreign places** (Wrysk
+/// 2026-12-05: "1, keep off unless in real need like wolves do"): for a body of a pack lineage
+/// that minds borders as [`keeps_off`] reads it (its own tactics at its dials; its den, or its
+/// own face with none), `crate::hunt::choose_patch` does not choose a place that reads foreign
+/// to it ([`crate::pack::foreign_at`]). `Some(its den)` when it does, `None` otherwise (in real
+/// need, a den on foreign ground, no pack table). Read off the frozen layer and its own body
+/// and bonds.
+pub(crate) fn patrol_keeps_off(see: &crate::live::See<'_>, view: &VoxelView<'_>, a: &Animal) -> Option<Site> {
+    let pk = see.config.founder(a.founder?).pack?;
+    let tac = crate::temperament::Dials::of(&see.config, a).tactics(&pk.tactics);
+    let den = crate::pack::den_of(see, a.id).unwrap_or(a.site);
+    minds_borders(see, view, a, &tac, den).then_some(den)
 }
 
 // ------------------------------------------------------------------ strikes and couplings
@@ -3238,11 +4325,14 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
 pub(crate) struct StrikeRule {
     pub target: Option<u64>,
     pub substitutes: Vec<u64>,
+    /// BONDS P4: the grown hound its meeting's fight lets it strike ([`contest_rival`]),
+    /// whatever its prey list says.
+    pub rival: Option<u64>,
 }
 
 impl StrikeRule {
     pub(crate) fn allows(&self, id: u64) -> bool {
-        self.target == Some(id) || self.substitutes.contains(&id)
+        self.target == Some(id) || self.substitutes.contains(&id) || self.rival == Some(id)
     }
 }
 
@@ -3255,7 +4345,7 @@ pub(crate) fn strike_rule(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) 
     let f = a.founder?;
     let phys = fauna.config.founder(f);
     let pk = phys.pack?;
-    if !pk.tactics.enabled || a.pack.is_none_or(|m| m.pup) {
+    if crate::social::dependent(&fauna.config, a) {
         return None;
     }
     let target = if fauna.controllers.layer(a.id) == crate::Layer::Heuristic {
@@ -3271,7 +4361,7 @@ pub(crate) fn strike_rule(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) 
         .filter(|t| assess_of(fauna, i, t.id).is_some_and(|p| p.assess.p_one >= tac.substitute_p_kill))
         .map(|t| t.id)
         .collect();
-    Some(StrikeRule { target, substitutes })
+    Some(StrikeRule { target, substitutes, rival: contest_rival(fauna, i) })
 }
 
 /// **The last metres** (the pack's [`super::close_in`]) for a tactics hound: with
@@ -3349,64 +4439,119 @@ fn timed(fauna: &(impl crate::live::AsSee + ?Sized), tac: &Tactics, a: &Animal, 
 }
 
 /// **A prey seen running** (§2.1) for the stalk's rush: with tactics on, its track shows it
-/// moving away from the hound (`flee_deg`), never its flight state; `None` with tactics off
-/// (the old tactic reads the flight state).
+/// moving away from the hound (`flee_deg`), never its flight state; `None` for a lineage with
+/// no pack table.
 pub(crate) fn seen_running(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, t: &Track) -> Option<bool> {
     let fauna = &fauna.see();
-    let tac = a.founder.and_then(|f| fauna.config.founder(f).pack).map(|p| p.tactics).filter(|t| t.enabled)?;
+    let tac = a.founder.and_then(|f| fauna.config.founder(f).pack).map(|p| p.tactics)?;
     let ring = fauna.geometry_wrap();
     let (dx, dz, d) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
     Some(t.moving && d > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians())
 }
 
 /// **Who works a hunkered prey** (§11.6, HERD's pry): hound `o` attacks `prey` by its own
-/// local attack state — its tactics memory's target — with tactics on; with them off, the
-/// old pack target.
+/// local attack state — its tactics memory's target.
 pub(crate) fn attacks(fauna: &(impl crate::live::AsSee + ?Sized), o: &Animal, prey: u64) -> bool {
     let fauna = &fauna.see();
-    let Some(m) = o.pack else { return false };
-    let on = o.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
-    if on {
-        fauna.side.hounds().get(&o.id).is_some_and(|h| h.target == Some(prey))
-    } else {
-        fauna.packs.iter().any(|r| r.id == m.pack && r.target == Some(prey))
-    }
+    crate::pack::hound(&fauna.config, o) && fauna.side.hounds().get(&o.id).is_some_and(|h| h.target == Some(prey))
 }
 
 /// **The Social block's target and feast** (§2.1: no true pose): a pack body's target at its
-/// last-known point in its own record (its tactics memory's target, or with tactics off the
-/// pack target it pursues), and a carcass it knows (tactics on: its memory's; off: the
-/// pack's feast).
+/// last-known point in its own record (its tactics memory's target), and a carcass it knows
+/// (its memory's).
 pub(crate) fn social_target(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<(f64, f64)> {
     let fauna = &fauna.see();
-    let m = a.pack?;
-    let on = a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
-    let tid = if on {
-        memory(fauna, a.id).target
-    } else {
-        fauna.pack(m.pack).and_then(|p| p.target)
-    }?;
+    if !crate::pack::hound(&fauna.config, a) {
+        return None;
+    }
+    let tid = memory(fauna, a.id).target?;
     let p = fauna.percept(a.id)?;
     let t = p.track(tid).copied().or_else(|| Some(p.focus).filter(|f| f.known && f.id == tid))?;
     Some((t.x, t.z))
 }
 
-/// The face of the carcass a pack body knows (its memory's with tactics on, else the pack's
-/// feast), where the dead body lies now; `None` once it is gone.
+/// The face of the carcass a pack body knows (its memory's), where the dead body lies now;
+/// `None` once it is gone.
 pub(crate) fn social_feast(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<Site> {
     let fauna = &fauna.see();
-    let m = a.pack?;
-    let on = a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|p| p.tactics.enabled);
-    let c = if on { memory(fauna, a.id).carcass } else { fauna.pack(m.pack).and_then(|p| p.feast) }?;
+    if !crate::pack::hound(&fauna.config, a) {
+        return None;
+    }
+    let c = memory(fauna, a.id).carcass?;
     crate::remains::find(&fauna.remains, c).map(|r| r.site)
 }
 
-/// Tests of the old pack tactic (the comparison arm) pin it: tactics off.
-#[cfg(test)]
-pub(crate) fn old_tactic(c: &mut crate::FaunaConfig) {
-    if let Some(p) = c.founders[crate::Founder::Chorister.index()].pack.as_mut() {
-        p.tactics.enabled = false;
+/// **BONDS-GORGE-FIX: whether pack hound `a` knows of a meal to go to** (Wrysk 2026-12-05,
+/// "gorge then rest like wolves do": the reserve line stops a hound roaming to find food, not
+/// eating food that is there). Any of, read off its own memory and senses:
+/// - the carcass its memory holds ([`Hound::carcass`]: its kill or one it fed at), still
+///   lying with meat on it;
+/// - a carcass its senses hold (within `hunt.carcass_scan_m`, not of its own lineage's dead it
+///   leaves): awake, the scan where it stands now (it looks before it sleeps); asleep, its
+///   percept's record;
+/// - either of those only when it does not shun it ([`shuns_carcass`]) and its meal walk has
+///   not marked the place fruitless ([`crate::hunt::HuntMemory::is_meal_fruitless`]): the
+///   meal step would not walk there;
+/// - carrion it smells and would follow ([`carrion_trail`]'s own conditions: its lineage
+///   follows carrion, the reading at `smell_min` or above with a gradient, its trail not spent,
+///   neither it nor the point a metre up the gradient within `carrion_trail_shun_m` of a place
+///   a trail was given up);
+/// - a regroup howl of its own (a packmate's feast call) heard within `howl_keep_s`, from
+///   farther than `follow_m`, when its tactic heeds howls: the one it remembers or, newer, the
+///   one its ears hold (so a hungry sleeper wakes to it).
+///
+/// Its appetite is not read here: [`crate::pack::stays_up`] asks it.
+pub(crate) fn meal_known(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal) -> bool {
+    let see = fauna.see();
+    let Some(f) = a.founder else { return false };
+    let phys = see.config.founder(f);
+    let Some(pk) = phys.pack else { return false };
+    let dials = crate::temperament::Dials::of(&see.config, a);
+    let tac = dials.tactics(&pk.tactics);
+    let cfg = dials.hunt(&see.config.hunt);
+    let now = see.tick;
+    let v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
+    let mem = memory(&see, a.id);
+    let left = phys.dead_left(f);
+    let usable = |c: u64| {
+        crate::remains::find(&see.remains, c).is_some_and(|r| {
+            let (x, z) = centre(r.site, v);
+            r.edible() && !r.left_by(left) && !shuns_carcass(a, &mem, c, now) && !a.hunt.is_meal_fruitless(&cfg, x, z, now, ring)
+        })
+    };
+    if mem.carcass.is_some_and(usable) {
+        return true;
     }
+    let p = see.percept(a.id);
+    // BONDS-GORGE-INDEP: an awake hound looks before it sleeps (the carcass scan where it
+    // stands now, [`crate::perception::carcass_scan`]: its record is refreshed only when its
+    // tactic runs, after the circadian stage); a sleeper keeps what its last look left.
+    let sensed: Vec<u64> = if a.state == crate::State::Asleep { p.map(|p| p.carcass_ids().collect()).unwrap_or_default() } else { crate::perception::carcass_scan(&see.config, &see.remains, a, view) };
+    if sensed.into_iter().any(usable) {
+        return true;
+    }
+    if crate::perception::follows_carrion(&see.config, f) && !mem.trail_spent {
+        if let Some(r) = p.map(|p| p.scent[crate::ScentChannel::Carrion.index()]) {
+            let g = (r.gx * r.gx + r.gz * r.gz).sqrt();
+            if r.level >= phys.senses.smell_min && g > 0.0 && g.is_finite() {
+                let to = (a.pose.x + r.gx / g, a.pose.z + r.gz / g);
+                let shunned = |x: f64, z: f64| a.hunt.near_fruitless(see.config.hunt.carrion_trail_shun_m, x, z, now, ring);
+                if !shunned(a.pose.x, a.pose.z) && !shunned(to.0, to.1) {
+                    return true;
+                }
+            }
+        }
+    }
+    // BONDS-GORGE-INDEP: the howl its ears hold as well as the one its memory holds
+    // ([`remember_howl`] runs only in its tactic, so a sleeper's memory never takes one in):
+    // a heard regroup howl of its own pack wakes a hungry sleeper.
+    let heard = crate::calls::heard(&see, a.id).iter().filter(|r| usize::from(r.kind) == REGROUP_HOWL && crate::calls::from_own(r)).max_by_key(|r| r.tick).copied();
+    let (howl, howl_tick) = match heard {
+        Some(r) if r.tick > mem.howl_tick => ([r.x, r.z], r.tick),
+        _ => (mem.howl, mem.howl_tick),
+    };
+    tac.heed_howl && howl_tick > 0 && now.saturating_sub(howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, howl[0], howl[1], ring).2 > tac.follow_m
 }
 
 #[cfg(test)]
@@ -3424,3 +4569,11 @@ mod vh_wayhome_indep_tests;
 #[cfg(test)]
 #[path = "vh_mend_tests.rs"]
 mod vh_mend_tests;
+
+#[cfg(test)]
+#[path = "bonds_carrier_tests.rs"]
+mod bonds_carrier_tests;
+
+#[cfg(test)]
+#[path = "bonds_carrier_indep_tests.rs"]
+mod bonds_carrier_indep_tests;

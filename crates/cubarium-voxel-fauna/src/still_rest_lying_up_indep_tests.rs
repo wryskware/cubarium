@@ -35,10 +35,10 @@ fn the_lying_up_excuse_needs_the_pack_tactic_steering_it() {
     let (mut f, h) = hound(&w, 0.5 * (t.lie_up_wound + 1.0));
     run(&mut f, &w, &mut flora);
     let a = animal(&f, h);
-    assert!(a.emergency && a.pack.is_some(), "fixture: a starving pack member");
+    assert!(a.emergency && crate::test_social::hound(&a), "fixture: a starving pack member");
     assert!(f.lying_up(h), "fixture: lying up wounded");
-    assert_eq!(crate::still_reason_of(&a, Some(Steer::Pack), false, true), Some("lying up"));
-    assert_eq!(crate::still_reason_of(&a, Some(Steer::Heuristic), false, true), None, "on its own heuristic the pack's lie-up does not excuse it");
-    assert_eq!(crate::still_reason_of(&a, None, false, true), None, "unread, it is not excused");
-    assert_eq!(crate::still_reason_of(&a, Some(Steer::Pack), false, false), None, "not lying up, a starving pack-held hound has no excuse");
+    assert_eq!(crate::still_reason_of(f.config(), &a, Some(Steer::Pack), false, true), Some("lying up"));
+    assert_eq!(crate::still_reason_of(f.config(), &a, Some(Steer::Heuristic), false, true), None, "on its own heuristic the pack's lie-up does not excuse it");
+    assert_eq!(crate::still_reason_of(f.config(), &a, None, false, true), None, "unread, it is not excused");
+    assert_eq!(crate::still_reason_of(f.config(), &a, Some(Steer::Pack), false, false), None, "not lying up, a starving pack-held hound has no excuse");
 }

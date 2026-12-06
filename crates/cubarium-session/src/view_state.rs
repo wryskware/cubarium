@@ -76,9 +76,10 @@ pub fn ripeness(stand: &Stand, sc: &SpeciesConfig) -> f64 {
     }
 }
 
-/// Whether a detritus pool crosses the legacy presenter's visible-stock threshold.
+/// Whether a detritus pool crosses the presenter's visible-stock threshold
+/// (ECO-C1: 0.005 kg dry per face = 80 g/m² on 0.25 m faces).
 pub fn detritus_visible(stock: f64) -> bool {
-    stock >= 0.05
+    stock >= 0.005
 }
 
 /// The legacy ground marks: detritus visibility (dead wood, litter, carrion). Seed banks

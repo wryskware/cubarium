@@ -79,10 +79,11 @@ fn frozen(meadow: Meadow) -> Params {
 }
 
 /// The first minute of the world clock with the given daylight (1: full day, 0: night),
-/// held for the next ten minutes.
+/// held for at least 8 % of the world day.
 fn minute_at(dm: &DayModel, daylight: f64) -> f64 {
     let day = dm.day_s();
-    (0..1440).map(|k| k as f64 * day / 1440.0).find(|&t| (dm.at(t, 1.0).daylight - daylight).abs() < 1e-12 && (dm.at(t + 600.0, 1.0).daylight - daylight).abs() < 1e-12).expect("fixture: such a time") / 60.0
+    let hold = 0.08 * day;
+    (0..1440).map(|k| k as f64 * day / 1440.0).find(|&t| (dm.at(t, 1.0).daylight - daylight).abs() < 1e-12 && (dm.at(t + hold, 1.0).daylight - daylight).abs() < 1e-12).expect("fixture: such a time") / 60.0
 }
 
 /// A cohort of `n` lanternberry juveniles at wood `w`, well fed, on a neutral site (the
@@ -473,7 +474,7 @@ fn turf_moving_under_and_back_keeps_the_cohort_lists_bounded() {
     let mut most = 0;
     for _ in 0..60 {
         let t = m.t_s;
-        m.z[0].contest[LB.index()].push(juveniles(&fc, 3.0, 0.6 * lsc.donor_min, t));
+        m.z[0].contest[LB.index()].push(juveniles(&fc, 3.0, 1.01 * lsc.donor_min, t));
         m.step();
         most = most.max(longest(&m));
         assert!(longest(&m) <= model::COHORT_LIST_MAX, "a cohort list grew to {}", longest(&m));
