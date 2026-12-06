@@ -38,7 +38,7 @@ def main():
     d.text((20, 26), title, font=title_f, fill="white")
     for c, (dist, col) in enumerate(cols):
         x = left + c * (pw + gap) + 12
-        d.text((x, head + 4), {"close": "close (24 voxels across)", "play": "play distance (64 across)"}[dist], font=label_f, fill=(170, 200, 255))
+        d.text((x, head + 4), {"close": "close (32 voxels across)", "play": "play distance (64 across)"}[dist], font=label_f, fill=(170, 200, 255))
         d.text((x, head + 44), col, font=label_f, fill="white")
     for r, state in enumerate(rows):
         y = head + colband + r * (ph + gap)

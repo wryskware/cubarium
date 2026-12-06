@@ -17,7 +17,7 @@
 //!
 //! - `--arm new`: the app's default rigs (the Veilhound's fine rig on); `--arm today`: the same
 //!   without the Veilhound's entry (its coarse model, as the app drew it before).
-//! - `stills OUT`: per state (and age, for `new`) a close picture (24 voxels across) after 1.5 s
+//! - `stills OUT`: per state (and age, for `new`) a close picture (32 voxels across) after 1.5 s
 //!   of the state and a play-distance one (64 across) half a second on: `OUT/stills/*.png` and
 //!   `OUT/panels.txt` for `art/gen/tools/veilhound_fine_sheet.py`.
 //! - `film OUT --film walk`: 10 s real time (`OUT/<arm>-walk.mkv`, lossless): rest 2 s, walk 3 s,
@@ -48,9 +48,9 @@ const PITCH: f32 = 45.0;
 const YAW: f32 = 25.0;
 /// Voxels across the close and the play-distance pictures, and how far above the hound's
 /// anchor the camera aims (about half its height).
-const CLOSE: f32 = 24.0;
+const CLOSE: f32 = 32.0;
 const PLAY: f32 = 64.0;
-const LIFT: f32 = 2.5;
+const LIFT: f32 = 3.5;
 /// Half the side of the flat patch the hound is put on, voxels.
 const PATCH: i64 = 5;
 
@@ -426,7 +426,7 @@ fn main() -> Result<()> {
     }
     let arm = flag("--arm").context(usage)?;
     ensure!(arm == "new" || arm == "today", "{usage}");
-    let heading: f64 = flag("--heading").map_or(Ok(1.2), |s| s.parse())?;
+    let heading: f64 = flag("--heading").map_or(Ok(2.0), |s| s.parse())?;
     // The rig folders' relative paths are the main checkout's (`art/gen/runs/` is not in git):
     // `--root` (default the main checkout) roots them, as the other capture examples do.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
