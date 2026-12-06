@@ -187,7 +187,7 @@ terrarium first); with `--shots DIR` under `scripts/hidden.sh` it takes two pict
 **Dev panel** (the apostrophe `'`, again to close): `ui/dev/dev_panel.gd`, a narrow strip on the
 right edge (its button docks it left) with no fade, scrim or pause; the world runs and takes the
 pointer round it, and its controls never take the keyboard focus. At the top the world's camera
-pictures a second and the time per picture (`stats()`'s `free_frames`), the GPU's time per picture
+pictures a second and the time per picture (`stats()`'s `free_frames`), the GPU's time per picture, the pictures the view shows a second
 and Godot's loop. Then the Settings tab's rows, each calling the shell's own Settings handler
 (so both store and show the same thing), and Dev rows the Settings tab does not show (falling
 water, water look, edges, surface, readback, building models: this run only; ray queries and

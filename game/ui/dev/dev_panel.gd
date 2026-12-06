@@ -10,7 +10,8 @@ extends PanelContainer
 ##
 ## At the top, what the view costs: the world's camera pictures a second and the time per
 ## picture (`WorldRenderer.stats()`'s `free_frames`, as `--print-world-fps` counts them), the
-## GPU's time per picture (its `free_gpu_ms` over them) and Godot's loop.
+## GPU's time per picture (its `free_gpu_ms` over them), the pictures the view put on screen a
+## second (its `frames_shown`) and Godot's loop.
 ##
 ## The rows come from one list, `declare_rows()`: a row is one Dictionary, so adding one is
 ## one entry there. Keys:
@@ -61,6 +62,7 @@ var _dock_button: Button
 var _readout_left := 0.0
 var _stats_prev := {}
 var _stats_at := 0
+var _shown_prev := -1
 
 
 func _ready() -> void:
@@ -367,6 +369,7 @@ func toggle() -> void:
 func open() -> void:
 	refresh()
 	_stats_prev = {}
+	_shown_prev = -1
 	_readout_left = 0.0
 	_update_readout()
 	visible = true
@@ -466,14 +469,18 @@ func _update_readout() -> void:
 	var now := Time.get_ticks_msec()
 	var prev := _stats_prev
 	_stats_prev = s
+	var shown: int = shell.world_view.frames_shown if "frames_shown" in shell.world_view else 0
+	var shown_prev := _shown_prev
+	_shown_prev = shown
 	var seconds := (now - _stats_at) / 1000.0
 	_stats_at = now
 	var d := func(k: String) -> float: return float(s.get(k, 0.0)) - float(prev.get(k, 0.0))
 	# A new renderer starts its counts again: no line until the next one.
-	if prev.is_empty() or seconds <= 0.0 or d.call("free_frames") < 0.0:
+	if prev.is_empty() or seconds <= 0.0 or d.call("free_frames") < 0.0 or shown_prev < 0 or shown < shown_prev:
 		_readout.text = "Measuring…  Godot loop %d fps" % loop
 		return
 	var pictures: float = d.call("free_frames") / seconds
 	var text := "%.1f pictures/s  %s" % [pictures, ("%.1f ms each" % (1000.0 / pictures)) if pictures > 0.0 else "none new"]
-	text += "\nGPU %s  Godot loop %d fps" % [("%.2f ms/picture" % (d.call("free_gpu_ms") / d.call("free_frames"))) if pictures > 0.0 else "idle", loop]
+	text += "\nGPU %s" % [("%.2f ms a picture" % (d.call("free_gpu_ms") / d.call("free_frames"))) if pictures > 0.0 else "idle"]
+	text += "\nShown %.1f/s  Godot loop %d fps" % [(shown - shown_prev) / seconds, loop]
 	_readout.text = text
