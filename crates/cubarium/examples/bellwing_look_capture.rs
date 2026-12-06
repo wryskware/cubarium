@@ -26,11 +26,26 @@
 //!   opening and the closest zoom (`world5-opening.png`, `world5-closest.png`).
 //! - `probe OUT [--seconds S] [--every E]`: no GPU; what the bellwings do, every `E` seconds.
 //! - `smoke OUT`: both at 320 x 180, a few frames.
+//!
+//! BELLWING-PERCH (2026-12-06): what a landed bellwing looks like, one set of pictures per
+//! option of `render.fine.bellwing_perch` (hover, folded, idle), the same bodies, ticks and
+//! cameras in each:
+//! - `perch OUT`: stills `OUT/stills/<option>-close.png` (a perched bellwing at the closest
+//!   zoom), `-turn.png` (the same a quarter turn round), `-middle.png` (the perched bellwing
+//!   with the most perched neighbours, 12 voxels across), and `-under.png` / `-wall.png` when
+//!   one hangs under a roof or clings to a wall.
+//! - `perch-world5 OUT --save DIR`: `<option>-world5.png`, perched bellwings in the saved
+//!   world, 7 voxels across.
+//! - `perch-film OUT`: `<option>.mkv` (lossless, real time, 960 x 720): the first bellwing
+//!   found that lands, rests 2 to 15 s and takes off again, from a camera fixed on its perch.
+//!   A rest longer than `SHOW_REST` s plays its first and last half of that and cuts the middle;
+//!   `OUT/cut.txt` then says where (film seconds) and how much, for the film's label.
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -294,7 +309,20 @@ fn warm<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Ani
 /// Whether the camera at `dist` voxels from `p` (the game's yaw and pitch) sees the body with
 /// no terrain cell or plant crown between them, and no lanternberry (a light) within 6 voxels.
 fn clear_view(f: &Fixture, p: [f32; 3], dist: f32) -> bool {
-    let eye = CoreCamera::perspective(p, YAW, PITCH, free_cam::FOV_Y_DEG, dist).eye();
+    clear_view_from(f, p, dist, YAW)
+}
+
+/// [`clear_view`] from the game's pitch at `yaw` degrees.
+fn clear_view_from(f: &Fixture, p: [f32; 3], dist: f32, yaw: f32) -> bool {
+    view_blocker(f, p, dist, yaw, 0.0, true).is_none()
+}
+
+/// What stands between the camera at `dist` voxels from `p` (the game's pitch, `yaw` degrees)
+/// and `p`: a terrain cell or a plant crown on the line (the line's last `skip` voxels, the
+/// body's own perch, not counted), or with `lantern` a lanternberry (a light) within 6 voxels.
+/// None when nothing does.
+fn view_blocker(f: &Fixture, p: [f32; 3], dist: f32, yaw: f32, skip: f32, lantern: bool) -> Option<String> {
+    let eye = CoreCamera::perspective(p, yaw, PITCH, free_cam::FOV_Y_DEG, dist).eye();
     let wv = f.sim.world().view();
     let c = f.sim.world().config();
     let (w, d) = (c.width as f32, c.depth as f32);
@@ -305,32 +333,32 @@ fn clear_view(f: &Fixture, p: [f32; 3], dist: f32) -> bool {
         x.min(span - x)
     };
     let steps = (dist / 0.25) as usize;
-    for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let q: [f32; 3] = std::array::from_fn(|j| eye[j] + (p[j] - eye[j]) * t);
+    let len = eye.iter().zip(p).map(|(e, q)| (q - e) * (q - e)).sum::<f32>().sqrt().max(1e-6);
+    let line: Vec<[f32; 3]> = (0..steps)
+        .map(|i| i as f32 / steps as f32)
+        .filter(|t| (1.0 - t) * len >= skip)
+        .map(|t| std::array::from_fn(|j| eye[j] + (p[j] - eye[j]) * t))
+        .collect();
+    for q in &line {
         if q[1] < 0.0 || q[1] >= c.height as f32 {
             continue;
         }
         if q[2] >= 0.0 && q[2] < d && wv.is_solid(q[0].floor() as i64, q[1].floor() as u32, q[2].floor() as u32) {
-            return false;
+            return Some(format!("terrain at {:?}", q.map(|v| v.floor())));
         }
     }
     for st in fl.view().stands {
         let sc = fc.species(st.species);
         let (h, r) = (sc.crown_height(st.wood, c.voxel_m) as f32, sc.crown_radius(st.wood, c.voxel_m) as f32);
         let (sx, sy, sz) = (st.site.x as f32 + 0.5, st.site.y as f32, st.site.z as f32 + 0.5);
-        if st.species == cubarium_voxel_flora::Species::Lanternberry && near(p[0], sx, w).hypot(near(p[2], sz, d)) < 6.0 {
-            return false;
+        if lantern && st.species == cubarium_voxel_flora::Species::Lanternberry && near(p[0], sx, w).hypot(near(p[2], sz, d)) < 6.0 {
+            return Some(format!("a lanternberry at {:?} within 6 voxels", st.site));
         }
-        for i in 0..steps {
-            let t = i as f32 / steps as f32;
-            let q: [f32; 3] = std::array::from_fn(|j| eye[j] + (p[j] - eye[j]) * t);
-            if near(q[0], sx, w).hypot(near(q[2], sz, d)) < r + 0.75 && q[1] > sy - 1.0 && q[1] < sy + h + 1.0 {
-                return false;
-            }
+        if line.iter().any(|q| near(q[0], sx, w).hypot(near(q[2], sz, d)) < r + 0.75 && q[1] > sy - 1.0 && q[1] < sy + h + 1.0) {
+            return Some(format!("the crown of the {:?} at {:?}", st.species, st.site));
         }
     }
-    true
+    None
 }
 
 /// A tick and body: flying, not sipping, within `reach` voxels of the flower, seen clear from
@@ -670,6 +698,425 @@ fn film(cfg: &VoxelConfig, run: &mut Run, gain: f64, smoke: bool) -> Result<()> 
     Ok(())
 }
 
+// --- BELLWING-PERCH -----------------------------------------------------------------------
+
+use cubarium::voxel::BellwingPerch;
+use cubarium_voxel_fauna::PerchKind;
+
+/// How far above a landed body's anchor the perch pictures aim (the settled bell is 0.84
+/// voxels tall, the hovering one stands 0.65 to 1.5 above the anchor).
+const PERCH_LIFT: f32 = 0.6;
+
+fn anchor_at(f: &Fixture, a: &Animal) -> [f32; 3] {
+    let v = f.sim.world().config().voxel_m;
+    [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32, (a.pose.z / v) as f32]
+}
+
+fn lifted(p: [f32; 3]) -> [f32; 3] {
+    [p[0], p[1] + PERCH_LIFT, p[2]]
+}
+
+fn perch_kind(a: &Animal) -> Option<PerchKind> {
+    (a.mobility.mode == MobilityMode::Perched).then(|| a.mobility.perch.map(|p| p.kind)).flatten()
+}
+
+/// An adult near its full size (the fine pass draws a species' largest size bin alone).
+fn grown(f: &Fixture, a: &Animal) -> bool {
+    a.body >= 0.9 * f.sim.fauna().config().founder(Founder::Bellwing).core.body_max
+}
+
+/// The landed bellwings of `animals` away from the seams: (body, anchor, perch kind), and a
+/// note of how many hold each kind of perch.
+fn landed<'a>(f: &Fixture, animals: &'a [Animal], run: &mut Run) -> Vec<(&'a Animal, [f32; 3], PerchKind)> {
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    let mut out = Vec::new();
+    for a in animals.iter().filter(|a| is_bellwing(a)) {
+        *kinds.entry(format!("{:?}/{:?}/{}", a.mobility.mode, a.state, perch_kind(a).map_or("-", PerchKind::name))).or_default() += 1;
+        if let Some(kind) = perch_kind(a) {
+            let p = anchor_at(f, a);
+            if off_seam(f, p) && grown(f, a) {
+                out.push((a, p, kind));
+            }
+        }
+    }
+    run.note(format!("the bellwings (mode/state/perch): {kinds:?}; {} landed, grown and away from the seams", out.len()));
+    out
+}
+
+/// What is under and over a landed body: the terrain's top in its column, and the stands
+/// rooted within 1.5 voxels with their crown tops (to read a float or a sunk body against).
+fn note_perch(f: &Fixture, a: &Animal, kind: PerchKind, run: &mut Run) {
+    let p = anchor_at(f, a);
+    let c = f.sim.world().config();
+    let wv = f.sim.world().view();
+    let (cx, cz) = (p[0].floor() as i64, (p[2].floor() as u32).min(c.depth - 1));
+    let ground = (0..c.height).rev().find(|&y| wv.is_solid(cx, y, cz)).map_or(0.0, |y| y as f32 + 1.0);
+    let fl = f.sim.flora();
+    let stands: Vec<String> = fl.view().stands.iter().filter_map(|st| {
+        let q = unwrap(f, [st.site.x as f32 + 0.5, st.site.y as f32, st.site.z as f32 + 0.5], p);
+        let d = (q[0] - p[0]).hypot(q[2] - p[2]);
+        let sc = fl.config().species(st.species);
+        (d < 1.5).then(|| format!("{:?} {d:.1} vox off, rooted y {}, crown top y {:.2}", st.species, st.site.y + 1, st.site.y as f64 + 1.0 + sc.crown_height(st.wood, c.voxel_m)))
+    }).collect();
+    run.note(format!("  body {} {:?}/{:?} perch {} ({:?}): anchor {p:?}, heading {:.2}, terrain top in its column y {ground}, stands {stands:?}",
+        a.id, a.mobility.mode, a.state, kind.name(), a.mobility.perch.map(|x| x.anchor), a.pose.heading_rad));
+}
+
+fn perch_options() -> [BellwingPerch; 3] {
+    BellwingPerch::ALL
+}
+
+fn set_perch<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, cfg: &VoxelConfig, perch: BellwingPerch) -> Result<()> {
+    sink.set_fine_bellwing_perch(perch, cfg.render.fine.bellwing_perch_fold_s, cfg.render.fine.bellwing_perch_idle_s)
+}
+
+/// The landed body with the most landed bodies within `reach` voxels across.
+fn most_company<'a>(f: &Fixture, landed: &[(&'a Animal, [f32; 3], PerchKind)], reach: f32, clear: f32) -> Option<(&'a Animal, [f32; 3], usize)> {
+    landed.iter().filter(|(_, p, _)| clear_view(f, lifted(*p), clear)).map(|(a, p, _)| {
+        let n = landed.iter().filter(|(_, q, _)| {
+            let q = unwrap(f, *q, *p);
+            (q[0] - p[0]).hypot(q[2] - p[2]) <= reach
+        }).count();
+        (*a, *p, n)
+    }).max_by_key(|x| x.2)
+}
+
+fn perch(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let mut f = fixture(cfg, 1.0, WARM_S, run)?;
+    let ticks = record(&mut f, 2 * HZ as usize);
+    let k = ticks.len() - 1;
+    let list = landed(&f, &ticks[k], run);
+    // The hero: on top of something (a face or a crown), seen clear from both angles.
+    let on_top = |kind: PerchKind| matches!(kind, PerchKind::Face | PerchKind::CrownTop);
+    let seen = |p: [f32; 3]| clear_view_from(&f, lifted(p), CLOSEST, YAW) && clear_view_from(&f, lifted(p), CLOSEST, YAW + 90.0);
+    let hero = list.iter().find(|(_, p, kind)| on_top(*kind) && seen(*p)).or_else(|| list.iter().find(|(_, _, kind)| on_top(*kind))).context("no bellwing is landed on top of anything")?;
+    run.note(format!("the hero (seen clear from both angles: {}):", seen(hero.1)));
+    note_perch(&f, hero.0, hero.2, run);
+    let crowd = most_company(&f, &list, 5.0, 12.0);
+    if let Some((a, _, n)) = crowd {
+        run.note(format!("the middle picture: round body {} with {n} landed within 5 voxels", a.id));
+    }
+    let extra: Vec<(&str, &(&Animal, [f32; 3], PerchKind))> = [("under", PerchKind::Underside), ("wall", PerchKind::VineFace)].into_iter()
+        .filter_map(|(name, kind)| Some((name, list.iter().find(|x| x.2 == kind && clear_view(&f, lifted(x.1), 5.0)).or_else(|| list.iter().find(|x| x.2 == kind))?))).collect();
+    for (name, x) in &extra {
+        run.note(format!("{name}:"));
+        note_perch(&f, x.0, x.2, run);
+    }
+    f.flower = hero.1;
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = (1280, 720);
+    let dir = run.out.join("stills");
+    std::fs::create_dir_all(&dir)?;
+    let film0 = Instant::now();
+    let (mut t, mut last) = (0.0, None);
+    let turn = |focus: [f32; 3], yaw: f32| CoreCamera::perspective(focus, yaw, PITCH, free_cam::FOV_Y_DEG, CLOSEST).view(size);
+    for option in perch_options() {
+        set_perch(&mut sink, cfg, option)?;
+        let name = option.name();
+        t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &turn(lifted(hero.1), YAW), size, &dir.join(format!("{name}-close.png")))?;
+        run.note(format!("{name}: close, fine levels drawn {:?}", sink.free_fine_picks().iter().map(|pk| pk.level).collect::<Vec<_>>()));
+        t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &turn(lifted(hero.1), YAW + 90.0), size, &dir.join(format!("{name}-turn.png")))?;
+        if let Some((_, p, _)) = crowd {
+            t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(lifted(p), 12.0, size), size, &dir.join(format!("{name}-middle.png")))?;
+        }
+        for (extra, x) in &extra {
+            t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(lifted(x.1), 5.0, size), size, &dir.join(format!("{name}-{extra}.png")))?;
+        }
+    }
+    Ok(())
+}
+
+fn perch_world5(cfg: &VoxelConfig, run: &mut Run, save: &Path) -> Result<()> {
+    let s = cubarium_session::store::load_save(save)?;
+    run.note(format!("loaded {} (tick {})", save.display(), s.world.tick()));
+    let sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
+    let mut f = Fixture { sim, flower: [0.0; 3] };
+    let ticks = record(&mut f, HZ as usize);
+    let k = ticks.len() - 1;
+    let c = f.sim.world().config().clone();
+    run.note(format!("world {}x{}x{}", c.width, c.height, c.depth));
+    let list = landed(&f, &ticks[k], run);
+    let (hero, p, n) = most_company(&f, &list, 3.0, 7.0).or_else(|| list.first().map(|x| (x.0, x.1, 1))).context("no bellwing is landed in the save")?;
+    run.note(format!("the picture: round body {} with {n} landed within 3 voxels", hero.id));
+    for x in list.iter().filter(|x| {
+        let q = unwrap(&f, x.1, p);
+        (q[0] - p[0]).hypot(q[2] - p[2]) <= 3.0
+    }) {
+        note_perch(&f, x.0, x.2, run);
+    }
+    f.flower = p;
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = (1280, 720);
+    let dir = run.out.join("stills");
+    std::fs::create_dir_all(&dir)?;
+    let film0 = Instant::now();
+    let (mut t, mut last) = (0.0, None);
+    for option in perch_options() {
+        set_perch(&mut sink, cfg, option)?;
+        t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(lifted(p), 7.0, size), size, &dir.join(format!("{}-world5.png", option.name())))?;
+        t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &CoreCamera::perspective(lifted(p), YAW, PITCH, free_cam::FOV_Y_DEG, CLOSEST).view(size), size, &dir.join(format!("{}-world5-close.png", option.name())))?;
+    }
+    Ok(())
+}
+
+/// A landing seen in the search: where and on what, how long the body flew before it, and the
+/// film's opening (`PRE` s before it to `SHOW / 2` s after), kept once that much has passed.
+struct Landing {
+    at: usize,
+    flew: usize,
+    p: [f32; 3],
+    kind: Option<PerchKind>,
+    grown: bool,
+    clip: Option<Vec<Rc<Vec<Animal>>>>,
+}
+
+/// Why a rest cannot be filmed, or the camera's yaw from which it is not hidden. `whole` is a
+/// rest that has ended (else one still going at the search's end).
+fn judge(f: &Fixture, l: &Landing, rest: usize, whole: bool, fly_min: usize, rest_min: usize, run: &mut Run, id: u64) -> Option<f32> {
+    let mut why = Vec::new();
+    if l.flew < fly_min {
+        why.push(format!("flew only {:.1} s before landing (needs {:.1})", l.flew as f64 / HZ, fly_min as f64 / HZ));
+    }
+    if rest < rest_min {
+        why.push(format!("rest under {:.1} s", rest_min as f64 / HZ));
+    }
+    if !off_seam(f, l.p) {
+        why.push("by a seam".into());
+    }
+    if !l.grown {
+        why.push("not grown".into());
+    }
+    if l.kind.is_none() {
+        why.push("perched with no perch kind".into());
+    }
+    if l.clip.is_none() && rest > PERCH_SHOW {
+        why.push("its landing left the record".into());
+    }
+    let mut yaw = None;
+    let mut sides = Vec::new();
+    if why.is_empty() {
+        let aim = film_aim(l.p);
+        let dist = film_distance();
+        // The game's yaw first, then round the body by eighths.
+        for k in 0..8 {
+            let y = YAW + 45.0 * k as f32;
+            match view_blocker(f, aim, dist, y, 1.0, false) {
+                None => {
+                    yaw = Some(y);
+                    break;
+                }
+                Some(b) => sides.push(format!("yaw {y:.0}: {b}")),
+            }
+        }
+        if yaw.is_none() {
+            why.push(format!("hidden from every side ({})", sides.join("; ")));
+        }
+    }
+    run.note(format!("  candidate body {id}: {} {:.1} s on {} at {:?}, flew {:.1} s before: {}",
+        if whole { "rested" } else { "resting (still at the end)" }, rest as f64 / HZ, l.kind.map_or("-", PerchKind::name), l.p.map(|v| (v * 10.0).round() / 10.0), l.flew as f64 / HZ,
+        if why.is_empty() { format!("taken, camera yaw {:.0}{}", yaw.unwrap_or(YAW), if sides.is_empty() { String::new() } else { format!(" (hidden at {})", sides.join("; ")) }) } else { format!("rejected: {}", why.join(", ")) }));
+    if why.is_empty() { yaw } else { None }
+}
+
+/// The film's camera: aimed this far above the perch's anchor, `PERCH_ACROSS` voxels across.
+fn film_aim(p: [f32; 3]) -> [f32; 3] {
+    [p[0], p[1] + 0.9, p[2]]
+}
+const PERCH_ACROSS: f32 = 5.0;
+const PERCH_SIZE: (u32, u32) = (960, 720);
+/// Seconds of a long rest the film shows: its first and last half.
+const PERCH_SHOW: usize = 6 * HZ as usize;
+
+fn film_distance() -> f32 {
+    let c = CoreCamera::framing([0.0; 3], YAW, PITCH, free_cam::FOV_Y_DEG, PERCH_ACROSS, PERCH_SIZE);
+    c.eye().iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+
+/// A bellwing that lands, rests and takes off again, filmed once per option from a camera
+/// fixed on its perch: the ticks from `PRE` s before it lands to `POST` s after it takes off.
+/// Any perch kind is taken (the header names it); the camera takes the first yaw from the
+/// game's round the body by eighths that does not hide it. A rest longer than `PERCH_SHOW`
+/// is shown as its first and last half of that, the middle cut. With no rest ended in the
+/// search, the longest still going at its end is filmed from its landing, take-off not shown.
+/// Every rest that ends is logged with what rejected it.
+fn perch_film(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    const PRE: usize = 2 * HZ as usize;
+    const POST: usize = 5 * HZ as usize / 2;
+    const REST_MIN: usize = 2 * HZ as usize;
+    const FLY_MIN: usize = HZ as usize;
+    const SEARCH_S: f64 = 900.0;
+    let show = PERCH_SHOW;
+    let mut f = fixture(cfg, 1.0, WARM_S, run)?;
+    // Enough for a whole rest of up to `show` with its `PRE` and `POST`.
+    let keep = PRE + show + POST + 1;
+    let mut ring: std::collections::VecDeque<Rc<Vec<Animal>>> = std::collections::VecDeque::new();
+    // The tick number of `ring[0]`.
+    let mut base = 0usize;
+    let mut was = std::collections::HashMap::<u64, MobilityMode>::new();
+    let mut flying_since = std::collections::HashMap::<u64, usize>::new();
+    let mut landed = std::collections::HashMap::<u64, Landing>::new();
+    // Take-offs waiting out their `POST` (body, landing, take-off tick).
+    let mut leaving: Vec<(u64, Landing, usize)> = Vec::new();
+    let mut rests = Vec::new();
+    let mut found: Option<(u64, Vec<Rc<Vec<Animal>>>, usize, Option<usize>, usize, Landing, f32)> = None;
+    let steps = (SEARCH_S * HZ) as usize;
+    for s in 0..steps {
+        ring.extend(record(&mut f, 1).into_iter().map(Rc::new));
+        if ring.len() > keep {
+            ring.pop_front();
+            base += 1;
+        }
+        let now = ring.back().unwrap().clone();
+        for b in now.iter().filter(|a| is_bellwing(a)) {
+            let mode = b.mobility.mode;
+            let before = was.insert(b.id, mode);
+            if before == Some(mode) {
+                continue;
+            }
+            if mode == MobilityMode::Fly {
+                flying_since.insert(b.id, s);
+            }
+            match (before, mode) {
+                (Some(MobilityMode::Fly), MobilityMode::Perched) => {
+                    let flew = s - flying_since.get(&b.id).copied().unwrap_or(0);
+                    landed.insert(b.id, Landing { at: s, flew, p: anchor_at(&f, b), kind: perch_kind(b), grown: grown(&f, b), clip: None });
+                }
+                (Some(MobilityMode::Perched), MobilityMode::Fly) => {
+                    if let Some(l) = landed.remove(&b.id) {
+                        leaving.push((b.id, l, s));
+                    }
+                }
+                (Some(MobilityMode::Perched), other) => {
+                    if let Some(l) = landed.remove(&b.id) {
+                        run.note(format!("  body {}: left its perch after {:.1} s by {other:?}, not by flight", b.id, (s - l.at) as f64 / HZ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Keep each landing's opening once it is whole (shared ticks, not copies).
+        for l in landed.values_mut().filter(|l| l.clip.is_none() && s == l.at + show / 2 && l.at >= base + PRE) {
+            l.clip = Some(ring.range(l.at - PRE - base..=s - base).cloned().collect());
+        }
+        let mut i = 0;
+        while i < leaving.len() {
+            let (id, _, off) = &leaving[i];
+            let (id, off) = (*id, *off);
+            let still_flying = now.iter().find(|a| a.id == id).is_some_and(|a| a.mobility.mode == MobilityMode::Fly);
+            if !still_flying || s == off + POST {
+                let (_, l, _) = leaving.swap_remove(i);
+                let rest = off - l.at;
+                rests.push(rest as f64 / HZ);
+                if !still_flying {
+                    run.note(format!("  candidate body {id}: rested {:.1} s, rejected: landed again within {:.1} s of take-off", rest as f64 / HZ, POST as f64 / HZ));
+                    continue;
+                }
+                if let Some(yaw) = judge(&f, &l, rest, true, FLY_MIN, REST_MIN, run, id) {
+                    // The ticks: whole if the rest fits, else the opening, a cut, and the close.
+                    let (ticks, cut) = if rest <= show {
+                        (ring.range(l.at.saturating_sub(PRE).max(base) - base..=s - base).cloned().collect::<Vec<_>>(), None)
+                    } else {
+                        let mut t = l.clip.clone().unwrap_or_default();
+                        let at = t.len();
+                        t.extend(ring.range(off - show / 2 - base..=s - base).cloned());
+                        (t, Some(at))
+                    };
+                    let gone = rest.saturating_sub(show);
+                    found = Some((id, ticks, rest, cut, gone, l, yaw));
+                    break;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        if found.is_some() {
+            run.note(format!("found after {:.0} s of search", s as f64 / HZ));
+            break;
+        }
+    }
+    rests.sort_by(f64::total_cmp);
+    run.note(format!("rests that ended in the search (s): {} of them, {:?}", rests.len(), rests.iter().map(|r| (r * 10.0).round() / 10.0).collect::<Vec<_>>()));
+    let mut open_rest = false;
+    if found.is_none() {
+        // The last resort: the longest rest still going, landing and rest, take-off not shown.
+        let end = base + ring.len() - 1;
+        let mut open: Vec<(u64, Landing)> = landed.drain().collect();
+        open.sort_by_key(|(_, l)| l.at);
+        run.note(format!("no rest that ended was taken: {} still going at the end", open.len()));
+        for (id, l) in open {
+            let rest = end - l.at;
+            let Some(yaw) = judge(&f, &l, rest, false, FLY_MIN, REST_MIN, run, id) else { continue };
+            let (ticks, cut) = if rest <= show {
+                (ring.range(l.at.saturating_sub(PRE).max(base) - base..).cloned().collect::<Vec<_>>(), None)
+            } else {
+                let mut t = l.clip.clone().unwrap_or_default();
+                let at = t.len();
+                t.extend(ring.range(ring.len() - show / 2..).cloned());
+                (t, Some(at))
+            };
+            let gone = rest.saturating_sub(show);
+            found = Some((id, ticks, rest, cut, gone, l, yaw));
+            open_rest = true;
+            break;
+        }
+    }
+    let (hero, ticks, rest, cut, gone, l, yaw) = found.with_context(|| format!("no bellwing landed, rested at least {:.0} s and was filmable in {SEARCH_S} s (the reasons are above)", REST_MIN as f64 / HZ))?;
+    let ticks: Vec<Vec<Animal>> = ticks.iter().map(|t| t.as_ref().clone()).collect();
+    let kind = l.kind.map_or("-", PerchKind::name);
+    run.note(format!("film: body {hero} lands {:.1} s in on {kind}, rests {:.1} s{}, {} ticks, camera yaw {yaw:.0}", PRE as f64 / HZ, rest as f64 / HZ, if open_rest { " (still resting at the end)" } else { "" }, ticks.len()));
+    if let Some(a) = ticks[PRE.min(ticks.len() - 1)].iter().find(|a| a.id == hero) {
+        note_perch(&f, a, l.kind.unwrap_or(PerchKind::Face), run);
+    }
+    let p = l.p;
+    f.flower = p;
+    let mut header = format!("perched on {}, rest {:.1} s", kind.replace('_', " "), rest as f64 / HZ);
+    if (yaw - YAW).abs() > 0.5 {
+        header.push_str(&format!(", camera turned {:.0} degrees from the game's", yaw - YAW));
+    }
+    if open_rest {
+        header.push_str("  (take-off not shown)");
+    }
+    std::fs::write(run.out.join("header.txt"), &header)?;
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = PERCH_SIZE;
+    let view = CoreCamera::framing(film_aim(p), yaw, PITCH, free_cam::FOV_Y_DEG, PERCH_ACROSS, size).view(size);
+    // The cut: film time runs on unbroken over it (the tick's fraction and the presenter's clock).
+    if let Some(at) = cut {
+        let (at_s, gone_s) = (at as f64 / HZ, gone as f64 / HZ);
+        run.note(format!("the rest is {:.1} s: {gone_s:.1} s of it cut at {at_s:.1} s of film", rest as f64 / HZ));
+        std::fs::write(run.out.join("cut.txt"), format!("{at_s:.3} {gone_s:.1} {:.1}\n", rest as f64 / HZ))?;
+    } else {
+        let _ = std::fs::remove_file(run.out.join("cut.txt"));
+    }
+    let frames = ((ticks.len() - 1) as f64 / HZ * f64::from(FPS)) as u32;
+    for option in perch_options() {
+        set_perch(&mut sink, cfg, option)?;
+        let mut pipe = Pipe::new(&run.out.join(format!("{}.mkv", option.name())), size)?;
+        let film0 = Instant::now();
+        let mut last = None;
+        // A second on the first tick, so the levels and the first pose are settled.
+        for i in 0..60 {
+            frame(&mut sink, &f, &ticks, &mut last, film0, 0, f64::from(i) / f64::from(FPS), &view, size, free_cam::app_look())?;
+        }
+        let film0 = film0 + Duration::from_secs(1);
+        for i in 0..frames {
+            let t = f64::from(i) / f64::from(FPS);
+            let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+            let fr = frame(&mut sink, &f, &ticks, &mut last, film0, k, t, &view, size, free_cam::app_look())?;
+            pipe.put(&fr.rgba)?;
+        }
+        pipe.finish()?;
+        run.note(format!("{}: {frames} frames", option.name()));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -717,6 +1164,9 @@ fn main() -> Result<()> {
         "film" => film(&cfg, &mut run, gain, false)?,
         "world5" => world5(&cfg, &mut run, Path::new(&flag("--save").context("world5 needs --save DIR")?), false)?,
         "sips" => sips(&cfg, &mut run, flag("--warm").map_or(Ok(600.0), |s| s.parse())?, flag("--seconds").map_or(Ok(300.0), |s| s.parse())?)?,
+        "perch" => perch(&cfg, &mut run)?,
+        "perch-world5" => perch_world5(&cfg, &mut run, Path::new(&flag("--save").context("perch-world5 needs --save DIR")?))?,
+        "perch-film" => perch_film(&cfg, &mut run)?,
         "probe" => probe(&cfg, &mut run, flag("--seconds").map_or(Ok(80.0), |s| s.parse())?, flag("--every").map_or(Ok(1.0), |s| s.parse())?)?,
         "smoke" => {
             sheet(&cfg, &mut run, true)?;

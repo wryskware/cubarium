@@ -355,8 +355,41 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         walk_rate: entry.walk_rate,
         walk_rate_min: entry.walk_rate_min,
         walk_rate_max: entry.walk_rate_max,
+        perch: None,
     };
     Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints })
+}
+
+/// BELLWING-PERCH: the landing `config` names for a landed bellwing (`render.fine.
+/// bellwing_perch`): `hover` none (it holds the rig's rest pose), `folded` the rig's `perch`
+/// clip, `idle` its `settle` clip and then its `idle` loop (`art/gen/tools/bellwing_rig.py`).
+pub fn bellwing_perch(config: &super::FineConfig) -> Option<cubarium_gpu::fine_pose::PerchClips> {
+    use super::BellwingPerch as P;
+    let land_s = config.bellwing_perch_fold_s;
+    match config.bellwing_perch {
+        P::Hover => None,
+        P::Folded => Some(cubarium_gpu::fine_pose::PerchClips { land: "perch".into(), land_s, idle: None }),
+        P::Idle => Some(cubarium_gpu::fine_pose::PerchClips { land: "settle".into(), land_s, idle: Some(("idle".into(), config.bellwing_perch_idle_s)) }),
+    }
+}
+
+/// [`bellwing_perch`] on a loaded rig: the bellwing's alone, and an error when its rig lacks
+/// the clips the setting needs (a rig built before BELLWING-PERCH).
+fn with_perch(mut l: LoadedRig, config: &super::FineConfig) -> Result<LoadedRig> {
+    if l.founder != Founder::Bellwing {
+        return Ok(l);
+    }
+    if let Some(p) = bellwing_perch(config) {
+        ensure!(p.land_s.is_finite() && p.land_s > 0.0, "render.fine.bellwing_perch_fold_s {} must be positive", p.land_s);
+        for clip in std::iter::once(&p.land).chain(p.idle.as_ref().map(|i| &i.0)) {
+            ensure!(l.rig.clip(clip).is_some(), "render.fine.bellwing_perch {:?}: the bellwing's rig has no {clip:?} clip (rebuild it: art/gen/tools/bellwing_rig.py)", config.bellwing_perch.name());
+        }
+        if let Some((_, period)) = &p.idle {
+            ensure!(period.is_finite() && *period > 0.0, "render.fine.bellwing_perch_idle_s {period} must be positive");
+        }
+        l.clips.perch = Some(p);
+    }
+    Ok(l)
 }
 
 /// Every rig in force ([`super::FineConfig::rig_entries`]), each loaded or why not, by
@@ -366,7 +399,7 @@ pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String,
         return Vec::new();
     }
     config.rig_entries().into_iter().map(|(name, entry)| {
-        let loaded = load_rig(&name, &entry, world_voxel_m);
+        let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, config));
         (name, loaded)
     }).collect()
 }
@@ -714,6 +747,167 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- BELLWING-PERCH: the landed looks on the bellwing's own rig -------------------------
+
+    const PERCH_LOOK: cubarium_gpu::fine_pose::PoseLook = cubarium_gpu::fine_pose::PoseLook { fade_s: 0.3, walk_min_bl_s: 0.05, speed_smooth_s: 0.25 };
+
+    /// The bellwing's rig loaded as `render.fine.bellwing_perch = perch` loads it.
+    fn perched_rig(perch: super::super::BellwingPerch) -> super::LoadedRig {
+        let mut config = super::super::FineConfig { enabled: true, bellwing_perch: perch, bellwing_perch_fold_s: 0.4, bellwing_perch_idle_s: 2.0, ..Default::default() };
+        config.rigs = std::collections::BTreeMap::from([("bellwing".to_string(), real_rig(super::super::FineRig::bellwing()))]);
+        let (_, l) = super::load_rigs(&config, 0.125).pop().expect("one entry");
+        l.expect("the rig loads")
+    }
+
+    /// The rig's vertices that one bone alone moves, after `rows`: (bone, [x, y, z]) in world
+    /// voxels from the rig's origin (the body's anchor: what it is perched on is y = 0).
+    fn posed(l: &super::LoadedRig, rows: &[cubarium_gpu::frig::Rows]) -> Vec<(usize, [f32; 3])> {
+        let mesh = &l.rig.meshes[0];
+        mesh.positions.iter().enumerate().filter(|(v, _)| mesh.weights[*v][0] == 255).map(|(v, p)| {
+            let (b, p) = (usize::from(mesh.joints[v][0]), p.map(|x| x / 0.125));
+            let r = &rows[b];
+            (b, std::array::from_fn(|k| r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + r[k][3]))
+        }).collect()
+    }
+
+    /// Body 7 holding still for `frames` frames, flying or landed: every frame's rows.
+    fn hold(d: &mut cubarium_gpu::fine_pose::PoseDriver, now: &mut f64, frames: usize, air: bool) -> Vec<Vec<cubarium_gpu::frig::Rows>> {
+        let flying: std::collections::HashSet<u64> = if air { [7].into() } else { Default::default() };
+        (0..frames).map(|_| {
+            *now += 1.0 / 60.0;
+            d.step_flying(*now, &[cubarium_gpu::fine_pose::Seen { id: 7, pos: [10.0, 4.0], eating: false }], &flying, &PERCH_LOOK);
+            d.rows(7, &PERCH_LOOK).expect("seen")
+        }).collect()
+    }
+
+    fn row_gap(a: &[cubarium_gpu::frig::Rows], b: &[cubarium_gpu::frig::Rows]) -> f32 {
+        a.iter().zip(b).flat_map(|(x, y)| (0..3).flat_map(move |r| (0..4).map(move |c| (x[r][c] - y[r][c]).abs()))).fold(0.0, f32::max)
+    }
+
+    /// BELLWING-PERCH on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`):
+    /// - `hover` landed is the hovering pose, still, the bell standing well clear of what it
+    ///   is perched on (on its siphon);
+    /// - `folded` and `idle` landed set the bell's lip on it (within a fine voxel, nothing
+    ///   under it), the siphon's tip no lower than the lip;
+    /// - `folded`'s vanes lie along the bell: every vane's mean and furthest gap off the bell's
+    ///   outer surface under 0.8 of the hovering vane's, its reach from the axis less than
+    ///   hovering (the lower pair hangs close to the axis already while hovering, and a vane
+    ///   folded onto a bell that widens to the rim cannot come much nearer it), and hold still;
+    /// - `idle`'s vanes stay spread (as far out as hovering ones, within a tenth) and move
+    ///   over the period: half a period apart the pose differs, a whole period apart it is
+    ///   the same;
+    /// - a flying bellwing's rows are the same, frame for frame, under all three.
+    #[test]
+    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
+    fn the_bellwings_landed_looks_settle_fold_and_drift_and_leave_flight_alone() {
+        use super::super::BellwingPerch as P;
+        let fine = 1.0 / 64.0;
+        let mut flown = Vec::new();
+        let mut landed = std::collections::BTreeMap::new();
+        for perch in P::ALL {
+            let l = perched_rig(perch);
+            assert_eq!(l.clips.perch.is_some(), perch != P::Hover);
+            let mut d = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, 0.125, [None, None], &l.clips);
+            let mut now = 0.0;
+            flown.push(hold(&mut d, &mut now, 90, true));
+            // Landed: the landing (0.4 s) and the fades done, then a period (2 s) of frames.
+            let rows = hold(&mut d, &mut now, 60 + 121, false);
+            let (a, half, whole) = (&rows[60], &rows[120], &rows[180]);
+            let at = posed(&l, a);
+            let low = |bones: std::ops::RangeInclusive<usize>| at.iter().filter(|(b, _)| bones.contains(b)).map(|(_, p)| p[1]).fold(f32::INFINITY, f32::min);
+            // The bell's outer surface: its widest reach from the axis in each height band (a
+            // sixteenth of a world voxel); a vane voxel's gap to the bell is its reach from the
+            // axis less the bell's at its height (all of its reach above or below the bell).
+            let band = |y: f32| (y * 16.0).floor() as i32;
+            let mut bell_r: std::collections::HashMap<i32, f32> = Default::default();
+            for (_, p) in at.iter().filter(|(b, _)| *b == 0) {
+                let r = bell_r.entry(band(p[1])).or_insert(0.0);
+                *r = r.max(p[0].hypot(p[2]));
+            }
+            let stats = |r: Vec<f32>| (r.iter().sum::<f32>() / r.len() as f32, r.iter().copied().fold(0.0, f32::max));
+            let reach = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| p[0].hypot(p[2])).collect());
+            let gap = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| (p[0].hypot(p[2]) - bell_r.get(&band(p[1])).copied().unwrap_or(0.0)).max(0.0)).collect());
+            let vanes: Vec<(f32, f32)> = (1..=4).map(reach).collect();
+            let gaps: Vec<(f32, f32)> = (1..=4).map(gap).collect();
+            eprintln!("{}: bell's lowest {:.3}, siphon's lowest {:.3}, whole body's lowest {:.3} voxels; vanes (mean, furthest from the axis) {vanes:?}; (mean, furthest off the bell) {gaps:?}; half a period on {:.4}, a period on {:.4}",
+                perch.name(), low(0..=0), low(5..=7), low(0..=7), row_gap(a, half), row_gap(a, whole));
+            landed.insert(perch.name(), (low(0..=0), low(5..=7), low(0..=7), vanes, row_gap(a, half), row_gap(a, whole), gaps));
+        }
+        assert!(flown[1] == flown[0] && flown[2] == flown[0], "flying is the same under every landed look");
+        assert!(row_gap(&flown[0][10], &flown[0][22]) > 0.05, "and it beats");
+        let (hover, folded, idle) = (&landed["hover"], &landed["folded"], &landed["idle"]);
+        assert!(hover.0 > 0.3 && hover.4 == 0.0 && hover.5 == 0.0, "hover: the bell {} voxels up, still", hover.0);
+        for (name, l) in [("folded", folded), ("idle", idle)] {
+            assert!(l.0.abs() <= fine, "{name}: the bell's lip {} voxels from what it is perched on", l.0);
+            assert!(l.2 >= -fine, "{name}: something {} voxels under what it is perched on", l.2);
+            assert!(l.1 >= l.0 - fine, "{name}: the siphon's tip {} under the lip {}", l.1, l.0);
+        }
+        for k in 0..4 {
+            assert!(folded.3[k].0 < hover.3[k].0 && folded.3[k].1 < hover.3[k].1, "vane {k}: folded {:?}, hovering {:?} from the axis", folded.3[k], hover.3[k]);
+            assert!(folded.6[k].0 < 0.8 * hover.6[k].0 && folded.6[k].1 < 0.8 * hover.6[k].1, "vane {k}: folded {:?}, hovering {:?} off the bell", folded.6[k], hover.6[k]);
+            assert!(idle.3[k].1 > 0.9 * hover.3[k].1, "vane {k}: idle {:?} stays spread (hovering {:?})", idle.3[k], hover.3[k]);
+        }
+        assert!(folded.4 == 0.0 && folded.5 == 0.0, "folded holds still");
+        assert!(idle.4 > 0.02 && idle.5 < 0.1 * idle.4, "idle moves over its period: half {} whole {}", idle.4, idle.5);
+    }
+
+    /// BELLWING-PERCH on the bellwing's own rig: landing and taking off, no frame moves a row
+    /// further than three times its even share of the way between the flying poses and the
+    /// landed one over the fold time (the fold eases in and out, so it peaks at one and a half
+    /// times even; the short fades between the beat and the fold's ends add the rest), and
+    /// that is a small part of the way.
+    #[test]
+    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
+    fn the_bellwing_lands_and_takes_off_without_a_jump() {
+        use super::super::BellwingPerch as P;
+        for perch in [P::Folded, P::Idle] {
+            let l = perched_rig(perch);
+            let mut d = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, 0.125, [None, None], &l.clips);
+            let mut now = 0.0;
+            let mut rows = hold(&mut d, &mut now, 45, true);
+            rows.extend(hold(&mut d, &mut now, 150, false));
+            let landed = rows.last().unwrap().clone();
+            rows.extend(hold(&mut d, &mut now, 90, true));
+            let way = rows[..45].iter().map(|r| row_gap(r, &landed)).fold(0.0, f32::max);
+            let share = way * (1.0 / 60.0) / 0.4;
+            let worst = rows.windows(2).map(|w| row_gap(&w[0], &w[1])).fold(0.0, f32::max);
+            eprintln!("{}: the way {way:.3}, a frame's even share {share:.4}, the worst frame {worst:.4}", perch.name());
+            assert!(way > 0.5, "the landed pose is far from the flying one: {way}");
+            assert!(worst <= 3.0 * share, "{}: a frame moved {worst}, its even share is {share}", perch.name());
+            assert!(row_gap(rows.last().unwrap(), &landed) > 0.5 * way, "it took off again");
+        }
+    }
+
+    /// BELLWING-PERCH: a rig built before the landed looks (no `perch`, `settle` or `idle`
+    /// clip) loads under `hover` and is refused by name under the other two; other species'
+    /// rigs are not asked for the clips.
+    #[test]
+    fn a_rig_without_the_landing_clips_serves_hover_alone() {
+        use super::super::{BellwingPerch as P, FineConfig, FineRig};
+        let dir = std::env::temp_dir().join(format!("cubarium-perch-rigs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        cubarium_gpu::frig::write(&dir, &cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.2, 12, 0.05)).unwrap();
+        let entry = FineRig { dir: dir.clone(), per_world: 4, levels: 2, ..FineRig::default() };
+        for perch in P::ALL {
+            let config = FineConfig {
+                enabled: true,
+                bellwing_perch: perch,
+                rigs: std::collections::BTreeMap::from([("bellwing".to_string(), entry.clone()), ("frondgrazer".to_string(), entry.clone())]),
+                ..Default::default()
+            };
+            for (name, loaded) in super::load_rigs(&config, 0.125) {
+                match (name.as_str(), perch, loaded) {
+                    ("bellwing", P::Hover, Ok(l)) => assert_eq!(l.clips.perch, None),
+                    ("bellwing", P::Folded, Err(e)) => assert!(format!("{e:#}").contains("\"perch\" clip"), "{e:#}"),
+                    ("bellwing", P::Idle, Err(e)) => assert!(format!("{e:#}").contains("\"settle\" clip"), "{e:#}"),
+                    ("frondgrazer", _, Ok(l)) => assert_eq!(l.clips.perch, None),
+                    (name, perch, got) => panic!("{name} under {}: {:?}", perch.name(), got.map(|l| l.clips)),
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks
