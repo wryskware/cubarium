@@ -317,6 +317,8 @@ pub struct LoadedRig {
     pub model: Model,
     pub offset: [f32; 3],
     pub clips: cubarium_gpu::fine_pose::PoseClips,
+    /// BELLWING-LOOK: its model's colour rows (its folder's `tints.json`), when it has them.
+    pub tints: Option<cubarium_gpu::fine_tint::Tints>,
 }
 
 /// [`LoadedRig`] for the entry named `name`.
@@ -342,6 +344,10 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
+    let tints = match cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))? {
+        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, &doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
+        None => None,
+    };
     let clips = cubarium_gpu::fine_pose::PoseClips {
         walk: entry.walk_clip.clone(),
         eat: entry.eat_clip.clone(),
@@ -350,7 +356,7 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         walk_rate_min: entry.walk_rate_min,
         walk_rate_max: entry.walk_rate_max,
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips })
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints })
 }
 
 /// Every rig in force ([`super::FineConfig::rig_entries`]), each loaded or why not, by
@@ -398,11 +404,11 @@ pub fn style(config: &super::FineConfig) -> cubarium_gpu::fine::FineStyle {
 }
 
 /// The fine pass's instances: each fine animal following its figure (its species' model,
-/// posed by its own rows when it has some), each fine plant at its slot (model `plant_model`,
+/// posed by its own rows when it has some, its colours from its palette offset), each fine plant at its slot (model `plant_model`,
 /// with its quarter turn; none without one); nothing while the trial is off.
 pub fn instances(
     config: &super::FineConfig,
-    animals: &[(u64, usize, Option<(u32, u32)>)],
+    animals: &[(u64, usize, Option<(u32, u32)>, u32)],
     plants: &[(crate::sink::gpu::voxel::PlantSlot, u8)],
     plant_model: Option<usize>,
     exponent: f32,
@@ -411,7 +417,7 @@ pub fn instances(
     if !config.enabled {
         return Vec::new();
     }
-    let animals = animals.iter().map(|&(id, model, pose)| FineInstance { key: id, model, place: FinePlace::Figure { id, pose } });
+    let animals = animals.iter().map(|&(id, model, pose, tint)| FineInstance { key: id, model, place: FinePlace::Figure { id, pose, tint } });
     let plants = plant_model.into_iter().flat_map(|model| plants.iter().map(move |&(s, quarter)| FineInstance {
         key: (1 << 63) | s.stand,
         model,
@@ -472,14 +478,14 @@ mod tests {
     #[test]
     fn the_fine_pass_off_draws_nothing_and_on_follows_each_figure_with_its_pose() {
         let slot = crate::sink::gpu::voxel::PlantSlot { stand: 9, species: cubarium_voxel_flora::Species::Bloomcrown, plant: 3, root: [4, 5, 6], top: 7 };
-        let animals = [(11, 0, Some((0, 31))), (12, 2, None)];
+        let animals = [(11, 0, Some((0, 31)), 0), (12, 2, None, 40)];
         let mut config = super::super::FineConfig { enabled: false, ..Default::default() };
         assert!(super::instances(&config, &animals, &[(slot, 1)], Some(1), 1.5).is_empty());
         config.enabled = true;
         let list = super::instances(&config, &animals, &[(slot, 1)], Some(1), 1.5);
         assert_eq!(list.len(), 3);
-        assert_eq!((list[0].model, list[0].place), (0, FinePlace::Figure { id: 11, pose: Some((0, 31)) }));
-        assert_eq!((list[1].model, list[1].place), (2, FinePlace::Figure { id: 12, pose: None }));
+        assert_eq!((list[0].model, list[0].place), (0, FinePlace::Figure { id: 11, pose: Some((0, 31)), tint: 0 }));
+        assert_eq!((list[1].model, list[1].place), (2, FinePlace::Figure { id: 12, pose: None, tint: 40 }), "its palette offset rides with it");
         assert!(matches!(list[2].place, FinePlace::Plant { quarter: 1, plant: Some(3), .. }));
         assert_eq!(list[2].model, 1);
         assert!(list.iter().map(|i| i.key).collect::<std::collections::HashSet<_>>().len() == 3, "keys are unique");
@@ -672,6 +678,38 @@ mod tests {
     #[ignore = "needs the frondgrazer's rig folder (art/gen/runs, not in git)"]
     fn the_frondgrazers_fine_body_is_the_sims_size_at_every_level() {
         assert_true_size("frondgrazer", real_rig(super::super::FineRig::frondgrazer()), [6.0, 3.0, 3.0]);
+    }
+
+    /// BELLWING-LOOK on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`
+    /// writes it to `<root>/art/gen/runs/bellwing-rig-2026-12-06/rig`): with no pigment its lip
+    /// is the picked cyan (#40F6FF, cobalt-cyan), full bloomcrown pigment draws it magenta
+    /// (#FF19CE, mix-cobalt-magenta-lip) and full lanternberry pigment amber (#FFB341, "amber
+    /// 2a"); the bell's crown and middle (#2C2693, #2F34B7, #2A4BD1) are the same at every
+    /// pigment; both clips and seven levels load.
+    #[test]
+    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
+    fn the_bellwings_lip_follows_its_pigment_and_its_bell_stays_cobalt() {
+        let entry = real_rig(super::super::FineRig::bellwing());
+        let l = super::load_rig("bellwing", &entry, 0.125).expect("the rig loads");
+        assert_eq!(l.model.levels.len(), 7);
+        assert!(l.rig.clip("hover").is_some() && l.rig.clip("feed").is_some());
+        let t = l.tints.expect("its tints");
+        let lin = |c: u32| cubarium_gpu::palette::srgb_linear(c);
+        let row = |m: f32, a: f32| &l.model.palette[t.offset([m, a]) as usize..][..t.stride as usize];
+        let has = |r: &[cubarium_gpu::fine::Colour], c: u32| r.iter().any(|x| x.base == lin(c));
+        assert!(has(row(0.0, 0.0), 0x40F6FF), "no pigment: the cyan lip");
+        assert!(has(row(1.0, 0.0), 0xFF19CE) && !has(row(1.0, 0.0), 0x40F6FF), "bloomcrown pigment: the magenta lip");
+        assert!(has(row(0.0, 1.0), 0xFFB341) && !has(row(0.0, 1.0), 0x40F6FF), "lanternberry pigment: the amber lip");
+        // The bell's untinted colours, as the model's palette holds them (6-bit bins).
+        let bin = |c: u32| lin(c & 0xFCFCFC | 0x020202);
+        for m in 0..=4 {
+            for a in 0..=4 {
+                let r = row(m as f32 / 4.0, a as f32 / 4.0);
+                for bell in [0x2C2693, 0x2F34B7, 0x2A4BD1] {
+                    assert!(r.iter().any(|x| x.base == bin(bell)), "pigment ({m}/4, {a}/4): bell #{bell:06X} kept");
+                }
+            }
+        }
     }
 
     /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks

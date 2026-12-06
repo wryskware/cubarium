@@ -1044,6 +1044,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.enabled = enabled;
     }
 
+    /// BELLWING-LOOK, for captures: every tinted rig's body drawn as if it carried these
+    /// pigment amounts (`render.fine.pigment_override`); `None`: each its own.
+    pub fn set_fine_pigment_override(&mut self, amounts: Option<[f32; 2]>) {
+        self.fine_config.pigment_override = amounts;
+    }
+
     /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
     /// fine models reload and the pass starts afresh; the old form's fields are dropped).
     pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
@@ -1269,7 +1275,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints });
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -1418,6 +1424,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .collect(),
         };
         let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
+        let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
+        let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_plant_model, self.fine_exponent);
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
@@ -3194,6 +3202,19 @@ pub struct FineAnimal {
     pub id: u64,
     pub founder: cubarium_voxel_fauna::Founder,
     pub eating: bool,
+    /// BELLWING-LOOK: in powered flight (`MobilityMode::Fly`): a rig plays its walk clip (its
+    /// wing beat) whether the body moves or not.
+    pub airborne: bool,
+    /// BELLWING-LOOK: its nectar pigment (`Animal::pigment`: magenta, amber), each 0..255 for
+    /// 0..1: which colour row a tinted rig draws it in.
+    pub pigment: [u8; 2],
+}
+
+impl FineAnimal {
+    /// A body on the ground with no pigment (tests and fixtures).
+    pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2] }
+    }
 }
 
 /// FINE-VOXEL trial, SHREDDER-APP: every adult (its founder's model's largest bin in
@@ -3211,7 +3232,13 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                 .is_some_and(|i| i + 1 == model.bins.len())
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
-                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0 })
+                .then_some(FineAnimal {
+                    id: a.id,
+                    founder,
+                    eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0,
+                    airborne: a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Fly,
+                    pigment: a.pigment.map(|p| (p.clamp(0.0, 1.0) * 255.0).round() as u8),
+                })
         }));
 }
 
@@ -3234,7 +3261,8 @@ fn pose_fine_animals(
             .filter(|s| s.1 == r.founder)
             .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
             .collect();
-        r.driver.step(now, &mine, look);
+        let flying: std::collections::HashSet<u64> = animals.iter().filter(|a| a.founder == r.founder && a.airborne).map(|a| a.id).collect();
+        r.driver.step_flying(now, &mine, &flying, look);
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
@@ -3257,6 +3285,22 @@ struct FineRigged {
     /// Its chain's shift from the rig's frame (`render.fine.rigs.<lineage>.offset`).
     offset: [f32; 3],
     driver: cubarium_gpu::fine_pose::PoseDriver,
+    /// BELLWING-LOOK: its model's colour rows, when its folder has them.
+    tints: Option<cubarium_gpu::fine_tint::Tints>,
+}
+
+/// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
+/// its own pigment, or of `pigment_override` (captures) when one is given. Others draw row 0.
+fn fine_tints(rigged: &[FineRigged], animals: &[FineAnimal], pigment_override: Option<[f32; 2]>) -> rustc_hash::FxHashMap<u64, u32> {
+    let mut out = rustc_hash::FxHashMap::default();
+    for r in rigged {
+        let Some(t) = r.tints else { continue };
+        for a in animals.iter().filter(|a| a.founder == r.founder) {
+            let amounts = pigment_override.unwrap_or(a.pigment.map(|p| f32::from(p) / 255.0));
+            out.insert(a.id, t.offset(amounts));
+        }
+    }
+    out
 }
 
 impl Packer {
@@ -7052,18 +7096,19 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()) },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
                 driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
+                tints: None,
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
         let animals = [
-            FineAnimal { id: 1, founder: Founder::Browser, eating: true },
-            FineAnimal { id: 2, founder: Founder::Blind, eating: true },
-            FineAnimal { id: 3, founder: Founder::Lanternjaw, eating: true },
+            FineAnimal::plain(1, Founder::Browser, true),
+            FineAnimal::plain(2, Founder::Blind, true),
+            FineAnimal::plain(3, Founder::Lanternjaw, true),
         ];
         let seen = [(1, Founder::Browser, [10.0, 10.0]), (2, Founder::Blind, [20.0, 10.0]), (3, Founder::Lanternjaw, [30.0, 10.0])];
         let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.5, speed_smooth_s: 0.05 };
@@ -7088,5 +7133,64 @@ mod fine_rig_tests {
         crate::voxel::fine::shift_rows(&mut want_b, offset_b);
         assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
         assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
+    }
+
+    /// BELLWING-LOOK: a body's nectar pigment reaches the colour it is drawn in. A synthetic
+    /// rig (red front half, blue back half) with a one-step `tints.json` that turns the red to
+    /// amber, magenta or both: a bellwing without pigment draws the red, each pigment its own
+    /// colour, both the mix; the blue (untinted) is the same in every row; a capture override
+    /// draws every bellwing in the override's row; a body of a species without tints draws
+    /// its model's own colours.
+    #[test]
+    fn a_bodys_pigment_reaches_its_drawn_colour_and_untinted_colours_never_change() {
+        use crate::voxel::FineRig;
+        let dir = std::env::temp_dir().join(format!("bellwing-tints-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        cubarium_gpu::frig::write(&dir, &rig).unwrap();
+        let (red, blue) = ([220u8, 40, 40], [40u8, 60, 220]);
+        let hex = |c: [u8; 3]| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+        let (amber, magenta, mix) = ([255u8, 179, 65], [255u8, 25, 206], [255u8, 128, 153]);
+        // Rows (magenta, amber): (0, 0), (0, 1), (1, 0), (1, 1).
+        let rows = [red, amber, magenta, mix];
+        let doc = format!(
+            r#"{{"format":"TINT1","pigments":["magenta","amber"],"steps":1,"colours":{{"{}":[{}]}}}}"#,
+            hex(red),
+            rows.iter().map(|c| format!("\"{}\"", hex(*c))).collect::<Vec<_>>().join(",")
+        );
+        std::fs::write(dir.join(cubarium_gpu::fine_tint::FILE), doc).unwrap();
+        let entry = FineRig { dir: dir.clone(), per_world: 4, levels: 2, walk_clip: "walk".into(), eat_clip: "graze".into(), ..FineRig::default() };
+        let l = crate::voxel::fine::load_rig("bellwing", &entry, 0.125).expect("the rig loads with its tints");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let tints = l.tints.expect("its tints are read");
+        let lin = |c: [u8; 3]| cubarium_gpu::palette::srgb_linear(u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]));
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.02);
+        let stride = tints.stride as usize;
+        let red_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(red))).expect("the red in row 0");
+        let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
+        let wrap = [None, None];
+        let rigged = vec![
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints) },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None },
+        ];
+        let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
+        let animals = [
+            body(1, Founder::Bellwing, [0, 0]),
+            body(2, Founder::Bellwing, [0, 255]),
+            body(3, Founder::Bellwing, [255, 0]),
+            body(4, Founder::Bellwing, [255, 255]),
+            body(5, Founder::Browser, [255, 255]),
+        ];
+        let drawn = |offsets: &rustc_hash::FxHashMap<u64, u32>, id: u64, at: usize| l.model.palette[offsets[&id] as usize + at].base;
+        let own = super::fine_tints(&rigged, &animals, None);
+        for (id, want) in [(1, red), (2, amber), (3, magenta), (4, mix)] {
+            assert_eq!(drawn(&own, id, red_at), lin(want), "body {id}: its pigment's colour");
+            assert!(near(drawn(&own, id, blue_at), lin(blue)), "body {id}: the untinted colour stays");
+        }
+        assert!(!own.contains_key(&5), "a species without tints draws its own colours");
+        let forced = super::fine_tints(&rigged, &animals, Some([1.0, 0.0]));
+        for id in 1..=4 {
+            assert_eq!(drawn(&forced, id, red_at), lin(magenta), "body {id}: the override's row");
+        }
     }
 }
