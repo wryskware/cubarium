@@ -16,6 +16,7 @@ extends PanelContainer
 ## The rows come from one list, `declare_rows()`: a row is one Dictionary, so adding one is
 ## one entry there. Keys:
 ##   section  "Settings" (mirrors a Settings tab row) or "Dev" (no Settings counterpart)
+##   group    optional: a sub-header within the section, shown where it changes
 ##   name     the row's words
 ##   type     "toggle" (a switch), "stops" (a stepped slider, as the Settings tab's dot
 ##            sliders), "options" (an option list) or "slider" (`range`: [min, max, step])
@@ -33,6 +34,13 @@ extends PanelContainer
 ## opened (or at once, if it is open), and the tab's changes show here. Dev rows store
 ## nothing, except where the shell's settings file already holds the switch and reads it at
 ## start ([view] ray_queries, frame_handoff).
+##
+## DEV-ROWS (Wrysk 2026-12-06): the renderer's hidden presentation options, each a row on its
+## config key (`_option_row`): `WorldRenderer.set_render_option(key, value)` checks the value
+## as the config file's would be and applies it, and `render_option(key)` reads back the value
+## in force, so these rows show the config's own value from the start. Rock, meadow, haze and
+## horizon take a change from the next picture; the rest the next world loaded (marked
+## "restart"). Nothing is written to any file; a choice lasts the run.
 
 const SettingsPage := preload("res://ui/settings.gd")
 
@@ -92,12 +100,22 @@ func _ready() -> void:
 	_scroll.add_child(_list)
 	rows = declare_rows()
 	var section := ""
+	var group := ""
 	for row in rows:
 		if row["section"] != section:
 			section = row["section"]
+			group = ""
 			var header := Label.new()
 			header.text = section
 			_list.add_child(header)
+		if row.get("group", "") != group:
+			group = row.get("group", "")
+			if group != "":
+				var sub := Label.new()
+				sub.theme_type_variation = &"Small"
+				sub.text = group
+				sub.modulate = Color(1, 1, 1, 0.65)
+				_list.add_child(sub)
 		_add_row(row)
 	_dock_button.text = _dock_words()
 	if shell != null and shell.settings_page != null:
@@ -153,50 +171,126 @@ func declare_rows() -> Array:
 		{"section": "Settings", "name": "Fixed Camera", "type": "toggle", "mode": "live",
 			"get": shell.current_fixed_camera, "set": shell._on_fixed_camera_changed},
 
-		{"section": "Dev", "name": "Falling water", "type": "options", "mode": "live",
+		{"section": "Dev", "group": "Water and edges", "name": "Falling water", "type": "options", "mode": "live",
 			"options": [["sheet", "Sheet"], ["flat", "Flat"], ["noedges", "No edges"], ["smooth", "Smooth"]],
 			"get": func(): return view.free_stream if view != null and "free_stream" in view else null,
 			"set": func(v): view.set_free_stream(v),
 			"enabled": func(): return view != null and view.has_method("set_free_stream"),
 			"tip": "The free camera's falling water (B toggles Sheet and Flat). This run only."},
-		{"section": "Dev", "name": "Water look", "type": "options", "mode": "live",
+		{"section": "Dev", "group": "Water and edges", "name": "Water look", "type": "options", "mode": "live",
 			"options": [["weather", "Weather"], ["today", "Today"], ["calm", "Calm"], ["lake", "Lake"], ["lively", "Lively"]],
 			"get": func(): return dev_values.get("Water look"),
 			"set": func(v): _renderer_call("Water look", "free_set_water", v),
 			"enabled": func(): return _renderer_has("free_set_water"),
 			"tip": "The free camera's water. Blank until chosen: the renderer has no getter. This run only."},
-		{"section": "Dev", "name": "Edges", "type": "options", "mode": "live",
+		{"section": "Dev", "group": "Water and edges", "name": "Edges", "type": "options", "mode": "live",
 			"options": [["fixed", "Fixed"], ["facing", "Facing"], ["off", "Off"]],
 			"get": func(): return dev_values.get("Edges"),
 			"set": func(v): _renderer_call("Edges", "free_set_edges", v),
 			"enabled": func(): return _renderer_has("free_set_edges"),
 			"tip": "The render core's edge rules. Blank until chosen: the renderer has no getter. This run only."},
-		{"section": "Dev", "name": "Surface", "type": "options", "mode": "live",
+		{"section": "Dev", "group": "Engine", "name": "Surface", "type": "options", "mode": "live",
 			"options": [["mesh", "Mesh 4x"], ["mesh8", "Mesh 8x"], ["ray", "Ray"]],
 			"get": func(): return dev_values.get("Surface"),
 			"set": func(v): _renderer_call("Surface", "free_set_primary", v),
 			"enabled": func(): return _renderer_has("free_set_primary"),
 			"tip": "What finds each pixel's surface: chunk meshes at 4x or 8x MSAA, or the ray core. Blank until chosen. This run only."},
-		{"section": "Dev", "name": "Readback", "type": "options", "mode": "live",
+		{"section": "Dev", "group": "Engine", "name": "Readback", "type": "options", "mode": "live",
 			"options": [[false, "Async"], [true, "Sync"]],
 			"get": func(): return dev_values.get("Readback"),
 			"set": func(v): _renderer_call("Readback", "free_set_sync", v),
 			"enabled": func(): return _renderer_has("free_set_sync"),
 			"tip": "The free camera's frames read back through the ring (Async) or at once (Sync). Blank until chosen. This run only."},
-		{"section": "Dev", "name": "Building models", "type": "toggle", "mode": "live",
+		{"section": "Dev", "group": "Engine", "name": "Building models", "type": "toggle", "mode": "live",
 			"get": func(): return _renderer().buildings_enabled() if _renderer_has("buildings_enabled") else null,
 			"set": func(v): _renderer().set_buildings_enabled(v),
 			"enabled": func(): return _renderer_has("set_buildings_enabled"),
 			"tip": "The colony's buildings drawn as models. This run only."},
-		{"section": "Dev", "name": "Ray queries", "type": "toggle", "mode": "restart",
+		{"section": "Dev", "group": "Engine", "name": "Ray queries", "type": "toggle", "mode": "restart",
 			"get": func(): return bool(shell.settings.get_value("view", "ray_queries", true)),
 			"set": func(v): _store_view("ray_queries", v, "set_ray_queries"),
 			"tip": "The sun traced in hardware where the GPU can (the same picture). Off is live; on needs the app started with it on. Stored in [view] ray_queries."},
-		{"section": "Dev", "name": "GPU frame handoff", "type": "toggle", "mode": "restart",
+		{"section": "Dev", "group": "Engine", "name": "GPU frame handoff", "type": "toggle", "mode": "restart",
 			"get": func(): return bool(shell.settings.get_value("view", "frame_handoff", true)),
 			"set": func(v): _store_view("frame_handoff", v, "set_frame_handoff"),
 			"tip": "Frames handed to the view on the GPU (off: the CPU path). Read when the renderer starts: load a world or restart. Stored in [view] frame_handoff."},
+		{"section": "Dev", "group": "Engine", "name": "Frame cap", "type": "stops", "mode": "live",
+			"options": [[30.0, "30 /s"], [60.0, "60 /s"], [120.0, "120 /s"], [1000.0, "No cap"]],
+			"get": func(): return _renderer().frame_cap() if _renderer_has("frame_cap") and _renderer().frame_cap() > 0.0 else null,
+			"set": func(v): _renderer().set_frame_cap(v),
+			"enabled": func(): return _renderer_has("set_frame_cap"),
+			"tip": "The most pictures a second the renderer draws (the app starts it at 60). This run only."},
+
+		_option_row("Rock", "Rock look", "render.rock_look", "options", "live", {"options": [
+			["cap-grain", "Cap grain"], ["today", "Today"], ["lift", "Lift"], ["lift-more", "Lift more"],
+			["pale-cap", "Pale cap"], ["slate", "Slate"], ["rose", "Rose"], ["grain", "Grain"], ["strata", "Strata"]]},
+			"How bare rock is drawn ([render] rock_look)."),
+		_option_row("Rock", "Rock strata", "render.rock_strata", "options", "live", {"options": [
+			["none", "None"], ["seams", "Seams"], ["bands", "Bands"], ["veins", "Veins"]]},
+			"Fine beds on rock's sides, with any look ([render] rock_strata)."),
+		_option_row("Rock", "Cap", "render.rock.cap", "slider", "live", {"range": [0.0, 1.0, 0.05]},
+			"Cap grain: how far bare rock tops go toward the pale cap ([render.rock] cap)."),
+		_option_row("Rock", "Grain", "render.rock.grain", "slider", "live", {"range": [0.0, 1.0, 0.02]},
+			"Cap grain: each rock voxel's tone within this share ([render.rock] grain)."),
+		_option_row("Rock", "Flecks", "render.rock.flecks", "slider", "live", {"range": [0.0, 1.0, 0.025]},
+			"Cap grain: the share of rock voxels drawn as a pale fleck ([render.rock] flecks)."),
+		_option_row("Rock", "Strata strength", "render.rock.strata", "slider", "live", {"range": [0.0, 1.0, 0.05]},
+			"How strong the strata on rock's sides are ([render.rock] strata)."),
+
+		_option_row("Meadow wind", "Calm", "render.meadow.strength_calm", "slider", "live", {"range": [0.0, 4.0, 0.1]},
+			"Grass wind strength in calm weather ([render.meadow] strength_calm)."),
+		_option_row("Meadow wind", "Breezy", "render.meadow.strength_breezy", "slider", "live", {"range": [0.0, 4.0, 0.1]},
+			"Grass wind strength at the breezy anchor ([render.meadow] strength_breezy)."),
+		_option_row("Meadow wind", "Lively", "render.meadow.strength_lively", "slider", "live", {"range": [0.0, 4.0, 0.1]},
+			"Grass wind strength in the liveliest weather ([render.meadow] strength_lively)."),
+		_option_row("Meadow wind", "Sheen", "render.meadow.sheen", "slider", "live", {"range": [0.0, 2.0, 0.1]},
+			"A bent blade's light sheen per unit of its lean; 0 off ([render.meadow] sheen)."),
+		_option_row("Meadow wind", "Cover looks", "render.meadow.cover_looks", "toggle", "restart", {},
+			"Springturf, velvetpad and stonecushion drawn with the grass and moss looks ([render.meadow] cover_looks). The next world loaded."),
+
+		_option_row("Haze and horizon", "Torus haze", "light.torus_haze_enabled", "toggle", "live", {},
+			"The distance haze on a wrapping world ([light] torus_haze_enabled)."),
+		_option_row("Haze and horizon", "Haze starts", "light.torus_haze_start_worlds", "slider", "live", {"range": [0.0, 4.0, 0.25]},
+			"Clear this many map widths from the eye before the haze ([light] torus_haze_start_worlds)."),
+		_option_row("Haze and horizon", "Horizon", "light.horizon", "options", "live", {"options": [
+			["today", "Today"], ["haze", "Haze"], ["curve", "Curve"], ["curve-deep", "Curve deep"], ["curve-haze", "Curve haze"]]},
+			"How a wrapping world's land ends at the draw distance ([light] horizon)."),
+		_option_row("Haze and horizon", "Draw distance", "light.horizon_worlds", "slider", "live", {"range": [0.5, 4.0, 0.25]},
+			"The horizon's draw distance, map widths ([light] horizon_worlds)."),
+
+		_option_row("Plants", "Drape cords", "drape.cords", "toggle", "restart", {},
+			"The vaulttree's drapes as thin cords ([drape] cords). The next world loaded."),
 	]
+
+
+## DEV-ROWS: a Dev row on the renderer's presentation option `key` (its config path).
+func _option_row(group: String, name: String, key: String, type: String, mode: String, extra: Dictionary, tip: String) -> Dictionary:
+	var row := {"section": "Dev", "group": group, "name": name, "type": type, "mode": mode, "key": key,
+		"get": func(): return _option_get(name, key),
+		"set": func(v): _option_set(name, key, v),
+		"enabled": func(): return _renderer_has("set_render_option"),
+		"tip": tip + " This run only."}
+	row.merge(extra)
+	return row
+
+
+## The option's value in force (the renderer's), or the last set here when it cannot say.
+func _option_get(name: String, key: String):
+	if _renderer_has("render_option"):
+		var v = _renderer().render_option(key)
+		if v != null:
+			return v
+	return dev_values.get(name)
+
+
+func _option_set(name: String, key: String, value) -> void:
+	if not _renderer_has("set_render_option"):
+		return
+	var why: String = _renderer().set_render_option(key, value)
+	if why != "":
+		push_warning("dev panel: %s: %s" % [name, why])
+		return
+	dev_values[name] = value
 
 
 static func _zip(values: Array, words: Array) -> Array:
@@ -439,11 +533,21 @@ func _fit() -> void:
 		return
 	var room := maxf(120.0, parent.size.y - 2.0 * EDGE)
 	var list_h := _list.get_combined_minimum_size().y
-	_scroll.custom_minimum_size = Vector2(0, 0)
-	var rest := get_combined_minimum_size().y
-	_scroll.custom_minimum_size = Vector2(0, clampf(list_h, 0.0, maxf(0.0, room - rest)))
+	# What the strip needs beside the list, summed from its parts (DEV-ROWS: the strip's own
+	# combined minimum is cached and can still hold the list's old height here).
+	var box := _scroll.get_parent() as VBoxContainer
+	var sep := float(box.get_theme_constant(&"separation"))
+	var rest := 0.0
+	for c in box.get_children():
+		if c != _scroll and c is Control and (c as Control).visible:
+			rest += (c as Control).get_combined_minimum_size().y + sep
+	var style := get_theme_stylebox(&"panel")
+	if style != null:
+		rest += style.get_minimum_size().y
+	var list_room := clampf(list_h, 0.0, maxf(0.0, room - rest))
+	_scroll.custom_minimum_size = Vector2(0, list_room)
 	size = Vector2(WIDTH, 0)
-	size = Vector2(WIDTH, get_combined_minimum_size().y)
+	size = Vector2(WIDTH, minf(room, rest + list_room))
 	position = Vector2(parent.size.x - WIDTH - EDGE if dock == "right" else EDGE, EDGE)
 
 
@@ -454,8 +558,13 @@ func _process(delta: float) -> void:
 	if _readout_left > 0.0:
 		return
 	_readout_left = READOUT_S
+	var lines := _readout.get_line_count()
 	_update_readout()
 	refresh()
+	# The readout grows from one line to three once measured: the list gives it the room
+	# (a long list would otherwise push the strip past the screen's foot).
+	if _readout.get_line_count() != lines:
+		_fit()
 
 
 ## Pictures a second and the time per picture, from the renderer's own counts.

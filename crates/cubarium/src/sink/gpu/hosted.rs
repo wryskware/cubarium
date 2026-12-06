@@ -80,6 +80,7 @@ use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
+use crate::voxel::live_option;
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, horizon::Bend, plan::PlanTreatment};
 
 #[path = "animal_poses.rs"]
@@ -1518,6 +1519,13 @@ struct Shared {
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
     bell: Arc<cubarium_gpu::handoff::Bell>,
+    /// DEV-ROWS: the presentation config as the dev panel has changed it this run
+    /// ([`Hosted::set_option`]); the free camera's look and every world opened from now on
+    /// read it (`cfg` is the file's, overlaid as it was when this renderer started).
+    live: Mutex<VoxelConfig>,
+    /// DEV-ROWS: the most pictures a second (`f64` bits), [`HostedOptions::fps`] until
+    /// [`Hosted::set_fps_cap`]; the presenter takes a change on its next pass.
+    fps_cap: AtomicU64,
     #[cfg(test)]
     wait_probe: Mutex<Option<present_pace_independent::WaitProbe>>,
 }
@@ -1686,7 +1694,8 @@ impl Shared {
     /// lit as `still` says.
     fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
-        let mut cfg = self.cfg.clone();
+        // DEV-ROWS: with the dev panel's options of this run.
+        let mut cfg = self.live.lock().map(|c| c.clone()).unwrap_or_else(|_| self.cfg.clone());
         cfg.sim.world = world.clone();
         if cfg.px_per_voxel == PX_AUTO {
             cfg.px_per_voxel = cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, world, self.options.screen);
@@ -2161,30 +2170,32 @@ impl Shared {
 
     /// Resolve the presentation config for the free camera.
     fn free_look(&self, controls: &Controls) -> CoreLook {
+        let live = self.live.lock().map(|c| c.clone());
+        let cfg = live.as_ref().unwrap_or(&self.cfg);
         let mut look = CoreLook::four_samples();
-        self.cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
+        cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
         look.sun = free_cam::sun_path(controls.sun_shadows);
-        look.shadow_growth_steps = self.cfg.light.shadow_growth_steps;
-        look.shadow_index_pages_per_frame = self.cfg.light.shadow_index_pages_per_frame;
-        look.shadow_tile_texels = self.cfg.light.shadow_tile_texels;
-        look.shadow_tiles_per_frame = self.cfg.light.shadow_tiles_per_frame;
-        look.shadow_drift_texels = self.cfg.light.shadow_drift_texels;
-        look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
-        look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
-        look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
-        look.horizon = crate::sink::gpu::voxel::horizon_of(&self.cfg.light);
-        look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
+        look.shadow_growth_steps = cfg.light.shadow_growth_steps;
+        look.shadow_index_pages_per_frame = cfg.light.shadow_index_pages_per_frame;
+        look.shadow_tile_texels = cfg.light.shadow_tile_texels;
+        look.shadow_tiles_per_frame = cfg.light.shadow_tiles_per_frame;
+        look.shadow_drift_texels = cfg.light.shadow_drift_texels;
+        look.shadow_ground_mask = cfg.light.shadow_ground_mask;
+        look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(cfg.light.image_aa);
+        look.shadow_hold_tiles = cfg.light.shadow_hold_tiles;
+        look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light);
+        look.shadow_swap_painted = cfg.light.shadow_swap_painted;
 
-        if self.cfg.light.figure_sun_per_cube {
+        if cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
         }
-        if let Err(e) = self.cfg.water.apply(&mut look) {
+        if let Err(e) = cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
-        if let Err(e) = self.cfg.render.apply_meadow(&mut look) {
+        if let Err(e) = cfg.render.apply_meadow(&mut look) {
             eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
         }
-        match self.cfg.render.rock_draw() {
+        match cfg.render.rock_draw() {
             Ok(rock) => look.rock = rock,
             Err(e) => eprintln!("cubarium: [render.rock]: {e:#}; bare rock keeps its default look"),
         }
@@ -3252,7 +3263,13 @@ fn spawn_on(shared: &Arc<Shared>, name: &str, work: impl FnOnce(&Arc<Shared>) + 
 /// nothing to draw) one period. Never a poll, and never longer than a period.
 fn presenter_main(shared: Arc<Shared>) {
     let mut pace = pace::Pace::of_fps(shared.options.fps);
+    let mut fps = shared.options.fps;
     while !shared.quit.load(Ordering::Relaxed) {
+        let cap = f64::from_bits(shared.fps_cap.load(Ordering::Relaxed));
+        if cap != fps {
+            fps = cap;
+            pace.set_fps(fps);
+        }
         // Counted before the pass: a slot freed during it wakes the wait at once.
         let seen = shared.bell.count();
         let at = Instant::now();
@@ -3368,8 +3385,10 @@ impl Hosted {
     }
 
     pub fn with_placement(options: HostedOptions, placement: cubarium_session::HostedCpus) -> Result<Hosted> {
-        let mut cfg = load_config(&options.config)
+        let cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
+        // DEV-ROWS: the options the dev panel set this run, as if the file said so.
+        let mut cfg = crate::voxel::live_option::overlay(cfg);
         let pins = cfg.figures.apply_env_overrides()?;
         let plan = PlanView::new(&cfg.plan);
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
@@ -3388,6 +3407,8 @@ impl Hosted {
         let sun_shadows = cfg.light.sun_shadows;
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
+        let live = cfg.clone();
+        let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             options,
@@ -3439,6 +3460,8 @@ impl Hosted {
             count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
             counts: Mutex::new(None),
             bell: Arc::default(),
+            live: Mutex::new(live),
+            fps_cap: AtomicU64::new(fps.to_bits()),
             #[cfg(test)]
             wait_probe: Mutex::default(),
         });
@@ -4081,6 +4104,66 @@ impl Hosted {
     /// How the core draws (edge rules, antialiasing).
     pub fn free_set_look(&self, look: CoreLook) {
         self.with_free(|fs| fs.look = look);
+    }
+
+    /// DEV-ROWS: set presentation option `key` (its dotted config path) to `value`, checked
+    /// as the config file's would be ([`live_option::set`]). The free camera's rock, meadow,
+    /// horizon and torus haze take it from the next picture; any other option the next
+    /// world opened takes ([`live_option::reach`]). Every renderer started afterwards in
+    /// this process starts with it ([`live_option::remember`]).
+    pub fn set_option(&self, key: &str, value: toml::Value) -> Result<live_option::Reach> {
+        use live_option::Reach;
+        let next = {
+            let live = self.shared.live.lock().map_err(|_| anyhow::anyhow!("the live config's lock is poisoned"))?;
+            live_option::set(&live, key, value.clone())?
+        };
+        let reach = live_option::reach(key);
+        match reach {
+            Reach::Rock => {
+                let rock = next.render.rock_draw()?;
+                self.free_edit_look(|l| l.rock = rock);
+            }
+            Reach::Meadow => {
+                let mut look = CoreLook::default();
+                next.render.apply_meadow(&mut look)?;
+                self.free_edit_look(|l| l.meadow = look.meadow);
+            }
+            Reach::Horizon | Reach::Haze => {
+                let horizon = crate::sink::gpu::voxel::horizon_of(&next.light);
+                self.free_edit_look(|l| l.horizon = horizon);
+                if let Ok(mut st) = self.shared.sink.lock()
+                    && let Some(st) = st.as_mut()
+                {
+                    st.sink.set_torus_view(&next.light)?;
+                }
+            }
+            Reach::Restart => {}
+        }
+        if let Ok(mut live) = self.shared.live.lock() {
+            *live = next;
+        }
+        live_option::remember(key, value);
+        Ok(reach)
+    }
+
+    /// DEV-ROWS: presentation option `key`'s value in force (as set by [`Self::set_option`]
+    /// or the config file); `None`: no such option.
+    pub fn option(&self, key: &str) -> Option<toml::Value> {
+        live_option::get(&*self.shared.live.lock().ok()?, key)
+    }
+
+    /// DEV-ROWS: draw at most `fps` pictures a second (1..=1000) from the presenter's next
+    /// pass, in place of [`HostedOptions::fps`].
+    pub fn set_fps_cap(&self, fps: f64) {
+        if fps.is_finite() {
+            self.shared.fps_cap.store(fps.clamp(1.0, 1000.0).to_bits(), Ordering::Relaxed);
+            self.shared.bell.ring();
+        }
+    }
+
+    /// DEV-ROWS: the most pictures a second the presenter draws.
+    pub fn fps_cap(&self) -> f64 {
+        f64::from_bits(self.shared.fps_cap.load(Ordering::Relaxed))
     }
 
     /// The look the free camera draws with (`None` while it is off).

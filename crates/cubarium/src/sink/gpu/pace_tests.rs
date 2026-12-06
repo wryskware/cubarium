@@ -262,3 +262,17 @@ fn every_handoff_release_wakes_a_refusal_with_a_flight_still_pending() {
         assert!(ring.lock().unwrap().has_free());
     }
 }
+
+/// DEV-ROWS: a new cap changes the period from the last start on, clamped as `of_fps`.
+#[test]
+fn set_fps_changes_the_period_from_the_last_start() {
+    let t0 = Instant::now();
+    let mut pace = Pace::of_fps(60.0);
+    pace.tried(t0, Try::Began);
+    assert!(pace.due(t0 + 17 * MS), "60 a second: due after a 16.7 ms period");
+    pace.set_fps(10.0);
+    assert!(!pace.due(t0 + 17 * MS) && !pace.due(t0 + 99 * MS), "10 a second: not before 100 ms");
+    assert!(pace.due(t0 + 100 * MS));
+    pace.set_fps(0.0);
+    assert!(!pace.due(t0 + 999 * MS) && pace.due(t0 + 1000 * MS), "clamped to one a second");
+}
