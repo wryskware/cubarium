@@ -888,8 +888,8 @@ mod tests {
             for (name, loaded) in super::load_rigs(&config, 0.125) {
                 match (name.as_str(), perch, loaded) {
                     ("bellwing", P::Hover, Ok(l)) => assert_eq!(l.clips.perch, None),
-                    ("bellwing", P::Folded, Err(e)) => assert!(format!("{e:#}").contains("perch"), "{e:#}"),
-                    ("bellwing", P::Idle, Err(e)) => assert!(format!("{e:#}").contains("settle"), "{e:#}"),
+                    ("bellwing", P::Folded, Err(e)) => assert!(format!("{e:#}").contains("\"perch\" clip"), "{e:#}"),
+                    ("bellwing", P::Idle, Err(e)) => assert!(format!("{e:#}").contains("\"settle\" clip"), "{e:#}"),
                     ("frondgrazer", _, Ok(l)) => assert_eq!(l.clips.perch, None),
                     (name, perch, got) => panic!("{name} under {}: {:?}", perch.name(), got.map(|l| l.clips)),
                 }

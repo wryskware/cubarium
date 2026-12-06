@@ -1834,9 +1834,10 @@ mod fine_detail_tests {
             let doc = format!("bellwing_perch = \"{}\"\nbellwing_perch_fold_s = 0.5\nbellwing_perch_idle_s = 7.0", perch.name()).parse::<toml::Table>().unwrap();
             let cfg: FineConfig = from_value(Value::Table(doc)).unwrap();
             assert_eq!((cfg.bellwing_perch, cfg.bellwing_perch_fold_s, cfg.bellwing_perch_idle_s), (perch, 0.5, 7.0));
-            let text = toml::to_string(&cfg).unwrap();
-            let back: FineConfig = from_value(Value::Table(text.parse::<toml::Table>().unwrap())).unwrap();
-            assert_eq!(back, cfg, "{text}");
+            let written = Value::try_from(&cfg).unwrap();
+            assert_eq!(written.get("bellwing_perch").and_then(Value::as_str), Some(perch.name()));
+            let back: FineConfig = from_value(written).unwrap();
+            assert_eq!(back, cfg);
             assert_eq!(BellwingPerch::from_name(perch.name()), Some(perch));
             let wrapped = std::collections::BTreeMap::from([("fine", cfg)]);
             fine_render().check(&wrapped).unwrap();
