@@ -304,10 +304,12 @@ fn best(world: &World, flora: &Flora, fauna: &Fauna, party: u32, sites: &[[f64; 
     }));
     let wrap = c.wrap_m();
     let reach = k.reach_m.max(0.0);
-    // SUMMON-2: the packs' dens and members; a site within `pack_clear_m` of one is left out.
+    // Leave clearance around living Veilhounds and the dens they remember.
     let clear = k.pack_clear_m.max(0.0);
-    let mut packs: Vec<(f64, f64)> = fauna.packs().iter().map(|p| ((f64::from(p.den.x) + 0.5) * v, (f64::from(p.den.z) + 0.5) * v)).collect();
-    packs.extend(fauna.view().animals.iter().filter(|a| a.pack.is_some()).map(|a| (a.pose.x, a.pose.z)));
+    let hounds = fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister));
+    let mut packs: Vec<(f64, f64)> = hounds.clone().filter_map(|a| fauna.den_of(a.id))
+        .map(|den| ((f64::from(den.x) + 0.5) * v, (f64::from(den.z) + 0.5) * v)).collect();
+    packs.extend(hounds.map(|a| (a.pose.x, a.pose.z)));
     let near_pack = |at: [f64; 3]| {
         packs.iter().any(|&(x, z)| {
             let (dx, dz) = wrap.delta((at[0], at[2]), (x, z));

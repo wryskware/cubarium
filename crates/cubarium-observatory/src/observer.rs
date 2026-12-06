@@ -190,8 +190,7 @@ impl Observer {
         self.seq += 1;
         let populations = query::populations(flora, fauna);
         let environment = query::environment_with(world, &mut self.wet);
-        let view = fauna.view();
-        let animals = view.animals.iter().map(|a| query::animal_detail(fauna, a)).collect();
+        let animals = query::animal_details(fauna);
         let ms_per_tick = if self.ticks > 0 { self.tick_ns as f64 / self.ticks as f64 / 1e6 } else { 0.0 };
         let observe_us = if self.ticks > 0 { self.observe_ns as f64 / self.ticks as f64 / 1e3 } else { 0.0 };
         let mut snapshot = Snapshot {

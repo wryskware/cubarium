@@ -315,7 +315,11 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> (Beac
 #[test]
 fn the_held_beacons_follow_a_live_config_change() {
     let (mut world, mut flora, faces, flowering, glowcaps) = spread_scene(3, 14);
-    let mut nf = crate::FaunaConfig::default().scent.nectar_full;
+    // An explicit "full" far above any flower's stock, so no flower in the scene is saturated
+    // and halving it must move every flower's power. The shipped default is a tuned number: on
+    // a world whose flowers hold more than it, halving it changes nothing and the non-vacuity
+    // check below would fail for a reason that has nothing to do with the beacons.
+    let mut nf = 1.0;
     let mut rng = Rng(3 ^ 0x5eed);
     let mut cached = Beacons::default();
     cached.refresh_clocked(&world.view(), &flora.view(), nf, true);

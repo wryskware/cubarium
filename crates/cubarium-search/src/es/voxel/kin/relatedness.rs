@@ -6,13 +6,14 @@
 //! - [`cubarium_voxel_fauna::Animal::mother`]: the live-bearer it was born from, set at a
 //!   gestation's birth and at a pack litter's (the breeder); `None` for a body introduced or
 //!   hatched from a clutch (a [`cubarium_voxel_fauna::Clutch`] records no layer);
-//! - founders placed together as one family, and one pack's founders, share a **founding
-//!   mother id** ([`cubarium_voxel_fauna::founding_mother`]), naming no body;
-//! - [`cubarium_voxel_fauna::PackMember::pack`] and [`cubarium_voxel_fauna::PackRecord::breeder`]
-//!   (the one member that conceives); **no father, mate or sire anywhere**: conception is the
-//!   mother's alone. Telling full from half siblings would need a father id recorded at
-//!   conception (a saved field, so a schema bump); until then the per-lineage
-//!   [`KinTargets::unknown_father`] knob stands in for it.
+//! - founders placed together as one family share a **founding mother id**
+//!   ([`cubarium_voxel_fauna::founding_mother`]), naming no body;
+//! - a lineage with a pedigree (BONDS stage 1, the Veilhound:
+//!   [`cubarium_voxel_fauna::Fauna::kin_of`]) records both parents, carrier and mate, so its
+//!   records carry a father ([`super::KinRecord::of`]); a founder's parents are synthetic
+//!   ancestors (founding-mother ids no other body shares), so a founding pair is unrelated
+//!   and its helpers are the pair's young;
+//! - other lineages record only the mother, and `unknown_father` stands in for the father.
 //!
 //! **The relatedness** is twice the kinship coefficient `φ` (the chance that a gene drawn
 //! from each body is identical by descent), computed by the standard recursion on the later

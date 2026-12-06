@@ -35,7 +35,7 @@ fn meal_config(hunt: HuntConfig, prey: Founder) -> FaunaConfig {
     c.founders[prey.index()].agility = 0.0;
     c.hunt = hunt;
     // The old pack tactic's rules: VH-TACTICS off (the comparison arm).
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     c
 }
 
@@ -137,7 +137,7 @@ fn quick_meal_config(hunt: HuntConfig, prey: Founder) -> FaunaConfig {
         c.founders[f.index()].gut.bite_per_body_s = 0.25 * p.gut.capacity(body) / per;
     }
     // The old pack tactic's rules: VH-TACTICS off (the comparison arm).
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     c
 }
 
@@ -272,6 +272,42 @@ fn a_hungry_hunter_walks_to_a_carcass_out_of_its_mouths_reach_and_eats_it() {
     }
     assert!(ate_by_rule[0] > 0.0, "with the meal rule it walks to the carcass and eats");
     assert_eq!(ate_by_rule[1], 0.0, "with main's rule it does not");
+}
+
+/// **BONDS-MEAT: only the meal's own give-up hides a carcass.** The hungry patroller of the
+/// case above, with a fruitless patch remembered where the carcass lies: one its patrol or a
+/// spent carrion trail would leave there ([`crate::hunt::HuntMemory::remember_fruitless`],
+/// nothing found there before the carcass) does not keep it off the carcass: it walks over
+/// and eats. One the meal step leaves when its walk to a carcass there did not arrive
+/// ([`crate::hunt::HuntMemory::remember_meal_fruitless`]) does: in the same time it has not
+/// eaten.
+#[test]
+fn a_place_marked_fruitless_before_a_carcass_lay_there_does_not_hide_it() {
+    let mut ate_by_mark = Vec::new();
+    for meal_mark in [false, true] {
+        let hunt = HuntConfig { meal_first: true, ..patrol() };
+        let world = clock_off(12);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(quick_meal_config(hunt, Founder::Blind));
+        litter_at(&mut flora, 8.0, LANE_Z, SURFACE_Y);
+        let lj = patroller(&mut fauna, &world, 4.0, LANE_Z, EAST);
+        let d = 0.5 * hunt.carcass_scan_m;
+        let site = carcass_at(&mut fauna, 4.0 - d, LANE_Z, SURFACE_Y, 0.5);
+        let (x, z) = ((f64::from(site.x) + 0.5) * VOXEL_M, (f64::from(site.z) + 0.5) * VOXEL_M);
+        let until = fauna.tick + cubarium_voxel::ticks_at_least_one(10.0 * hunt.fruitless_memory_s.max(60.0));
+        let mut b = fauna.body_mut(lj);
+        if meal_mark {
+            b.hunt.remember_meal_fruitless(x, z, until);
+        } else {
+            b.hunt.remember_fruitless(x, z, until);
+        }
+        drop(b);
+        let ticks = walk_ticks(&fauna, LJ, d);
+        step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, LJ) > 0.0);
+        ate_by_mark.push(eaten(&fauna, LJ));
+    }
+    assert!(ate_by_mark[0] > 0.0, "a patrol's or a trail's mark there: it walks to the carcass and eats");
+    assert_eq!(ate_by_mark[1], 0.0, "the meal's own give-up there: it leaves the carcass");
 }
 
 /// A hunter whose mouth is over a usable carcass and a shredder standing in its capsule:
@@ -424,9 +460,19 @@ fn a_veilhound_walks_to_a_carcass_between_hunts_and_eats_it() {
 /// What the Veilhounds ate in the case, under `meal_first`, in at most `max` ticks (default:
 /// twice the walk to the carcass), and the tick of the first bite.
 fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
+    veilhound_meal_of(meal_first, max, Founder::Blind, true)
+}
+
+/// [`veilhound_meal`] with the dead body a `dead` lineage's, and the Veilhound's
+/// `hunter.leaves_own_dead` switch at `leaves`.
+fn veilhound_meal_of(meal_first: bool, max: Option<u32>, dead: Founder, leaves: bool) -> (f64, Option<u32>) {
     let world = clock_off(16);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(quick_meal_config(HuntConfig { meal_first, ..patrol() }, Founder::Blind));
+    // BONDS-PATROL: the patrol off in both arms. A hungry hound now patrols, and the patrol's
+    // own patch choice finds the carcass too: the case compares the meal rule alone.
+    let mut config = quick_meal_config(HuntConfig { meal_first, patrol: false, ..patrol() }, Founder::Blind);
+    config.founders[Founder::Chorister.index()].hunter.as_mut().expect("the Veilhound hunts").leaves_own_dead = leaves;
+    let mut fauna = Fauna::new(config);
     let den = Site { x: 16, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
@@ -437,7 +483,8 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
     }
     let d = 0.5 * fauna.config.hunt.carcass_scan_m;
     let a = animal(&fauna, members[0]).pose;
-    carcass_at(&mut fauna, a.x - d, a.z, SURFACE_Y, 0.5);
+    let site = Site { x: ((a.x - d) / VOXEL_M).floor() as u32, y: SURFACE_Y, z: (a.z / VOXEL_M).floor() as u32 };
+    fauna.lay_remains(site, dead, 0.5, 0.0, VOXEL_M).expect("a body is laid");
     let (carrion0, rot0) = (carrion_total(&fauna), fauna.ledger.decomposed_organic_out);
     let ticks = max.unwrap_or_else(|| walk_ticks(&fauna, Founder::Chorister, d));
     let at = step_until(&mut fauna, &world, &mut flora, ticks, |f| eaten(f, Founder::Chorister) > 0.0);
@@ -449,6 +496,51 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
     (ate, at)
 }
 
+/// **Hounds don't eat hounds** (BONDS stage 1, Wrysk 2026-12-04): the same hungry pack with a
+/// Veilhound's body where the shredder's lay. With `hunter.leaves_own_dead` on (the
+/// Veilhound's default) no member has eaten from it in twice the time a member took to reach
+/// and eat the shredder's; with the switch off a member eats the same body, so the switch alone
+/// makes the difference.
+#[test]
+fn a_veilhound_leaves_a_veilhounds_body_and_eats_another_lineages() {
+    assert!(
+        crate::FaunaConfig::default().founder(Founder::Chorister).hunter.is_some_and(|h| h.leaves_own_dead),
+        "on for the Veilhound by default"
+    );
+    let (ate, at) = veilhound_meal_of(true, None, Founder::Blind, true);
+    let at = at.expect("fixture: a member reaches the shredder's body and eats");
+    assert!(ate > 0.0);
+    let by = Some(2 * at);
+    assert_eq!(veilhound_meal_of(true, by, Founder::Chorister, true).0, 0.0, "no member eats a Veilhound's body ({} ticks)", 2 * at);
+    assert!(veilhound_meal_of(true, by, Founder::Chorister, false).0 > 0.0, "with the switch off a member eats it");
+}
+
+/// **A Veilhound's body is ordinary remains for every other eater**: a mouth over it whose
+/// lineage leaves no dead (the lanternjaw's) reaches it; a mouth that leaves the Veilhound's
+/// dead does not, while it still reaches a shredder's body lying on the same face.
+#[test]
+fn a_veilhounds_body_is_a_meal_for_any_other_mouth() {
+    let world = clock_off(16);
+    let mut fauna = Fauna::new(quick_meal_config(patrol(), Founder::Blind));
+    let lj = patroller(&mut fauna, &world, 4.0, 1.0, EAST);
+    let a = animal(&fauna, lj);
+    let g = fauna.config.founder(LJ).body_at(a.body);
+    let view = world.view();
+    let cols = crate::body::mouth_columns(&view, &a.pose, &g);
+    let (x, z) = cols[0];
+    let site = Site { x: x.rem_euclid(i64::from(view.config.width)) as u32, y: a.site.y, z };
+    let hound = fauna.lay_remains(site, Founder::Chorister, 0.5, 0.0, VOXEL_M).expect("a Veilhound's body is laid");
+    let remains = fauna.view().remains.to_vec();
+    assert_eq!(fauna.config.founder(LJ).dead_left(LJ), None, "the lanternjaw leaves no lineage's dead");
+    assert_eq!(crate::body::mouth_remains(&remains, &view, &cols, a.site.y, None).map(|m| m.0), Some(hound), "another lineage's mouth takes it");
+    let left = fauna.config.founder(Founder::Chorister).dead_left(Founder::Chorister);
+    assert_eq!(left, Some(Founder::Chorister));
+    assert_eq!(crate::body::mouth_remains(&remains, &view, &cols, a.site.y, left), None, "a Veilhound's mouth leaves it");
+    let shredder = fauna.lay_remains(site, Founder::Blind, 0.1, 0.0, VOXEL_M).expect("a shredder's body is laid");
+    let remains = fauna.view().remains.to_vec();
+    assert_eq!(crate::body::mouth_remains(&remains, &view, &cols, a.site.y, left).map(|m| m.0), Some(shredder), "and takes the shredder's beside it");
+}
+
 // ------------------------------------------------------------------ VEILHOUND-DIAG
 
 /// A Veilhound pack founded on `den` with its members' heuristics, every member hungry (the
@@ -456,7 +548,7 @@ fn veilhound_meal(meal_first: bool, max: Option<u32>) -> (f64, Option<u32>) {
 fn hungry_pack(fauna: &mut Fauna, world: &World, den: Site) -> Vec<u64> {
     assert!(fauna.apply(world, Command::FoundPack { den, founder: Founder::Chorister, stores: HUNTING, heading_rad: EAST }));
     let teachers = fauna.config.teachers;
-    let breeder = fauna.packs()[0].breeder;
+    let breeder = crate::test_social::carrier(&fauna);
     let mut members: Vec<u64> = fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| a.id).collect();
     members.sort_by_key(|&id| Some(id) != breeder);
     for &id in &members {
@@ -534,13 +626,15 @@ fn a_veilhound_pack_is_not_held_by_a_feast_it_cannot_reach() {
     }
     let feast = carcass_at(&mut fauna, 8.0, LANE_Z, top, 5.0);
     let kill = fauna.view().remains.iter().find(|r| r.site == feast).expect("the feast's body").id;
-    let pack = fauna.packs()[0].id;
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
+    // BONDS stage 1: the feast is the hounds' own bookkeeping (it was the pack record's).
+    for &id in &members {
+        fauna.side_mut(|s| { s.hounds.entry(id).or_default().feast = Some(kill); });
+    }
     let (px, pz) = ahead_of(&fauna, members[0], 0.5 * fauna.config.manifest(Founder::Chorister).cone_range_m);
     let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);
     place(&mut fauna, prey, px, pz, EAST);
     drive(&mut fauna, prey, 0.0, false);
-    let chased = step_until(&mut fauna, &world, &mut flora, 100, |f| f.ledger.pack_chases > 0);
+    let chased = step_until(&mut fauna, &world, &mut flora, 600, |f| f.ledger.pack_chases > 0 || f.view().animal(prey).is_none_or(|p| p.wound > 0.0));
     assert!(chased.is_some(), "the pack takes the grazer in sight instead of walking at a feast it cannot reach");
     assert!(fauna.view().remains.iter().any(|r| r.id == kill && r.edible()), "the feast still stands: it did not end the hold");
     assert_closes(&fauna, "after the unreachable feast");

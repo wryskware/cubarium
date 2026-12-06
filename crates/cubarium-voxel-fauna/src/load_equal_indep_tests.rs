@@ -80,8 +80,10 @@ fn populated(seed: u64, topology: Topology) -> (World, Flora, Fauna) {
         let (x, z) = (2 + (k * 7) % 26, (k * 5 + seed as u32) % d);
         fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder, stores: StartingStores::FULL, heading_rad: 0.3 * f64::from(k) });
     }
-    let pack = fauna.apply(&world, Command::FoundPack { den: Site { x: 14, y: 3, z: 6 }, founder: Founder::Chorister, stores: StartingStores::FULL, heading_rad: 0.0 });
+    let pack = fauna.apply(&world, Command::FoundPack { den: Site { x: 14, y: 3, z: 6 }, founder: Founder::Chorister, stores: StartingStores { body: 1.0, reserve: 0.25 }, heading_rad: 0.0 });
     assert!(pack, "fixture {seed}: a Veilhound pack");
+    // Place one weak prey beside the den so the pack scores a kill and feasts within the sweep.
+    fauna.apply(&world, Command::IntroduceFounder { x: 15, z: 6, founder: Founder::Browser, stores: StartingStores { body: 0.5, reserve: 0.2 }, heading_rad: 0.0 });
     for (lineage, x) in [(Founder::Lanternjaw, 6u32), (Founder::Bellwing, 20)] {
         fauna.apply(&world, Command::BuryClutch { site: Site { x, y: 3, z: 3 }, lineage, eggs: 4 });
     }
@@ -138,13 +140,12 @@ fn under_way(world: &World, fauna: &Fauna) -> Vec<String> {
     if fauna.animals().iter().any(|a| fauna.scent.read(&view, a).iter().any(|r| r.level > 0.0)) {
         out.push("scent laid".into());
     }
-    for p in fauna.packs() {
-        if p.target.is_some() {
-            out.push("a Veilhound pack chasing".into());
-        }
-        if p.feast.is_some() {
-            out.push("a Veilhound pack at its carcass".into());
-        }
+    // BONDS stage 1: a hound's own target and feast (there is no pack record).
+    if fauna.side().hounds.values().any(|h| h.target.is_some()) {
+        out.push("a Veilhound pack chasing".into());
+    }
+    if fauna.side().hounds.values().any(|h| h.feast.is_some()) {
+        out.push("a Veilhound pack at its carcass".into());
     }
     for a in fauna.animals() {
         let who = match a.founder {
@@ -409,9 +410,9 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
         tick(&mut w, &mut f, &mut a, 1);
     }
     let tac = a.config().founder(Founder::Chorister).pack.expect("the Veilhound has a pack").tactics;
-    assert!(tac.enabled && tac.hunt_again_wound < tac.lie_up_wound, "fixture: the lie-up has two thresholds");
+    assert!(tac.hunt_again_wound < tac.lie_up_wound, "fixture: the lie-up has two thresholds");
     let mid = 0.5 * (tac.hunt_again_wound + tac.lie_up_wound);
-    let hounds: Vec<u64> = a.animals().iter().filter(|x| x.founder == Some(Founder::Chorister) && x.pack.is_some_and(|m| !m.pup)).map(|x| x.id).collect();
+    let hounds: Vec<u64> = a.animals().iter().filter(|x| x.founder == Some(Founder::Chorister) && crate::test_social::founded_hound(x)).map(|x| x.id).collect();
     assert!(hounds.len() >= 2, "fixture: two adult Veilhounds ({})", hounds.len());
     let (up, down) = (hounds[0], hounds[1]);
     for id in [up, down] {
@@ -456,31 +457,6 @@ fn moved_fauna_mass_rescales_the_body_and_keeps_saved_lie_up() {
         assert_eq!(loaded.animal_by_id(id).unwrap().body, body * (expected / saved));
         assert!(loaded.lying_up(id));
     }
-}
-
-/// A file from before lie-up was saved has no key. Give two adults the same wound,
-/// removing just one's key so the same load exercises both the legacy rule and saved nil.
-#[test]
-fn only_a_missing_lie_up_field_seeds_a_wounded_veilhound() {
-    let (_, _, mut fauna) = populated(5, Topology::Ring);
-    let tac = fauna.config().founder(Founder::Chorister).pack.unwrap().tactics;
-    let adults: Vec<_> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).take(2).collect();
-    let [old, up] = adults[..] else { panic!("fixture needs two pack adults") };
-    for id in [old, up] {
-        assert!(!fauna.lying_up(id));
-        fauna.body_mut(id).wound = (tac.hunt_again_wound + tac.lie_up_wound) * 0.5;
-    }
-    let mut doc: ciborium::Value = cubarium_voxel::statecodec::decode(&fauna.save()).unwrap();
-    let bodies = doc.as_map_mut().unwrap().iter_mut().find(|(k, _)| k.as_text() == Some("bodies")).unwrap();
-    let row = &mut bodies.1.as_array_mut().unwrap()[fauna.animals().iter().position(|a| a.id == old).unwrap()];
-    let side = row.as_array_mut().unwrap()[1].as_map_mut().unwrap();
-    let pos = side.iter().position(|(k, _)| k.as_text() == Some("lying_up")).unwrap();
-    assert_eq!(side.remove(pos).1, ciborium::Value::Null);
-    let loaded = Fauna::load(&cubarium_voxel::statecodec::encode(&doc)).unwrap();
-    assert!(loaded.lying_up(old));
-    let pose = fauna.view().animal(old).unwrap().pose;
-    assert_eq!(loaded.side().hounds.get(&old).unwrap().gave_up_at, [pose.x, pose.z]);
-    assert!(!loaded.lying_up(up));
 }
 
 /// **Calls in the air at a save are heard after the load.** A call is emitted in one tick's
@@ -604,96 +580,11 @@ fn the_scent_after_a_load_is_the_scent_of_the_world_never_saved_after_a_terrain_
     }
 }
 
-/// A saved value read back without its type: a named save's fields compared one by one.
-#[derive(PartialEq, Debug)]
-enum Saved {
-    Leaf(String),
-    Seq(Vec<Saved>),
-    Map(Vec<(Saved, Saved)>),
-}
-
-impl<'de> serde::Deserialize<'de> for Saved {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Saved, D::Error> {
-        use serde::de::{MapAccess, SeqAccess, Visitor};
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Saved;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("any saved value")
-            }
-            fn visit_bool<E>(self, v: bool) -> Result<Saved, E> { Ok(Saved::Leaf(format!("bool {v}"))) }
-            fn visit_i64<E>(self, v: i64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("int {v}"))) }
-            fn visit_u64<E>(self, v: u64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("int {v}"))) }
-            fn visit_f32<E>(self, v: f32) -> Result<Saved, E> { Ok(Saved::Leaf(format!("f32 {:x}", v.to_bits()))) }
-            fn visit_f64<E>(self, v: f64) -> Result<Saved, E> { Ok(Saved::Leaf(format!("f64 {:x}", v.to_bits()))) }
-            fn visit_str<E>(self, v: &str) -> Result<Saved, E> { Ok(Saved::Leaf(format!("str {v}"))) }
-            fn visit_bytes<E>(self, v: &[u8]) -> Result<Saved, E> { Ok(Saved::Leaf(format!("bytes {v:?}"))) }
-            fn visit_none<E>(self) -> Result<Saved, E> { Ok(Saved::Leaf("none".into())) }
-            fn visit_unit<E>(self) -> Result<Saved, E> { Ok(Saved::Leaf("unit".into())) }
-            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Saved, D::Error> { <Saved as serde::Deserialize>::deserialize(d) }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Saved, A::Error> {
-                let mut out = Vec::new();
-                while let Some(v) = a.next_element()? {
-                    out.push(v);
-                }
-                Ok(Saved::Seq(out))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Saved, A::Error> {
-                let mut out = Vec::new();
-                while let Some(kv) = a.next_entry()? {
-                    out.push(kv);
-                }
-                Ok(Saved::Map(out))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-/// The named fields of a saved map, by name.
-fn fields(saved: &Saved) -> BTreeMap<&str, &Saved> {
-    let Saved::Map(entries) = saved else { panic!("a named save is a map: {saved:?}") };
-    entries.iter().map(|(k, v)| match k {
-        Saved::Leaf(name) => (name.strip_prefix("str ").expect("a field name"), v),
-        other => panic!("a field name: {other:?}"),
-    }).collect()
-}
-
-/// The first field an old save names that a newer save holds otherwise: the envelope's fields,
-/// and the state's (`inner`) one by one. A field the newer writer added (one the old save does
-/// not name) is not compared; every field the old one names must be there, the same.
-fn old_field_differing(old: &[u8], now: &[u8], inner: &str) -> Option<String> {
-    let read = |b: &[u8]| cubarium_voxel::statecodec::decode::<Saved>(b).expect("a named save reads");
-    let (old, now) = (read(old), read(now));
-    let (old, now) = (fields(&old), fields(&now));
-    for (name, value) in &old {
-        if *name != inner {
-            if now.get(name) != Some(value) {
-                return Some(format!("envelope {name}"));
-            }
-            continue;
-        }
-        let Some(state) = now.get(name) else { return Some(format!("{inner} (missing)")) };
-        let (was, is) = (fields(value), fields(state));
-        if let Some(field) = was.iter().find(|(k, v)| is.get(*k) != Some(*v)).map(|(k, _)| k) {
-            return Some(format!("{inner}.{field}"));
-        }
-    }
-    None
-}
-
-/// **An old save still loads and steps** (written by main at 38f4c22db, the code before
-/// LOAD-EQUAL, through its own `World::save`, `snapshot::encode` and `Fauna::save`: the
-/// populated ring scene, seed 5, 60 ticks; `testdata/load-equal-old-*.bin`). It carries no
-/// scent levels, no call cooldowns, none of the state under way the package began saving and
-/// no heuristic memory: it loads with those empty and steps 40 ticks without a panic. Its
-/// world and plants are what this code's run of the same scene writes at tick 60 (the run
-/// before a save is unchanged): the plants byte for byte, the world on every field the old
-/// save names (SAVE-LAW added fields the old writer never wrote: the water's sleep history,
-/// its cadence, the edit journal, an injected clock), so the only difference is what the old
-/// save lacked: the first tick its animals part from the never-saved run is printed for the
-/// report. Since REMAINS (flora schema 47) the old plants file is refused, and the old world
-/// and animals load beside this run's plants.
+/// **Pre-kg saves (schema 46/47 flora, 98 fauna) are refused cleanly** (Stage C1, Wrysk
+/// 2026-12-02: zero dual-version loader code). The pre-kg fixtures in `testdata/load-equal-old-*.bin`
+/// decompress and load their world layer normally, while both `cubarium-voxel-flora`
+/// (its current schema) and `Fauna` (its current schema) return clean `Version` errors rather than
+/// silently interpreting old-unit stocks as `kg dry`.
 #[test]
 fn an_old_save_loads_with_the_new_state_empty_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
@@ -702,63 +593,26 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         unz(include_bytes!("testdata/load-equal-old-plants.bin")),
         unz(include_bytes!("testdata/load-equal-old-animals.bin")),
     );
-    let (mut w, mut f, mut a) = populated(5, Topology::Ring);
-    // The old save was written when still water's tolerance was 1e-4 cells of head, and a save
-    // holds its config: the run it is compared with names that value, whatever the default is now.
-    w.set_water_sleep(cubarium_voxel::WaterSleep { still_head_cells: 1e-4, ..w.config().water_sleep.clone() });
-    for _ in 0..60 {
-        tick(&mut w, &mut f, &mut a, 1);
-    }
-    let now = save(&w, &f, &a);
-    assert_eq!(old_field_differing(&old.0, &now.0, "world"), None, "fixture: the old save's world is this run's at tick 60");
-    // The plants: every part the old save names is this run's, except the config. TURF-FIX
-    // (2026-12-02) replaced the per-foliage `transpiration_m3_per_s` by the per-ground
-    // `transpiration_m_per_s`, so the saved config document differs by that knob and the two
-    // saves cannot be equal byte for byte; the plants' own state at tick 60 still is.
-    {
-        let read = |b: &[u8]| cubarium_voxel::statecodec::decode::<Saved>(b).expect("a named save reads");
-        let (was, is) = (read(&old.1), read(&now.1));
-        let (was, is) = (fields(&was), fields(&is));
-        let differing: Vec<&str> = was.iter().filter(|(k, v)| is.get(*k) != Some(*v)).map(|(k, _)| *k).collect();
-        // REMAINS (2026-12-03): a body that died before tick 60 stays on the animal layer as its
-        // remains instead of carrion on the plants', so this code's plants differ from the old
-        // writer's by that carrion too.
-        // And (flora schema 47) by the schema number its envelope names.
-        assert!(differing.iter().all(|k| ["config", "flora", "schema"].contains(k)), "fixture: the old save's plants are this run's at tick 60, but for the config, the dead's carrion and the schema: {differing:?}");
-    }
-    // REMAINS (flora schema 47): the old plants file is refused by this build, by its schema,
-    // with no conversion; the old world and animals load beside this run's plants at tick 60
-    // (equal to the old ones but for the config and the dead's carrion, as checked above).
-    let world = World::load(&old.0).expect("the old world loads");
-    let refused = cubarium_voxel_flora::snapshot::decode_in_world(&old.1, &world).err().expect("the old plants are refused");
-    assert!(format!("{refused:#}").contains("schema 46"), "refused by its schema: {refused:#}");
-    let (mut lw, mut lf, mut la) = load(&(old.0.clone(), now.1.clone(), old.2.clone()), 1);
-    let s = la.side();
-    assert!(la.last_call.is_empty(), "no cooldowns in an old save");
-    assert!(!under_way(&lw, &la).iter().any(|k| k == "scent laid"), "no scent levels in an old save");
-    for (kind, empty) in [
-        ("walk_targets", s.walk_targets.is_empty()),
-        ("wading", s.wading.is_empty()),
-        ("trapped", s.trapped.is_empty()),
-        ("rove", s.rove.is_empty()),
-        ("forage", s.forage.is_empty()),
-        ("check_walks", s.check_walks.is_empty()),
-        ("flushes", s.flushes.is_empty()),
-        ("hatch_quests", s.hatch_quests.is_empty()),
-    ] {
-        assert!(empty, "an old save holds no {kind}");
-    }
-    assert!(!a.side().walk_targets.is_empty() && !a.side().rove.is_empty(), "fixture: the run never saved had walks under way");
-    eprintln!("under way in the run never saved at the old save's tick: {:?}", under_way(&w, &a));
-    let mut parted = None;
-    for t in 1..=40 {
-        tick(&mut lw, &mut lf, &mut la, 1);
-        tick(&mut w, &mut f, &mut a, 1);
-        if parted.is_none() && la.save() != a.save() {
-            parted = Some(t);
-        }
-    }
-    eprintln!("an old save's animals part from the run never saved {parted:?} ticks after the load");
+    let world = World::load(&old.0).expect("world loads");
+    let flora_err = format!(
+        "{:#}",
+        cubarium_voxel_flora::snapshot::decode_in_world(&old.1, &world)
+            .expect_err("pre-kg flora save (schema 46) must be refused")
+    );
+    assert!(
+        flora_err.contains("46") && flora_err.contains(&cubarium_voxel_flora::snapshot::SCHEMA.to_string()),
+        "unexpected flora load error: {flora_err}"
+    );
+    let fauna_err = format!(
+        "{:#}",
+        Fauna::load_in_world(&old.2, &world)
+            .expect_err("pre-kg fauna save (schema 98) must be refused")
+    );
+    assert!(
+        // Refused against the current schema (ECO-C1's 99, ARRIVAL's 100 since).
+        fauna_err.contains("98") && fauna_err.contains(&crate::SCHEMA.to_string()),
+        "unexpected fauna load error: {fauna_err}"
+    );
 }
 
 /// **A body forced to its own step loads forced** (`Fauna::force_own`, a kind that holds no

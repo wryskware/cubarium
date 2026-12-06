@@ -1,0 +1,331 @@
+//! Arrival by capacity ([`crate::arrival`]): the readiness arithmetic by hand, the meter, and
+//! a founding in each mode.
+
+use cubarium_voxel_fauna::arrival::{ArrivalState, ProductionMeter};
+use cubarium_voxel_fauna::{ArrivalMode, Diet, FaunaConfig, Food, Founder};
+
+use crate::arrival::{self, Budget, Production, Readiness};
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+}
+
+fn budget(spend: f64, young: f64, young_cost: f64, carcass: f64) -> Budget {
+    Budget { spend, young, young_cost, per_event: 1.0, carcass }
+}
+
+/// One food: spend 9 and young 0.9 at yield 0.45 is 22 swallowed a year; a quarter spilt
+/// makes 29.33 taken. Ten bodies take 293.3; 20 % of 1,000 kg is 200: not ready. At
+/// 1,500 kg, 300 covers it.
+#[test]
+fn a_plant_eater_is_ready_when_its_share_of_production_covers_its_groups_take() {
+    let mut phys = *FaunaConfig::default().founder(Founder::Browser);
+    phys.diet = Diet::of(&[Food::Foliage]);
+    phys.yield_by_food[Food::Foliage.index()] = 0.45;
+    phys.bite_spill_fraction = 0.25;
+    let b = budget(9.0, 0.0, 0.9, 1.0);
+    let take = 22.0 / 0.75;
+    let r = arrival::plant_eater_readiness(&phys, &b, 10.0, 0.2, &[(Food::Foliage, 1_000.0), (Food::Fruit, 5_000.0)]);
+    assert!(close(r.supply, 200.0), "fruit it does not eat is not its supply: {r:?}");
+    assert!(close(r.need, 10.0 * take), "{r:?}");
+    assert!(!r.ready());
+    let r = arrival::plant_eater_readiness(&phys, &b, 10.0, 0.2, &[(Food::Foliage, 1_500.0)]);
+    assert!(r.ready(), "{r:?}");
+}
+
+/// Two foods at yields 0.5 and 0.25, 100 kg a year of each: the group can digest
+/// `0.2 × (50 + 25) = 15` kg; at spend 10 one body is ready (10 ≤ 15) and two are not.
+#[test]
+fn several_foods_are_compared_at_their_production_weighted_yield() {
+    let mut phys = *FaunaConfig::default().founder(Founder::Capgnawer);
+    phys.diet = Diet::of(&[Food::CapTissue, Food::Litter]);
+    phys.yield_by_food[Food::CapTissue.index()] = 0.5;
+    phys.yield_by_food[Food::Litter.index()] = 0.25;
+    phys.bite_spill_fraction = 0.0;
+    let b = budget(10.0, 0.0, 0.0, 1.0);
+    let foods = [(Food::CapTissue, 100.0), (Food::Litter, 100.0)];
+    let one = arrival::plant_eater_readiness(&phys, &b, 1.0, 0.2, &foods);
+    assert!(close(one.supply, 40.0));
+    // Mean yield 0.375: the need is 10 / 0.375 = 26.67 kg of food, under 40.
+    assert!(close(one.need, 10.0 / 0.375), "{one:?}");
+    assert!(one.ready());
+    assert!(!arrival::plant_eater_readiness(&phys, &b, 2.0, 0.2, &foods).ready());
+}
+
+/// No production at all is never ready, however small the need.
+#[test]
+fn nothing_produced_is_never_ready() {
+    let phys = *FaunaConfig::default().founder(Founder::Browser);
+    let b = budget(1e-9, 0.0, 0.0, 1.0);
+    let r = arrival::plant_eater_readiness(&phys, &b, 1.0, 0.2, &[(Food::Foliage, 0.0)]);
+    assert_eq!(r.supply, 0.0);
+    assert!(!r.ready());
+    assert!(!Readiness { supply: 0.0, need: 0.0 }.ready());
+}
+
+/// The pyramid's hunter case: a herd of 20 making 2 young a year grown to 6 kg yields
+/// 240 kg; a quarter of it, 60, carries one hunter needing 60 a year and not two.
+#[test]
+fn a_hunter_is_ready_when_its_share_of_the_prey_yield_covers_its_group() {
+    let mut phys = *FaunaConfig::default().founder(Founder::Chorister);
+    phys.yield_by_food[Food::Carrion.index()] = 0.5;
+    let hunter = budget(30.0, 0.0, 0.0, 9.0);
+    let herd = budget(10.0, 2.0, 0.4, 6.0);
+    let one = arrival::hunter_readiness(&phys, &hunter, 1.0, 0.25, &[(20.0, herd)]);
+    assert!(close(one.supply, 60.0), "{one:?}");
+    assert!(close(one.need, 60.0), "{one:?}");
+    assert!(one.ready());
+    assert!(!arrival::hunter_readiness(&phys, &hunter, 2.0, 0.25, &[(20.0, herd)]).ready());
+    // No prey standing: nothing to take.
+    assert!(!arrival::hunter_readiness(&phys, &hunter, 1.0, 0.25, &[(0.0, herd)]).ready());
+}
+
+/// The meter turns counters into a yearly rate over its interval: 3 kg of leaf built in a
+/// 720 s day is 3 × 28,800 / 720 = 120 kg over an 8-hour year.
+#[test]
+fn production_is_the_counters_growth_scaled_to_a_year() {
+    let mut a = ProductionMeter { at_s: 100.0, nectar: 1.0, ..ProductionMeter::default() };
+    a.foliage_built[2] = 5.0;
+    let mut b = ProductionMeter { at_s: 820.0, nectar: 1.5, film: 0.0, ..ProductionMeter::default() };
+    b.foliage_built[2] = 8.0;
+    let p = Production::between(&a, &b, 28_800.0);
+    assert!(close(p.foliage[2], 120.0));
+    assert!(close(p.nectar, 20.0));
+    assert_eq!(p.film, 0.0);
+    // An empty interval meters nothing rather than dividing by zero.
+    assert_eq!(Production::between(&a, &a, 28_800.0).foliage[2], 0.0);
+}
+
+/// A larger group needs more: the group in bodies follows the founding mode.
+#[test]
+fn a_group_counts_packs_and_clutches_in_bodies() {
+    let cfg = FaunaConfig::default();
+    let pack = cfg.founder(Founder::Chorister);
+    let size = pack.pack.map_or(1, |k| k.pack_size) as f64;
+    let b = budget(1.0, 0.0, 0.0, 1.0);
+    assert!(close(arrival::group_bodies(pack, &b, 2), 2.0 * size));
+    let eggs = Budget { per_event: 6.0, ..b };
+    assert!(close(arrival::group_bodies(cfg.founder(Founder::Lanternjaw), &eggs, 3), 18.0));
+    assert!(close(arrival::group_bodies(cfg.founder(Founder::Browser), &b, 5), 5.0));
+}
+
+/// By capacity (the default) the founding places no body of a lineage it would have
+/// placed and puts each on the pending roster with its group; at founding it places them
+/// and opens no roster. The plants are the same in both.
+#[test]
+fn a_founding_by_capacity_places_no_animal_and_leaves_each_lineage_pending() {
+    let mut at = FaunaConfig::default();
+    at.founders[Founder::Browser.index()].founding_count = 3;
+    at.founders[Founder::Blind.index()].founding_count = 2;
+    // The group "0: the count the founding would have placed", by name (ARRIVAL-2 gave
+    // both lineages an explicit smallest group).
+    at.founders[Founder::Browser.index()].arrival_group = 0;
+    at.founders[Founder::Blind.index()].arrival_group = 0;
+    at.founding.arrival.mode = ArrivalMode::AtFounding;
+    let mut by = at;
+    by.founding.arrival.mode = ArrivalMode::ByCapacity;
+    let run = |fauna_cfg: FaunaConfig| {
+        let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+        let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(fauna_cfg);
+        let seeded = crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+        (seeded, fauna)
+    };
+    let (s_at, f_at) = run(at);
+    let (s_by, f_by) = run(by);
+    assert!(s_at.founders[Founder::Browser.index()] > 0, "the at-founding control places frondgrazers");
+    assert!(!f_at.arrivals().on(), "at founding opens no roster");
+    assert_eq!(s_at.pending, [0; Founder::COUNT]);
+    assert_eq!(s_by.stands, s_at.stands, "the plants do not depend on the mode");
+    for f in [Founder::Browser, Founder::Blind] {
+        assert_eq!(s_by.founders[f.index()], 0, "{f:?} placed by capacity at founding");
+        assert_eq!(f_by.view().animals.iter().filter(|a| a.founder == Some(f)).count(), 0);
+        let r = f_by.arrivals().of(f);
+        assert_eq!(r.state, ArrivalState::Pending, "{f:?}");
+        assert_eq!(r.group, s_by.wanted[f.index()], "{f:?}: the group is the count the founding would have placed");
+        assert_eq!(s_by.pending[f.index()], r.group);
+    }
+    assert!(s_by.acceptance.accepted, "a pending lineage is not a shortfall: {}", s_by.acceptance.reasons());
+    assert!(f_by.arrivals().next_check_s.is_some(), "a check is due");
+}
+
+/// A check that finds a plant-eater ready brings its group in, fed, by the founding's own
+/// placement (sustain 0: the first ready check). A hunter with no prey standing stays
+/// pending, with its supply and need recorded. The check is not due again until the next
+/// interval. The plants grow for ten seconds and the check is then made due by hand: the
+/// meter reads those seconds' leaf. The frondgrazer's costs are cut a thousandfold so that
+/// ten seconds of a young world's leaf carries it whatever the tuned rates are.
+#[test]
+fn a_ready_lineage_arrives_fed_and_a_hunter_without_prey_stays_pending() {
+    let mut cfg = FaunaConfig::default();
+    cfg.founders[Founder::Browser.index()].founding_count = 2;
+    cfg.founders[Founder::Chorister.index()].founding_count = 1;
+    cfg.founding.arrival.sustain_days = 0.0;
+    cfg.founding.arrival.plant_take_share = 1.0;
+    let grazer = &mut cfg.founders[Founder::Browser.index()];
+    grazer.core.maintenance_per_s *= 1e-3;
+    grazer.motor_respiration_per_s *= 1e-3;
+    grazer.core.reproduction.breeds = false;
+    let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+    crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+    assert_eq!(fauna.arrivals().of(Founder::Browser).state, ArrivalState::Pending);
+    let mut sim = crate::Sim::ambient(world, flora, fauna, crate::SimConfig::with_threads(1));
+    for _ in 0..200 {
+        sim.step();
+    }
+    assert!(sim.fauna().view().animals.iter().all(|a| a.founder != Some(Founder::Browser)), "nothing arrives before a check");
+    sim.with_layers_mut(|world, flora, fauna| {
+        let now = arrival::now_s(world);
+        let day = world.config().ecology_clocks().day_s;
+        // Not due before its interval.
+        assert!(arrival::check(world, flora, fauna).arrived.is_empty());
+        assert_eq!(fauna.arrivals().of(Founder::Browser).checks, 0);
+        let built: f64 = flora.view().ledger.foliage_built.iter().sum();
+        assert!(built > 0.0, "the plants built leaf: {built}");
+        fauna.arrivals_mut().next_check_s = Some(now);
+        let out = arrival::check(world, flora, fauna);
+        let browser = *fauna.arrivals().of(Founder::Browser);
+        assert!(browser.supply_kg_yr > 0.0 && browser.need_kg_yr > 0.0, "{browser:?}");
+        assert_eq!(browser.state, ArrivalState::Arrived, "{browser:?}");
+        assert_eq!(browser.arrived_s, Some(now));
+        let bodies: Vec<_> = fauna.view().animals.iter().filter(|a| a.founder == Some(Founder::Browser)).map(|a| a.id).collect();
+        assert_eq!(bodies.len(), browser.group, "the whole group arrives");
+        assert!(out.arrived.contains(&(Founder::Browser, bodies.len())), "{:?}", out.arrived);
+        for id in &bodies {
+            let a = fauna.view().animals.iter().find(|a| a.id == *id).unwrap();
+            assert!(a.stomach.organic() > 0.0, "an arriving body is fed");
+        }
+        let hound = fauna.arrivals().of(Founder::Chorister);
+        assert_eq!(hound.state, ArrivalState::Pending, "no prey stood when it was read: {hound:?}");
+        assert_eq!(hound.supply_kg_yr, 0.0);
+        assert!(hound.need_kg_yr > 0.0);
+        assert_eq!(fauna.arrivals().next_check_s, Some(now + day), "the next check is a day on");
+    });
+    // The arrived bodies step with the rest.
+    sim.step();
+    assert!(sim.fauna().view().animals.iter().any(|a| a.founder == Some(Founder::Browser)));
+}
+
+/// ARRIVAL-2: a hunter's readiness counts only the prey its strike takes
+/// (`Hunter::prey_min_body_ratio`, the same test). The Veilhound's shipped 0.05 leaves the
+/// bellwing (a ninetieth of its size) out and keeps the frondgrazer, the lanternjaw, the
+/// loftstrider and the seedporter; with no minimum the bellwing is back. The lanternjaw,
+/// with no minimum, keeps its bellwings.
+#[test]
+fn a_hunters_readiness_counts_only_prey_worth_its_while() {
+    let cfg = FaunaConfig::default();
+    let vh = arrival::prey_of(&cfg, Founder::Chorister);
+    assert!(!vh.contains(&Founder::Bellwing), "{vh:?}");
+    for q in [Founder::Browser, Founder::Lanternjaw, Founder::Loftstrider, Founder::Seedporter] {
+        assert!(vh.contains(&q), "{q:?} in {vh:?}");
+    }
+    let mut off = cfg;
+    off.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey_min_body_ratio = 0.0;
+    assert!(arrival::prey_of(&off, Founder::Chorister).contains(&Founder::Bellwing));
+    assert!(arrival::prey_of(&cfg, Founder::Lanternjaw).contains(&Founder::Bellwing));
+}
+
+/// ARRIVAL-2: the movement a body is costed at is its lineage's `arrival_effort`: raising
+/// it by 1 adds a year of cruise motor over the awake share (`motor_respiration_per_s ×
+/// body_max × daylight × bio_year_s`), and nothing else in the budget moves.
+#[test]
+fn a_lineages_spend_moves_with_its_own_effort() {
+    let cfg = FaunaConfig::default();
+    let clocks = cubarium_voxel::Config::default().ecology_clocks();
+    let f = Founder::Chorister;
+    let mut phys = *cfg.founder(f);
+    let a = arrival::budget(f, &phys, &clocks, &cfg.founding.arrival);
+    phys.arrival_effort += 1.0;
+    let b = arrival::budget(f, &phys, &clocks, &cfg.founding.arrival);
+    let motor_year = phys.motor_respiration_per_s * phys.core.body_max * clocks.daylight * clocks.bio_year_s;
+    assert!(close(b.spend - a.spend, motor_year), "{} vs {motor_year}", b.spend - a.spend);
+    assert_eq!((a.young, a.young_cost, a.carcass), (b.young, b.young_cost, b.carcass));
+}
+
+/// **How many arrive** (ARRIVAL-3), by hand: a group of 4 whose need is 2 kg a year (0.5 a
+/// unit). Supply 3.3 carries floor(6.6) = 6; supply 2 (just the group) carries 4; supply
+/// 121 carries 242, cut to the founding count 24. Fill off: exactly 4 whatever the supply. A
+/// ceiling below the group (a roster opened without one) leaves the group. A pack of 1 with
+/// a founding count of 1 stays 1. Two clutches carried 1.7 times over are floor(3.4) = 3.
+#[test]
+fn the_group_that_arrives_is_what_the_supply_carries_between_the_floor_and_the_founding_count() {
+    let read = |supply: f64, need: f64| Readiness { supply, need };
+    assert_eq!(arrival::arriving_units(read(3.3, 2.0), 4, 24, true), 6);
+    assert_eq!(arrival::arriving_units(read(2.0, 2.0), 4, 24, true), 4);
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 24, true), 24);
+    for supply in [2.0, 3.3, 121.0] {
+        assert_eq!(arrival::arriving_units(read(supply, 2.0), 4, 24, false), 4, "fill off is the group");
+    }
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 0, true), 4);
+    assert_eq!(arrival::arriving_units(read(121.0, 2.0), 4, 2, true), 4);
+    assert_eq!(arrival::arriving_units(read(500.0, 2.0), 1, 1, true), 1);
+    assert_eq!(arrival::arriving_units(read(1.7 * 10.0, 10.0), 2, 5, true), 3);
+    assert_eq!(arrival::arriving_units(read(5.0, 0.0), 4, 24, true), 24, "a need of nothing carries the ceiling");
+}
+
+/// **Through a check on a founded world**: the litter-eater (code `Blind`) with a floor of
+/// 4 and a founding count of 10 (the small world's land scale is 1), its costs set by hand
+/// so its need is `2.5 · G · M · b · Y` a year. A day whose litter carries 1.6 groups of 4
+/// brings floor(6.4) = 6 bodies; with `fill` off the same day brings 4; a day carrying
+/// 100 groups brings the founding count, 10. The census's count is the bodies placed.
+#[test]
+fn a_check_brings_in_what_its_supply_carries_and_fill_off_brings_the_floor() {
+    use cubarium_voxel_fauna::TICK_HZ;
+    const M: f64 = 1e-6;
+    let shredder = Founder::Blind;
+    let config = |fill: bool| {
+        let mut cfg = FaunaConfig::default();
+        for f in Founder::ALL {
+            cfg.founders[f.index()].founding_count = 0;
+        }
+        let p = &mut cfg.founders[shredder.index()];
+        p.founding_count = 10;
+        p.arrival_group = 4;
+        p.core.maintenance_per_s = M;
+        p.motor_respiration_per_s = 0.0;
+        p.sleep_upkeep = 1.0;
+        p.core.reproduction.breeds = false;
+        p.yield_by_food = [0.0; Food::COUNT];
+        p.yield_by_food[Food::Litter.index()] = 0.5;
+        p.bite_spill_fraction = 0.2;
+        let a = &mut cfg.founding.arrival;
+        a.mode = ArrivalMode::ByCapacity;
+        a.plant_take_share = 0.2;
+        a.sustain_days = 0.0;
+        a.check_days = 1.0;
+        a.fill = fill;
+        cfg
+    };
+    let run = |fill: bool, groups: f64| -> (usize, usize) {
+        let cfg = config(fill);
+        let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+        let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+        let r = *fauna.arrivals().of(shredder);
+        assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 4, 10), "fixture: {r:?}");
+        let day = world.config().ecology_clocks().day_s;
+        for _ in 0..(day * f64::from(TICK_HZ)).round() as u64 {
+            world.advance_tick();
+        }
+        // The day's litter that carries `groups` groups of 4: share · δ · Y / D = groups · 2.5 · 4 · M · b · Y.
+        let b = cfg.founder(shredder).core.body_max;
+        let litter = groups * 2.5 * 4.0 * M * b * day / 0.2;
+        let now = arrival::now_s(&world);
+        let mut m = arrival::meter_now(&flora, now - day);
+        m.litter -= litter;
+        fauna.arrivals_mut().meter = m;
+        let out = arrival::check(&world, &mut flora, &mut fauna);
+        let r = *fauna.arrivals().of(shredder);
+        assert_eq!(r.state, ArrivalState::Arrived, "{r:?}");
+        let bodies = fauna.view().animals.iter().filter(|a| a.founder == Some(shredder)).count();
+        assert_eq!(bodies, r.arrived_bodies);
+        assert!(out.arrived.contains(&(shredder, bodies)), "{:?}", out.arrived);
+        (r.arrived_units, bodies)
+    };
+    assert_eq!(run(true, 1.6), (6, 6));
+    assert_eq!(run(false, 1.6), (4, 4));
+    assert_eq!(run(true, 100.0), (10, 10));
+}

@@ -284,7 +284,6 @@ fn column_of(fauna: &Fauna, id: u64) -> u32 {
 #[test]
 fn the_r2b_physiology_table_scales_the_shredders() {
     let shredder = FounderPhysiology::frozen(Founder::Blind);
-    let grazer = FounderPhysiology::frozen(Founder::Browser);
     let gnawer = FounderPhysiology::frozen(Founder::Capgnawer);
     let snail = FounderPhysiology::frozen(SNAIL);
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1e-12);
@@ -298,8 +297,8 @@ fn the_r2b_physiology_table_scales_the_shredders() {
     // Food.
     assert_eq!(snail.diet, Diet::only(Food::Film));
     assert!(
-        close(snail.yield_for(Food::Film), grazer.yield_for(Food::Foliage)),
-        "fresh tissue: the browser's foliage yield"
+        close(snail.yield_for(Food::Film), gnawer.yield_for(Food::CapTissue)),
+        "algal film shares the cap/biofilm tissue yield"
     );
 
     // The shredder's table by the two tables' body volumes, as the capgnawer's is built.
@@ -674,6 +673,7 @@ fn a_snail_lays_only_on_a_film_face() {
             surplus_hold_s: DT,
             birth_interval_s: 20.0 * DT,
             clutch_size: 1,
+            clutch_max: 0,
             egg_organic: core.body_min,
             incubation_s: 100.0 * DT,
             ..core.reproduction

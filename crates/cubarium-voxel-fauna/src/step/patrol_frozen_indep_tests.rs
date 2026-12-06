@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 
 use super::patrol_switch::{BAILED_IN_PATROL, FROZEN_KEPT, LIVE};
 use crate::step::predation_fixture::*;
-use crate::{Activity, Command, Fauna, FaunaConfig, Founder, HuntConfig, HuntMode, PackMember, StartingStores};
+use crate::{Activity, Command, Fauna, FaunaConfig, Founder, HuntConfig, HuntMode, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
 use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
 
@@ -38,7 +38,6 @@ fn config(veilhounds: bool) -> FaunaConfig {
     c.hunt = HuntConfig { patrol: true, patrol_explore: 0.0, reachable_only: true, meal_first: true, ..HuntConfig::default() };
     if veilhounds {
         let mut p = c.founders[VH.index()].pack.expect("the Veilhound is a pack lineage");
-        p.tactics.enabled = true;
         p.pack_size = 2;
         c.founders[VH.index()].pack = Some(p);
     }
@@ -106,7 +105,7 @@ fn build(hour: f64, veilhounds: bool) -> (World, Flora, Fauna) {
         assert!(!ids.is_empty(), "fixture: the pack has members");
         for id in ids {
             heuristic(&mut fauna, id, VH);
-            assert!(animal(&fauna, id).pack.is_some_and(|m: PackMember| !m.pup), "fixture: an adult member");
+            assert!(crate::test_social::founded_hound(&animal(&fauna, id)), "fixture: an adult member");
         }
     }
     (world, flora, fauna)

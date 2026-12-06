@@ -1067,6 +1067,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.pigment_override = amounts;
     }
 
+    /// BELLWING-PERCH: what a landed bellwing looks like from the next frame on
+    /// (`render.fine.bellwing_perch` and its two times); every bellwing's pose starts afresh,
+    /// the models stay. `Err`: the loaded rig lacks the clips (the setting is kept, the
+    /// bellwings hold the hovering pose).
+    pub fn set_fine_bellwing_perch(&mut self, perch: crate::voxel::BellwingPerch, fold_s: f64, idle_s: f64) -> Result<()> {
+        self.fine_config.bellwing_perch = perch;
+        self.fine_config.bellwing_perch_fold_s = fold_s;
+        self.fine_config.bellwing_perch_idle_s = idle_s;
+        let clips = crate::voxel::fine::bellwing_perch(&self.fine_config);
+        for r in self.fine_rigged.iter_mut().filter(|r| r.founder == cubarium_voxel_fauna::Founder::Bellwing) {
+            r.driver.set_perch(clips.as_ref()).map_err(|e| anyhow::anyhow!("render.fine.bellwing_perch {:?}: {e}", perch.name()))?;
+        }
+        Ok(())
+    }
+
     /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
     /// fine models reload and the pass starts afresh; the old form's fields are dropped).
     pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
@@ -1925,11 +1940,37 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.plant_drawn()
     }
 
+    /// DEV-ROWS: a torus's distance haze and horizon from `light` (`[light] torus_haze_*`,
+    /// `horizon*`), in the renderer's numbers and the render core's haze, from the next
+    /// picture.
+    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.torus_haze_enabled = light.torus_haze_enabled;
+        params.torus_haze_start_worlds = light.torus_haze_start_worlds;
+        params.torus_haze_ramp_worlds = light.torus_haze_ramp_worlds;
+        params.torus_haze_curve = light.torus_haze_curve;
+        params.horizon = horizon_of(light);
+        self.renderer.set_params(params)?;
+        if let Some((core, _)) = &mut self.core {
+            core.set_torus_haze(light.torus_haze_enabled, light.torus_haze_start_worlds,
+                light.torus_haze_ramp_worlds, light.torus_haze_curve);
+        }
+        Ok(())
+    }
+
     /// Capture-only: draw the lit tier's derived water flow field over the water instead
     /// of the water (`VoxelParams::debug_flow`). Never set by the live display.
     pub fn set_debug_flow(&mut self, on: bool) -> Result<()> {
         let mut params = self.renderer.params();
         params.debug_flow = on;
+        self.renderer.set_params(params)
+    }
+
+    /// Capture-only (NIGHT-LIGHT): draw the nights with this sky light instead of the
+    /// config's `[light] night_*`. Never set by the live display.
+    pub fn set_night_light(&mut self, night: cubarium_gpu::weather::NightLight) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.night = night;
         self.renderer.set_params(params)
     }
 
@@ -3249,12 +3290,15 @@ pub struct FineAnimal {
     /// BELLWING-LOOK: its nectar pigment (`Animal::pigment`: magenta, amber), each 0..255 for
     /// 0..1: which colour row a tinted rig draws it in.
     pub pigment: [u8; 2],
+    /// BELLWING-PERCH: perched under a roof (a crown's underside, an overhang): the roof's
+    /// height above its anchor, millimetres (its sim body's height: it hangs with its top there).
+    pub hang_mm: Option<u16>,
 }
 
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0, lived: [0; 2] }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0, lived: [0; 2], hang_mm: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3295,6 +3339,9 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
                     lived: [a.age_ticks, a.lifespan_ticks],
+                    hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
+                        && a.mobility.perch.is_some_and(|p| p.kind == cubarium_voxel_fauna::PerchKind::Underside))
+                        .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
                 })
         }));
 }
@@ -3335,6 +3382,7 @@ fn pose_fine_animals(
             flying: of().filter(|a| a.airborne).map(|a| a.id).collect(),
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
             alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
+            hanging: of().filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
         if let Some((model, at)) = r.old {
@@ -5421,6 +5469,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         star_bloom: cfg.light.star_bloom.max(0.0),
         day_sky_brightness: cfg.light.day_sky_brightness.clamp(0.0, 2.0),
+        night: night_light(&cfg.light),
         fog_motion: cubarium_gpu::weather::FogMotion {
             mode: match cfg.light.fog_motion {
                 crate::voxel::FogMotionKind::Fixed => cubarium_gpu::weather::FogMode::Fixed,
@@ -5436,6 +5485,18 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         drape_cords: cfg.drape.renderer(),
         film: cfg.water.depth_film(cfg.sim.world.voxel_m),
         built: cfg.built.look(),
+    }
+}
+
+/// `[light] night_direct`, `night_direct_colour` and `night_ambient` as the renderer takes
+/// them: strengths at 0 or more, the colour in linear light.
+pub fn night_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::NightLight {
+    cubarium_gpu::weather::NightLight {
+        direct: light.night_direct.max(0.0),
+        colour: light.night_direct_colour.map(|[r, g, b]| {
+            cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b]))
+        }),
+        ambient: light.night_ambient.max(0.0),
     }
 }
 

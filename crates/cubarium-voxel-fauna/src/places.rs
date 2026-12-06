@@ -73,6 +73,43 @@ pub(crate) struct Remembered {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Memory {
     homes: [Option<Remembered>; 4],
+    /// **The body's own den** (BONDS stage 1): the support face it calls home, set at
+    /// founding, at birth (its carrier's), when a pair settles, and by adoption. No pack record
+    /// holds it. By name; a save without it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) den: Option<Site>,
+    /// The tick it last slept at [`Memory::den`] (or the den was set), for the den's forgetting
+    /// (`social.den_forget_days`). Meaningless while `den` is none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) den_slept: u64,
+    /// **The den's age stamp** (BONDS-DENS, 2026-12-05): the tick the den was first taken, by
+    /// whichever body took it first; a body adopting a den takes the stamp with it, so every
+    /// holder of one den reads the same age. Of two dens the older (lower stamp, then lower
+    /// site) is the one a hound converges on ([`crate::bonded::dens`]). By name; a save
+    /// without it reads 0 (the oldest).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) den_since: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Memory {
+    /// The den set to `den` (none forgets it), slept at `tick`. A new den is stamped `tick`
+    /// ([`Memory::den_since`]); the same den keeps its stamp.
+    pub(crate) fn set_den(&mut self, den: Option<Site>, tick: u64) {
+        let since = if den.is_some() && den == self.den { self.den_since } else { tick };
+        self.adopt_den(den, since, tick);
+    }
+
+    /// The den set to `den` with the age stamp `since` it carries (an adopted den keeps the
+    /// age it had), slept at `tick`.
+    pub(crate) fn adopt_den(&mut self, den: Option<Site>, since: u64, tick: u64) {
+        self.den = den;
+        self.den_slept = if den.is_some() { tick } else { 0 };
+        self.den_since = if den.is_some() { since } else { 0 };
+    }
 }
 
 impl Memory {
@@ -221,11 +258,7 @@ fn visits(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             {
                 used[1] = Some(Point::water(view, a.site));
             }
-            if let Some(den) = a
-                .pack
-                .and_then(|m| core.packs.iter().find(|p| p.id == m.pack))
-                .map(|p| p.den)
-            {
+            if let Some(den) = side.place_memory.get(&a.id).and_then(|m| m.den) {
                 let p = Point::site(view, den);
                 let ring = view.config.wrap_m();
                 let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (p.x, p.z));
@@ -405,10 +438,7 @@ pub(crate) fn refresh(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv:
                             .map(|(_, k)| Point::site(view, cands[k].2))
                     })
                 }
-                "den" => a
-                    .pack
-                    .and_then(|m| fauna.packs.iter().find(|p| p.id == m.pack))
-                    .map(|p| Point::site(view, p.den)),
+                "den" => crate::pack::den_of(fauna, a.id).map(|den| Point::site(view, den)),
                 "nest" => phys
                     .flight
                     .and_then(|flight| {
@@ -472,19 +502,16 @@ pub(crate) fn encode(
         },
         |c| c.range_m,
     );
-    // The current pack's den is always known, even before the first remote tick.
+    // Its own den (BONDS stage 1) is always known, even before the first remote tick.
     let den = (kind == "den")
-        .then(|| {
-            a.pack
-                .and_then(|m| fauna.packs.iter().find(|p| p.id == m.pack))
-        })
+        .then(|| crate::pack::den_of(fauna, a.id))
         .flatten()
-        .map(|p| {
-            let (x, z) = crate::pack::centre(p.den, v);
+        .map(|d| {
+            let (x, z) = crate::pack::centre(d, v);
             Point {
                 x,
                 z,
-                y_m: crate::surface_m(p.den.y, v),
+                y_m: crate::surface_m(d.y, v),
             }
         });
     let sensed = if kind == "den" {

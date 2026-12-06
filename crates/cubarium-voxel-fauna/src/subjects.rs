@@ -357,10 +357,10 @@ pub(crate) fn candidates_of(fauna: &(impl crate::live::AsSee + ?Sized), a: &Anim
         places.push(place_row(&frame, a, kind, x, z, y_m, seen_tick, range, f64::INFINITY, true));
     }
     let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
-    if let Some(p) = a.pack.and_then(|m| fauna.pack(m.pack)) {
-        let (x, z) = ((f64::from(p.den.x) + 0.5) * v, (f64::from(p.den.z) + 0.5) * v);
+    if let Some(den) = crate::pack::den_of(fauna, a.id) {
+        let (x, z) = ((f64::from(den.x) + 0.5) * v, (f64::from(den.z) + 0.5) * v);
         if !places.iter().any(|c| matches!(c.subject, Subject::Place { kind: PlaceKind::Den, x: px, z: pz, .. } if px == x && pz == z)) {
-            places.push(place_row(&frame, a, PlaceKind::Den, x, z, crate::surface_m(p.den.y, v), fauna.tick, range, f64::INFINITY, false));
+            places.push(place_row(&frame, a, PlaceKind::Den, x, z, crate::surface_m(den.y, v), fauna.tick, range, f64::INFINITY, false));
         }
     }
     places.truncate(nplace);

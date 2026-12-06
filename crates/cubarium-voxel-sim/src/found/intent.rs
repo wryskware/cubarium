@@ -332,11 +332,14 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
     let fv = fauna.view();
     let cfg = fauna.config();
     let mut packs: BTreeMap<u64, u64> = BTreeMap::new();
-    for p in fauna.packs() {
+    let social = cubarium_voxel_fauna::social::groups(fauna);
+    for group in &social.groups {
+        let Some((anchor, den)) = group.grown.iter().find_map(|&id| fauna.den_of(id).map(|den| (id, den))) else { continue };
+        let Some(founder) = fv.animal(anchor).and_then(|a| a.founder) else { continue };
         let id = take();
-        packs.insert(p.id, id);
-        ids.insert(id, RuntimeId::Pack(p.id));
-        out.dens.push(DenEntry { id, lineage: p.lineage.name().into(), face: face(p.den) });
+        packs.insert(group.label, id);
+        ids.insert(id, RuntimeId::Pack(anchor));
+        out.dens.push(DenEntry { id, lineage: founder.name().into(), face: face(den) });
     }
     for a in fv.animals {
         let Some(founder) = a.founder else {
@@ -371,7 +374,7 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
             at,
             heading_rad: if a.pose.heading_rad.is_finite() { a.pose.heading_rad } else { 0.0 },
             fullness,
-            pack: a.pack.and_then(|m| packs.get(&m.pack).copied()),
+            pack: social.group_of(a.id).and_then(|group| packs.get(&group).copied()),
         });
     }
     for c in fv.clutches {
@@ -538,7 +541,7 @@ pub enum RuntimeId {
     Seeds(Site),
     /// The stands a cover patch painted.
     Cover(Vec<u64>),
-    /// A den's pack.
+    /// A den's founding animal, used as its runtime editor handle.
     Pack(u64),
     Animal(u64),
     /// Eggs laid on a face.
@@ -573,8 +576,8 @@ impl Applied {
 
 /// **Place `intent`'s entries on `world`**, on fresh layers of `layers`, through the edit
 /// API's checks: plants and cover first, then each den as a [`Group::New`] placement of an
-/// adult member of its pack (moved on to its own spot after), the other bodies with
-/// [`Group::Join`] of their den's pack, eggs, and riders last (they need their hosts).
+/// bonded adults (then moved onto their authored spots), other bodies, eggs, and
+/// riders last (they need their hosts).
 /// Nothing is placed for `extras`. The world is moved in and handed back unchanged.
 /// `watcher` hears [`FoundingPhase::Placing`] with the entries done, and may stop it.
 pub fn apply(
@@ -661,34 +664,32 @@ pub(super) fn place_entries_watched(e: &mut Edit<'_>, entries: &[Entry], packs: 
                 refused.push(Refusal { id: d.id, kind: "den", reason: format!("unknown lineage `{}`", d.lineage) });
                 continue;
             };
-            let Some(breeder) = intent
-                .animals
-                .iter()
-                .find(|a| a.pack == Some(d.id) && a.stage == AnimalStage::Adult && a.lineage == d.lineage)
-            else {
-                refused.push(Refusal { id: d.id, kind: "den", reason: "no adult member of its pack to found it".into() });
-                continue;
-            };
-            let spec = BodySpec {
-                stage: BodyStage::Adult,
-                fullness: breeder.fullness,
-                stomach: None,
-                group: Group::New,
-                heading_rad: breeder.heading_rad,
-                ..BodySpec::default()
-            };
-            let [x, y, z] = d.face;
-            match e.place_animal(founder, At::Face { x, y, z }, spec) {
-                Ok(FaunaPlaced::Body { id, pack: Some(pack) }) => {
-                    packs.insert(d.id, pack);
-                    ids.insert(d.id, RuntimeId::Pack(pack));
-                    ids.insert(breeder.id, RuntimeId::Animal(id));
-                    placed_bodies.insert(breeder.id);
-                    if breeder.at != AnimalAt::Face(d.face) && e.move_animal(id, spot(breeder.at)).is_err() {
-                        approximate += 1;
+            let adults: Vec<_> = intent.animals.iter()
+                .filter(|a| a.pack == Some(d.id) && a.stage == AnimalStage::Adult && a.lineage == d.lineage)
+                .collect();
+            let heading = adults.first().map_or(0.0, |a| a.heading_rad);
+            let size = (!adults.is_empty()).then_some(adults.len());
+            let core = e.fauna.config().founder(founder).core;
+            let mut stores = crate::habitat::founder_arrival(&e.fauna.config().founding);
+            stores.body = stores.body.max(core.birth_body / core.body_max);
+            match crate::habitat::found_group_at(e.world, e.fauna, founder, site(d.face), stores, size, heading) {
+                Ok(members) => {
+                    packs.insert(d.id, members[0]);
+                    ids.insert(d.id, RuntimeId::Pack(members[0]));
+                    for (entry, id) in adults.into_iter().zip(members) {
+                        ids.insert(entry.id, RuntimeId::Animal(id));
+                        placed_bodies.insert(entry.id);
+                        if let Some(fullness) = entry.fullness {
+                            e.fauna.set_reserve_fraction(id, fullness.clamp(0.0, 1.0));
+                        }
+                        let stomach = entry.fullness.unwrap_or(e.fauna.config().founding.arrival_stomach);
+                        e.fauna.set_arrival_stomach(id, stomach);
+                        e.fauna.body_mut(id).pose.heading_rad = entry.heading_rad;
+                        if entry.at != AnimalAt::Face(d.face) && e.move_animal(id, spot(entry.at)).is_err() {
+                            approximate += 1;
+                        }
                     }
                 }
-                Ok(_) => refused.push(Refusal { id: d.id, kind: "den", reason: "the placement founded no pack".into() }),
                 Err(reason) => refused.push(Refusal { id: d.id, kind: "den", reason }),
             }
         }

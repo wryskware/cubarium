@@ -88,12 +88,12 @@ fn index(f: &Fauna, id: u64) -> usize {
 fn found(w: &World, c: FaunaConfig, den: Site) -> (Fauna, u64, u64) {
     let mut f = Fauna::new(c);
     let pack = f
-        .found_pack_sized(w, den, VH, StartingStores::FULL, 0.0, 1)
+        .found_group(w, den, VH, StartingStores::FULL, 0.0, 1).first().copied()
         .unwrap();
     let id = f
         .animals()
         .iter()
-        .find(|a| a.pack.is_some_and(|m| !m.pup))
+        .find(|a| crate::test_social::founded_hound(a))
         .unwrap()
         .id;
     let teachers = f.config.teachers;
@@ -224,7 +224,7 @@ fn island_adult_recognises_the_home_trip() {
         f.lane(|cx| must_walk_home(cx, i, &w.view())),
         "a rested adult can afford its reachable trip home"
     );
-    crate::pack::warm_den_paths(&mut f);
+    f.lane(|cx| crate::pack::warm_den_paths(cx));
     let a = f.animals()[i];
     assert!(
         crate::pack::den_way(&f, &a, &w.view()),
@@ -235,7 +235,7 @@ fn island_adult_recognises_the_home_trip() {
 #[test]
 fn island_adult_census_uses_the_dens_component() {
     let (w, mut f, pack, id, _) = island_scene();
-    crate::pack::warm_den_paths(&mut f);
+    f.lane(|cx| crate::pack::warm_den_paths(cx));
     assert_eq!(
         crate::pack::den_reach_census(&f, &w.view()),
         vec![(pack, id, true, true, true)],
@@ -282,10 +282,11 @@ fn island_litter_keeps_its_reachable_den() {
     let (w, mut f, pack, pup, _) = island_pup();
     let graph = f.pack_routes(&w.view(), VH);
     let p = *f.config.founder(VH);
-    let rec = *f.pack(pack).unwrap();
+    let den = f.den_of(pack).expect("the carrier's den");
+    let carer = f.animals()[index(&f, pack)];
     let pups = [&f.animals()[index(&f, pup)]];
     assert!(
-        crate::pack::litter_walks_home(&w.view(), &graph, rec.den, &pups, &p),
+        crate::pack::litter_walks_home(&w.view(), &graph, den, &pups, &p),
         "the litter on the isolated stand has a walking way home"
     );
     let flora = Flora::new(FloraConfig::default());
@@ -296,7 +297,8 @@ fn island_litter_keeps_its_reachable_den() {
             &w.view(),
             flora.config().species(Species::Glowcap),
             &graph,
-            &rec,
+            &carer,
+            den,
             &p.pack.unwrap(),
             &p
         ),
@@ -339,7 +341,7 @@ fn rest(w: &World, f: &mut Fauna, id: u64, from: [f64; 2]) -> Actions {
     let a = f.animals()[i];
     let p = *f.config.founder(VH);
     let t = p.pack.unwrap();
-    let den = f.pack(a.pack.unwrap().pack).unwrap().den;
+    let den = f.den_of(a.id).expect("its den");
     // No usable reserve: this case exercises walking off, not a competing trip home.
     f.body_mut(id).reserve = 0.0;
     let mem = Hound {

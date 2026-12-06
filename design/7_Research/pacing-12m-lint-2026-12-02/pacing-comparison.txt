@@ -1,0 +1,80 @@
+=== 12-MINUTE DAY PACING BLUEPRINT COMPARISON (512x512 = 0.41 ha, 1 org = 1 kg dry) ===
+Baseline (TODAY column): config/desktop/terrarium-wide.toml (512x512)
+Working pacing target (Wrysk, 2026-12-02 leanings): 12-min day (8m sun / 4m night), first dry 5-10d (60-120m) escalating over time, bio-yr < 12h, 2x/3x speed planned.
+
+## 1. Player-Visible Side-by-Side (Today 2h vs P1 24h-yr vs P3 12h-yr vs P4 8h-yr vs P5 6h-yr)
+  Lineage        |  TODAY (2h, 10h yr) |   P1 (360x/24h, P6) |   P3 (720x/12h, P3) |   P4 (1095x/8h, P3) |  P5 (1460x/6h,P2.3)
+                 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20 | fst_m  tot% lf_h c20
+  bellwing       | 400.0   5.9   12 999 |  23.1  10.3    6 742 |  23.1  10.3    3 742 |  14.7  10.0    2 738 |  14.7  10.0    2 754
+  ripple-snail   |  2100  10.5   24 999 | 173.0  10.8   36 999 | 173.0  10.9   18 999 | 110.4  10.9   12 999 | 110.4  11.0    9 999
+  littershredder |  1400  10.3   24 999 | 230.7  15.6   36 999 | 230.7  15.6   18 999 | 147.2  15.2   12 999 | 147.2  15.2    9 999
+  capgnawer      |  1400  10.4   24 999 | 259.5  12.3   36  31 | 259.5  12.3   18  31 | 165.6  13.0   12  31 | 165.6  13.0    9  32
+  seedporter     | 525.0  11.4   32 999 |  43.3  13.0   73  41 |  43.3  13.0   36  41 |  27.0  12.3   24  41 |  27.0  12.3   18  42
+  lanternjaw     | 685.7   8.2   24 999 | 384.5   7.6   49  15 | 384.5   4.6   24  25 | 245.3   5.3   16  25 | 245.3   4.5   12  30
+  frondgrazer    | 700.0  11.7   24 999 |  72.2  24.5   73  45 |  72.2  24.5   36  45 |  44.9  31.2   24  45 |  44.9  31.2   18  46
+  veilhound      | 900.0   7.5   24 360 |  90.2  12.3   73 1.4 |  90.2  12.3   36 2.5 |  56.2  13.7   24 2.5 |  56.2  13.7   18 3.1
+  loftstrider    |  1050  19.7   48 999 | 131.0  11.7  146  21 | 131.0  11.7   73  21 |  81.6  11.7   48  21 |  81.6  11.7   36  21
+  colonist       | 626.9  11.1   48 452 |  69.6  10.2  122 8.6 |  69.6  10.2   61 10.0 |  43.3   9.9   40  10 |  43.3   9.9   30  11
+
+## 2. Bite Scaling & Lifetime Turnovers (P2 73h-yr, P1 24h-yr, P3 12h-yr, P4 8h-yr, P5 6h-yr)
+  Lineage          P2_btX   P1_btX   P3_btX   P4_btX   P5_btX |  P2_trn  P1_trn  P3_trn  P4_trn  P5_trn
+  bellwing          3.10x    3.10x    3.10x    4.85x    4.85x |    5.3x    1.8x    0.9x    0.9x    0.7x
+  ripple-snail      7.80x    7.80x    7.80x   12.23x   12.23x |    8.5x    2.8x    1.4x    1.5x    1.1x
+  littershredder    2.49x    2.49x    2.49x    3.90x    3.90x |    6.4x    2.1x    1.1x    1.1x    0.8x
+  capgnawer         3.47x    3.47x    3.47x    5.43x    5.43x |    5.7x    1.9x    0.9x    1.0x    0.7x
+  seedporter        5.39x    5.39x    5.39x    8.65x    8.65x |   59.0x   19.7x    9.8x   10.4x    7.8x
+  lanternjaw        1.02x    1.46x    2.78x    4.23x    5.56x |    5.7x    1.9x    0.9x    1.0x    0.7x
+  frondgrazer       4.03x    4.03x    4.03x    6.47x    6.47x |   35.4x   11.8x    5.9x    6.2x    4.7x
+  veilhound         2.93x    2.93x    2.93x    4.71x    4.71x |   32.8x   10.9x    5.5x    5.8x    4.3x
+  loftstrider       5.66x    5.66x    5.66x    9.08x    9.08x |   44.6x   14.9x    7.4x    7.8x    5.9x
+  colonist          4.29x    4.29x    4.29x    6.89x    6.89x |   61.2x   20.4x   10.2x   10.8x    8.1x
+
+## 3. Milestone Scenario Timings (Real Minutes @ 1x and @ 3x fast-forward)
+
+### TODAY (2h day, dry every 5d = 10h, 1d dry = 2h)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared        660m/220m       762m/ 254m  dry onset 600m (5.0d), len 120m (1.0d); bare turf drains 162m, shaded 242m; colonist fast 627m
+  #1   Felling too many trees              24m/  8m       525m/ 175m  litter tau 24m; bare ground cures 162m vs shaded 242m; seedporter fast 525m; grove regrow ~51m (0.8h)
+  #3   Killing off Veilhounds             355m/118m            never  FG gen 591m (9.8h); NO overgraze crash under today's hidden units (cap@100% >30k, fast 700m)
+  #2   Hunting out the grazers            450m/150m      1080m/ 360m  veilhound hunger/emergency ~450m, starve/disperse ~1080m (9.0d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)      49m/ 16m       148m/  49m  fast crop 49m (0.4d), main crop 148m (1.2d) vs 600m first wet window
+
+### P2: 12m Pure 120x / 73h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared         99m/ 33m       184m/  61m  dry onset 84m (7.0d), len 30m (2.5d); bare turf drains 162m, shaded 242m; colonist fast 70m
+  #1   Felling too many trees              22m/  7m       162m/  54m  litter tau 360m; bare ground cures 162m vs shaded 242m; seedporter fast 43m; grove regrow ~138m (2.3h)
+  #3   Killing off Veilhounds            2409m/803m      7299m/2433m  FG gen 4015m (66.9h); herd booms to cap & crashes over 72m fast
+  #2   Hunting out the grazers             45m/ 15m       108m/  36m  veilhound hunger/emergency ~45m, starve/disperse ~108m (9.0d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)     360m/120m      1080m/ 360m  fast crop 360m (30.0d), main crop 1080m (90.0d) vs 84m first wet window
+
+### P1: 12m Balanced 360x / 24h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared         99m/ 33m       165m/  55m  dry onset 84m (7.0d), len 30m (2.5d); bare turf drains 81m, shaded 121m; colonist fast 70m
+  #1   Felling too many trees              22m/  7m        81m/  27m  litter tau 120m; bare ground cures 81m vs shaded 121m; seedporter fast 43m; grove regrow ~153m (2.6h)
+  #3   Killing off Veilhounds             803m/268m      2482m/ 827m  FG gen 1339m (22.3h); herd booms to cap & crashes over 72m fast
+  #2   Hunting out the grazers             45m/ 15m       108m/  36m  veilhound hunger/emergency ~45m, starve/disperse ~108m (9.0d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)     120m/ 40m       360m/ 120m  fast crop 120m (10.0d), main crop 360m (30.0d) vs 84m first wet window
+
+### P3: 12m Fast Sitting 720x / 12h yr (Cycle 1 dry 7d = 84m, 2.5d = 30m)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared         99m/ 33m       149m/  50m  dry onset 84m (7.0d), len 30m (2.5d); bare turf drains 65m, shaded 97m; colonist fast 70m
+  #1   Felling too many trees              22m/  7m        65m/  22m  litter tau 60m; bare ground cures 65m vs shaded 97m; seedporter fast 43m; grove regrow ~153m (2.6h)
+  #3   Killing off Veilhounds             402m/134m      1278m/ 426m  FG gen 670m (11.2h); herd booms to cap & crashes over 72m fast
+  #2   Hunting out the grazers             45m/ 15m       108m/  36m  veilhound hunger/emergency ~45m, starve/disperse ~108m (9.0d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)      60m/ 20m       180m/  60m  fast crop 60m (5.0d), main crop 180m (15.0d) vs 84m first wet window
+
+### P4: 12m 8h Bio-Year 1095x / 180x metab (Cycle 1 dry 7d = 84m, 2.5d = 30m)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared         99m/ 33m       149m/  50m  dry onset 84m (7.0d), len 30m (2.5d); bare turf drains 65m, shaded 97m; colonist fast 43m
+  #1   Felling too many trees              13m/  4m        65m/  22m  litter tau 39m; bare ground cures 65m vs shaded 97m; seedporter fast 27m; grove regrow ~101m (1.7h)
+  #3   Killing off Veilhounds             265m/ 88m       839m/ 280m  FG gen 441m (7.3h); herd booms to cap & crashes over 45m fast
+  #2   Hunting out the grazers             28m/  9m        67m/  22m  veilhound hunger/emergency ~28m, starve/disperse ~67m (5.6d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)      39m/ 13m       118m/  39m  fast crop 39m (3.3d), main crop 118m (9.9d) vs 84m first wet window
+
+### P5: 12m 6h Bio-Year 1460x / 180x metab (Cycle 1 dry 7d = 84m, 2.5d = 30m)
+  ID   Scenario                       first (1x/3x)   conseq (1x/3x)  mechanism detail
+  #6   First dry season unprepared         99m/ 33m       149m/  50m  dry onset 84m (7.0d), len 30m (2.5d); bare turf drains 65m, shaded 97m; colonist fast 43m
+  #1   Felling too many trees              13m/  4m        65m/  22m  litter tau 30m; bare ground cures 65m vs shaded 97m; seedporter fast 27m; grove regrow ~99m (1.6h)
+  #3   Killing off Veilhounds             198m/ 66m       639m/ 213m  FG gen 330m (5.5h); herd booms to cap & crashes over 45m fast
+  #2   Hunting out the grazers             28m/  9m        67m/  22m  veilhound hunger/emergency ~28m, starve/disperse ~67m (5.6d) walking-to-resting
+  AG   Future crop cycle (30d / 90d bio)      30m/ 10m        89m/  30m  fast crop 30m (2.5d), main crop 89m (7.4d) vs 84m first wet window

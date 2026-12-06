@@ -1621,7 +1621,10 @@ mod tests {
     #[test]
     fn terrain_draws_refuse_infeasible_terrains_and_keep_asked_ones() {
         let cfg = short_ring();
-        let layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
+        let mut layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
+        // ARRIVAL: the feasibility probe judges founders placed at founding; by capacity a
+        // world that cannot carry a lineage just never gets it.
+        layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
         let mut impossible = [0usize; Founder::COUNT];
         impossible[Founder::Browser.index()] = 100_000;
         let drawn = std::cell::Cell::new(100u64);
@@ -1733,6 +1736,8 @@ mod tests {
         let cfg = short_ring();
         let mut layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
         layers.fauna.founding.reference_land_m2 = 0.0;
+        // ARRIVAL: the rejection judges founders placed at founding.
+        layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
         let mut counts = [0; Founder::COUNT];
         // Shredders find their litter on seed 6's ring; browsers find no foliage to cover them.
         counts[Founder::Blind.index()] = 2;

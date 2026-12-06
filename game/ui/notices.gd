@@ -63,6 +63,9 @@ func hold(key: String, text: String, warn := false) -> void:
 	var label: Label = panel.get_node("Margin/Text")
 	label.text = text
 	label.theme_type_variation = variation
+	if text.length() > 70:  # as `add`: long ones wrap at a fixed width
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.custom_minimum_size = Vector2(660, 0)
 	add_child(panel)
 	panel.modulate.a = 0.0
 	panel.create_tween().tween_property(panel, "modulate:a", 1.0, 0.2)

@@ -17,6 +17,7 @@
 //! Rigs are written here (tiny synthetic ones), so nothing depends on the main checkout's
 //! ignored `art/gen/runs/` folders and nothing pins a tuned default.
 use super::*;
+use crate::sink::gpu::voxel::warm::Deadline;
 use crate::sink::gpu::voxel::{FineAnimal, FineRigged, fine_animals, pose_fine_animals};
 use crate::voxel::{FineAnimalDraw, FineConfig, FineRig};
 use cubarium_gpu::fine_pose::{Act, PoseClips, PoseDriver, PoseLook, Seen};
@@ -464,9 +465,9 @@ fn each_species_draws_by_its_own_rig_and_a_broken_entry_stays_local() {
         free.collide = Collide::Off;
     }
     // The installed world's pipelines build off the frame path: frames until one is delivered.
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut deadline = Deadline::after(Duration::from_secs(120));
     while !try_picture(&scene) {
-        assert!(Instant::now() < deadline, "no frame of the installed world within 120 s");
+        assert!(!deadline.passed(), "no frame of the installed world within 120 s (the core's compile not counted)");
     }
     frames(&scene, 8);
     let members: Vec<FineAnimal> = with_sink(&scene, |sink| sink.packer.fine_animals.clone());
@@ -487,13 +488,13 @@ fn each_species_draws_by_its_own_rig_and_a_broken_entry_stays_local() {
     assert_eq!((instances, bones, chains), (2, (a.bones.len() + b.bones.len()) as u32, want), "each species by its own rig");
 
     scene.host.set_fine_animal_draw(FineAnimalDraw::Live);
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut deadline = Deadline::after(Duration::from_secs(90));
     let live = loop {
         frames(&scene, 1);
         if let Some(l) = with_sink(&scene, |sink| sink.fine_live_stats()).filter(|l| l.jobs > 0) {
             break l;
         }
-        assert!(Instant::now() < deadline, "LIVE never drew within 90 s");
+        assert!(!deadline.passed(), "LIVE never drew within 90 s (LIVE's compile not counted)");
     };
     frames(&scene, 8);
     let live = with_sink(&scene, |sink| sink.fine_live_stats()).unwrap_or(live);

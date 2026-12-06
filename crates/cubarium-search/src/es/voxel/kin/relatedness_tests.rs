@@ -3,7 +3,7 @@
 //! relatedness values asserted (0.5, 0.25) are the definitions of kinship, not tunings.
 
 
-use cubarium_voxel_fauna::{FOUNDING_PACK_TAG, Founder, founding_mother};
+use cubarium_voxel_fauna::{Founder, founding_mother};
 
 use super::config::{Comparison, KinConfig, KinMode, KinShares, KinTargets, KinWeights, LineageKin};
 use super::relatedness::{Pedigree, targets};
@@ -130,8 +130,10 @@ fn the_default_lineage_keeps_todays_shares_at_every_generation() {
 fn relatedness_follows_the_recorded_pedigree() {
     let (founders, unknown_father) = (0.41, 0.37);
     let pack = 9;
-    let founding = founding_mother(FOUNDING_PACK_TAG | pack);
-    let other_founding = founding_mother(FOUNDING_PACK_TAG | 8);
+    // Founding families of a lineage whose sim records only the mother: one family named 9,
+    // another named 8.
+    let founding = founding_mother(pack);
+    let other_founding = founding_mother(8);
     let records = [
         rec(1, None, None, None),            // a mother
         rec(2, Some(1), None, None),         // her calf, father unrecorded

@@ -2,7 +2,7 @@
 //! frozen trainer's arenas and landscapes are the live world — graze refuge, defence, a
 //! night, and the ecology vector. No ticks.
 
-use cubarium_voxel_fauna::{FaunaConfig, Founder};
+use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_sim::params::Params;
 use cubarium_voxel_sim::{ArenaGrid, LayerConfig, arena_start_hour};
 
@@ -22,10 +22,11 @@ fn heavy() -> EcologyParams {
 #[test]
 fn the_training_layers_are_the_ecology_vectors() {
     for grid in [ArenaGrid::Standard, ArenaGrid::Fine] {
-        assert_eq!(
-            layers_for(&EcologyParams::defaults(), grid.voxel_m()),
-            LayerConfig::new(&Params::defaults(), grid.voxel_m())
-        );
+        // The live layers, the animals founded at once as every training world founds them
+        // (ARRIVAL-2, [`EcologyParams::world_params`]).
+        let mut live = LayerConfig::new(&Params::defaults(), grid.voxel_m());
+        live.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+        assert_eq!(layers_for(&EcologyParams::defaults(), grid.voxel_m()), live);
         let e = heavy();
         let layers = layers_for(&e, grid.voxel_m());
         assert_eq!(layers.fauna, e.fauna());
@@ -33,7 +34,9 @@ fn the_training_layers_are_the_ecology_vectors() {
             layers.flora,
             e.flora(grid.voxel_m())
         );
-        assert_ne!(layers.fauna, FaunaConfig::default());
+        // Against the live animals as a training world founds them, so the mode alone does
+        // not make them differ.
+        assert_ne!(layers.fauna, live.fauna);
     }
     let layers = layers_for(&heavy(), 0.125);
     assert_eq!(layers.fauna, heavy().fauna());

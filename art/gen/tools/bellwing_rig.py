@@ -2,7 +2,7 @@
 """BELLWING-LOOK (2026-12-06): the picked bellwing as the engine's FRIG1 rig, with its nectar
 pigment as palette rows. Plain Python and numpy; no Blender, no GPU, no window.
 
-    bellwing_rig.py [--out DIR]          (default: art/gen/runs/bellwing-rig-2026-12-06/rig)
+    bellwing_rig.py [--out DIR]          (default: art/gen/runs/bellwing-rig-2026-12-06-perch/rig)
 
 The model is `bellwing/build_bellwing.py`'s hovering pose, voxel for voxel (1.953 mm, 64 a
 world voxel), in the owner's picked colours: `cobalt-cyan` with no pigment, the blush-lip scale
@@ -20,6 +20,13 @@ Writes into DIR (`crates/cubarium-gpu/src/frig.rs`):
                        hovering vane angles), looped
   feed.bin             the sipping pose (build_bellwing's: bell tipped 10 degrees, vanes dropped
                        and swept, siphon swung forward at its three joints), beating the same way
+  perch.bin            BELLWING-PERCH, landing into the folded pose (not looped, `LAND_S`): from the
+                       hovering pose the bell sinks until its lip stands on the rig's origin (the
+                       surface the body is on), the siphon draws up into the bell and the four vanes
+                       fold down along it (`PERCH`); played backwards it is the take-off
+  settle.bin           landing with the vanes left spread (the idle option): the bell sinks and the
+                       siphon draws up the same way, the vanes go to `idle`'s first frame
+  idle.bin             landed, vanes spread and drifting slowly (`IDLE`), looped
   tints.json           the pigment palette rows (`cubarium_gpu::fine_tint`): for every model colour
                        that pigment changes, its colour at each (magenta, amber) step,
                        `(STEPS + 1)^2` rows, row `m * (STEPS + 1) + a` for amounts m/STEPS, a/STEPS
@@ -54,12 +61,25 @@ import recolour_bellwing as R  # noqa: E402
 import amber_bellwing as A  # noqa: E402
 import amber_pale_bellwing as AP  # noqa: E402
 
-OUT = REPO / "art/gen/runs/bellwing-rig-2026-12-06/rig"
+OUT = REPO / "art/gen/runs/bellwing-rig-2026-12-06-perch/rig"
 FPS = O.FPS
 UNIT = B.VOXEL_MM / 1000.0     # metres a model voxel (1/64 of a world voxel)
 STEPS = 16                     # pigment steps per pigment: rows at 0, 1/16, ..., 1
 BEAT_S = 0.4                   # one wing beat (24 frames at 60 fps)
 BEAT_DEG = 12.0                # each vane swings this far above and below its pose's angle
+# BELLWING-PERCH: the landed poses (options for the owner; `render.fine.bellwing_perch`).
+LAND_S = 0.4                   # the landing clips' own length (the app plays them over its fold time)
+PERCH = dict(
+    # the folded vanes, (upper pair, lower pair): angle above level, sweep back, pitch (90: the
+    # blade's face turned out from the bell, lying along it like a sepal)
+    deg=(-62.0, -52.0), sweep=(-28.0, 38.0), pitch=(82.0, 82.0),
+    siphon_clear=2.0,          # the drawn-up siphon's tip this many voxels above the rim plane
+)
+IDLE = dict(
+    frames=96,                 # one drift (the app plays it over its own period)
+    deg=(7.0, 5.0),            # the upper and the lower pair swing this far about the hovering angle
+    lower_lag=0.25,            # the lower pair this share of a drift behind the upper
+)
 T0 = time.monotonic()
 
 BELL, VANE_LABELS, STALK0, SIPHON0 = 0, (1, 2, 3, 4), 10, 5
@@ -306,6 +326,106 @@ def clip(base, shift):
     return out
 
 
+def ease(w):
+    return w * w * (3.0 - 2.0 * w)
+
+
+def vane_pose(deg, sweep, pitch):
+    return dict(upper_deg=deg, lower_deg=deg, sweep_deg=sweep, pitch_deg=pitch)
+
+
+def landed_maps(w, fold, drift, drop, squash):
+    """BELLWING-PERCH: each bone's map (builder frame) from the hovering rest to a landed pose,
+    `w` of the way there (0 hovering, 1 landed): the bell `drop` voxels lower (its lip on the
+    rig's origin), the siphon squashed toward its mouth to `squash` of its hang (drawn up into
+    the bell, never through the surface), and the vanes `fold` of the way to `PERCH`'s folded
+    angles (0: left spread) with `drift` = (upper, lower) degrees added to their angle."""
+    rest = B.POSES["hovering"]
+    down = affine(np.eye(3), np.zeros(3))
+    down[1, 3] = -drop * w
+    maps = [down]
+    for _lb, side, upper in vane_order():
+        k = 0 if upper else 1
+        d0 = rest["upper_deg"] if upper else rest["lower_deg"]
+        f = fold * w
+        d = d0 + (PERCH["deg"][k] - d0) * f + drift[k] * w
+        sw = rest["sweep_deg"] + (PERCH["sweep"][k] - rest["sweep_deg"]) * f
+        ph = rest["pitch_deg"] + (PERCH["pitch"][k] - rest["pitch_deg"]) * f
+        A0, u0, c0, n0 = B.vane_frame(rest, side, upper)
+        A1, u1, c1, n1 = B.vane_frame(vane_pose(d, sw, ph), side, upper)
+        F0, F1 = np.stack([u0, c0, n0]), np.stack([u1, c1, n1])
+        maps.append(compose(down, affine(F1.T @ F0, A0)))
+    mouth = np.array([0.0, B.BELL["height"] * (1.0 - B.BELL["ceiling"]), 0.0])
+    s = 1.0 + (squash - 1.0) * w
+    maps += [compose(down, affine(np.diag([1.0, s, 1.0]), mouth))] * 3
+    return maps
+
+
+def idle_drift(phase):
+    a, b = IDLE["deg"]
+    return (a * math.sin(2 * math.pi * phase), b * math.sin(2 * math.pi * (phase - IDLE["lower_lag"])))
+
+
+def to_rig(maps, shift):
+    to_b = affine(np.eye(3), np.zeros(3))
+    to_b[:, 3] = shift
+    from_b = affine(np.eye(3), np.zeros(3))
+    from_b[:, 3] = -shift
+    return np.array([compose(from_b, compose(M, to_b)) for M in maps])
+
+
+def landed_clips(shift, drop, squash):
+    """(perch, settle, idle): (frames, bones, 3, 4) rig-frame maps."""
+    n = int(round(LAND_S * FPS)) + 1
+    perch = np.array([to_rig(landed_maps(ease(i / (n - 1)), 1.0, (0.0, 0.0), drop, squash), shift) for i in range(n)])
+    first = idle_drift(0.0)
+    settle = np.array([to_rig(landed_maps(ease(i / (n - 1)), 0.0, first, drop, squash), shift) for i in range(n)])
+    idle = np.array([to_rig(landed_maps(1.0, 0.0, idle_drift(i / IDLE["frames"]), drop, squash), shift) for i in range(IDLE["frames"])])
+    return perch, settle, idle
+
+
+def landed_numbers(xyz, labels, shift):
+    """(drop, squash): how far the bell sinks for its lowest voxel to stand on the rig's origin
+    (voxels), and the siphon's squash for its tip to end `siphon_clear` above the rim plane."""
+    drop = float(xyz[labels == BELL][:, 1].min())
+    mouth_y = B.BELL["height"] * (1.0 - B.BELL["ceiling"])
+    tip_y = float(xyz[labels >= SIPHON0][labels[labels >= SIPHON0] < STALK0][:, 1].min()) + shift[1]
+    return drop, (mouth_y - PERCH["siphon_clear"]) / (mouth_y - tip_y)
+
+
+def landed_faults(xyz, labels, shift, maps, name):
+    """What a landed pose puts where it must not be (voxel middles, each by its own bone): vane
+    voxels inside the bell's own cells or another vane's, siphon voxels outside the bell's
+    hollow, anything under the surface. A vane's first voxels (within 6 of its base, where it
+    meets its root knobs in the hovering model too) are not counted against the bell."""
+    P = xyz + 0.5
+    own = np.where(labels >= STALK0, BELL, labels)
+    Q = np.zeros_like(P)
+    for k in range(len(BONES)):
+        m = own == k
+        Q[m] = P[m] @ maps[k][:, :3].T + maps[k][:, 3]
+    cell = np.floor(Q).astype(np.int64)
+    bell = {tuple(c) for c in cell[own == BELL]}
+    under = int((Q[:, 1] < -0.5).sum())
+    hit = 0
+    seen = {}
+    cross = 0
+    for lb, side, upper in vane_order():
+        A_, _u, _c, _n = B.vane_frame(B.POSES["hovering"], side, upper)
+        base = A_ - shift
+        m = labels == lb
+        far = np.linalg.norm(P[m] - base, axis=1) > 6.0
+        for c, f in zip(map(tuple, cell[m]), far):
+            if f and c in bell:
+                hit += 1
+            if seen.get(c, lb) != lb:
+                cross += 1
+            seen[c] = lb
+    sip = (labels >= SIPHON0) & (labels < STALK0)
+    out = sum(1 for c in map(tuple, cell[sip]) if c in bell)
+    return {"pose": name, "vane voxels in the bell": hit, "vane voxels in another vane": cross, "siphon voxels in the bell wall": out, "voxels under the surface": under}
+
+
 # ---------------------------------------------------------------- the mesh
 
 def weights(xyz, labels, shift):
@@ -392,6 +512,21 @@ def main():
               ("coil_b", 6, mouth - [0, 30, 0], mouth - [0, 40, 0])]
     clips = [("hover", True, None, clip("hovering", shift), {"beat_s": BEAT_S, "beat_deg": BEAT_DEG}),
              ("feed", True, None, clip("sipping", shift), {"beat_s": BEAT_S, "beat_deg": BEAT_DEG, "pose": "build_bellwing sipping"})]
+    drop, squash = landed_numbers(xyz, labels, shift)
+    perch, settle, idle = landed_clips(shift, drop, squash)
+    log(f"landed: the bell sinks {drop:.0f} voxels ({drop * UNIT * 1000:.0f} mm), the siphon squashed to {squash:.2f} of its hang")
+    for name, frames in (("perch", perch), ("settle", settle), ("idle", idle)):
+        worst = {}
+        for M in frames:
+            for key, v in landed_faults(xyz, labels, shift, M, name).items():
+                if key != "pose":
+                    worst[key] = max(worst.get(key, 0), v)
+        last = landed_faults(xyz, labels, shift, frames[-1], name)
+        log(f"{name}: worst over its frames {worst}; its last frame {last}")
+    landed = {"drop_m": drop * UNIT, "siphon_squash": squash}
+    clips += [("perch", False, None, perch, {"pose": "folded", **landed, "fold": PERCH}),
+              ("settle", False, None, settle, {"pose": "spread", **landed}),
+              ("idle", True, None, idle, {"pose": "spread, drifting", **landed, "drift": IDLE})]
     length_m = float(xyz[:, 0].max() - xyz[:, 0].min() + 1) * UNIT
     doc = O.write_frig(out, "bellwing", UNIT, length_m, bones, [("full", m, rgb[:, 0])], clips,
                        {"per_world": B.PER_WORLD, "levels": 7, "organism": "bellwing", "palette": "cobalt-cyan (no pigment)"})

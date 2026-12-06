@@ -128,6 +128,7 @@ fn saved_fixture() -> Fauna {
             energy: 0.19 * body,
             ticks: 7,
             young: 2,
+            sire: None,
         });
         a.reproduction.brood = 0.2 * a.reserve;
         a.reproduction.given = 0.23 * body;

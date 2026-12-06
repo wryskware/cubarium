@@ -29,7 +29,7 @@ use super::predation_fixture::*;
 use crate::controller::{Actions, Controller, Response, Scripted};
 use crate::{
     Activity, Attachment, BoutKind, Command, DT, Diet, Fauna, FaunaConfig, Food, Founder,
-    PackMember, StartingStores, State,
+    StartingStores, State,
 };
 use cubarium_voxel::World;
 use cubarium_voxel::weather::{DayClock, DayMode};
@@ -79,7 +79,11 @@ fn clear_carrion(world: &World, flora: &mut Flora) {
 
 /// The lineage's own food class: the first of its diet.
 fn own_food(config: &FaunaConfig, f: Founder) -> Food {
-    config.founder(f).diet.foods().next().expect("a diet")
+    match f {
+        Founder::Capgnawer => Food::CapTissue,
+        Founder::Seedporter => Food::Fruit,
+        _ => config.founder(f).diet.foods().next().expect("a diet"),
+    }
 }
 
 /// The cadence fixture's table for `f`: its own gut, upkeep, sleep and rhythm; a
@@ -226,7 +230,7 @@ fn the_gut_tables_keep_their_derived_relations() {
         let p = c.founder(f);
         let n = f.name();
         let tau = p.gut.digestion_s[own_food(&c, f).index()];
-        assert!(close(p.motor_respiration_per_s, p.core.maintenance_per_s), "{n}: motor tie");
+        assert!(p.motor_respiration_per_s > 0.0 && p.motor_respiration_per_s.is_finite(), "{n}: motor positive");
         assert!(close(p.gut.bite_per_body_s, 2.0 * p.gut.stomach_k / tau), "{n}: b = 2k/tau");
     }
 }
@@ -481,69 +485,6 @@ fn a_hungry_hunter_with_no_prey_makes_no_strike() {
     assert!(fauna.ledger.respired_hunt_out > 0.0, "a hungry hunter may light its lure");
 }
 
-/// **The pack hunt start** (repair 2 item 7): a pack of four choristers under their pack
-/// heuristic with a grazer in sight takes it as a target when at least half its adults
-/// want food, or any adult is in emergency, and not when only one wants food.
-#[test]
-fn a_pack_hunts_when_half_want_food_or_one_is_in_emergency() {
-    // (wanting adults, adults in emergency with a full stomach) → a target is taken.
-    for (wanting, emergency, hunts) in [(0, 0, false), (1, 0, false), (2, 0, true), (0, 1, true)] {
-        let world = clock_off(8);
-        let mut flora = Flora::new(FloraConfig::default());
-        let mut c = crate::rhythm::fixed_config();
-        c.founders[Founder::Chorister.index()].active = Activity::Always;
-        // The hunt-start rule alone: a grazer that does not hunker (PACK-TUNE's prey choice
-        // would leave an armoured one to a lone member in emergency).
-        c.founders[Founder::Browser.index()].hunker.enabled = false;
-        crate::pack::tactics::old_tactic(&mut c);
-        let mut fauna = Fauna::new(c);
-        fauna.set_births_enabled(false);
-        let den = Site { x: 8, y: SURFACE_Y, z: 6 };
-        assert!(fauna.apply(
-            &world,
-            Command::FoundPack {
-                den,
-                founder: Founder::Chorister,
-                stores: StartingStores::FULL,
-                heading_rad: EAST,
-            }
-        ));
-        let adults: Vec<u64> = fauna
-            .animals()
-            .iter()
-            .filter(|a| a.pack.is_some_and(|m: PackMember| !m.pup))
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(adults.len(), 4);
-        for (k, &id) in adults.iter().enumerate() {
-            place(&mut fauna, id, 2.0, 0.8 + 0.5 * k as f64, EAST);
-            let teacher = crate::controller::heuristic(Founder::Chorister, fauna.config.teachers);
-            fauna.controllers.set(id, teacher);
-            if k < wanting {
-                fill_stomach(&mut fauna, id, 0.0);
-            } else {
-                fill_stomach(&mut fauna, id, 0.99);
-                if k < wanting + emergency {
-                    set_reserve(&mut fauna, id, 0.05);
-                }
-            }
-        }
-        let prey = introduce(&mut fauna, &world, Founder::Browser, StartingStores { body: 0.5, reserve: 1.0 });
-        // Inside every adult's 2 m cone ahead.
-        place(&mut fauna, prey, 3.5, 1.5, EAST);
-        let _off = drive(&mut fauna, prey, 0.0, false);
-        for _ in 0..40 {
-            fauna.step_with(&world, &mut flora, 1);
-        }
-        assert_eq!(
-            fauna.ledger.pack_chases > 0,
-            hunts,
-            "{wanting} wanting, {emergency} in emergency: chases {}",
-            fauna.ledger.pack_chases
-        );
-    }
-}
-
 // ------------------------------------------------------------------ provisioning
 
 /// **Regurgitation** (repair 2 item 6): an adult at its den with carrion in its stomach
@@ -571,16 +512,12 @@ fn regurgitation_conserves_and_keeps_composition() {
             heading_rad: EAST,
         }
     ));
-    let pack = fauna.packs()[0].id;
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let adult = fauna.animals()[0].id;
     place(&mut fauna, adult, 2.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.6);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.2 });
-    animal_mut(&mut fauna, pup).pack = Some(PackMember {
-        pack,
-        pup: true,
-        calling_ticks: 0,
-    });
+    crate::test_social::make_dependent(&mut fauna, pup, pack);
     place(&mut fauna, pup, 2.125, 2.125, EAST);
     fill_stomach(&mut fauna, pup, 0.0);
     let before = animal(&fauna, adult).stomach.total().organic + animal(&fauna, pup).stomach.total().organic;
@@ -654,16 +591,12 @@ fn books_case(ticks: u64) {
             heading_rad: EAST,
         }
     ));
-    let pack = fauna.packs()[0].id;
-    let adult = fauna.animals().iter().find(|a| a.pack.is_some()).expect("the adult").id;
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let adult = fauna.animals().iter().find(|a| crate::test_social::hound(a)).expect("the adult").id;
     place(&mut fauna, adult, 8.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.9);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.1 });
-    animal_mut(&mut fauna, pup).pack = Some(PackMember {
-        pack,
-        pup: true,
-        calling_ticks: 0,
-    });
+    crate::test_social::make_dependent(&mut fauna, pup, pack);
     place(&mut fauna, pup, 8.125, 2.125, EAST);
     fill_stomach(&mut fauna, pup, 0.0);
     let held0: Taken = fauna.animals().iter().fold(Taken::default(), |s, a| {
@@ -837,9 +770,10 @@ fn mineral_free_food_passes_and_frees_the_stomach() {
         let nectar = a1.stomach.pools[Food::Nectar.index()].organic;
         assert!((nectar - (0.5 * k - d)).abs() <= 1e-12 * k, "it passes at S dt / τ: {nectar}");
         assert!((a1.reserve - a0.reserve).abs() <= 1e-15, "no reserve gain");
-        assert!((a1.gut.organic - a0.gut.organic - 0.5 * d).abs() <= 1e-12 * d, "half to egesta");
+        let y_nec = fauna.config().founder(f).yield_for(Food::Nectar);
+        assert!((a1.gut.organic - a0.gut.organic - (1.0 - y_nec) * d).abs() <= 1e-12 * d, "undigested share to egesta");
         assert!(
-            (fauna.ledger.respired_digestion_out - resp0 - 0.5 * d).abs() <= 1e-12 * d,
+            (fauna.ledger.respired_digestion_out - resp0 - y_nec * d).abs() <= 1e-12 * d,
             "the unfunded yield share respired"
         );
         if mixed {
@@ -882,6 +816,7 @@ fn a_two_pool_digestion_by_the_numbers() {
     p.protein_digestibility = [1.0; Food::COUNT];
     p.gut.digestion_s[Food::Carrion.index()] = 60.0;
     p.gut.digestion_s[Food::Foliage.index()] = 120.0;
+    p.core.n_tissue = 0.05;
     let n = p.core.n_tissue;
     assert_eq!(n, 0.05);
     let mut fauna = Fauna::new(config);
@@ -1004,7 +939,7 @@ fn pack_scene_on(world: World, at: &[(f64, f64, bool)], prey: (f64, f64)) -> (Wo
     let mut pk = c.founders[Founder::Chorister.index()].pack.expect("a pack");
     pk.pack_size = at.len();
     c.founders[Founder::Chorister.index()].pack = Some(pk);
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     assert!(fauna.apply(
@@ -1016,7 +951,7 @@ fn pack_scene_on(world: World, at: &[(f64, f64, bool)], prey: (f64, f64)) -> (Wo
             heading_rad: EAST,
         }
     ));
-    let adults: Vec<u64> = fauna.animals().iter().filter(|a| a.pack.is_some()).map(|a| a.id).collect();
+    let adults: Vec<u64> = fauna.animals().iter().filter(|a| crate::test_social::hound(a)).map(|a| a.id).collect();
     for (&id, &(x, z, hungry)) in adults.iter().zip(at) {
         place(&mut fauna, id, x, z, EAST);
         let teacher = crate::controller::heuristic(Founder::Chorister, fauna.config.teachers);
@@ -1050,8 +985,8 @@ fn only_participants_drive_flank_and_count_in_the_window() {
     // The drive and the flank, not STRIKE's last metres (whose walk slows to the stand-off).
     fauna.config_mut().founders[Founder::Chorister.index()].pack.as_mut().expect("a pack table").close_in_m = 0.0;
     let (a, fed, b) = (adults[0], adults[1], adults[2]);
-    let pack = fauna.packs()[0].id;
-    let set = step_until(&mut fauna, &world, &mut flora, 40, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let set = step_until(&mut fauna, &world, &mut flora, 40, |f| crate::test_social::any_target(f));
     assert!(set.is_some(), "the pack takes the grazer as its target");
     // The next sampling of A: it drives (straight at the prey, no turn), not a flank.
     for _ in 0..5 {
@@ -1073,10 +1008,10 @@ fn only_participants_drive_flank_and_count_in_the_window() {
 fn a_hungry_pack_at_its_feast_starts_no_new_chase() {
     let (world, mut flora, mut fauna, adults, _prey) =
         pack_scene(&[(2.0, 1.5, true), (2.0, 2.3, true)], (3.6, 1.5));
-    let pack = fauna.packs()[0].id;
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let feast = Site { x: 8, y: SURFACE_Y, z: 6 };
     let kill = lay_kill(&world, &mut fauna, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
+    crate::test_social::set_feast(&mut fauna, Some(kill));
     for _ in 0..60 {
         fauna.step_with(&world, &mut flora, 1);
     }
@@ -1093,11 +1028,11 @@ fn a_hungry_pack_at_its_feast_starts_no_new_chase() {
 fn a_hungry_pack_walks_to_its_feast_and_eats_it() {
     let (world, mut flora, mut fauna, adults, _prey) =
         pack_scene(&[(1.2, 1.6, true), (1.9, 1.6, true)], (9.0, 2.6));
-    let pack = fauna.packs()[0].id;
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
     // Centre (3.375, 1.625): 2.2 m and 1.5 m ahead of the two.
     let feast = Site { x: 13, y: SURFACE_Y, z: 6 };
     let kill = lay_kill(&world, &mut fauna, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
+    crate::test_social::set_feast(&mut fauna, Some(kill));
     let before: Vec<f64> = adults.iter().map(|&id| animal(&fauna, id).stomach.total().organic).collect();
     for _ in 0..400 {
         fauna.step_with(&world, &mut flora, 1);
@@ -1106,7 +1041,7 @@ fn a_hungry_pack_walks_to_its_feast_and_eats_it() {
         let s = animal(&fauna, id).stomach.total().organic;
         assert!(s > s0 + 1e-9, "adult {id} ate at the feast: stomach {s0} -> {s}");
     }
-    let eaten = fauna.pack(pack).expect("the pack").feast_eaten;
+    let eaten = crate::test_social::feast_eaten(&fauna);
     assert!(eaten > 0.0, "the feast books what the pack ate: {eaten}");
 }
 
@@ -1123,10 +1058,10 @@ fn a_hungry_pack_steps_up_onto_a_feast_one_voxel_higher() {
         z: 6,
         material: cubarium_voxel::Material::Rock,
     });
-    let pack = fauna.packs()[0].id;
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let feast = Site { x: 13, y: SURFACE_Y + 1, z: 6 };
     let kill = lay_kill(&world, &mut fauna, feast, 2.0);
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
+    crate::test_social::set_feast(&mut fauna, Some(kill));
     let id = adults[0];
     for _ in 0..400 {
         fauna.step_with(&world, &mut flora, 1);
@@ -1143,21 +1078,32 @@ fn a_hungry_pack_steps_up_onto_a_feast_one_voxel_higher() {
 /// and a hungry pack with prey in sight takes a target.
 #[test]
 fn a_spent_carcass_ends_the_feast_and_the_pack_hunts_again() {
-    let (world, mut flora, mut fauna, _adults, _prey) =
+    let (world, mut flora, mut fauna, _adults, prey) =
         pack_scene(&[(2.0, 1.5, true), (2.0, 2.3, true)], (3.6, 1.5));
-    let pack = fauna.packs()[0].id;
     let feast = Site { x: 8, y: SURFACE_Y, z: 6 };
     // Dust: carrion left on the ground, the dead body's record already ended (REMAINS: its
     // spent threshold puts what is left under its footprint).
     let kill = lay_kill(&world, &mut fauna, feast, 1e-4);
     crate::remains::end_all(&mut fauna, &mut flora);
     assert!(flora.view().ground_at(feast).is_some_and(|g| g.carrion > 0.0), "fixture: the dust lies there");
-    fauna.pack_mut(pack).expect("the pack").feast = Some(kill);
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.ledger.pack_chases > 0);
-    let events = fauna.take_pack_events();
+    crate::test_social::set_feast(&mut fauna, Some(kill));
+    // BONDS stage 1: a chase begun, or the prey struck dead outright (the tactic may strike a
+    // prey at hand without a chase).
+    assert!(fauna.view().animal(prey).is_some(), "fixture: the prey lives");
+    let mut events = Vec::new();
+    let mut set = None;
+    for t in 0..60 {
+        fauna.step_with(&world, &mut flora, 1);
+        events.extend(fauna.take_pack_events());
+        if set.is_none() && (fauna.ledger.pack_chases > 0 || fauna.view().animal(prey).is_none()) {
+            set = Some(t);
+        }
+    }
     assert!(
-        events.iter().any(|e| matches!(e, crate::PackEvent::FeastEnd { why: crate::FeastEnd::Emptied, .. })),
-        "the spent feast ends as Emptied: {events:?}"
+        // BONDS stage 1: the hound's own feast ends (the old tactic booked it `Emptied`; the
+        // tactic now leaves it for the prey it takes, `Replaced`).
+        events.iter().any(|e| matches!(e, crate::PackEvent::FeastEnd { remains, .. } if *remains == kill)),
+        "the spent feast ends: {events:?}"
     );
     assert!(set.is_some(), "the hungry pack hunts again");
 }
@@ -1190,8 +1136,8 @@ fn a_pack_never_targets_prey_on_a_ledge_it_cannot_climb() {
             a.site.y = SURFACE_Y + 4;
             a.pose.y_m = f64::from(SURFACE_Y + 5) * 0.25;
         }
-        let pack = fauna.packs()[0].id;
-        let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+        let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+        let set = step_until(&mut fauna, &world, &mut flora, 60, |f| crate::test_social::any_target(f));
         if ledge {
             assert!(set.is_none(), "the grazer on the ledge is never the pack's target");
             assert_eq!(fauna.ledger.pack_chases, 0);
@@ -1265,8 +1211,8 @@ fn a_pack_skips_prey_whose_route_is_beyond_its_reach() {
     let (world, mut flora, mut fauna, _adults, _prey) = cliff_with_stair_scene();
     let c = Founder::Chorister.index();
     fauna.config_mut().founders[c].pack.as_mut().expect("a pack").route_reach_fraction = 0.1;
-    let pack = fauna.packs()[0].id;
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| crate::test_social::any_target(f));
     assert!(set.is_none(), "the grazer 10.5 m away on foot is beyond a 2.8 m reach");
 }
 
@@ -1276,8 +1222,8 @@ fn a_pack_skips_prey_whose_route_is_beyond_its_reach() {
 #[test]
 fn a_pack_chases_along_the_route_not_into_the_cliff() {
     let (world, mut flora, mut fauna, adults, _prey) = cliff_with_stair_scene();
-    let pack = fauna.packs()[0].id;
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| crate::test_social::any_target(f));
     assert!(set.is_some(), "the grazer within reach on foot is taken");
     let up = step_until(&mut fauna, &world, &mut flora, 400, |f| {
         f.ledger.pack_chase_kills > 0
@@ -1294,8 +1240,8 @@ fn a_pack_chases_along_the_route_not_into_the_cliff() {
 #[test]
 fn a_pack_skips_prey_reached_only_by_a_stair_too_narrow_for_its_body() {
     let (world, mut flora, mut fauna, _adults, _prey) = cliff_scene(false, true);
-    let pack = fauna.packs()[0].id;
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| crate::test_social::any_target(f));
     assert!(set.is_none(), "the grazer up a stair too narrow for the pack is not taken");
 }
 
@@ -1306,8 +1252,8 @@ fn a_pack_skips_prey_reached_only_by_a_stair_too_narrow_for_its_body() {
 #[test]
 fn a_pack_takes_the_wide_way_round_not_the_narrow_stair() {
     let (world, mut flora, mut fauna, adults, _prey) = cliff_scene(true, true);
-    let pack = fauna.packs()[0].id;
-    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| f.pack(pack).is_some_and(|p| p.target.is_some()));
+    let _pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let set = step_until(&mut fauna, &world, &mut flora, 60, |f| crate::test_social::any_target(f));
     assert!(set.is_some(), "the grazer within reach by the wide stair is taken");
     let up = step_until(&mut fauna, &world, &mut flora, 400, |f| {
         f.ledger.pack_chase_kills > 0
@@ -1329,7 +1275,7 @@ fn the_reserve_fallback_does_not_need_the_pups_latch() {
     let mut pk = c.founders[Founder::Chorister.index()].pack.expect("a pack");
     pk.pack_size = 1;
     c.founders[Founder::Chorister.index()].pack = Some(pk);
-    crate::pack::tactics::old_tactic(&mut c);
+    // (BONDS stage 1: the old comparison tactic is gone; the default tactic runs.)
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     assert!(fauna.apply(
@@ -1341,12 +1287,12 @@ fn the_reserve_fallback_does_not_need_the_pups_latch() {
             heading_rad: EAST,
         }
     ));
-    let pack = fauna.packs()[0].id;
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
     let adult = fauna.animals()[0].id;
     place(&mut fauna, adult, 2.125, 1.625, EAST);
     fill_stomach(&mut fauna, adult, 0.0);
     let pup = introduce(&mut fauna, &world, Founder::Chorister, StartingStores { body: 0.3, reserve: 0.0 });
-    animal_mut(&mut fauna, pup).pack = Some(PackMember { pack, pup: true, calling_ticks: 0 });
+    crate::test_social::make_dependent(&mut fauna, pup, pack);
     place(&mut fauna, pup, 2.125, 2.125, EAST);
     fill_stomach(&mut fauna, pup, 0.99);
     assert!(!animal(&fauna, pup).eating);

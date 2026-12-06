@@ -392,18 +392,28 @@ mod tests {
     /// question that matters: can the store still pay for the next event?
     #[test]
     fn a_scheduled_probe_judges_the_store() {
-        let cycling = |atmosphere_m3: f64| Config {
-            width: 8,
-            height: 8,
-            depth: 2,
-            rain_m_per_s: 3.5e-5,
-            evaporation_m_per_s: 3.0e-5,
-            closed_water_budget: true,
-            initial_atmosphere_m3: atmosphere_m3,
+        let cycling = |atmosphere_m3: f64| {
+            let mut climate = crate::weather::Climate::default();
             // The climate's own gap, five minutes at least: longer than the probe's own
             // window, which is the whole point.
-            initial_aquifer_head_m: 0.4,
-            ..Config::default()
+            climate.dry_gap_min_s = 300.0;
+            climate.dry_gap_max_s = 900.0;
+            Config {
+                width: 8,
+                height: 8,
+                depth: 2,
+                rain_m_per_s: 3.5e-5,
+                evaporation_m_per_s: 3.0e-5,
+                closed_water_budget: true,
+                initial_atmosphere_m3: atmosphere_m3,
+                initial_aquifer_head_m: 0.4,
+                day: crate::weather::DayClock {
+                    length_min: 120.0,
+                    ..crate::weather::DayClock::default()
+                },
+                climate,
+                ..Config::default()
+            }
         };
         let soil = |c: &Config| {
             let mut w = World::empty(c.clone());

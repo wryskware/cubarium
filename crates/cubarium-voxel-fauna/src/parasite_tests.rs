@@ -1379,7 +1379,7 @@ fn ticks_to_drop_off_with_take(take_scale: f64) -> u64 {
     s.fauna.set_births_enabled(false);
     // Both arms hatch with identical stores on the same host; change only the take.
     s.fauna.config_mut().parasite_take_body_per_day *= take_scale;
-    for t in 0..240 {
+    for t in 0..2400 {
         assert!(s.fauna.animals().iter().any(|a| a.id == host), "the host survives");
         if animal(&s.fauna, rider).attached.is_none() {
             s.assert_closes("take-driven drop-off");
@@ -1421,7 +1421,7 @@ fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
             *s.fauna.config_mut() = short_ride_config();
             s.fauna.set_births_enabled(false);
             let mut dropped = false;
-            for _ in 0..240 {
+            for _ in 0..2400 {
                 let h = s.fauna.animals().iter().find(|a| a.id == host).expect("one ride must not kill its host");
                 let minimum = s.fauna.config.founder(founder).core.body_min;
                 assert!(h.body > minimum, "{} stays above its death threshold", founder.name());

@@ -266,6 +266,9 @@ fn level_crowns_shade_each_other_by_half_and_a_lower_crown_never_shades_a_higher
 
     let mut world = plain(16, 12, 0.6);
     let mut flora = Flora::new(config);
+    let uc = flora.config().species(Species::Umbrellafrond).clone();
+    let full = uc.wood_max;
+    let half = 0.5 * uc.wood_max;
     // A level pair, one voxel apart, each inside the other's crown.
     for x in [4i64, 5] {
         assert!(flora.apply(
@@ -274,7 +277,7 @@ fn level_crowns_shade_each_other_by_half_and_a_lower_crown_never_shades_a_higher
                 x,
                 z: 0,
                 species: Species::Umbrellafrond,
-                wood: 0.6
+                wood: full
             }
         ));
     }
@@ -285,7 +288,7 @@ fn level_crowns_shade_each_other_by_half_and_a_lower_crown_never_shades_a_higher
             x: 10,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.6
+            wood: full
         }
     ));
     assert!(flora.apply(
@@ -294,25 +297,24 @@ fn level_crowns_shade_each_other_by_half_and_a_lower_crown_never_shades_a_higher
             x: 11,
             z: 0,
             species: Species::Umbrellafrond,
-            wood: 0.3
+            wood: half
         }
     ));
 
-    let uc = flora.config().species(Species::Umbrellafrond).clone();
     // The level pair covers itself — one voxel apart against a two-voxel radius.
     assert!(
-        1.0 <= uc.crown_radius(0.6, 1.0),
+        1.0 <= uc.crown_radius(full, 1.0),
         "the level pair must cover each other"
     );
     assert!(
-        uc.crown_height(0.3, 1.0) < uc.crown_height(0.6, 1.0),
+        uc.crown_height(half, 1.0) < uc.crown_height(full, 1.0),
         "and the unequal pair is not level"
     );
 
     flora.step(&mut world);
     let v = flora.view();
-    let area = (std::f64::consts::PI * uc.crown_radius(0.6, 1.0).powi(2)).max(1.0);
-    let depth = 30.0 * (uc.alpha * 0.6) / area;
+    let area = (std::f64::consts::PI * uc.crown_radius(full, 1.0).powi(2)).max(1.0);
+    let depth = 30.0 * (uc.alpha * full) / area;
     let respond = |l: f64| l * (1.0 + uc.light_half) / (l + uc.light_half);
     let (a, b) = (v.stand_at(site(4)).unwrap().light, v.stand_at(site(5)).unwrap().light);
     let level = respond((-0.5 * depth).exp());
@@ -326,8 +328,8 @@ fn level_crowns_shade_each_other_by_half_and_a_lower_crown_never_shades_a_higher
     );
     // The lower crown is shaded by the part of the taller band above its middle.
     let share = cubarium_voxel_flora::shade_share(
-        [0.0, uc.crown_height(0.6, 1.0)],
-        [0.0, uc.crown_height(0.3, 1.0)],
+        [0.0, uc.crown_height(full, 1.0)],
+        [0.0, uc.crown_height(half, 1.0)],
     );
     let expect = respond((-share * depth).exp());
     let lower = v.stand_at(site(11)).unwrap().light;
@@ -566,15 +568,19 @@ fn frozen(sc: &mut cubarium_voxel_flora::SpeciesConfig) {
 #[test]
 fn two_species_banks_share_one_site_and_each_donor_pays_only_its_own() {
     let mut config = FloraConfig::default().drop_seeds_checked_each_tick();
+    // Give both species the same fixture mass scale so the 2:1 propagule rate lands
+    // exactly 6:3 equal-size packages in 21 ticks.
+    for sc in [&mut config.bloomcrown, &mut config.umbrellafrond] {
+        sc.wood_max = 0.6;
+        sc.alive_min = 0.02;
+        sc.donor_min = 0.3;
+        sc.reserve_cap = 4.0;
+        sc.establish_light_min = 2.0;
+        frozen(sc);
+    }
     config.bloomcrown.propagule_rate = 0.36;
     config.bloomcrown.hop = 1;
-    config.bloomcrown.reserve_cap = 4.0;
-    config.bloomcrown.establish_light_min = 2.0;
     config.umbrellafrond.propagule_rate = 0.18;
-    config.umbrellafrond.reserve_cap = 4.0;
-    config.umbrellafrond.establish_light_min = 2.0;
-    frozen(&mut config.bloomcrown);
-    frozen(&mut config.umbrellafrond);
 
     let mut world = plain(4, 8, 0.6);
     let mut flora = Flora::new(config);
@@ -733,7 +739,8 @@ fn nothing_outside_hop_ever_receives_and_the_patch_does_not_creep() {
     let mut config = FloraConfig::default().minimum_seeds();
     // The fixture's own inputs: the reach and the slow rate this arm reads.
     config.bloomcrown.hop = 2;
-    config.bloomcrown.propagule_rate = 2e-4;
+    config.bloomcrown.propagule_rate = 2e-4 * (config.bloomcrown.wood_max / 0.6);
+    let donor_wood = (2.0 / 3.0) * config.bloomcrown.wood_max;
     let mut flora = Flora::new(config);
     assert!(flora.apply(
         &world,
@@ -741,7 +748,7 @@ fn nothing_outside_hop_ever_receives_and_the_patch_does_not_creep() {
             x: 7,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.4
+            wood: donor_wood
         }
     ));
     let sc = flora.config().species(Species::Bloomcrown).clone();
@@ -775,7 +782,8 @@ fn nothing_outside_hop_ever_receives_and_the_patch_does_not_creep() {
 
     // The second arm: a funded donor, whose packages stay inside its hop.
     let mut config = FloraConfig::default();
-    config.bloomcrown.propagule_rate = 3.0;
+    let scale = config.bloomcrown.wood_max / 0.6;
+    config.bloomcrown.propagule_rate = 3.0 * scale;
     config.bloomcrown.reserve_cap = 4.0;
     let mut world = plain(16, 8, 0.6);
     let mut flora = Flora::new(config);
@@ -785,7 +793,7 @@ fn nothing_outside_hop_ever_receives_and_the_patch_does_not_creep() {
             x: 7,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.4
+            wood: donor_wood
         }
     ));
 
@@ -840,9 +848,11 @@ fn nothing_outside_hop_ever_receives_and_the_patch_does_not_creep() {
 #[test]
 fn a_donor_is_debited_exactly_what_arrives_plus_its_construction() {
     let mut config = FloraConfig::default().minimum_seeds();
-    config.bloomcrown.propagule_rate = 0.18;
+    let scale = config.bloomcrown.wood_max / 0.6;
+    config.bloomcrown.propagule_rate = 0.18 * scale;
     config.bloomcrown.establish_light_min = 2.0;
     frozen(&mut config.bloomcrown);
+    let donor_wood = (2.0 / 3.0) * config.bloomcrown.wood_max;
     let mut world = plain(8, 8, 0.6);
     let mut flora = Flora::new(config);
     assert!(flora.apply(
@@ -851,12 +861,12 @@ fn a_donor_is_debited_exactly_what_arrives_plus_its_construction() {
             x: 3,
             z: 0,
             species: Species::Bloomcrown,
-            wood: 0.4
+            wood: donor_wood
         }
     ));
 
     let sc = flora.config().species(Species::Bloomcrown).clone();
-    let reserve0 = sc.reserve_cap * 0.4;
+    let reserve0 = sc.reserve_cap * donor_wood;
     assert_eq!(flora.view().stand_at(site(3)).unwrap().reserve, reserve0);
     let heat0 = flora.view().ledger.heat_out;
     let respired0 = flora.view().ledger.respired_out;

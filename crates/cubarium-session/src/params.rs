@@ -211,7 +211,11 @@ impl SimParams {
     /// then `sets`.
     pub fn resolve_with(&self, file: &Path, sets: &[String]) -> Result<Params> {
         use cubarium_search::es::voxel::live::ecology::EcologyParams;
-        let mut p = self.resolve_sets(&[])?;
+        let (world_sets, life_sets): (Vec<String>, Vec<String>) = sets
+            .iter()
+            .cloned()
+            .partition(|s| s.trim_start().starts_with("world."));
+        let mut p = self.resolve_sets(&world_sets)?;
         let ecology = EcologyParams::load(file).map_err(|e| anyhow::anyhow!("--params: {e}"))?;
         match &ecology {
             EcologyParams::Genome(g) => {
@@ -239,15 +243,9 @@ impl SimParams {
                 eprintln!("--params {}: a resolved parameter file", file.display());
             }
         }
-        Params::resolve_over(
-            p,
-            &Layers {
-                file: None,
-                genome: None,
-                sets: sets.to_vec(),
-            },
-        )
-        .map_err(|e| anyhow::anyhow!("the parameter set: {e}"))
+        p.apply_sets(&life_sets)
+            .map_err(|e| anyhow::anyhow!("the parameter set: {e}"))?;
+        Ok(p)
     }
 
     /// The tick schedule's execution settings, with one logical CPU reserved. Explicit
@@ -289,6 +287,36 @@ mod worker_budget_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sim_params_derives_from_preset_clocks_and_honours_explicit_overrides() {
+        let base = super::SimParams::default().resolve_sets(&[]).expect("default resolves");
+        // Double the default production factor, read at run time so the test does not pin
+        // the tuned default.
+        let p_double = 2.0 * base.world.ecology.p_world;
+        let table: toml::Table = toml::from_str(&format!(
+            "[world.day]\nlength_min = 24\n\
+             [world.ecology]\np_world = {p_double:?}\n\
+             [fauna.founders.frondgrazer.core]\nmaintenance_per_s = 0.001\n",
+        ))
+        .expect("TOML");
+        let sim = super::SimParams::from_table(table).expect("SimParams");
+        let resolved = sim
+            .resolve_sets(&["flora.springturf.assimilation=0.005".into()])
+            .expect("resolves");
+        let fg_base = base.fauna.founder(cubarium_voxel_fauna::Founder::Browser);
+        let fg = resolved.fauna.founder(cubarium_voxel_fauna::Founder::Browser);
+        assert_eq!(fg.core.maintenance_per_s, 0.001, "explicit [fauna] wins");
+        assert!(
+            (fg.motor_respiration_per_s / fg_base.motor_respiration_per_s - 0.5).abs() <= 1e-12,
+            "24-min day halves derived animal rates"
+        );
+        assert_eq!(resolved.flora.springturf.assimilation, 0.005, "explicit set= wins");
+        assert!(
+            (resolved.flora.bloomcrown.assimilation - base.flora.bloomcrown.assimilation).abs() <= 1e-12,
+            "24-min day (0.5x) * doubled p_world (2x) = 1x for untouched plant assimilation"
+        );
     }
 }
 

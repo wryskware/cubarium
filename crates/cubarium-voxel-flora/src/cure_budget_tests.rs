@@ -302,9 +302,18 @@ fn the_ledgers_close_through_a_budget_cure_and_a_wake() {
     t.cure_resume_water = 0.6;
     t.cure_after_s = 1.0;
     t.cure_max_s = 0.0;
-    // Hand-built upkeep: dry water cannot pay, full water can, regardless of the
-    // default leaf turnover. This tests the cure ledger rather than tuned solvency.
-    t.maintenance = 0.004;
+    // Hand-built upkeep, solved from the stand law's own break-even rather than a fixed
+    // number: in the open on this rich site, full water pays four times `cure_cover`
+    // (after the reserve's share), so the slab's fifth of the ramp pays four fifths of it
+    // and is short, whatever the default growth rates and leaf turnover. This tests the
+    // cure ledger rather than tuned solvency.
+    let foliage = t.alpha * t.wood_max;
+    let income_full = t.assimilation * l_open(t) * foliage * monod(t, RICH);
+    let upkeep = income_full * usable(t) / (4.0 * t.cure_cover);
+    t.maintenance = (upkeep - (1.0 + t.build) * t.senescence * foliage) / t.wood_max;
+    assert!(t.maintenance > 0.0, "fixture: leaf turnover alone does not exceed the upkeep, {}", t.maintenance);
+    assert!(usable(t) * adult_cover(t, 0.2) < t.cure_cover, "fixture: a fifth of the ramp is short");
+    assert!(usable(t) * adult_cover(t, 1.0) >= 2.0 * t.cure_cover, "fixture: full water pays with room");
     let mut world = slab(3, 0.2);
     let mut flora = Flora::new(c.clone());
     let wood = c.springturf.wood_max;

@@ -77,6 +77,7 @@ cubarium_voxel::keyed_with! {
     pub(crate) by_founder_departure = Keyed<crate::Founder, Keyed<crate::Departure, Plain>>;
     pub(crate) by_founder_light = Keyed<crate::Founder, Keyed<crate::light::LightMode, Plain>>;
     pub(crate) by_food = Keyed<crate::Food, Plain>;
+    pub(crate) by_plant = Keyed<cubarium_voxel_flora::Species, Plain>;
     pub(crate) by_departure = Keyed<crate::Departure, Plain>;
     pub(crate) by_track_class = Keyed<crate::keys::TrackClass, Plain>;
     pub(crate) by_scent = Keyed<crate::scent::ScentChannel, Plain>;

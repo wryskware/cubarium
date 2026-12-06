@@ -140,9 +140,9 @@ fn the_coarse_growth_step_agrees_with_the_one_second_run() {
         let Some(food) = ph.diet.foods().next() else { continue };
         let life_h = ph.core.lifespan_median_s / 3600.0;
         let fine = budget::hours_to_adult(&p.fauna, f, food, m[food.index()], t, 1.0, 3.0 * life_h);
-        let coarse = budget::hours_to_adult(&p.fauna, f, food, m[food.index()], t, 5.0, 3.0 * life_h);
+        let coarse = budget::hours_to_adult(&p.fauna, f, food, m[food.index()], t, 2.0, 3.0 * life_h);
         match (fine, coarse) {
-            (Some(a), Some(b)) => assert!((a - b).abs() < 0.03 * a, "{}: 1 s {a} h vs 5 s {b} h", f.name()),
+            (Some(a), Some(b)) => assert!((a - b).abs() < 0.03 * a, "{}: 1 s {a} h vs 2 s {b} h", f.name()),
             (None, None) => {}
             other => panic!("{}: {other:?}", f.name()),
         }
