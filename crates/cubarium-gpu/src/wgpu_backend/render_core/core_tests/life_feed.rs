@@ -1693,7 +1693,17 @@ fn a_library_grown_in_place_and_past_its_room_expands_as_one_sent_whole() {
     grown.set_shapes(gpu, &second).unwrap();
     grown.set_shapes(gpu, &lib).unwrap();
     let mut whole = LifeFeed::new(gpu, (64, 32, 64), true, &lib).unwrap();
-    let (a, b) = (expand(&mut grown), expand(&mut whole));
+    // A brick's bin entries are appended by an atomic (`life_expand.wgsl`'s `gather_page`), so
+    // their order within the brick is not fixed (`life_bins.rs`: "RF-LIFE's order within a
+    // brick is not fixed"); it differs between two feeds given the same library. Compare each
+    // brick's entries as a set; everything else exactly.
+    let in_brick_order = |mut r: crate::wgpu_backend::life_feed::LifeRead| {
+        for w in r.bin_offsets.windows(2) {
+            r.bin_cells[w[0] as usize..w[1] as usize].sort_unstable();
+        }
+        r
+    };
+    let (a, b) = (in_brick_order(expand(&mut grown)), in_brick_order(expand(&mut whole)));
     assert_eq!(a.cells.len(), 11 + 14 + 9000 + 8000, "every shape's cells expanded");
     assert_eq!(a, b);
     rig.no_errors();
