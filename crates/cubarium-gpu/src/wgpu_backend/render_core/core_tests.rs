@@ -32,6 +32,8 @@ mod life_local_independent;
 mod rock_look;
 /// ROCK-LOOK-TESTS: the independent pass on the rock look and its strata.
 mod rock_look_indep;
+// FINE-SPIKE: the ground table packed ahead, set in place, against a fresh pack.
+mod fine_spike_ground_indep;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
