@@ -401,9 +401,41 @@ fn make_host(name: &str, light_fields: &str) -> Hosted {
     host.expect("a hosted renderer")
 }
 
-/// Poll `probe` until it gives `Some` (bounded by `within`), failing on a renderer error.
+/// The most a wait adds to its own bound for the render core's pipeline compile. With a cold
+/// driver cache that compile alone took 42 s on an idle RTX 5090 and 93-134 s inside the full
+/// render suite (RTX 5090 and 3080 Ti, 2026-12-04/05), against 3 s warm.
+const CORE_COMPILE_ALLOWANCE: Duration = Duration::from_secs(300);
+
+/// A wait's deadline whose clock stops while this process compiles the render core's
+/// pipelines (`warm::core_building`): a wait bounds the renderer's own delivery, and the
+/// driver's compile, which a cold cache under load stretches past any fixed first-frame bound,
+/// gets at most [`CORE_COMPILE_ALLOWANCE`] on top.
+struct Deadline {
+    at: Instant,
+    cap: Instant,
+    last: Instant,
+}
+
+impl Deadline {
+    fn after(within: Duration) -> Self {
+        let now = Instant::now();
+        Deadline { at: now + within, cap: now + within + CORE_COMPILE_ALLOWANCE, last: now }
+    }
+
+    fn passed(&mut self) -> bool {
+        let now = Instant::now();
+        if super::super::warm::core_building() {
+            self.at = (self.at + (now - self.last)).min(self.cap);
+        }
+        self.last = now;
+        now >= self.at
+    }
+}
+
+/// Poll `probe` until it gives `Some` (bounded by `within`, not counting the render core's
+/// compile: [`Deadline`]), failing on a renderer error.
 fn until<T>(host: &Hosted, within: Duration, what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + within;
+    let mut deadline = Deadline::after(within);
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -411,7 +443,7 @@ fn until<T>(host: &Hosted, within: Duration, what: &str, mut probe: impl FnMut()
         if let Some(t) = probe() {
             return t;
         }
-        assert!(Instant::now() < deadline, "not within {within:?}: {what}");
+        assert!(!deadline.passed(), "not within {within:?} (the core's compile not counted): {what}");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -780,10 +812,11 @@ rig = "off"
     }
 
     fn next_frame(host: &Hosted) -> HostedFrame {
-        // A cold driver compiles the core on the first picture. Control changes
-        // after that must still deliver promptly, without advancing the world.
+        // A cold driver compiles the core on the first picture (its compile is not counted:
+        // `Deadline`). Control changes after that must still deliver promptly, without
+        // advancing the world.
         let within = if host.stats().frames == 0 { 90 } else { 10 };
-        let deadline = Instant::now() + Duration::from_secs(within);
+        let mut deadline = super::Deadline::after(Duration::from_secs(within));
         loop {
             assert_eq!(host.error(), None, "the headless renderer failed");
             if let Some(frame) = host.take_frame() {
@@ -794,7 +827,7 @@ rig = "off"
                 return frame;
             }
             assert!(
-                Instant::now() < deadline,
+                !deadline.passed(),
                 "a still view must deliver a frame after a control changes"
             );
             std::thread::park_timeout(Duration::from_millis(2));
