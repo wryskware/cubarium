@@ -11,7 +11,6 @@ use crate::Social;
 use crate::bonds::{BondKind, Bonds, Rules};
 use crate::kin::{Kin, relatedness};
 use crate::marks::{MarkCell, MarkField};
-use crate::social::{Group, ReadOut, Seat, read_out};
 
 const DAY_S: f64 = 100.0;
 
@@ -416,81 +415,4 @@ fn a_mark_cell_is_a_column_that_wraps_in_x() {
     assert_ne!(at(1.0, 5.0), at(4.0, 5.0), "the next cell in x");
     assert_ne!(at(1.0, 5.0), at(1.0, 8.0), "the next cell in z");
     assert_eq!(at(0.1, 3.1), at(2.9, 5.9), "one 3 m cell");
-}
-
-// --------------------------------------------------------------------------- 7. read-out
-
-/// Two mated pairs, 1-2 and 3-4; helper 5 two-sided with 2 at `to_2` and with 3 at `to_3`;
-/// 6 holds 1 at 0.9 but 1 holds nothing of it (one-sided); 7 and 4 are tied both ways under
-/// group_level; 8 is a dependent young fed by 4, whose recorded mother (99) is no body here.
-fn tables(to_2: f64, to_3: f64) -> Vec<(u64, bool, Bonds)> {
-    let r = rules();
-    let u = 1_000_000;
-    let mut t: Vec<(u64, bool, Bonds)> = (1..=8).map(|id| (id, id == 8, Bonds::default())).collect();
-    let mut tie = |a: u64, b: u64, k: BondKind, s: f64, care: u64| {
-        assert!(t[(a - 1) as usize].2.note(b, k, s, 0, &r, care), "{a} holds {b}");
-    };
-    tie(1, 2, BondKind::Mate, 0.9, 0);
-    tie(2, 1, BondKind::Mate, 0.9, 0);
-    tie(3, 4, BondKind::Mate, 0.9, 0);
-    tie(4, 3, BondKind::Mate, 0.9, 0);
-    tie(5, 2, BondKind::Companion, to_2, 0);
-    tie(2, 5, BondKind::Companion, to_2, 0);
-    tie(5, 3, BondKind::Companion, to_3, 0);
-    tie(3, 5, BondKind::Companion, to_3, 0);
-    tie(6, 1, BondKind::Companion, 0.9, 0);
-    tie(7, 4, BondKind::Companion, 0.5, 0);
-    tie(4, 7, BondKind::Companion, 0.5, 0);
-    tie(8, 4, BondKind::Parent, 1.0, u);
-    tie(4, 8, BondKind::Young, 1.0, u);
-    t
-}
-
-fn seats<'a>(t: &'a [(u64, bool, Bonds)], order: &[usize]) -> Vec<Seat<'a>> {
-    order
-        .iter()
-        .map(|&i| {
-            let (id, dependent, ref b) = t[i];
-            Seat { id, dependent, mother: Some(99), bonds: Some(b), rules: rules() }
-        })
-        .collect()
-}
-
-fn group(label: u64, pair: (u64, u64), grown: &[u64], dependants: &[u64]) -> Group {
-    Group { label, pairs: vec![pair], grown: grown.to_vec(), dependants: dependants.to_vec() }
-}
-
-#[test]
-fn two_pairs_and_a_helper_tied_to_both_read_as_two_packs_with_loners_and_a_dependent() {
-    let t = tables(0.7, 0.8);
-    let want = ReadOut {
-        groups: vec![group(1, (1, 2), &[1, 2], &[]), group(3, (3, 4), &[3, 4, 5], &[8])],
-        loners: vec![6, 7],
-        strays: vec![],
-    };
-    let ids: Vec<usize> = (0..t.len()).collect();
-    let out = read_out(&seats(&t, &ids), 1);
-    assert_eq!(out, want, "the helper joins its stronger pair; one-sided and weak ties make loners");
-    // Any body order gives the same read-out.
-    let n = t.len();
-    let orders: Vec<Vec<usize>> = vec![
-        ids.iter().rev().copied().collect(),
-        (0..n).map(|i| (i + 3) % n).collect(),
-        vec![7, 4, 0, 6, 2, 5, 1, 3],
-        vec![4, 3, 2, 1, 0, 7, 6, 5],
-    ];
-    for order in orders {
-        assert_eq!(read_out(&seats(&t, &order), 1), want, "order {order:?}");
-    }
-}
-
-#[test]
-fn a_helper_tied_equally_to_two_pairs_joins_the_lower_label_and_fuses_nothing() {
-    let t = tables(0.7, 0.7);
-    for order in [(0..8).collect::<Vec<usize>>(), (0..8).rev().collect()] {
-        let out = read_out(&seats(&t, &order), 1);
-        assert_eq!(out.groups.len(), 2, "{out:?}");
-        assert_eq!(out.groups[0], group(1, (1, 2), &[1, 2, 5], &[]), "order {order:?}");
-        assert_eq!(out.groups[1], group(3, (3, 4), &[3, 4], &[8]), "order {order:?}");
-    }
 }

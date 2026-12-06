@@ -207,6 +207,21 @@ pub(crate) fn slept(fauna: &crate::live::See<'_>, a: &Animal, tracks: &[crate::T
     Some(mine.slept_beside(&others, step))
 }
 
+impl Odour {
+    /// The founding label a key names (the key without [`crate::FOUNDING_GROUP_TAG`]), as the
+    /// read-outs show it.
+    pub fn label(key: u64) -> u64 {
+        key & !crate::FOUNDING_GROUP_TAG
+    }
+}
+
+impl crate::Fauna {
+    /// **Body `id`'s pack odour** now ([`Odour`]): `None` for a body that carries none.
+    pub fn odour_of(&self, id: u64) -> Option<Odour> {
+        self.side().odour.get(&id).copied().filter(|o| !o.is_none())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

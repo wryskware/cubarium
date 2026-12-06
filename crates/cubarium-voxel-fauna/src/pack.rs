@@ -828,6 +828,7 @@ pub(crate) fn read_out_of(fauna: &(impl crate::live::AsSee + ?Sized)) -> crate::
                 id: a.id,
                 dependent: crate::social::dependent(&fauna.config, a),
                 mother: a.mother,
+                odour: fauna.side.odour().get(&a.id),
                 bonds: fauna.side.bonds().get(&a.id),
                 rules: crate::bonds::Rules::of_body(&fauna.config, a)?,
             })

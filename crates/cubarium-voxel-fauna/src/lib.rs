@@ -35,8 +35,6 @@ mod prey_size_tests;
 mod prey_min_indep_tests;
 #[cfg(test)]
 mod taste_units_tests;
-#[cfg(test)]
-mod bonds_pack_indep_tests;
 
 mod body;
 /// ECO-C4a: derivation of animal per-second metabolic, life-history, larval, nursing, pack,

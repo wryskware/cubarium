@@ -1,25 +1,28 @@
-//! **Social read-outs** (BONDS stage 1, the bond plan of 2026-12-04 §2 "Read-out"): who is a
-//! dependent young, and which packs the bonds make. Nothing here is stored and no rule reads
-//! it: the packs are built on demand from a frozen snapshot of the bodies and their bond
-//! tables, for the census and the inspector.
+//! **Social read-outs** (BONDS stage 1, the bond plan of 2026-12-04 §2 "Read-out"; BONDS-ODOUR,
+//! Wrysk 2026-12-06: "the pack read-out groups by shared odour; breeding pairs still come from
+//! the mate memory"): who is a dependent young, and which packs the hounds' odours make.
+//! Nothing here is stored and no rule reads it: the packs are built on demand from a frozen
+//! snapshot of the bodies, their odours and their mate and care slots, for the census and the
+//! inspector.
 //!
 //! **The read-out** ([`groups`]), over the bodies of lineages with a social table. Two bodies
-//! are *tied* when the weaker side of their two-sided tie is at `group_level` or above (the
-//! higher of their two lineages' levels). A pack is everyone tied together as packmates,
-//! however many pairs it holds (Wrysk, 2026-12-05); a mated pair founds no pack by itself:
-//! 1. **The mated pairs**: two grown bodies that each name the other as mate and are tied.
-//! 2. **The pairs join up**: two sets of pairs are one pack when the ties between them are not
-//!    all held by one body (put otherwise: two of those ties share no body). Merged to a fixed
-//!    point, which is the same whatever order the merging takes (the test only gains ties as
-//!    sets grow). So a family whose grown young have paired at home stays one pack, while one
-//!    body tied across (a disperser settled with a new mate it brought, still tied to its
-//!    parents; one hound tied into two packs) fuses nothing.
-//! 3. **Every other grown body** joins the pack holding its strongest tie to a paired member,
-//!    the lower label winning a tie. So one helper with friends in two packs joins one and
+//! *share the odour* when their pack odours overlap at `odour_match` or above (the higher of
+//! their two lineages' lines; [`crate::odour`]), the same test the rules read. A pack is
+//! everyone sharing the pack odour, however many pairs it holds (Wrysk, 2026-12-05); a mated
+//! pair founds no pack by itself:
+//! 1. **The mated pairs**: two grown bodies that each name the other as mate (the mate memory)
+//!    and share the odour.
+//! 2. **The pairs join up**: two sets of pairs are one pack when the odour matches between them
+//!    are not all held by one body (put otherwise: two of those matches share no body). Merged
+//!    to a fixed point, which is the same whatever order the merging takes. So a family whose
+//!    grown young have paired at home stays one pack, while one body whose blended odour
+//!    reaches across fuses nothing.
+//! 3. **Every other grown body** joins the pack holding its best odour match with a paired
+//!    member, the lower label winning a tie. So one helper matching two packs joins one and
 //!    cannot fuse them.
 //! 4. **The grown left over** group one hop from the best connected: the one with the most
-//!    ties among them (the lower id on a tie) and those it is tied to make a pairless pack,
-//!    and so on while any such tie is left.
+//!    matches among them (the lower id on a tie) and those it matches make a pairless pack, and
+//!    so on while any match is left.
 //! 5. **A dependent** joins its carer's pack: the strongest of its care ties whose holder is
 //!    in a pack, else its mother's pack.
 //! 6. The grown in no pack are loners; a dependent whose carers are in none is a stray.
@@ -30,6 +33,7 @@
 use rustc_hash::FxHashMap;
 
 use crate::bonds::{BondKind, Bonds, Rules};
+use crate::odour::Odour;
 use crate::{Animal, DT, FaunaConfig};
 
 /// **Whether body `a` is a dependent young**: it has a real mother (not a founding one) and is
@@ -87,17 +91,18 @@ impl ReadOut {
 }
 
 /// **One body as the read-out sees it**: its id, whether it is dependent, its recorded mother,
-/// its bond table and its lineage's rules.
+/// its pack odour, its bond table and its lineage's rules.
 #[derive(Clone, Copy, Debug)]
 pub struct Seat<'a> {
     pub id: u64,
     pub dependent: bool,
     pub mother: Option<u64>,
+    pub odour: Option<&'a Odour>,
     pub bonds: Option<&'a Bonds>,
     pub rules: Rules,
 }
 
-/// **The packs of `fauna`** at its tick (module note). O(bodies × slots²); for the census and
+/// **The packs of `fauna`** at its tick (module note). O(bodies² × keys²); for the census and
 /// the inspector, never per tick.
 pub fn groups(fauna: &crate::Fauna) -> ReadOut {
     let config = fauna.config();
@@ -110,6 +115,7 @@ pub fn groups(fauna: &crate::Fauna) -> ReadOut {
                 id: a.id,
                 dependent: dependent(config, a),
                 mother: a.mother,
+                odour: side.odour.get(&a.id),
                 bonds: side.bonds.get(&a.id),
                 rules: Rules::of_body(config, a)?,
             })
@@ -128,10 +134,13 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
     let mut order: Vec<usize> = (0..seats.len()).collect();
     order.sort_unstable_by_key(|&i| seats[i].id);
     let at: FxHashMap<u64, usize> = order.iter().map(|&i| (seats[i].id, i)).collect();
-    let one = |holder: usize, peer: u64| seats[holder].bonds.map_or(0.0, |t| t.strength(peer, now, &seats[holder].rules));
-    let tie = |a: usize, b: usize| one(a, seats[b].id).min(one(b, seats[a].id));
-    let level = |a: usize, b: usize| seats[a].rules.social.group_level.max(seats[b].rules.social.group_level);
-    let tied = |a: usize, b: usize| a != b && tie(a, b) >= level(a, b);
+    // `tie`: the odour overlap of two seats; `tied`: they share the pack odour.
+    let tie = |a: usize, b: usize| match (seats[a].odour, seats[b].odour) {
+        (Some(x), Some(y)) => x.overlap(y),
+        _ => 0.0,
+    };
+    let level = |a: usize, b: usize| seats[a].rules.social.odour_match.max(seats[b].rules.social.odour_match);
+    let tied = |a: usize, b: usize| a != b && tie(a, b) > 0.0 && tie(a, b) >= level(a, b);
     let mut out = ReadOut::default();
     // Group index of each seat.
     let mut placed: Vec<Option<usize>> = vec![None; seats.len()];
@@ -157,8 +166,8 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
         }
     }
 
-    // 2. The pairs join up: sets of pairs merge while the ties between two of them are not all
-    // held by one body, to the fixed point.
+    // 2. The pairs join up: sets of pairs merge while the odour matches between two of them
+    // are not all held by one body, to the fixed point.
     let mut sets: Vec<Vec<usize>> = pairs.iter().map(|&(a, b)| vec![a, b]).collect();
     let joined = |x: &[usize], y: &[usize]| {
         let cross: Vec<(usize, usize)> = x.iter().flat_map(|&a| y.iter().map(move |&b| (a, b))).filter(|&(a, b)| tied(a, b)).collect();
@@ -189,7 +198,7 @@ pub fn read_out(seats: &[Seat<'_>], now: u64) -> ReadOut {
         out.groups.push(group);
     }
 
-    // 3. The other grown join the pack holding their strongest tie to a paired member.
+    // 3. The other grown join the pack holding their best odour match with a paired member.
     let packs = out.groups.len();
     let members: Vec<Vec<usize>> = (0..packs).map(|g| out.groups[g].grown.iter().map(|id| at[id]).collect()).collect();
     for &i in &order {
@@ -270,86 +279,41 @@ mod tests {
     use crate::Social;
 
     fn rules() -> Rules {
-        Rules { social: Social::VEILHOUND, day_s: 720.0 }
+        Rules { social: Social { odour_match: 0.6, ..Social::VEILHOUND }, day_s: 720.0 }
     }
 
-    /// Bond tables for `ids`, with each `(a, b, kind_a, kind_b, strength)` written both ways.
-    fn tables(ids: &[u64], ties: &[(u64, u64, BondKind, BondKind, f64)]) -> FxHashMap<u64, Bonds> {
+    /// Bodies `(id, odour)`, with each `(a, b)` mates both ways.
+    struct World {
+        odours: FxHashMap<u64, Odour>,
+        bonds: FxHashMap<u64, Bonds>,
+    }
+
+    fn world(odours: &[(u64, Odour)], mates: &[(u64, u64)], care: &[(u64, u64)]) -> World {
         let r = rules();
-        let mut t: FxHashMap<u64, Bonds> = ids.iter().map(|&id| (id, Bonds::default())).collect();
-        for &(a, b, ka, kb, s) in ties {
-            t.get_mut(&a).unwrap().note(b, ka, s, 0, &r, 0);
-            t.get_mut(&b).unwrap().note(a, kb, s, 0, &r, 0);
+        let mut bonds: FxHashMap<u64, Bonds> = odours.iter().map(|&(id, _)| (id, Bonds::default())).collect();
+        for &(a, b) in mates {
+            bonds.get_mut(&a).unwrap().note(b, BondKind::Mate, 1.0, 0, &r, 0);
+            bonds.get_mut(&b).unwrap().note(a, BondKind::Mate, 1.0, 0, &r, 0);
         }
-        t
+        // (young, carer): care ties.
+        for &(y, c) in care {
+            bonds.get_mut(&y).unwrap().note(c, BondKind::Parent, 1.0, 0, &r, 1_000_000);
+            bonds.get_mut(&c).unwrap().note(y, BondKind::Young, 1.0, 0, &r, 1_000_000);
+        }
+        World { odours: odours.iter().copied().collect(), bonds }
     }
 
-    fn seats<'a>(t: &'a FxHashMap<u64, Bonds>, dependants: &[u64]) -> Vec<Seat<'a>> {
-        let mut ids: Vec<u64> = t.keys().copied().collect();
+    fn seats<'a>(w: &'a World, dependants: &[u64]) -> Vec<Seat<'a>> {
+        let mut ids: Vec<u64> = w.odours.keys().copied().collect();
         ids.sort_unstable();
         ids.into_iter()
-            .map(|id| Seat { id, dependent: dependants.contains(&id), mother: None, bonds: t.get(&id), rules: rules() })
+            .map(|id| Seat { id, dependent: dependants.contains(&id), mother: None, odour: w.odours.get(&id), bonds: w.bonds.get(&id), rules: rules() })
             .collect()
     }
 
-    #[test]
-    fn two_pairs_and_a_helper_tied_to_both_make_two_packs_and_a_loner_stays_out() {
-        use BondKind::*;
-        // Pairs 1-2 and 5-6; helper 3 is tied to 2 (0.9) and to 5 (0.7); 4 knows 3 a little.
-        let t = tables(
-            &[1, 2, 3, 4, 5, 6],
-            &[
-                (1, 2, Mate, Mate, 1.0),
-                (5, 6, Mate, Mate, 1.0),
-                (3, 2, Companion, Companion, 0.9),
-                (3, 5, Companion, Companion, 0.7),
-                (4, 3, Companion, Companion, 0.3),
-            ],
-        );
-        let out = read_out(&seats(&t, &[]), 0);
-        assert_eq!(out.groups.len(), 2, "{out:?}");
-        assert_eq!(out.groups[0], Group { label: 1, pairs: vec![(1, 2)], grown: vec![1, 2, 3], dependants: vec![] });
-        assert_eq!(out.groups[1], Group { label: 5, pairs: vec![(5, 6)], grown: vec![5, 6], dependants: vec![] });
-        assert_eq!(out.loners, vec![4]);
-        assert_eq!(out.pairs(), 2);
-    }
-
-    #[test]
-    fn a_one_sided_tie_is_no_edge_and_dependants_follow_their_carer() {
-        use BondKind::*;
-        let r = rules();
-        let mut t = tables(&[1, 2, 3, 9], &[(1, 2, Mate, Mate, 1.0), (9, 1, Parent, Young, 1.0)]);
-        // 3 holds 1 strongly; 1 never noticed 3.
-        t.get_mut(&3).unwrap().note(1, Companion, 1.0, 0, &r, 0);
-        let out = read_out(&seats(&t, &[9]), 0);
-        assert_eq!(out.groups.len(), 1);
-        assert_eq!(out.groups[0].grown, vec![1, 2]);
-        assert_eq!(out.groups[0].dependants, vec![9]);
-        assert_eq!(out.loners, vec![3]);
-        assert_eq!(out.group_of(9), Some(1));
-    }
-
-    #[test]
-    fn grown_without_a_pair_group_round_the_best_connected() {
-        use BondKind::*;
-        // 10 is tied to 11, 12 and 13; 13 also to 14 (two hops from 10).
-        let t = tables(
-            &[10, 11, 12, 13, 14],
-            &[
-                (10, 11, Companion, Companion, 0.8),
-                (10, 12, Companion, Companion, 0.8),
-                (10, 13, Companion, Companion, 0.8),
-                (13, 14, Companion, Companion, 0.8),
-            ],
-        );
-        let out = read_out(&seats(&t, &[]), 0);
-        assert_eq!(out.groups[0], Group { label: 10, pairs: vec![], grown: vec![10, 11, 12, 13], dependants: vec![] });
-        assert_eq!(out.loners, vec![14]);
-    }
-
-    /// The read-out of `t` in id order and reversed, checked equal; the id-order one.
-    fn both_ways(t: &FxHashMap<u64, Bonds>, dependants: &[u64]) -> ReadOut {
-        let forward = seats(t, dependants);
+    /// The read-out in id order and reversed, checked equal; the id-order one.
+    fn both_ways(w: &World, dependants: &[u64]) -> ReadOut {
+        let forward = seats(w, dependants);
         let mut back = forward.clone();
         back.reverse();
         let out = read_out(&forward, 0);
@@ -357,97 +321,42 @@ mod tests {
         out
     }
 
-    #[test]
-    fn a_family_whose_helpers_paired_at_home_is_one_pack_of_two_pairs() {
-        use BondKind::*;
-        // Parents 1-2; their grown young 3-4 have paired; all four tied; 9 is a pup of 1.
-        let t = tables(
-            &[1, 2, 3, 4, 9],
-            &[
-                (1, 2, Mate, Mate, 0.8),
-                (3, 4, Mate, Mate, 0.8),
-                (3, 1, Parent, Young, 0.8),
-                (3, 2, Parent, Young, 0.8),
-                (4, 1, Parent, Young, 0.8),
-                (4, 2, Parent, Young, 0.8),
-                (9, 1, Parent, Young, 0.9),
-            ],
-        );
-        let out = both_ways(&t, &[9]);
-        assert_eq!(out.groups, vec![Group { label: 1, pairs: vec![(1, 2), (3, 4)], grown: vec![1, 2, 3, 4], dependants: vec![9] }]);
-        assert_eq!(out.pairs(), 2);
-    }
+    const A: u64 = 100;
+    const B: u64 = 200;
 
     #[test]
-    fn a_disperser_with_a_new_mate_still_tied_to_its_parents_is_its_own_pack() {
-        use BondKind::*;
-        // Parents 1-2 with helper 5 at home; their young 3 settled with 7, who knows none of
-        // them; 3 still holds both parents and, more weakly, its sibling.
-        let t = tables(
-            &[1, 2, 3, 5, 7],
-            &[
-                (1, 2, Mate, Mate, 0.8),
-                (3, 7, Mate, Mate, 0.8),
-                (3, 1, Parent, Young, 0.9),
-                (3, 2, Parent, Young, 0.9),
-                (3, 5, Companion, Companion, 0.6),
-                (5, 1, Parent, Young, 0.8),
-                (5, 2, Parent, Young, 0.8),
-            ],
+    fn packs_are_read_by_shared_odour_with_pairs_from_the_mate_memory() {
+        let (a, b) = (Odour::of_key(A), Odour::of_key(B));
+        // Pack A: pair 1-2, helper 3 (no slot for anyone), pup 9 of 1. Pack B: pair 5-6. 4
+        // carries a third key: a loner; so is 8, a blend under the line with both.
+        let w = world(
+            &[(1, a), (2, a), (3, a), (9, a), (5, b), (6, b), (4, Odour::of_key(300)), (8, Odour::from_weights([(A, 0.55), (B, 0.45)]))],
+            &[(1, 2), (5, 6)],
+            &[(9, 1)],
         );
-        let out = both_ways(&t, &[]);
-        assert_eq!(
-            out.groups,
-            vec![
-                Group { label: 1, pairs: vec![(1, 2)], grown: vec![1, 2, 5], dependants: vec![] },
-                Group { label: 3, pairs: vec![(3, 7)], grown: vec![3, 7], dependants: vec![] },
-            ]
-        );
-    }
-
-    #[test]
-    fn one_hound_tied_into_two_packs_fuses_neither_alone_or_paired() {
-        use BondKind::*;
-        // Packs 1-2 and 5-6, untied to each other; 3 is tied to all four.
-        let base = [
-            (1, 2, Mate, Mate, 0.8),
-            (5, 6, Mate, Mate, 0.8),
-            (3, 1, Companion, Companion, 0.7),
-            (3, 2, Companion, Companion, 0.7),
-            (3, 5, Companion, Companion, 0.9),
-            (3, 6, Companion, Companion, 0.9),
-        ];
-        let out = both_ways(&tables(&[1, 2, 3, 5, 6], &base), &[]);
+        let out = both_ways(&w, &[9]);
         assert_eq!(out.groups.len(), 2, "{out:?}");
-        assert_eq!(out.groups[0].grown, vec![1, 2]);
-        assert_eq!(out.groups[1].grown, vec![3, 5, 6], "it joins its stronger ties");
-        // 3 paired with 8, who knows nobody else: three packs.
-        let mut ties = base.to_vec();
-        ties.push((3, 8, Mate, Mate, 0.8));
-        let out = both_ways(&tables(&[1, 2, 3, 5, 6, 8], &ties), &[]);
-        let grown: Vec<Vec<u64>> = out.groups.iter().map(|g| g.grown.clone()).collect();
-        assert_eq!(grown, vec![vec![1, 2], vec![3, 8], vec![5, 6]]);
+        assert_eq!(out.groups[0], Group { label: 1, pairs: vec![(1, 2)], grown: vec![1, 2, 3], dependants: vec![9] });
+        assert_eq!(out.groups[1], Group { label: 5, pairs: vec![(5, 6)], grown: vec![5, 6], dependants: vec![] });
+        assert_eq!(out.loners, vec![4, 8], "a third key, and a blend under the line with both packs");
     }
 
     #[test]
-    fn pairs_tied_through_two_bodies_join_and_chain() {
-        use BondKind::*;
-        // Pairs 1-2, 3-4, 5-6: 3 tied to 1 and 4 to 2; 5 tied to 3 and 6 to 4. No tie between
-        // 1-2 and 5-6, yet each link is held by two bodies, so all three are one pack.
-        let t = tables(
-            &[1, 2, 3, 4, 5, 6],
-            &[
-                (1, 2, Mate, Mate, 0.8),
-                (3, 4, Mate, Mate, 0.8),
-                (5, 6, Mate, Mate, 0.8),
-                (3, 1, Companion, Companion, 0.7),
-                (4, 2, Companion, Companion, 0.7),
-                (5, 3, Companion, Companion, 0.7),
-                (6, 4, Companion, Companion, 0.7),
-            ],
-        );
-        let out = both_ways(&t, &[]);
-        assert_eq!(out.groups.len(), 1, "{out:?}");
-        assert_eq!(out.groups[0].pairs, vec![(1, 2), (3, 4), (5, 6)]);
+    fn mates_that_do_not_share_the_odour_are_no_pair_and_grown_without_a_pair_group_by_odour() {
+        let (a, b) = (Odour::of_key(A), Odour::of_key(B));
+        // 1 and 2 named each other mates but smell of A and B; 3 and 4 share A, 5 shares B.
+        let w = world(&[(1, a), (2, b), (3, a), (4, a), (5, b)], &[(1, 2)], &[]);
+        let out = both_ways(&w, &[]);
+        assert_eq!(out.pairs(), 0, "{out:?}");
+        let grown: Vec<Vec<u64>> = out.groups.iter().map(|g| g.grown.clone()).collect();
+        assert_eq!(grown, vec![vec![1, 3, 4], vec![2, 5]]);
+    }
+
+    #[test]
+    fn a_family_whose_young_paired_at_home_is_one_pack_of_two_pairs() {
+        let a = Odour::of_key(A);
+        let w = world(&[(1, a), (2, a), (3, a), (4, a)], &[(1, 2), (3, 4)], &[]);
+        let out = both_ways(&w, &[]);
+        assert_eq!(out.groups, vec![Group { label: 1, pairs: vec![(1, 2), (3, 4)], grown: vec![1, 2, 3, 4], dependants: vec![] }]);
     }
 }
