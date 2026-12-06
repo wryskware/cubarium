@@ -3789,3 +3789,8 @@ mod bend_tests;
 #[cfg(test)]
 #[path = "free_cam_horizon_indep_tests.rs"]
 mod horizon_indep_tests;
+
+/// CLOUDS-TESTS: the camera under the cloud layer and the clouds' settings (independent pass).
+#[cfg(test)]
+#[path = "free_cam_clouds_indep_tests.rs"]
+mod clouds_indep_tests;
