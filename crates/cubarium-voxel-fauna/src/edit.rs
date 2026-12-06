@@ -411,7 +411,7 @@ impl crate::live::Cx<'_> {
         let r = crate::bonds::Rules::of_body(&self.config, &self.animals[i])?;
         let Some(label) = group else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
-            self.side.odour.insert(id, crate::odour::Odour::of_key(crate::FOUNDING_GROUP_TAG | id));
+            self.side.odour.insert(id, crate::odour::arrival_odour(id));
             self.side.place_memory.entry(id).or_default().set_den(Some(site), now);
             return Some(id);
         };
@@ -436,9 +436,8 @@ impl crate::live::Cx<'_> {
             crate::step::born_social(self, den, carrier, sire, &[id]);
         } else {
             self.side.kin.insert(id, crate::kin::Kin::founder(id));
-            if let Some(o) = self.side.odour.get(&carrier).copied() {
-                self.side.odour.insert(id, o);
-            }
+            let o = self.side.odour.get(&carrier).copied().unwrap_or_else(|| crate::odour::arrival_odour(id));
+            self.side.odour.insert(id, o);
             // The group's den keeps its age for the newcomer (BONDS-DENS).
             let since = grown.iter().chain(std::iter::once(&carrier)).filter_map(|m| self.side.place_memory.get(m)).filter(|m| m.den.is_some() && m.den == den).map(|m| m.den_since).min().unwrap_or(now);
             self.side.place_memory.entry(id).or_default().adopt_den(den, since, now);

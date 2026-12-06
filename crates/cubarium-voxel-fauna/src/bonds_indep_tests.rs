@@ -331,14 +331,15 @@ fn a_half_aunt_or_uncle_is_an_eighth() {
 // ------------------------------------------------------------------------------- 6. marks
 
 #[test]
-fn one_mark_is_its_packs_ground_to_every_reader_of_its_key_and_foreign_to_the_rest() {
-    // BONDS-ODOUR: a mark carries its pack's key; readers class it by a key compare.
+fn one_mark_is_its_packs_ground_to_every_reader_of_its_odour_and_foreign_to_the_rest() {
+    // BONDS-ODOUR: a mark carries its pack's odour; readers class it by the overlap rule.
     let r = rules();
     let cell = MarkCell(42);
     let mut field = MarkField::default();
-    field.lay(&r, cell, 5, 0);
+    field.lay(&r, cell, &o(5), 0);
     for (key, own) in [(Some(5), true), (Some(6), false), (None, false)] {
-        let g = field.classify(&r, cell, 1, key);
+        let reader = key.map(o);
+        let g = field.classify(&r, cell, 1, reader.as_ref());
         assert_eq!((g.is_own(), g.is_foreign()), (own, !own), "reader of {key:?}: {g:?}");
     }
 }
@@ -349,17 +350,22 @@ fn a_body_with_no_odour_reads_every_mark_as_foreign() {
     let cell = MarkCell(7);
     let mut field = MarkField::default();
     for m in 1..=4 {
-        field.lay(&r, cell, m, 0);
+        field.lay(&r, cell, &o(m), 0);
     }
     let g = field.classify(&r, cell, 1, None);
     assert!(g.foreign > 0.0 && g.own == 0.0 && g.is_foreign(), "{g:?}");
     // A reader of one of the keys: its own ground, whatever else is there.
-    let g = field.classify(&r, cell, 1, Some(2));
+    let g = field.classify(&r, cell, 1, Some(&o(2)));
     assert!(g.own > 0.0 && g.foreign > 0.0 && g.is_own() && !g.is_foreign(), "{g:?}");
 }
 
+/// The one-key odour of `k`.
+fn o(k: u64) -> crate::odour::Odour {
+    crate::odour::Odour::of_key(k)
+}
+
 fn markers(field: &MarkField, cell: MarkCell, now: u64) -> Vec<u64> {
-    let mut m: Vec<u64> = field.read(&rules(), cell, now).map(|(m, _)| m.key).collect();
+    let mut m: Vec<u64> = field.read(&rules(), cell, now).filter_map(|(m, _)| m.odour.key()).collect();
     m.sort_unstable();
     m
 }
@@ -369,21 +375,21 @@ fn a_cell_keeps_four_markers_a_fifth_replaces_the_most_faded_and_a_marker_refres
     let r = rules();
     let (cell, other) = (MarkCell(1), MarkCell(2));
     let mut field = MarkField::default();
-    field.lay(&r, other, 9, 0);
+    field.lay(&r, other, &o(9), 0);
     // Laid out of age order: 2 is the oldest though laid second.
     for (m, at) in [(1, 10), (2, 5), (3, 20), (4, 30)] {
-        field.lay(&r, cell, m, at);
+        field.lay(&r, cell, &o(m), at);
     }
     assert_eq!(markers(&field, cell, 40), vec![1, 2, 3, 4]);
-    field.lay(&r, cell, 5, 40);
+    field.lay(&r, cell, &o(5), 40);
     assert_eq!(markers(&field, cell, 40), vec![1, 3, 4, 5], "the most faded (2) went");
     // The same marker again: its own entry, now fresh; nobody else's.
-    field.lay(&r, cell, 3, 50);
+    field.lay(&r, cell, &o(3), 50);
     assert_eq!(markers(&field, cell, 50), vec![1, 3, 4, 5]);
-    assert_eq!(field.laid_by(&r, cell, 3), Some(50));
+    assert_eq!(field.laid_by(&r, cell, &o(3)), Some(50));
     assert_eq!(field.read(&r, cell, 50).count(), 4);
     // The next newcomer takes the now most faded, 1 (laid at 10), not the refreshed 3.
-    field.lay(&r, cell, 6, 60);
+    field.lay(&r, cell, &o(6), 60);
     assert_eq!(markers(&field, cell, 60), vec![3, 4, 5, 6]);
     assert_eq!(markers(&field, other, 60), vec![9], "another cell untouched");
 }
@@ -394,12 +400,12 @@ fn a_mark_stops_counting_when_its_half_life_and_freshness_say() {
     let cell = MarkCell(3);
     let mut field = MarkField::default();
     let laid = 1_000;
-    field.lay(&r, cell, 5, laid);
+    field.lay(&r, cell, &o(5), laid);
     // Half-life 1.5 days of 100 s; fresh above 1/8, so for three half-lives, 450 s.
     let half = ticks(150.0);
     let fade = |now: u64| field.read(&r, cell, now).next().unwrap().1;
     close(fade(laid + half), 0.5, "one half-life");
-    let own = |now: u64| field.classify(&r, cell, now, Some(5)).own;
+    let own = |now: u64| field.classify(&r, cell, now, Some(&o(5))).own;
     assert!(own(laid + ticks(449.0)) > 0.0, "fresh just inside 450 s");
     assert_eq!(own(laid + ticks(451.0)), 0.0, "stale just past 450 s");
     assert!(field.read(&r, cell, laid + ticks(451.0)).count() == 1, "stale, not gone");

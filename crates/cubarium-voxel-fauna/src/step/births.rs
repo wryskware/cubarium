@@ -383,7 +383,8 @@ fn view_den(fauna: &crate::live::Cx<'_>, id: u64) -> Option<Site> {
 /// `carrier`, whose den is `den`, sired by `sire` (its id and its pedigree at conception):
 /// - each newborn's pedigree from its carrier and its sire ([`crate::kin::Kin::of_birth`]);
 /// - each newborn's den is its carrier's;
-/// - each newborn's odour is its carrier's (BONDS-ODOUR: the den smell, [`crate::odour`]);
+/// - each newborn's odour is its carrier's (BONDS-ODOUR: the den smell, [`crate::odour`]),
+///   and always one (a carrier carrying none, which no world path makes: its own key);
 /// - the birth's bonds ([`crate::bonds::on_birth`]): carrier and newborns, the sire (if it is
 ///   still the carrier's living mate) and newborns, littermates;
 /// - the carrier's and the sire's last litter is now.
@@ -403,9 +404,7 @@ pub(crate) fn born_social(fauna: &mut crate::live::Cx<'_>, den: Option<Site>, ca
         let k = crate::kin::Kin::of_birth(n, (carrier, ckin.as_ref()), sire.as_ref().map(|(m, k)| (*m, Some(k))));
         fauna.side.kin.insert(n, k);
         fauna.side.place_memory.entry(n).or_default().adopt_den(den, since, now);
-        if let Some(o) = smell {
-            fauna.side.odour.insert(n, o);
-        }
+        fauna.side.odour.insert(n, smell.unwrap_or_else(|| crate::odour::arrival_odour(n)));
     }
     let mate = crate::bonded::living_mate(fauna, carrier).filter(|&m| sire.is_some_and(|s| s.0 == m));
     let care_ticks = c

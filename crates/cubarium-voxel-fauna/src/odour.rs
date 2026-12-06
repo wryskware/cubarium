@@ -6,8 +6,9 @@
 //! 1. **Odour** ([`Odour`], the side kind `odour`): at most [`KEYS`] weighted keys, weights
 //!    summing to 1. Two hounds share a pack when the overlap of their odours (over keys, the
 //!    smaller weight) is at least `social.odour_match`.
-//!    - A founder's (and an arrival's) odour is one key, its founding group's label; a
-//!      newborn copies its mother's. No other key is ever made.
+//!    - Every Veilhound carries one from its arrival ([`arrival_odour`]): a body introduced
+//!      alone carries the one key of its own label; a founded group's members carry the
+//!      group's label; a newborn copies its mother's. No other key is ever made.
 //!    - It changes **only by sleeping beside others** ([`slept`]): a hound asleep with sleeping
 //!      kin within `bond_near_m` moves its odour toward their mean by `dt / odour_take_days`
 //!      at each sensing, then keeps its heaviest keys. Alone, or awake beside them, nothing
@@ -74,6 +75,23 @@ impl Odour {
         o
     }
 
+    /// An odour from its saved entries, as they were (heaviest first; the first [`KEYS`],
+    /// non-positive weights dropped): a saved mark's ([`crate::marks`]).
+    pub(crate) fn of_entries(pairs: &[(u64, f32)]) -> Odour {
+        let mut o = Odour::default();
+        for (n, &(k, w)) in pairs.iter().filter(|e| e.1 > 0.0 && e.1.is_finite()).take(KEYS).enumerate() {
+            o.keys[n] = k;
+            o.weights[n] = w;
+        }
+        o
+    }
+
+    /// Its entries as a save keeps them ([`Odour::of_entries`]): the keys it carries with
+    /// their weights, heaviest first.
+    pub(crate) fn saved(&self) -> Vec<(u64, f32)> {
+        (0..KEYS).filter(|&n| self.weights[n] > 0.0).map(|n| (self.keys[n], self.weights[n])).collect()
+    }
+
     /// Its keys and weights, heaviest first.
     pub fn entries(&self) -> impl Iterator<Item = (u64, f64)> + '_ {
         (0..KEYS).filter(|&n| self.weights[n] > 0.0).map(|n| (self.keys[n], f64::from(self.weights[n])))
@@ -84,8 +102,8 @@ impl Odour {
         self.entries().next().is_none()
     }
 
-    /// **Its pack key**: the heaviest key (the lower key on a tie), the one its scent marks
-    /// carry. `None` for no odour.
+    /// **Its pack key**: the heaviest key (the lower key on a tie), the label a read-out
+    /// names its pack by. `None` for no odour.
     pub fn key(&self) -> Option<u64> {
         self.entries().next().map(|e| e.0)
     }
@@ -176,16 +194,12 @@ pub(crate) fn relation_in(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, o
     Some(relation(&r, fauna.tick, who(fauna, me), who(fauna, other)))
 }
 
-/// **Body `a`'s pack key** now (its heaviest key, [`Odour::key`]); `None` with no odour.
-pub(crate) fn key_of(fauna: &(impl crate::live::AsSee + ?Sized), id: u64) -> Option<u64> {
-    let fauna = &fauna.see();
-    fauna.side.odour().get(&id).and_then(Odour::key)
-}
-
 /// **Body `a`'s odour after a sensing asleep** (module note), read from the frozen view `fauna`
 /// over `tracks` (this sensing's), for a sensing interval of `dt_s` seconds: `None` when it
-/// does not change (it is awake, of a lineage with no social table, or no sleeping kin with
-/// an odour lies within `bond_near_m`). Its caller writes it to `a`'s own body only.
+/// does not change (it is awake, of a lineage with no social table, carries no odour, or no
+/// sleeping kin with an odour lies within `bond_near_m`). Every Veilhound carries an odour
+/// from its arrival ([`arrival_odour`]), so an odour moves only from one it has: never an
+/// empty one taken over whole. Its caller writes it to `a`'s own body only.
 pub(crate) fn slept(fauna: &crate::live::See<'_>, a: &Animal, tracks: &[crate::Track], dt_s: f64) -> Option<Odour> {
     if a.state != crate::State::Asleep {
         return None;
@@ -203,8 +217,15 @@ pub(crate) fn slept(fauna: &crate::live::See<'_>, a: &Animal, tracks: &[crate::T
     if others.is_empty() {
         return None;
     }
-    let mine = fauna.side.odour().get(&a.id).copied().unwrap_or_default();
+    let mine = fauna.side.odour().get(&a.id).copied().filter(|o| !o.is_none())?;
     Some(mine.slept_beside(&others, step))
+}
+
+/// **A body's odour on arrival** (BONDS-ODOUR2: every Veilhound always carries an odour): the
+/// one key of its own founding label, `FOUNDING_GROUP_TAG | id`, a pack of its own. Founding,
+/// a group's seat and birth then give it its group's or its mother's.
+pub(crate) fn arrival_odour(id: u64) -> Odour {
+    Odour::of_key(crate::FOUNDING_GROUP_TAG | id)
 }
 
 impl Odour {

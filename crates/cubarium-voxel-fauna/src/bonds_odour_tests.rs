@@ -9,10 +9,16 @@
 //! 2. Two dispersers resting together become one pack that matches neither home.
 //! 3. A hound asleep alone a long while keeps its odour: still its pack's packmate with no
 //!    slot left either way.
-//! 4. A packmate refreshes its pack's mark though its marker is gone; a hound of another pack
-//!    reads that ground as foreign and lays nothing there.
+//! 4. A mated packmate refreshes its pack's mark though its marker is gone; a hound of another
+//!    pack reads that ground as foreign and lays nothing there.
 //! 5. Kin at `kin_known_r` is a known neighbour for life, never a packmate by kinship alone.
 //! 6. Siblings never pair however long they wait; a half sibling pairs only after the wait.
+//! 7. (BONDS-ODOUR2) A mark carries the marker's whole odour: two hounds blended into one new
+//!    pack read each other's marks as their own, though their heaviest keys differ.
+//! 8. (BONDS-ODOUR2) Only a hound with a mate marks: an unmated den holder lays nothing and
+//!    still reads its pack's mark as its own.
+//! 9. (BONDS-ODOUR2) Every Veilhound carries an odour: one introduced alone carries a key of
+//!    its own, and sleeping beside a pack moves it by the step, never a take-over at once.
 //!
 //! The odour moves 10 % of the way per sensing (`odour_take_days` set to ten sensing intervals).
 
@@ -220,13 +226,17 @@ fn bonds_odour_a_packmate_refreshes_its_packs_mark_and_another_pack_reads_it_for
     f.set_births_enabled(false);
     let r = Rules::of(f.config(), VH).expect("the Veilhound keeps bonds");
     let den = Site { x: 40, y: SURFACE_Y, z: 6 };
-    // Y of pack A at 10 m, Z of pack B at 20 m, both awake, grown, holding a den.
+    // Y of pack A at 10 m, Z of pack B at 20 m, both awake, grown, holding a den, each with a
+    // mate of its pack far off (only a hound with a mate marks).
     let y = hound(&mut f, &w, 10.0, A, false);
     let z = hound(&mut f, &w, 20.0, B, false);
-    for id in [y, z] {
+    for (id, x) in [(y, 30.0), (z, 36.0)] {
         set_den(&mut f, id, Some(den));
         assert!(!crate::social::dependent(&f.config, &animal(&f, id)), "fixture: grown");
+        let m = hound(&mut f, &w, x, A, false);
+        tie(&mut f, id, m, BondKind::Mate);
     }
+    assert_eq!(odour(&f, z), Odour::of_key(B), "fixture: the tie gave Z's mate Z's odour");
     let width = 160.0 * VOXEL_M;
     let cell_of = |f: &Fauna, id: u64| {
         let a = animal(f, id);
@@ -236,19 +246,141 @@ fn bonds_odour_a_packmate_refreshes_its_packs_mark_and_another_pack_reads_it_for
     // Pack A's marks under both, laid by no body in the world (its marker gone); older than
     // the refresh, still fresh.
     let t0 = f.tick;
-    f.marks.lay(&r, cy, A, t0);
-    f.marks.lay(&r, cz, A, t0);
+    let (pa, pb) = (Odour::of_key(A), Odour::of_key(B));
+    f.marks.lay(&r, cy, &pa, t0);
+    f.marks.lay(&r, cz, &pa, t0);
     let refresh = (r.social.mark_refresh_days * r.day_s / DT).ceil() as u64;
     f.tick += refresh + 1;
     let s = stagger(&f);
     sense_for(&mut f, &w, s);
-    let refreshed = f.marks.laid_by(&r, cy, A).expect("pack A's mark is there");
+    let refreshed = f.marks.laid_by(&r, cy, &pa).expect("pack A's mark is there");
     assert!(refreshed > t0 + refresh, "Y refreshed its pack's mark ({refreshed} after {t0})");
     let ground = |id: u64| f.side().percepts.get(&id).map(|p| p.ground).unwrap_or_default();
     assert!(ground(y).is_own(), "Y stands on its pack's ground");
     assert!(ground(z).is_foreign(), "Z stands on foreign ground");
-    assert_eq!(f.marks.laid_by(&r, cz, B), None, "Z lays nothing on foreign ground");
-    assert_eq!(f.marks.laid_by(&r, cz, A), Some(t0), "and pack A's mark there is untouched");
+    assert_eq!(f.marks.laid_by(&r, cz, &pb), None, "Z lays nothing on foreign ground");
+    assert_eq!(f.marks.laid_by(&r, cz, &pa), Some(t0), "and pack A's mark there is untouched");
+}
+
+// ------------------------------------------------------------------ 7, 8. whole-odour marks; pairs mark
+
+/// Two grown hounds on the lane, awake, holding a den, each with odour `odours[k]`; the
+/// first at 10 m, the second at 20 m.
+fn den_holders(f: &mut Fauna, w: &World, odours: [Odour; 2]) -> [u64; 2] {
+    let den = Site { x: 40, y: SURFACE_Y, z: 6 };
+    let ids = [hound(f, w, 10.0, A, false), hound(f, w, 20.0, A, false)];
+    for (id, o) in ids.into_iter().zip(odours) {
+        set_den(f, id, Some(den));
+        f.lane(|cx| {
+            cx.side.odour.insert(id, o);
+        });
+    }
+    ids
+}
+
+fn cell_under(f: &Fauna, r: &Rules, id: u64) -> crate::marks::MarkCell {
+    let a = animal(f, id);
+    crate::marks::MarkCell::at(a.pose.x, a.pose.z, 160.0 * VOXEL_M, r.social.mark_cell_m)
+}
+
+#[test]
+fn bonds_odour2_hounds_blended_into_one_pack_read_each_others_marks_as_their_own() {
+    // Y (A 0.55, B 0.45) and Z (B 0.55, A 0.45): overlap 0.9 at odour_match 0.6, one pack,
+    // their heaviest keys differ. Y's mark under Z (laid with Y's whole odour) is Z's own
+    // ground, and Z, a mated packmate, refreshes it once stale rather than laying beside it.
+    let w = plain();
+    let mut f = Fauna::new(config());
+    f.set_births_enabled(false);
+    let r = Rules::of(f.config(), VH).expect("the Veilhound keeps bonds");
+    let (oy, oz) = (Odour::from_weights([(A, 0.55), (B, 0.45)]), Odour::from_weights([(B, 0.55), (A, 0.45)]));
+    let [y, z] = den_holders(&mut f, &w, [oy, oz]);
+    tie(&mut f, y, z, BondKind::Mate);
+    f.lane(|cx| {
+        cx.side.odour.insert(y, oy);
+        cx.side.odour.insert(z, oz);
+    });
+    assert!(crate::pack::packmate(&f, y, z), "fixture: one pack by overlap");
+    assert_ne!(oy.key(), oz.key(), "fixture: heaviest keys differ");
+    let cz = cell_under(&f, &r, z);
+    let t0 = f.tick;
+    f.marks.lay(&r, cz, &oy, t0);
+    let s = stagger(&f);
+    sense_for(&mut f, &w, s);
+    let ground = f.side().percepts.get(&z).map(|p| p.ground).unwrap_or_default();
+    assert!(ground.is_own() && !ground.is_foreign(), "Z reads Y's mark as its pack's: {ground:?}");
+    assert_eq!(f.marks.read(&r, cz, f.tick).count(), 1, "fresh: Z lays nothing beside it");
+    let refresh = (r.social.mark_refresh_days * r.day_s / DT).ceil() as u64;
+    f.tick += refresh + 1;
+    sense_for(&mut f, &w, s);
+    let marks: Vec<crate::marks::Mark> = f.marks.read(&r, cz, f.tick).map(|(m, _)| m).collect();
+    assert_eq!(marks.len(), 1, "stale: refreshed in place, not a second mark");
+    assert!(marks[0].laid > t0 + refresh, "Z refreshed it");
+    assert_eq!(marks[0].odour, oz, "the refreshed mark carries the refresher's odour");
+}
+
+#[test]
+fn bonds_odour2_only_a_hound_with_a_mate_marks_and_an_unmated_one_still_reads_its_packs_marks() {
+    // Y (mated) and Z (no mate), one pack, both grown den holders, awake, on unmarked ground.
+    let w = plain();
+    let mut f = Fauna::new(config());
+    f.set_births_enabled(false);
+    let r = Rules::of(f.config(), VH).expect("the Veilhound keeps bonds");
+    let pa = Odour::of_key(A);
+    let [y, z] = den_holders(&mut f, &w, [pa, pa]);
+    let m = hound(&mut f, &w, 33.0, A, false);
+    tie(&mut f, y, m, BondKind::Mate);
+    assert!(crate::bonded::living_mate(&f, y).is_some() && crate::bonded::living_mate(&f, z).is_none(), "fixture: Y mated, Z not");
+    let (cy, cz) = (cell_under(&f, &r, y), cell_under(&f, &r, z));
+    let s = stagger(&f);
+    sense_for(&mut f, &w, s);
+    assert!(f.marks.laid_by(&r, cy, &pa).is_some(), "the mated hound marks unmarked ground");
+    assert_eq!(f.marks.read(&r, cz, f.tick).count(), 0, "the unmated hound lays nothing");
+    // A stale mark of its pack under Z: Z reads it as its own and does not refresh it.
+    let t0 = f.tick;
+    f.marks.lay(&r, cz, &pa, t0);
+    let refresh = (r.social.mark_refresh_days * r.day_s / DT).ceil() as u64;
+    f.tick += refresh + 1;
+    sense_for(&mut f, &w, s);
+    let ground = f.side().percepts.get(&z).map(|p| p.ground).unwrap_or_default();
+    assert!(ground.is_own(), "Z reads its pack's mark as its own: {ground:?}");
+    assert_eq!(f.marks.laid_by(&r, cz, &pa), Some(t0), "Z does not refresh it");
+    // Given a mate, Z refreshes it.
+    let n = hound(&mut f, &w, 37.0, A, false);
+    tie(&mut f, z, n, BondKind::Mate);
+    sense_for(&mut f, &w, s);
+    assert!(f.marks.laid_by(&r, cz, &pa).is_some_and(|t| t > t0 + refresh), "mated, Z refreshes it");
+}
+
+// ------------------------------------------------------------------ 9. every hound has an odour
+
+#[test]
+fn bonds_odour2_a_hound_introduced_alone_carries_its_own_key_and_moves_by_the_step() {
+    let w = plain();
+    let mut f = Fauna::new(config());
+    f.set_births_enabled(false);
+    let lone = introduce(&mut f, &w, VH, StartingStores::FULL);
+    let other = introduce(&mut f, &w, VH, StartingStores::FULL);
+    for id in [lone, other] {
+        assert_eq!(f.odour_of(id), Some(Odour::of_key(crate::FOUNDING_GROUP_TAG | id)), "introduced alone: a key of its own");
+    }
+    assert!(!crate::pack::packmate(&f, lone, other), "two lone arrivals are two packs");
+    // Asleep beside two sleeping hounds of pack A for one sensing (step 0.1): it carries 0.9
+    // of its own key and 0.1 of A, not A whole.
+    for (id, x) in [(lone, 10.0)] {
+        place(&mut f, id, x, Z, EAST);
+        let mut a = animal_mut(&mut f, id);
+        a.pose.y_m = crate::surface_m(SURFACE_Y, VOXEL_M);
+        a.emergency = false;
+        a.state = crate::State::Asleep;
+        a.doze.light = true;
+    }
+    hound(&mut f, &w, 10.5, A, true);
+    hound(&mut f, &w, 11.0, A, true);
+    let s = stagger(&f);
+    sense_for(&mut f, &w, s);
+    let o = odour(&f, lone);
+    let own = crate::FOUNDING_GROUP_TAG | lone;
+    assert!((o.weight(own) - 0.9).abs() < 1e-3 && (o.weight(A) - 0.1).abs() < 1e-3, "one step, not a take-over: {o:?}");
 }
 
 // ------------------------------------------------------------------ 5, 6. kin for life

@@ -161,10 +161,10 @@ fn written() -> (Fauna, Vec<u64>, Vec<u64>) {
     let (cell, seam) = (MarkCell::at(2.0, 1.0, width_m, 3.0), MarkCell::at(11.5, 1.0, width_m, 3.0));
     let marks = &mut fauna.core_mut().marks;
     for (k, &m) in a.iter().enumerate() {
-        marks.lay(&rules, cell, m, now + 10 * k as u64);
+        marks.lay(&rules, cell, &crate::odour::Odour::of_key(m), now + 10 * k as u64);
     }
-    marks.lay(&rules, seam, b[1], now + 3);
-    marks.lay(&rules, seam, b[2], now + 4);
+    marks.lay(&rules, seam, &crate::odour::Odour::of_key(b[1]), now + 3);
+    marks.lay(&rules, seam, &crate::odour::Odour::of_key(b[2]), now + 4);
     let held = fauna.side().bonds.get(&holder).cloned().expect("the table");
     assert_eq!(held.slots().len(), 4, "fixture: two founders' ties, a rival and a care tie");
     (fauna, a, b)

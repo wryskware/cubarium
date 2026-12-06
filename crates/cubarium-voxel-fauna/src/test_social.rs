@@ -122,13 +122,14 @@ pub(crate) fn pair(fauna: &Fauna) -> Option<(u64, u64)> {
     Some((c, crate::bonded::living_mate(fauna, c)?))
 }
 
-/// Body `id` cut out of every group: its own bonds, odour and den gone, and every other body's
-/// slot for it forgotten (it was a body with no pack).
+/// Body `id` cut out of every group: its own bonds and den gone, its odour a pack of its own
+/// (BONDS-ODOUR2: every Veilhound carries one), and every other body's slot for it forgotten
+/// (it was a body with no pack).
 pub(crate) fn detach(fauna: &mut Fauna, id: u64) {
     set_den(fauna, id, None);
     fauna.lane(|cx| {
         cx.side.bonds.remove(&id);
-        cx.side.odour.remove(&id);
+        cx.side.odour.insert(id, crate::odour::arrival_odour(id));
         let peers: Vec<u64> = cx.side.bonds.iter().map(|(k, _)| *k).collect();
         for p in peers {
             if let Some(b) = cx.side.bonds.get_mut(&p) {
@@ -138,16 +139,17 @@ pub(crate) fn detach(fauna: &mut Fauna, id: u64) {
     });
 }
 
-/// A fresh scent mark of body `marker`'s pack key laid now on face `s`'s cell (the Veilhound's
-/// rules); a marker with no odour lays its own id as a key no pack carries.
+/// A fresh scent mark of body `marker`'s pack odour laid now on face `s`'s cell (the
+/// Veilhound's rules); a marker with no odour (a body id no body holds) lays the one key of
+/// its id, a pack no body carries.
 pub(crate) fn mark(fauna: &mut Fauna, view: &cubarium_voxel::VoxelView<'_>, s: Site, marker: u64) {
     let Some(r) = Rules::of(fauna.config(), Founder::Chorister) else { return };
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
     let now = fauna.tick();
-    let key = fauna.side().odour.get(&marker).and_then(crate::odour::Odour::key).unwrap_or(marker);
-    fauna.marks.lay(&r, cell, key, now);
+    let odour = fauna.side().odour.get(&marker).copied().unwrap_or(crate::odour::Odour::of_key(marker));
+    fauna.marks.lay(&r, cell, &odour, now);
 }
 
 /// Whether any hound holds a target (it was the pack record's target).

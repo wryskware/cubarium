@@ -7887,6 +7887,11 @@ impl live::Cx<'_> {
         let Some(animal) = self.apply().arrival(world, site, species, founder, body, reserve, heading_rad) else {
             return false;
         };
+        // BONDS-ODOUR2: every Veilhound always carries an odour; one introduced alone, a pack
+        // of its own (founding and a group's seat then give it the group's).
+        if crate::bonds::Rules::of_body(&self.config, &animal).is_some() {
+            self.side.odour.insert(animal.id, crate::odour::arrival_odour(animal.id));
+        }
         self.insert(animal);
         true
     }
@@ -8733,13 +8738,13 @@ impl Fauna {
     }
 
     /// **The pack keys whose fresh marks lie on face `s`** now (BONDS stage 1, [`marks`]): the
-    /// keys of the marks in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
+    /// heaviest key of each mark's odour in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
     /// at its `mark_cell_m` and `mark_half_life_days`. Empty for a lineage with no social
     /// table. Founding and arrival read it to place a new den off freshly marked ground; a
     /// newly founded group knows no one, so every fresh mark is a stranger's to it.
     pub fn fresh_markers_at(&self, founder: Founder, s: Site, view: &VoxelView<'_>) -> Vec<u64> {
         let Some(r) = bonds::Rules::of(self.config(), founder) else { return Vec::new() };
-        pack::fresh_markers(&self.core().marks, &r, self.tick, s, view).collect()
+        pack::fresh_markers(&self.core().marks, &r, self.tick, s, view).filter_map(|o| o.key()).collect()
     }
 
     /// **A bonded group founded at `den`** (BONDS stage 1, the bond plan §2 "Founding"):

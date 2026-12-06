@@ -941,8 +941,8 @@ pub fn den_reach_member_components(fauna: &(impl crate::live::AsSee + ?Sized), v
 }
 
 /// **Whether face `s` is foreign ground to body `a`** (BONDS stage 1, [`crate::marks::Ground`]):
-/// fresh marks of other pack keys there and none of its own pack's ([`crate::odour`]). Never
-/// for a lineage with no social table.
+/// fresh marks of other packs there and none of its own pack's (by the odour overlap rule,
+/// [`crate::odour`]). Never for a lineage with no social table.
 pub(crate) fn foreign_to(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, s: Site, view: &VoxelView<'_>) -> bool {
     foreign_at(fauna, a, centre(s, view.config.voxel_m), view)
 }
@@ -954,25 +954,26 @@ pub(crate) fn foreign_at(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal,
     let Some(r) = crate::bonds::Rules::of_body(&fauna.config, a) else { return false };
     let v = view.config.voxel_m;
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
-    fauna.marks.classify(&r, cell, fauna.tick, crate::odour::key_of(fauna, a.id)).is_foreign()
+    fauna.marks.classify(&r, cell, fauna.tick, fauna.side.odour().get(&a.id)).is_foreign()
 }
 
 /// **Whether face `s` is unmarked to the pair `a`, `b`** (BONDS stage 1, a pair settling): no
-/// fresh mark there of a pack key other than the two's ([`crate::odour::Odour::key`]).
+/// fresh mark there of a pack other than either's (each mark matched against the two odours
+/// by the overlap rule, [`crate::odour::same_pack`]).
 fn unmarked_to_pair(fauna: &crate::live::See<'_>, r: &crate::bonds::Rules, (a, b): (u64, u64), s: Site, view: &VoxelView<'_>) -> bool {
-    let keys = [crate::odour::key_of(fauna, a), crate::odour::key_of(fauna, b)];
-    fresh_markers(&fauna.marks, r, fauna.tick, s, view).all(|k| keys.contains(&Some(k)))
+    let odours = [fauna.side.odour().get(&a), fauna.side.odour().get(&b)];
+    fresh_markers(&fauna.marks, r, fauna.tick, s, view).all(|m| odours.iter().any(|&o| crate::odour::same_pack(r, Some(&m), o)))
 }
 
-/// **The pack keys of the fresh marks on face `s`'s cell** at tick `now` (BONDS stage 1;
-/// BONDS-ODOUR: keys, not bodies): marks whose fade is above `mark_fresh`, in the cell's
+/// **The odours of the fresh marks on face `s`'s cell** at tick `now` (BONDS stage 1;
+/// BONDS-ODOUR: packs, not bodies): marks whose fade is above `mark_fresh`, in the cell's
 /// order. Shared by a pair settling and by founding ([`crate::Fauna::fresh_markers_at`]).
-pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::bonds::Rules, now: u64, s: Site, view: &VoxelView<'_>) -> impl Iterator<Item = u64> + 'm {
+pub(crate) fn fresh_markers<'m>(marks: &'m crate::marks::MarkField, r: &crate::bonds::Rules, now: u64, s: Site, view: &VoxelView<'_>) -> impl Iterator<Item = crate::odour::Odour> + 'm {
     let v = view.config.voxel_m;
     let (x, z) = centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
     let fresh = r.social.mark_fresh;
-    marks.read(r, cell, now).filter(move |&(_, fade)| fade > fresh).map(|(m, _)| m.key)
+    marks.read(r, cell, now).filter(move |&(_, fade)| fade > fresh).map(|(m, _)| m.odour)
 }
 
 /// **The dens kept usable** (BONDS stage 1, the bond plan §2 "Home and den"; per body, not per
