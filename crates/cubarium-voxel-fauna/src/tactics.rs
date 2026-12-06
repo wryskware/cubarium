@@ -357,6 +357,13 @@ pub struct Tactics {
     /// ...× (1 + this) against a rival it beat, × (1 − this) against one it lost to (its own
     /// rival slot), so the same two settle at display next time. Fraction.
     pub rival_factor: f64,
+    /// **BONDS-RIVAL, the rival kept through a short loss of the senses** (Wrysk 2026-12-06:
+    /// "the meeting goes on until one side yields, the loser leaves and the winner eats"): a
+    /// hound in a meeting it has not yielded that no longer senses its rival (turned away, the
+    /// rival behind it) keeps the meeting this long from the tick it last sensed it, turning to
+    /// face where it last sensed it ([`Meeting::seen`]); sensed again, the meeting goes on.
+    /// Past it, the meeting ends as before. 0: it ends at once. A placeholder. Seconds.
+    pub rival_keep_s: f64,
     /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
     /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
     /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there by the paths,
@@ -534,6 +541,9 @@ impl Tactics {
         old_age: 4.0,
         resolve_wound_half: 0.5,
         rival_factor: 0.5,
+        // BONDS-RIVAL (a placeholder): a few seconds, time for a standing hound to turn about
+        // and look again; short enough that a rival truly gone is let go.
+        rival_keep_s: 3.0,
         // BONDS-CARRIER: packmates feed a hungry carrier at the den.
         feed_carrier: true,
         // BONDS-GORGE (placeholder): a day's awake basal upkeep is about 1.4 of a grown
@@ -691,6 +701,9 @@ pub struct Meeting {
     pub fought: bool,
     /// Where it last sensed the other.
     pub seen: [f64; 2],
+    /// **BONDS-RIVAL:** the tick it last sensed the other ([`Tactics::rival_keep_s`]). By name;
+    /// a save without it reads 0 (the hold run out).
+    pub seen_tick: u64,
     /// The other was last seen turned away from it (heading within `flee_deg` of straight
     /// away): breaking off.
     pub away: bool,
@@ -2876,9 +2889,15 @@ pub(crate) fn tactic(
 ///   `chase_speed`) and strikes it in touch (a catch). It goes on through a catch, and
 ///   ends for the meeting when it stands again (the limit reached): past it, it lets one
 ///   breaking off go unstruck.
-/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
-///   that did not yield and last saw the other turned away from it, or saw its dead body,
-///   writes it as a rival it beat.
+/// - **The hold** (BONDS-RIVAL, Wrysk 2026-12-06: "the meeting goes on until one side
+///   yields"): a hound that has not yielded and no longer senses the other at all keeps the
+///   meeting for `rival_keep_s` from the tick it last sensed it ([`Meeting::seen_tick`]),
+///   standing and turning to face where it last sensed it ([`Meeting::seen`]). The meeting
+///   comes before its eating, so a hungry hound at a carcass does not settle to feed with its
+///   rival behind it.
+/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses past the
+///   hold. A hound that did not yield and last saw the other turned away from it, or saw its
+///   dead body, writes it as a rival it beat.
 ///
 /// A hunt in hand is not broken: the meeting waits for it to end. Any other step it takes
 /// drops the hunt ([`crate::ChaseEnd::Trespass`]). `None`: no meeting; the tactic goes on.
@@ -2952,6 +2971,19 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
             return Some(yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen, 1.0));
         }
+        // BONDS-RIVAL (Wrysk 2026-12-06: "the meeting goes on until one side yields"): not
+        // yielded, the other out of its senses (not sensed at all; one sensed beyond `meet_m`
+        // out of a chase goes, as before) and not seen dead, within `rival_keep_s` of the tick
+        // it last sensed it: the meeting holds; it stands and turns to face where it last
+        // sensed it, so it senses it again if it is still there. Its eating waits.
+        None if matches!(mem.meet.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, _)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
+            && now.saturating_sub(mem.meet.seen_tick) as f64 * DT < tac.rival_keep_s =>
+        {
+            fauna.side.hounds.insert(id, mem);
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            return Some(face_point(&a, mem.meet.seen[0], mem.meet.seen[1], ring, 0.0));
+        }
         None => {
             // Over: the other went, seen turned away or dead, and it did not yield: a rival it
             // beat.
@@ -2974,6 +3006,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         }
     };
     mem.meet.seen = [t.x, t.z];
+    mem.meet.seen_tick = t.tick;
     {
         let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
         mem.meet.away = t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();

@@ -48,6 +48,10 @@ mod bonds_batch3;
 #[path = "bonds_indep5_tests.rs"]
 mod bonds_indep5;
 
+// BONDS-RIVAL: a meeting goes on until one side yields, also at a carcass.
+#[path = "bonds_rival_tests.rs"]
+mod bonds_rival;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
