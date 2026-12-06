@@ -1522,7 +1522,8 @@ struct Shared {
     /// DEV-ROWS: the presentation config as the dev panel has changed it this run
     /// ([`Hosted::set_option`]); the free camera's look and every world opened from now on
     /// read it (`cfg` is the file's, overlaid as it was when this renderer started).
-    live: Mutex<VoxelConfig>,
+    /// `None` until the panel has set an option: `cfg` is in force.
+    live: Mutex<Option<VoxelConfig>>,
     /// DEV-ROWS: the most pictures a second (`f64` bits), [`HostedOptions::fps`] until
     /// [`Hosted::set_fps_cap`]; the presenter takes a change on its next pass.
     fps_cap: AtomicU64,
@@ -1690,12 +1691,18 @@ impl Shared {
         }
     }
 
+    /// DEV-ROWS: the presentation config in force: the dev panel's of this run once it has set
+    /// an option, else `cfg`.
+    fn live_cfg(&self) -> VoxelConfig {
+        self.live.lock().ok().and_then(|l| l.clone()).unwrap_or_else(|| self.cfg.clone())
+    }
+
     /// The renderer for a world of `world`'s shape: a live world's, or a still world's
     /// lit as `still` says.
     fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
         // DEV-ROWS: with the dev panel's options of this run.
-        let mut cfg = self.live.lock().map(|c| c.clone()).unwrap_or_else(|_| self.cfg.clone());
+        let mut cfg = self.live_cfg();
         cfg.sim.world = world.clone();
         if cfg.px_per_voxel == PX_AUTO {
             cfg.px_per_voxel = cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, world, self.options.screen);
@@ -2170,8 +2177,8 @@ impl Shared {
 
     /// Resolve the presentation config for the free camera.
     fn free_look(&self, controls: &Controls) -> CoreLook {
-        let live = self.live.lock().map(|c| c.clone());
-        let cfg = live.as_ref().unwrap_or(&self.cfg);
+        let live = self.live_cfg();
+        let cfg = &live;
         let mut look = CoreLook::four_samples();
         cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
         look.sun = free_cam::sun_path(controls.sun_shadows);
@@ -3407,7 +3414,6 @@ impl Hosted {
         let sun_shadows = cfg.light.sun_shadows;
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
-        let live = cfg.clone();
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -3460,7 +3466,7 @@ impl Hosted {
             count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
             counts: Mutex::new(None),
             bell: Arc::default(),
-            live: Mutex::new(live),
+            live: Mutex::new(None),
             fps_cap: AtomicU64::new(fps.to_bits()),
             #[cfg(test)]
             wait_probe: Mutex::default(),
@@ -4113,10 +4119,7 @@ impl Hosted {
     /// this process starts with it ([`live_option::remember`]).
     pub fn set_option(&self, key: &str, value: toml::Value) -> Result<live_option::Reach> {
         use live_option::Reach;
-        let next = {
-            let live = self.shared.live.lock().map_err(|_| anyhow::anyhow!("the live config's lock is poisoned"))?;
-            live_option::set(&live, key, value.clone())?
-        };
+        let next = live_option::set(&self.shared.live_cfg(), key, value.clone())?;
         let reach = live_option::reach(key);
         match reach {
             Reach::Rock => {
@@ -4140,7 +4143,7 @@ impl Hosted {
             Reach::Restart => {}
         }
         if let Ok(mut live) = self.shared.live.lock() {
-            *live = next;
+            *live = Some(next);
         }
         live_option::remember(key, value);
         Ok(reach)
@@ -4149,7 +4152,7 @@ impl Hosted {
     /// DEV-ROWS: presentation option `key`'s value in force (as set by [`Self::set_option`]
     /// or the config file); `None`: no such option.
     pub fn option(&self, key: &str) -> Option<toml::Value> {
-        live_option::get(&*self.shared.live.lock().ok()?, key)
+        live_option::get(&self.shared.live_cfg(), key)
     }
 
     /// DEV-ROWS: draw at most `fps` pictures a second (1..=1000) from the presenter's next
