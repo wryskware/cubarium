@@ -748,6 +748,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Veilhounds of two packs at one carcass: the meeting goes on until one side yields** (Wrysk 2026-12-06, told that two hungry hounds of different packs fight once, end up back to back, lose track of each other and eat side by side by accident; offered "the meeting goes on until one side yields, the loser leaves and the winner eats; a hound keeps track of a rival it has just fought even when it cannot see it for a moment / after one exchange they settle and eat side by side, as a real rule / leave it as built"): "1".
 - **The Veilhound bond model becomes a carried pack odour, with kin from the family tree and memory on top** (Wrysk 2026-12-06, choosing among the three designs in `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`: "a carried pack odour, with kin from the family tree and memory on top / the den as the pack's smell / count a packmate's packmate"): "1". The proposal's further decisions (how kin is known, what changes a hound's odour, howls, marks, the reach of no sibling pairing, the pack count) are still open.
 - **Veilhound kin is known for life from the family tree** (Wrysk 2026-12-06, decision 2 of the scent-bonds proposal; told the tree also "knows" a sibling born after the hound left home, and offered "the family tree, as is / the family tree, but only kin born before the hound left home / memory slots that never fade"; Wrysk first said of real memory against the tree: "hmm i mean 2 sounds better but im not sure anyone would notice if we cheated and did 1", then): "1 is fine".
+- **A Veilhound with its mouth on the meat holds it harder** (Wrysk 2026-12-06, a leaning). Measured on branch
+  `bonds-rival`: two evenly matched hungry hounds at one carcass strike each other in the same instant, both yield,
+  and then yield to each other again about every 4 seconds (64 times in 90 seconds) while almost nothing is eaten.
+  Offered: (1) a hound with its mouth on the meat gets added resolve, a knob, the way the den and young nearby
+  already add it, so whichever gets back to the carcass first holds it and the other yields at the display;
+  (2) a hound that yielded keeps away from that rival for a set time; (3) leave it. Wrysk: "1, mouth on the meat
+  adds resolve". Wolf framing given with the question: the wolf note says nothing on draws; from memory, unchecked,
+  a wolf on a carcass defends it harder than one arriving.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
