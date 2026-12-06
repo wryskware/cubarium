@@ -8543,3 +8543,18 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
 | `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
 | `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+
+**`render.clouds*`** (CLOUDS: the clouds' look trial, free camera; `[render]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.clouds_base` | 8.0 | voxels | [0, inf) | the cloud slab's floor above the map's top |
+| `render.clouds_cell` | 8.0 | voxels | (0, inf) | blocky, decks: a cloud cell's side |
+| `render.clouds_clear_share` | 0.6000000238418579 | fraction | (0, inf) | clear-view: the clear cone's radius, a share of the picture's half-height |
+| `render.clouds_shadow` | 0.5 | fraction | [0, 1] | how dark a cloud's shadow makes the ground at full day; 0 no shadows |
+| `render.clouds_size` | 160.0 | voxels | (0, inf) | the cloud field's largest feature (a cloud is about half this across) |
+| `render.clouds_thickness` | 48.0 | voxels | (0, inf) | the cloud slab's thickness |
+| `render.clouds` | "sky" | mode (sky, soft, blocky, decks) | (-inf, inf) | how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map |
+| `render.clouds_view` | "solid" | mode (solid, clear-view, off) | (-inf, inf) | whether clouds hide the play area from the camera; off draws no volumes |
+| `render.clouds_far` | true | bool | [0, 1] | past the draw distance the field goes on as a far deck in the sky |
+| `render.clouds_weather` | "live" | mode (live, clear, patchy, overcast, storm) | (-inf, inf) | live follows the world; the others hold the clouds and sky at a preset (rain stays live) |

@@ -175,6 +175,27 @@ struct Args {
     horizon_move: f64,
     #[arg(long, default_value_t = 300.0)]
     horizon_pan: f32,
+    /// CLOUDS: after the cameras, each cloud look in turn (`sky`, `soft`, `blocky`, `decks`),
+    /// from the app's opening camera (`--start`, needed), the weather held at a preset:
+    /// `OUT/<row>-<look>/` for rows patchy-start, overcast-start, overcast-far-solid,
+    /// overcast-far-clear (zoomed out to `--clouds-far`), patchy-tilt, storm-tilt (tilted to
+    /// `--clouds-tilt`) and, with `--clouds-night`, night-patchy-tilt.
+    #[arg(long, value_delimiter = ',')]
+    clouds: Vec<String>,
+    #[arg(long, default_value_t = 600.0)]
+    clouds_far: f32,
+    #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
+    clouds_tilt: f32,
+    #[arg(long)]
+    clouds_night: bool,
+    /// CLOUDS: per look in `--clouds-film` and per view (solid, clear-view), a real-time clip
+    /// of this many seconds: patchy to overcast while the camera zooms from the opening view
+    /// out to `--clouds-far` and back, panning ahead `--horizon-pan` voxels:
+    /// `OUT/move-<view>-<look>/%06d.png`.
+    #[arg(long, default_value_t = 0.0)]
+    clouds_move: f64,
+    #[arg(long, value_delimiter = ',', default_value = "soft,blocky")]
+    clouds_film: Vec<String>,
     #[arg(long)]
     scenes: bool,
     #[arg(long)]
@@ -653,6 +674,91 @@ fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>,
     Ok(())
 }
 
+/// CLOUDS' stills and clips (`--clouds`).
+fn clouds(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
+    shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
+    use cubarium_voxel::registry::{CloudView, CloudWeather, Clouds};
+    let start = start.context("--clouds needs the opening camera (--start)")?;
+    let base = cubarium::voxel::RenderConfig::default();
+    let tilted = CoreCamera { pitch_deg: args.clouds_tilt, ..start };
+    let far = CoreCamera { zoom: args.clouds_far, ..start };
+    let set = |live: &Live, look: Clouds, view: CloudView, cover: Option<[f32; 2]>, day: Option<[f32; 3]>| {
+        let render = cubarium::voxel::RenderConfig { clouds: look, clouds_view: view, ..base.clone() };
+        let c = cubarium::sink::gpu::voxel::clouds_of(&render);
+        live.host.free_edit_look(|l| {
+            l.clouds = c;
+            l.capture_clouds = cover;
+            l.capture_day = day;
+        });
+    };
+    for name in &args.clouds {
+        let look = Clouds::from_name(name).with_context(|| format!("unknown cloud look {name:?}"))?;
+        let rows = [
+            ("patchy-start", start, CloudView::Solid, CloudWeather::Patchy, None),
+            ("overcast-start", start, CloudView::Solid, CloudWeather::Overcast, None),
+            ("overcast-far-solid", far, CloudView::Solid, CloudWeather::Overcast, None),
+            ("overcast-far-clear", far, CloudView::ClearView, CloudWeather::Overcast, None),
+            ("patchy-tilt", tilted, CloudView::Solid, CloudWeather::Patchy, None),
+            ("storm-tilt", tilted, CloudView::Solid, CloudWeather::Storm, None),
+            ("night-patchy-tilt", tilted, CloudView::Solid, CloudWeather::Patchy, night),
+        ];
+        for (row, cam, view, weather, day) in rows {
+            if row.starts_with("night") && day.is_none() {
+                continue;
+            }
+            set(live, look, view, weather.forced(), day);
+            live.aim(&cam)?;
+            let mut f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            for _ in 0..20 {
+                if f.capture_day == day { break; }
+                f = live.settled(Duration::from_millis(500), Duration::from_millis(500), Duration::from_secs(8))?;
+            }
+            ensure!(f.capture_day == day, "{row}-{name}: no frame drawn under the asked sky {day:?}");
+            let label = format!("{row}-{name}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()),
+                "tick": f.tick, "weather": weather.name(), "view": view.name(), "capture_day": day}));
+        }
+    }
+    if args.clouds_move > 0.0 {
+        let (secs, pan) = (args.clouds_move, args.horizon_pan);
+        let yaw = start.yaw_deg.to_radians();
+        let [patchy, overcast] = [CloudWeather::Patchy, CloudWeather::Overcast].map(|w| w.forced().expect("a preset")[0]);
+        for name in &args.clouds_film {
+            let look = Clouds::from_name(name).with_context(|| format!("unknown cloud look {name:?}"))?;
+            for view in [CloudView::Solid, CloudView::ClearView] {
+                set(live, look, view, CloudWeather::Patchy.forced(), None);
+                live.aim(&start)?;
+                live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+                let label = format!("move-{}-{name}", view.name());
+                let drawn = record(live, &out.join(&label), secs, args.fps, |l, e| {
+                    let k = (e / secs) as f32;
+                    // Patchy to overcast over the first half, held after.
+                    let c = (2.0 * k).min(1.0);
+                    let cover = patchy + (overcast - patchy) * c * c * (3.0 - 2.0 * c);
+                    l.host.free_edit_look(|lk| lk.capture_clouds = Some([cover, 0.0]));
+                    // Out to the far zoom and back (evenly in its logarithm), panning ahead.
+                    let zoom = (start.zoom.ln() + (far.zoom.ln() - start.zoom.ln()) * (std::f32::consts::PI * k).sin()).exp();
+                    let ahead = k * pan;
+                    l.host.free_place(CoreCamera {
+                        zoom,
+                        focus: [start.focus[0] + ahead * yaw.sin(), start.focus[1], start.focus[2] + ahead * yaw.cos()],
+                        ..start
+                    });
+                })?;
+                clips.insert(label, json!({"seconds": secs, "frames_drawn": drawn, "far": far.zoom, "pan": pan}));
+            }
+        }
+    }
+    live.host.free_edit_look(|l| {
+        l.capture_clouds = None;
+        l.capture_day = None;
+    });
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -717,7 +823,7 @@ fn main() -> Result<()> {
         cells
     };
     // HORIZON: the night sky `--light night` would reach, for `--horizon-night`'s stills.
-    let night_sky = args.horizon_night.then(|| {
+    let night_sky = (args.horizon_night || args.clouds_night).then(|| {
         let (wall, at) = light_at(&world, true);
         let sun = world.config().day.sun(at.unwrap_or(world.tick()), wall);
         [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
@@ -911,6 +1017,9 @@ fn main() -> Result<()> {
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
         horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+    }
+    if !args.clouds.is_empty() {
+        clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
     }
     if args.vine_fill > 0. {
         let cam = chosen[&args.orbit_camera].camera(size);

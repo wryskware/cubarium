@@ -1662,6 +1662,10 @@ mod mesh_list_2d;
 // HORIZON: under the curve the surface output still names the cell drawn at each pixel.
 mod horizon_pick;
 
+// CLOUDS: the cloud volumes' mechanism (sky is today's, a clear sky draws none, off draws
+// none, the field loops with no seam).
+mod clouds;
+
 // MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
 mod built;
 

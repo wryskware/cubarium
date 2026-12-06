@@ -7055,3 +7055,29 @@ pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backe
         flat_worlds: light.horizon_flat_worlds,
     }
 }
+
+/// CLOUDS: the render core's clouds from the `[render]` knobs.
+pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_backend::render_core::clouds::Clouds {
+    use cubarium_gpu::wgpu_backend::render_core::clouds::{CloudLook, CloudView, Clouds};
+    use cubarium_voxel::registry::{CloudView as V, Clouds as C};
+    Clouds {
+        look: match render.clouds {
+            C::Sky => CloudLook::Sky,
+            C::Soft => CloudLook::Soft,
+            C::Blocky => CloudLook::Blocky,
+            C::Decks => CloudLook::Decks,
+        },
+        base: render.clouds_base,
+        thickness: render.clouds_thickness,
+        size: render.clouds_size,
+        cell: render.clouds_cell,
+        shadow: render.clouds_shadow,
+        view: match render.clouds_view {
+            V::Solid => CloudView::Solid,
+            V::ClearView => CloudView::ClearView,
+            V::Off => CloudView::Off,
+        },
+        clear_share: render.clouds_clear_share,
+        far: render.clouds_far,
+    }
+}

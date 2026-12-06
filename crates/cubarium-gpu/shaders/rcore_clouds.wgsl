@@ -1,0 +1,336 @@
+// CLOUDS (Wrysk, 2026-12-06: "include them as actual volumetric objects in the world ... in
+// like a virtual layer above the actual sim volume"): a look trial of clouds as volumes in a
+// slab above the map, drawn by the atmosphere pass (`rcore_sky.wgsl`'s `atmos`) over what the
+// world passes drew. See `render_core/clouds.rs`. Composed after `rcore_sky.wgsl` into the
+// core's module; its code runs only in the pipeline built with `CLOUD_VOLUME` (any look but
+// the painted sky's), so today's atmosphere pipeline carries none of it.
+//
+// The slab: world y from `sk.c0.x` to `sk.c0.y`, every lap of the torus, ending where the land
+// ends (the draw distance and its fade, `rcFullHaze`; the curve's drop, `rcBendDrop`).
+
+override CLOUD_VOLUME: bool = false;
+
+// The march's caps (`clouds::SOFT_STEPS`, `clouds::CELL_STEPS`).
+const CL_SOFT_STEPS: i32 = 48;
+const CL_CELL_STEPS: i32 = 192;
+// Optical depth a voxel through a full soft cloud, and through a cell.
+const CL_SOFT_SIGMA: f32 = 0.09;
+const CL_CELL_SIGMA: f32 = 0.5;
+const CL_SALT: i32 = 150;
+
+fn clLook() -> i32 { return i32(sk.c0.w + 0.5); }
+fn clView() -> i32 { return i32(sk.c1.y + 0.5); }
+fn clH() -> f32 { return max(sk.c0.y - sk.c0.x, 1.0); }
+
+// --- the field ---------------------------------------------------------------------------
+
+// THE FIELD: how much cloud stands over ground column `xz` (world voxels), 0..1: the share of
+// the slab's thickness its cloud fills. Made up here: fbm value noise whose every octave is a
+// whole number of periods round x and z (`vnoiseZ`), so it meets itself at the wrap; drifting
+// along +x with the painted clouds (`cloudK.y`, voxels, wrapped at the ring's width); its
+// amount from the weather's cover and storm (`cloudK.x`, `cloudK.z`). Cover 0: none.
+//
+// SIM-FED (later): a coarse grid of cloud thickness per coarse column, fed like the world's
+// planes, replaces this body and nothing else: read it at (xz.x - drift, xz.y) / the column's
+// size, bilinear for `soft`, nearest for the cell looks.
+fn clField(xz: vec2<f32>) -> f32 {
+    let cover = u.cloudK.x;
+    var t = 0.0;
+    if (cover > 0.0) {
+        let q = vec2(xz.x - u.cloudK.y, xz.y);
+        let f = 1.0 / max(sk.c1.x, 1.0);
+        let lap = f32(D);
+        let n = 0.5333 * vnoiseZ(q, f, 0, CL_SALT, lap) + 0.2667 * vnoiseZ(q, 2.0 * f, 1, CL_SALT, lap)
+              + 0.1333 * vnoiseZ(q, 4.0 * f, 2, CL_SALT, lap) + 0.0667 * vnoiseZ(q, 8.0 * f, 3, CL_SALT, lap);
+        let thr = 0.75 - 0.5 * cover - 0.1 * u.cloudK.z;
+        t = smoothstep(thr, thr + 0.18, n) * smoothstep(0.0, 0.1, cover);
+    }
+    return t;
+}
+
+// A column's cloud: a nearly flat floor and a domed roof, both meeting at a fifth of the
+// slab's height as the field thins to nothing.
+fn clFloor(f: f32) -> f32 { return sk.c0.x + clH() * 0.2 * (1.0 - f); }
+fn clRoof(f: f32) -> f32 { return sk.c0.x + clH() * (0.2 + 0.8 * f); }
+
+// `soft`: the density (0..1) at world point `p` in a column of field `f`: the column's
+// shape, its surface pushed in by billows (a finer noise, looping as the field does).
+fn clSoftAt(p: vec3<f32>, f: f32) -> f32 {
+    var dens = 0.0;
+    if (f > 0.002) {
+        let lo = clFloor(f);
+        let hi = clRoof(f);
+        let q = vec2(p.x - u.cloudK.y + 0.71 * p.y, p.z + 0.43 * p.y);
+        let det = vnoiseZ(q, 6.0 / max(sk.c1.x, 1.0), 4, CL_SALT + 1, f32(D));
+        let inside = min(p.y - lo, hi - p.y) - 0.35 * (hi - lo) * (1.0 - det);
+        dens = smoothstep(0.0, 0.25 * (hi - lo) + 1.0, inside);
+    }
+    return dens;
+}
+
+// The cloud's colour: `lit` the sun reaching it (0..1), `up` how high in the cloud (0..1,
+// the sky's light). By day the painted clouds' body and shaded underside (storm-coloured as
+// today); at night a dark shape against the sky, no glow; a flash lights it.
+fn clColour(lit: f32, up: f32) -> vec3<f32> {
+    let storm = u.cloudK.z;
+    let sunUp = smoothstep(0.0, 0.15, u.sunK.y);
+    let sunward = clamp(0.2 + 0.8 * lit * sunUp + 0.15 * up, 0.0, 1.0) * (1.0 - 0.7 * storm);
+    let dayCol = mix(u.cloudShade.rgb, u.cloudDay.rgb, sunward) * (1.0 - 0.72 * storm);
+    let nightCol = mix(u.skyC.rgb, u.skyHorizon.rgb, 0.5) * (0.45 + 0.15 * up) * (1.0 - 0.5 * storm);
+    return mix(nightCol, dayCol, u.dayA.w) + u.flashC.rgb * (0.12 + 0.3 * up);
+}
+
+// --- where a ray meets the slab ------------------------------------------------------------
+
+// The span [x, y] of ray o + t d (drawn) the clouds can be on: inside the slab (lowered by
+// the curve's largest drop on screen), before `tEnd` and the draw distance. Empty: y <= x.
+fn clSpan(o: vec3<f32>, d: vec3<f32>, tEnd: f32) -> vec2<f32> {
+    let bendR = length(sk.eye.xz - cam.bend.xy) + max(cam.haze.z, 0.0);
+    let lo = sk.c0.x - rcBendDrop(cam.bend, vec3(cam.bend.x + bendR, 0.0, cam.bend.y));
+    let hi = sk.c0.y;
+    var r = vec2(0.0, tEnd);
+    if (abs(d.y) < 1e-6) {
+        if (o.y < lo || o.y > hi) { r = vec2(1.0, 0.0); }
+    } else {
+        let a = (lo - o.y) / d.y;
+        let b = (hi - o.y) / d.y;
+        r = vec2(max(min(a, b), 0.0), min(max(a, b), tEnd));
+    }
+    if (WRAP_Z && HAZE_ON && cam.haze.z > 0.0) {
+        r.y = min(r.y, rcGroundExit(o, d, sk.eye.xyz, cam.haze.z));
+    } else if (!WRAP_Z) {
+        // A ring's clouds stand over its strip; past it the backdrop stays.
+        let s = skStrip(o, d);
+        r = vec2(max(r.x, s.x), min(r.y, s.y));
+    }
+    // No draw distance: at most four maps of cloud.
+    r.y = min(r.y, r.x + 4.0 * f32(max(W, D)));
+    return r;
+}
+
+// How much of the cloud at drawn point `p` is drawn: the land's fade at the draw distance,
+// and `clear-view`'s cone round the line from the eye to the focus (inside it, in front of
+// the focus, the clouds thin out; elsewhere they stay).
+fn clKeep(p: vec3<f32>) -> f32 {
+    var keep = 1.0 - rcFullHaze(rcGroundDistance(p, sk.eye.xyz));
+    if (clView() == 1) {
+        let rel = p - sk.eye.xyz;
+        let z = dot(rel, cam.fwd.xyz);
+        let focus = sk.c2.y;
+        if (z > 0.0 && z < focus) {
+            let r = length(rel - cam.fwd.xyz * z);
+            let half = 0.5 * f32(rcSize().y) * sk.c2.x;
+            let edge = select(half * sk.v.x, half * sk.right.w * z, skPerspective());
+            let inCone = 1.0 - smoothstep(0.7 * edge, 1.3 * edge, r);
+            keep *= 1.0 - inCone * (1.0 - smoothstep(0.85 * focus, focus, z));
+        }
+    }
+    return keep;
+}
+
+// --- soft: a march -------------------------------------------------------------------------
+
+fn clSoft(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>, px: vec2<u32>) -> vec4<f32> {
+    let len = span.y - span.x;
+    let n = clamp(i32(ceil(len / max(clH() / 6.0, 4.0))), 1, CL_SOFT_STEPS);
+    let dt = len / f32(n);
+    // Each pixel's samples start at its own offset (interleaved gradient noise): no bands.
+    let j = fract(52.9829189 * fract(0.06711056 * f32(px.x) + 0.00583715 * f32(px.y)));
+    let L = u.sunK.xyz;
+    var tr = 1.0;
+    var col = vec3(0.0);
+    for (var i = 0; i < n; i++) {
+        if (tr < 0.01) { break; }
+        var p = o + d * (span.x + (f32(i) + j) * dt);
+        let keep = clKeep(p);
+        p.y += rcBendDrop(cam.bend, p);
+        let f = clField(p.xz);
+        if (f <= 0.002 || keep <= 0.0) { continue; }
+        let dens = clSoftAt(p, f);
+        if (dens <= 0.0) { continue; }
+        let lo = clFloor(f);
+        let hi = clRoof(f);
+        let lit = exp(-CL_SOFT_SIGMA * 0.6 * max(hi - p.y, 0.0) / max(L.y, 0.2));
+        let up = clamp((p.y - lo) / max(hi - lo, 1.0), 0.0, 1.0);
+        let a = 1.0 - exp(-CL_SOFT_SIGMA * dens * keep * dt);
+        col += tr * a * clColour(lit, up);
+        tr *= 1.0 - a;
+    }
+    return vec4(col, 1.0 - tr);
+}
+
+// --- blocky and decks: a DDA over cells --------------------------------------------------
+
+// A cell's size: `sk.c0.z` voxels, stretched along x (and z on a torus) to a whole number a
+// lap, so the cells meet themselves at the wrap.
+fn clCellSize() -> vec3<f32> {
+    let c = max(sk.c0.z, 1.0);
+    var cs = vec3(c);
+    cs.x = f32(W) / max(round(f32(W) / c), 1.0);
+    if (WRAP_Z) { cs.z = f32(D) / max(round(f32(D) / c), 1.0); }
+    return cs;
+}
+
+// Whether world cell `c` holds cloud (x: 1 or 0), and its column's field (y), read at the
+// cell's middle. `blocky`: the cells inside the column's cloud. `decks`: two rows of cells,
+// at three tenths and eight tenths of the slab; the upper one only where the field is over a
+// half (big clouds reach it).
+fn clCellAt(c: vec3<i32>, cs: vec3<f32>) -> vec2<f32> {
+    let centre = (vec3<f32>(c) + 0.5) * cs;
+    let f = clField(centre.xz);
+    var occ = false;
+    if (f > 0.002) {
+        if (clLook() == 3) {
+            let row0 = i32(floor((sk.c0.x + 0.3 * clH()) / cs.y));
+            let row1 = i32(floor((sk.c0.x + 0.8 * clH()) / cs.y));
+            occ = (c.y == row0 && f > 0.04) || (c.y == row1 && f > 0.5);
+        } else {
+            occ = centre.y >= clFloor(f) && centre.y <= clRoof(f);
+        }
+    }
+    return vec2(select(0.0, 1.0, occ), f);
+}
+
+// A cell face's colour (normal `n`): soft light, the sun on the face as deep as it reaches
+// into the column, the sky's light from above.
+fn clCellColour(n: vec3<f32>, c: vec3<i32>, cs: vec3<f32>, f: f32) -> vec3<f32> {
+    let L = u.sunK.xyz;
+    let top = (f32(c.y) + 1.0) * cs.y;
+    var lit = 1.0;
+    var up = 1.0;
+    if (clLook() == 3) {
+        let lower = c.y == i32(floor((sk.c0.x + 0.3 * clH()) / cs.y));
+        lit = select(1.0, 0.45, lower && f > 0.5);
+        up = select(1.0, 0.6, lower);
+    } else {
+        let lo = clFloor(f);
+        let hi = clRoof(f);
+        lit = exp(-CL_SOFT_SIGMA * 0.6 * max(hi - top, 0.0) / max(L.y, 0.2));
+        up = clamp((top - lo) / max(hi - lo, 1.0), 0.0, 1.0);
+    }
+    let facing = clamp(dot(n, L), 0.0, 1.0);
+    let skyward = 0.5 + 0.5 * n.y;
+    return clColour(lit * (0.35 + 0.65 * facing), clamp(0.5 * up + 0.5 * skyward, 0.0, 1.0));
+}
+
+fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
+    let cs = clCellSize();
+    var c = vec3<i32>(floor((o + d * (span.x + 1e-3)) / cs));
+    let pos = d >= vec3(0.0);
+    let st = select(vec3(-1), vec3(1), pos);
+    let dd = select(d, select(vec3(-1e-9), vec3(1e-9), pos), abs(d) < vec3(1e-9));
+    let inv = 1.0 / dd;
+    var tMax = ((vec3<f32>(c) + select(vec3(0.0), vec3(1.0), pos)) * cs - o) * inv;
+    let tDelta = abs(cs * inv);
+    // Entered through the slab's floor or roof; from inside, lit as if facing the eye.
+    var n = select(vec3(0.0, -sign(d.y), 0.0), -d, span.x <= 0.0);
+    var t = span.x;
+    var tr = 1.0;
+    var col = vec3(0.0);
+    for (var i = 0; i < CL_CELL_STEPS; i++) {
+        if (t >= span.y || tr < 0.01) { break; }
+        let tOut = min(min(tMax.x, tMax.y), min(tMax.z, span.y));
+        // Under the curve a cell is drawn its middle's drop lower: read the world's row there.
+        let mid = o + d * (0.5 * (t + tOut));
+        let drop = rcBendDrop(cam.bend, mid);
+        let wc = vec3(c.x, i32(floor(((f32(c.y) + 0.5) * cs.y + drop) / cs.y)), c.z);
+        let at = clCellAt(wc, cs);
+        if (at.x > 0.0) {
+            let a = (1.0 - exp(-CL_CELL_SIGMA * max(tOut - t, 0.0))) * clKeep(mid);
+            col += tr * a * clCellColour(n, wc, cs, at.y);
+            tr *= 1.0 - a;
+        }
+        if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
+            t = tMax.x;
+            c.x += st.x;
+            tMax.x += tDelta.x;
+            n = vec3(-f32(st.x), 0.0, 0.0);
+        } else if (tMax.y <= tMax.z) {
+            t = tMax.y;
+            c.y += st.y;
+            tMax.y += tDelta.y;
+            n = vec3(0.0, -f32(st.y), 0.0);
+        } else {
+            t = tMax.z;
+            c.z += st.z;
+            tMax.z += tDelta.z;
+            n = vec3(0.0, 0.0, -f32(st.z));
+        }
+    }
+    return vec4(col, 1.0 - tr);
+}
+
+// --- what the atmosphere pass calls ----------------------------------------------------------
+
+// The volumes along ray o + t d up to `tSurface` (what it met; SKY_DEPTH none), premultiplied
+// (colour, coverage). Nothing for `off`, the painted sky's look, or a clear sky.
+fn clVolume(o: vec3<f32>, d: vec3<f32>, tSurface: f32, px: vec2<u32>) -> vec4<f32> {
+    var r = vec4(0.0);
+    let look = clLook();
+    if (clView() != 2 && look > 0 && u.cloudK.x > 0.0) {
+        let span = clSpan(o, d, tSurface);
+        if (span.y > span.x) {
+            if (look == 1) {
+                r = clSoft(o, d, span, px);
+            } else {
+                r = clCells(o, d, span);
+            }
+        }
+    }
+    return r;
+}
+
+// How much a cloud's shadow darkens drawn point `point` (drawn, so lifted by the curve's drop
+// to the world's): the same field along the sun ray through the slab, times the shadow's
+// strength, the day and the sun's height. Whatever the view (`off` keeps its shadows).
+fn clShadowAt(point: vec3<f32>) -> f32 {
+    var s = 0.0;
+    let L = u.sunK.xyz;
+    let strength = sk.c1.z * u.dayA.w * smoothstep(0.03, 0.15, L.y);
+    var pw = point;
+    pw.y += rcBendDrop(cam.bend, point);
+    if (strength > 0.0 && u.cloudK.x > 0.0 && clLook() > 0 && pw.y < sk.c0.x) {
+        let h = clH();
+        if (clLook() == 1) {
+            var tau = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let y = sk.c0.x + h * (f32(k) + 0.5) / 4.0;
+                let xz = pw.xz + L.xz * ((y - pw.y) / L.y);
+                let p = vec3(xz.x, y, xz.y);
+                let f = clField(xz);
+                if (f > 0.002) { tau += CL_SOFT_SIGMA * clSoftAt(p, f) * (h / 4.0) / L.y; }
+            }
+            s = 1.0 - exp(-tau);
+        } else {
+            let cs = clCellSize();
+            let r0 = i32(floor(sk.c0.x / cs.y));
+            let r1 = i32(floor((sk.c0.y - 1e-3) / cs.y));
+            var tr = 1.0;
+            for (var r = r0; r <= min(r1, r0 + 23); r++) {
+                let y = (f32(r) + 0.5) * cs.y;
+                let xz = pw.xz + L.xz * ((y - pw.y) / L.y);
+                let c = vec3<i32>(floor(vec3(xz.x, y, xz.y) / cs));
+                if (clCellAt(c, cs).x > 0.0) { tr *= exp(-CL_CELL_SIGMA * cs.y / L.y); }
+            }
+            s = 1.0 - tr;
+        }
+    }
+    return s * strength;
+}
+
+// The far deck: past the draw distance the field goes on, unresolved, as a layer at the
+// slab's middle height. A ray that would meet it beyond the distance (low in the sky) takes
+// its mean colour, by how much of the sky the cover fills; nothing when the eye is above it.
+fn clFar(d: vec3<f32>) -> vec4<f32> {
+    var r = vec4(0.0);
+    let cover = u.cloudK.x;
+    let rise = 0.5 * (sk.c0.x + sk.c0.y) - sk.eye.y;
+    if (sk.c1.w > 0.5 && clView() != 2 && clLook() > 0 && cover > 0.0 && rise > 0.0
+        && WRAP_Z && HAZE_ON && cam.haze.z > 0.0) {
+        let tanE = d.y / max(length(d.xz), 1e-4);
+        let at = rise / cam.haze.z;
+        let a = smoothstep(0.1, 0.9, cover) * (1.0 - smoothstep(0.7 * at, 1.15 * at, tanE));
+        r = vec4(clColour(0.55, 0.5), a);
+    }
+    return r;
+}

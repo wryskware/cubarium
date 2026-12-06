@@ -2064,6 +2064,8 @@ impl Shared {
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
         look.horizon = crate::sink::gpu::voxel::horizon_of(&self.cfg.light);
+        look.clouds = crate::sink::gpu::voxel::clouds_of(&self.cfg.render);
+        look.capture_clouds = self.cfg.render.clouds_weather.forced();
         look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
@@ -2689,6 +2691,7 @@ impl Shared {
         // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
         let figure_controls = self.apply_figure_controls(st);
         st.sink.renderer.capture_day = fs.look.capture_day;
+        st.sink.renderer.capture_clouds = fs.look.capture_clouds;
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();

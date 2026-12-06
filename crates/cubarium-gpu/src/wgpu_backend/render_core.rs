@@ -56,6 +56,7 @@ pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
 pub mod horizon;
+pub mod clouds;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -186,6 +187,12 @@ pub struct CoreLook {
     /// HORIZON: where a torus's copies stop and how the land ends there ([`horizon`]);
     /// `Today` (the default) is the torus haze alone, as before. Rings ignore it.
     pub horizon: horizon::Horizon,
+    /// CLOUDS: how the clouds are drawn ([`clouds`]); `Sky` (the default) is today's painted
+    /// clouds.
+    pub clouds: clouds::Clouds,
+    /// CLOUDS: the sky's cloud cover and storm held at these (0..1 each) for a capture; `None`
+    /// follows the world's weather.
+    pub capture_clouds: Option<[f32; 2]>,
     pub aa: Antialias,
     /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
     pub skip: bool,
@@ -362,6 +369,8 @@ impl CoreLook {
             far_cover: None,
             haze: true,
             horizon: horizon::Horizon::TODAY,
+            clouds: clouds::Clouds::SKY,
+            capture_clouds: None,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
             water: true,
@@ -1018,11 +1027,12 @@ const MAX_REGIONS: usize = 64;
 /// kernels are composed after the mesh shade's, `super::mesh_core::water`.)
 pub fn source() -> Result<String> {
     Ok(format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         super::shader::compose("voxel.wgsl")?,
         strip_imports(include_str!("../../shaders/rcore.wgsl")),
         strip_imports(include_str!("../../shaders/rcore_water.wgsl")),
-        sky::SKY
+        sky::SKY,
+        sky::CLOUDS
     ))
 }
 pub(crate) const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
@@ -3708,7 +3718,7 @@ impl RenderCore {
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water, jitter,
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, &params, look.water, jitter,
                 resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.

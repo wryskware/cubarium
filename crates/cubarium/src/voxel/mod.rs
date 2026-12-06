@@ -594,6 +594,27 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+    /// CLOUDS: how clouds are drawn (`sky` the painted clouds, as before; `soft`, `blocky`,
+    /// `decks` volumes in a slab over the map; [`cubarium_voxel::registry::clouds`]).
+    pub clouds: cubarium_voxel::registry::Clouds,
+    /// CLOUDS: the slab's floor, voxels above the map's top.
+    pub clouds_base: f32,
+    /// CLOUDS: the slab's thickness, voxels.
+    pub clouds_thickness: f32,
+    /// CLOUDS: the cloud field's largest feature, voxels.
+    pub clouds_size: f32,
+    /// CLOUDS `blocky`, `decks`: a cloud cell's side, voxels.
+    pub clouds_cell: f32,
+    /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
+    pub clouds_shadow: f32,
+    /// CLOUDS: whether the volumes hide the play area (`solid`, `clear-view`, `off`).
+    pub clouds_view: cubarium_voxel::registry::CloudView,
+    /// CLOUDS `clear-view`: the clear cone's radius, a share of the picture's half-height.
+    pub clouds_clear_share: f32,
+    /// CLOUDS: the field goes on past the draw distance as a far deck.
+    pub clouds_far: bool,
+    /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
+    pub clouds_weather: cubarium_voxel::registry::CloudWeather,
 }
 
 impl RenderConfig {
@@ -619,6 +640,16 @@ impl Default for RenderConfig {
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
             meadow: Default::default(),
+            clouds: cubarium_voxel::registry::CloudsConfig::default().clouds,
+            clouds_base: cubarium_voxel::registry::CloudsConfig::default().clouds_base,
+            clouds_thickness: cubarium_voxel::registry::CloudsConfig::default().clouds_thickness,
+            clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
+            clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
+            clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
+            clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
+            clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
+            clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
+            clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
         }
     }
 }
