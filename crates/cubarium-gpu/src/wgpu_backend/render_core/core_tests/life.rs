@@ -469,7 +469,7 @@ fn vine_figure_occlusion(base: CoreLook) {
     core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model], live: Some(live), ..Default::default() })).unwrap();
     core.set_fine_poses(vec![IDENTITY; 2]);
     core.set_fine_instances(vec![
-        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)), tint: 0 } },
     ], LodLook { fade_s: 0.0, ..Default::default() }, Some(0));
 
     // The rig is four voxels long along +x. At 16 pixels per voxel, the
@@ -1467,7 +1467,7 @@ fn the_render_scale_changes_no_fine_level_and_the_figure_still_picks() {
     assert!(px > 1.0, "fixture: a world voxel spans {px} output pixels");
     let target_px = px * finest * 1.25f32.exp2();
     core.set_fine_instances(vec![
-        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)) } },
+        FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: Some((0, 2)), tint: 0 } },
     ], LodLook { target_px, hysteresis: 0.25, fade_s: 0.0 }, None);
 
     let base = CoreLook { water: false, haze: false, life: true, ..plain() };

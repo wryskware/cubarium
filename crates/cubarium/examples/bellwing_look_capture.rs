@@ -1,0 +1,729 @@
+//! BELLWING-LOOK (2026-12-06): the bellwing's new fine rig and its nectar pigment in the app's
+//! fine pass, headless (never a window). Built with `--features rtx`.
+//!
+//! ```text
+//! bellwing_look_capture sheet|film|smoke OUT --config TOML [--root DIR] [--bellwing-rig DIR] [--size WxHxD] [--gain G]
+//! ```
+//!
+//! The fixture: the config's world founded small (160 x 160, seed 53, 11:00) with its own
+//! founders, run [`WARM_S`] (four hours of its 24-hour clock, so 15:00) so the first bloomcrowns flower and
+//! the bellwings wake and sip; nothing is placed or steered. The flower is where the longest sip
+//! of the recorded pool happens. (A fresh world's bloomcrowns are not in flower, and a bellwing
+//! spends most of the day perched: with no warm-up no bellwing is flying by a flower.)
+//! The camera is the app's free camera (perspective, 35 degrees of view) at the game's
+//! 45-degree pitch, in the app's default look ([`free_cam::app_look`]).
+//!
+//! - `sheet OUT`: stills (`OUT/stills/*.png`) for `bellwing_look_sheet.py`: today's coarse
+//!   bellwing and the new one at the closest zoom and at the opening zoom (a lap across); the
+//!   new one at pigment none, half and full magenta and amber (`render.fine.pigment_override`);
+//!   one hovering by the flower (seen clear of crowns where one is), one sipping and one
+//!   perched (each its own pigment), all framed away from the ring's seams ([`off_seam`]).
+//! - `film OUT [--gain G]`: 14 s real time, 1920 x 1080 (`bellwing-move.mkv`, lossless): the
+//!   first bellwing found that flies in and sips at a bloomcrown, its magenta rising, followed
+//!   from a quarter of the film before its sip; after the warm-up the pigment gain is `G` times
+//!   the shipped one (`fauna.founders.bellwing.pigment.gain`) so the lip turns within the film.
+//! - `world5 OUT --save DIR`: a bellwing as it is in a saved world (the owner's World 5) at the
+//!   opening and the closest zoom (`world5-opening.png`, `world5-closest.png`).
+//! - `probe OUT [--seconds S] [--every E]`: no GPU; what the bellwings do, every `E` seconds.
+//! - `smoke OUT`: both at 320 x 180, a few frames.
+#![forbid(unsafe_code)]
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use cubarium::sink::gpu::voxel::hosted::free_cam;
+use cubarium::sink::gpu::voxel::{Offscreen, OffscreenOptions, SinkTarget, VoxelGpuSink};
+use cubarium::voxel::figure::PlantDraw;
+use cubarium::voxel::project::Projection;
+use cubarium::voxel::{Lighting, VoxelConfig};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreView};
+use cubarium_voxel_fauna::{Animal, FaunaView, Founder, MobilityMode};
+use cubarium_voxel_flora::{FloraView, Species};
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+const FPS: u32 = 60;
+const HZ: f64 = cubarium_voxel::TICK_HZ as f64;
+const PITCH: f32 = 45.0;
+const YAW: f32 = 25.0;
+/// The warm-up before the pool is recorded, seconds of sim time: the probe (`probe`) found the
+/// first bloomcrown sips about 2 minutes in, two to four bellwings sipping at once from 7, and
+/// 3 to 12 bloomcrowns in flower (not 2) from 19 to 25 minutes, so sips away from the seam.
+const WARM_S: f64 = 1200.0;
+/// The film's framing: voxels across the picture, and how far above the body's anchor it aims.
+const FILM_ACROSS: f32 = 7.0;
+const FILM_LIFT: f32 = 0.9;
+/// The closest the app's camera comes (`ZOOM_MIN`, eye to focus, world voxels).
+const CLOSEST: f32 = cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+/// The shipped gain (`cubarium_voxel_fauna::pigment::BELLWING_PIGMENT_GAIN`).
+const GAIN: f64 = cubarium_voxel_fauna::pigment::BELLWING_PIGMENT_GAIN;
+
+struct Run {
+    out: PathBuf,
+    log: String,
+    t0: Instant,
+}
+
+impl Run {
+    fn note(&mut self, s: impl AsRef<str>) {
+        let line = format!("[{:7.1} s] {}", self.t0.elapsed().as_secs_f64(), s.as_ref());
+        println!("{line}");
+        self.log.push_str(&line);
+        self.log.push('\n');
+        let _ = std::fs::write(self.out.join("log.txt"), &self.log);
+    }
+}
+
+struct Fixture {
+    sim: Sim,
+    /// Where the pictures are centred: the sip site, once picked.
+    flower: [f32; 3],
+}
+
+fn is_bellwing(a: &Animal) -> bool {
+    a.founder == Some(Founder::Bellwing)
+}
+
+fn fixture(cfg: &VoxelConfig, gain: f64, warm_s: f64, run: &mut Run) -> Result<Fixture> {
+    let mut params = cfg.sim.clone();
+    params.world.day.start_hour = 11.0;
+    if gain != 1.0 {
+        let founders = params.fauna.entry("founders").or_insert_with(|| toml::Value::Table(Default::default()));
+        let bw = founders.as_table_mut().context("[fauna.founders]")?.entry("bellwing").or_insert_with(|| toml::Value::Table(Default::default()));
+        let pg = bw.as_table_mut().context("[fauna.founders.bellwing]")?.entry("pigment").or_insert_with(|| toml::Value::Table(Default::default()));
+        pg.as_table_mut().context("pigment")?.insert("gain".into(), toml::Value::Float(GAIN * gain));
+    }
+    let prepared = cubarium_session::prepare_new(&params, &cubarium_session::WorldSpec { seed: Some(53), ..Default::default() })?;
+    let (world, flora, fauna) = (prepared.world, prepared.flora, prepared.fauna);
+    ensure!(gain == 1.0 || (fauna.config().founder(Founder::Bellwing).pigment.gain - GAIN * gain).abs() < 1e-9, "the gain did not take");
+    let mut sim = Sim::ambient(world, flora, fauna, params.sim_config());
+    sim.world_mut().set_water_every(1);
+    let mut f = Fixture { sim, flower: [0.0; 3] };
+    for _ in 0..(warm_s * HZ) as usize {
+        f.sim.step();
+    }
+    let c = f.sim.world().config().clone();
+    let fv = f.sim.flora().view();
+    let blooms = fv.stands.iter().filter(|s| s.species == Species::Bloomcrown);
+    let flowering = blooms.clone().filter(|s| s.crop.phase == cubarium_voxel_flora::CropPhase::Flower).count();
+    run.note(format!("world {}x{}x{}, warmed {warm_s} s: {} bellwings, {flowering} of {} bloomcrowns in flower", c.width, c.height, c.depth,
+        f.sim.fauna().view().animals.iter().filter(|a| is_bellwing(a)).count(), blooms.count()));
+    Ok(f)
+}
+
+fn record(f: &mut Fixture, ticks: usize) -> Vec<Vec<Animal>> {
+    (0..ticks).map(|_| {
+        f.sim.step();
+        f.sim.fauna().view().animals.to_vec()
+    }).collect()
+}
+
+/// Voxels a picture's subject keeps from the ring's seams.
+const SEAM_MARGIN: f32 = 8.0;
+
+/// Whether `p` is at least [`SEAM_MARGIN`] from the ring's seams. The fine pass picks an
+/// instance's level from its first lap's place (`FinePass` `level_pick(pos)`), so a body across
+/// a seam from the camera's focus is drawn at the coarsest level however near it is: the
+/// pictures are framed away from the seams.
+fn off_seam(f: &Fixture, p: [f32; 3]) -> bool {
+    let c = f.sim.world().config();
+    let inside = |v: f32, span: f32| v >= SEAM_MARGIN && v <= span - SEAM_MARGIN;
+    inside(p[0], c.width as f32) && (!c.topology.wraps_z() || inside(p[2], c.depth as f32))
+}
+
+/// The longest sipping bout of any bellwing in `ticks` away from the seams: its middle tick
+/// and the body.
+fn longest_sip(f: &Fixture, ticks: &[Vec<Animal>]) -> Option<(usize, u64)> {
+    let mut open = std::collections::HashMap::<u64, usize>::new();
+    let mut best: Option<(usize, usize, u64)> = None;
+    let close = |best: &mut Option<(usize, usize, u64)>, id: u64, start: usize, end: usize| {
+        if best.is_none_or(|b| end - start > b.0) {
+            *best = Some((end - start, start, id));
+        }
+    };
+    for (k, animals) in ticks.iter().enumerate() {
+        let now: std::collections::HashSet<u64> = animals.iter()
+            .filter(|a| is_bellwing(a) && eating(a) && body_at(f, animals, a.id).is_some_and(|p| off_seam(f, p)))
+            .map(|a| a.id).collect();
+        for &id in &now {
+            open.entry(id).or_insert(k);
+        }
+        let ended: Vec<(u64, usize)> = open.iter().filter(|(id, _)| !now.contains(id)).map(|(&id, &s)| (id, s)).collect();
+        for (id, start) in ended {
+            open.remove(&id);
+            close(&mut best, id, start, k);
+        }
+    }
+    for (id, start) in open {
+        close(&mut best, id, start, ticks.len());
+    }
+    best.map(|(len, start, id)| (start + len / 2, id))
+}
+
+fn body_at(f: &Fixture, animals: &[Animal], id: u64) -> Option<[f32; 3]> {
+    let v = f.sim.world().config().voxel_m;
+    animals.iter().find(|a| a.id == id).map(|a| [(a.pose.x / v) as f32, (a.pose.y_m / v) as f32 + 0.8, (a.pose.z / v) as f32])
+}
+
+/// Where `p` is nearest `near` round the ring.
+fn unwrap(f: &Fixture, p: [f32; 3], near: [f32; 3]) -> [f32; 3] {
+    let c = f.sim.world().config();
+    let (w, d) = (c.width as f32, c.depth as f32);
+    [p[0] - w * ((p[0] - near[0]) / w).round(), p[1], p[2] - d * ((p[2] - near[2]) / d).round()]
+}
+
+fn eating(a: &Animal) -> bool {
+    a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0
+}
+
+// --- drawing ----------------------------------------------------------------------------
+
+fn new_sink(cfg: &VoxelConfig, f: &Fixture) -> Result<VoxelGpuSink<Offscreen>> {
+    let mut cfg = cfg.clone();
+    cfg.sim.world = f.sim.world().config().clone();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    VoxelGpuSink::offscreen_with(&cfg, proj, cubarium::voxel::load_models(&cfg), OffscreenOptions::default())
+}
+
+fn stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, animals: &[Animal], tick: u64) -> Result<()> {
+    let mut wv = f.sim.world().view();
+    wv.tick = tick;
+    let fv: FloraView<'_> = f.sim.flora().view();
+    let av = FaunaView { animals, ..f.sim.fauna().view() };
+    let started = Instant::now();
+    loop {
+        if sink.stage_view(&wv, fv, av) && !sink.light_pending() {
+            return Ok(());
+        }
+        ensure!(started.elapsed() < Duration::from_secs(60), "the sky plane never arrived");
+        sink.wait_sky(Duration::from_millis(20));
+    }
+}
+
+/// One app frame of tick `k` at presenter time `t` (seconds from `film0`).
+#[allow(clippy::too_many_arguments)]
+fn frame<T: SinkTarget>(
+    sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], last: &mut Option<usize>, film0: Instant, k: usize, t: f64, view: &CoreView, size: (u32, u32), look: CoreLook,
+) -> Result<free_cam::FreeFrame> {
+    let k = k.min(ticks.len() - 1);
+    let mut upload = false;
+    if *last != Some(k) {
+        stage(sink, f, &ticks[k], 1000 + k as u64)?;
+        *last = Some(k);
+        upload = true;
+    }
+    sink.set_presenter_clock(Some(film0 + Duration::from_secs_f64(t)));
+    sink.set_clock(1000 + k as u64, (t * HZ).fract());
+    sink.free_frame(view, look, size, upload)
+}
+
+fn camera(focus: [f32; 3], across: f32, size: (u32, u32)) -> CoreView {
+    CoreCamera::framing(focus, YAW, PITCH, free_cam::FOV_Y_DEG, across, size).view(size)
+}
+
+fn closest(focus: [f32; 3], size: (u32, u32)) -> CoreView {
+    CoreCamera::perspective(focus, YAW, PITCH, free_cam::FOV_Y_DEG, CLOSEST).view(size)
+}
+
+fn rgb(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+struct Pipe {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl Pipe {
+    fn new(path: &Path, size: (u32, u32)) -> Result<Pipe> {
+        let mut child = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{}x{}", size.0, size.1), "-r", &FPS.to_string(), "-i", "-"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("ffmpeg")?;
+        let stdin = child.stdin.take();
+        Ok(Pipe { child, stdin })
+    }
+    fn put(&mut self, rgba: &[u8]) -> Result<()> {
+        self.stdin.as_mut().context("closed")?.write_all(&rgb(rgba))?;
+        Ok(())
+    }
+    fn finish(mut self) -> Result<()> {
+        drop(self.stdin.take());
+        ensure!(self.child.wait()?.success(), "ffmpeg failed");
+        Ok(())
+    }
+}
+
+/// Settle the level picks and pose fades on one tick: `n` frames, half a second.
+#[allow(clippy::too_many_arguments)]
+fn still<T: SinkTarget>(
+    sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], last: &mut Option<usize>, film0: Instant, k: usize, t0: f64, view: &CoreView, size: (u32, u32), path: &Path,
+) -> Result<f64> {
+    let mut t = t0;
+    let mut fr = None;
+    for _ in 0..40 {
+        t += 1.0 / f64::from(FPS);
+        fr = Some(frame(sink, f, ticks, last, film0, k, t, view, size, free_cam::app_look())?);
+    }
+    let fr = fr.unwrap();
+    cubarium_gpu::target::write_png(path, size.0, size.1, &fr.rgba)?;
+    Ok(t)
+}
+
+fn warm<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], run: &mut Run) -> Result<()> {
+    let tiny = (160u32, 90u32);
+    let view = camera(f.flower, 40.0, tiny);
+    let mut last = None;
+    let at = Instant::now();
+    for i in 0..400 {
+        frame(sink, f, ticks, &mut last, Instant::now(), 0, 0.0, &view, tiny, free_cam::app_look())?;
+        if sink.free_core_state().is_some_and(|s| s.0) && i >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    run.note(format!("warm in {:.1} s; fine {:?}", at.elapsed().as_secs_f64(), sink.fine_stats()));
+    Ok(())
+}
+
+/// Whether the camera at `dist` voxels from `p` (the game's yaw and pitch) sees the body with
+/// no terrain cell or plant crown between them, and no lanternberry (a light) within 6 voxels.
+fn clear_view(f: &Fixture, p: [f32; 3], dist: f32) -> bool {
+    let eye = CoreCamera::perspective(p, YAW, PITCH, free_cam::FOV_Y_DEG, dist).eye();
+    let wv = f.sim.world().view();
+    let c = f.sim.world().config();
+    let (w, d) = (c.width as f32, c.depth as f32);
+    let fl = f.sim.flora();
+    let fc = fl.config();
+    let near = |a: f32, b: f32, span: f32| {
+        let x = (a - b).abs() % span;
+        x.min(span - x)
+    };
+    let steps = (dist / 0.25) as usize;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let q: [f32; 3] = std::array::from_fn(|j| eye[j] + (p[j] - eye[j]) * t);
+        if q[1] < 0.0 || q[1] >= c.height as f32 {
+            continue;
+        }
+        if q[2] >= 0.0 && q[2] < d && wv.is_solid(q[0].floor() as i64, q[1].floor() as u32, q[2].floor() as u32) {
+            return false;
+        }
+    }
+    for st in fl.view().stands {
+        let sc = fc.species(st.species);
+        let (h, r) = (sc.crown_height(st.wood, c.voxel_m) as f32, sc.crown_radius(st.wood, c.voxel_m) as f32);
+        let (sx, sy, sz) = (st.site.x as f32 + 0.5, st.site.y as f32, st.site.z as f32 + 0.5);
+        if st.species == cubarium_voxel_flora::Species::Lanternberry && near(p[0], sx, w).hypot(near(p[2], sz, d)) < 6.0 {
+            return false;
+        }
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let q: [f32; 3] = std::array::from_fn(|j| eye[j] + (p[j] - eye[j]) * t);
+            if near(q[0], sx, w).hypot(near(q[2], sz, d)) < r + 0.75 && q[1] > sy - 1.0 && q[1] < sy + h + 1.0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A tick and body: flying, not sipping, within `reach` voxels of the flower, seen clear from
+/// 6 voxels (the widest close panel) — the nearest such moment to the middle of the pool.
+fn pick(f: &Fixture, ticks: &[Vec<Animal>], reach: f32, clear: bool) -> Option<(usize, u64)> {
+    let mut best: Option<(usize, u64, f32)> = None;
+    for (k, animals) in ticks.iter().enumerate().step_by(4) {
+        for a in animals.iter().filter(|a| is_bellwing(a) && a.mobility.mode == MobilityMode::Fly && !eating(a)) {
+            let Some(at) = body_at(f, animals, a.id) else { continue };
+            if !off_seam(f, at) {
+                continue;
+            }
+            let p = unwrap(f, at, f.flower);
+            let dist = (p[0] - f.flower[0]).hypot(p[2] - f.flower[2]);
+            if dist > reach {
+                continue;
+            }
+            let score = (k as f32 - ticks.len() as f32 / 2.0).abs() + 10.0 * dist;
+            if best.is_none_or(|b| score < b.2) && (!clear || clear_view(f, at, 6.0)) {
+                best = Some((k, a.id, score));
+            }
+        }
+    }
+    best.map(|b| (b.0, b.1))
+}
+
+fn sheet(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
+    let mut f = fixture(cfg, 1.0, if smoke { 1.0 } else { WARM_S }, run)?;
+    let ticks = record(&mut f, if smoke { 40 } else { (90.0 * HZ) as usize });
+    let sip = longest_sip(&f, &ticks);
+    if let Some((k, id)) = sip {
+        f.flower = body_at(&f, &ticks[k], id).context("the sipper")?;
+    } else {
+        let fv = f.sim.flora().view();
+        let stand = fv.stands.iter().filter(|s| s.species == Species::Bloomcrown).max_by(|a, b| a.nectar.total_cmp(&b.nectar)).context("no bloomcrown")?;
+        f.flower = [stand.site.x as f32 + 0.5, stand.site.y as f32 + 1.0, stand.site.z as f32 + 0.5];
+    }
+    run.note(format!("the flower (the longest sip's site): {:?}", f.flower));
+    // Hovering: flying, not sipping, by the flower; else flying anywhere.
+    let fly = pick(&f, &ticks, 3.0, true).or_else(|| pick(&f, &ticks, 30.0, true)).or_else(|| pick(&f, &ticks, f32::MAX, true))
+        .inspect(|_| run.note("hovering: seen clear"))
+        .or_else(|| pick(&f, &ticks, f32::MAX, false))
+        .context("no bellwing flew in the pool")?;
+    run.note(format!("flying: tick {} body {}; sipping: {sip:?}", fly.0, fly.1));
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = if smoke { (320, 180) } else { (1280, 720) };
+    let dir = run.out.join("stills");
+    std::fs::create_dir_all(&dir)?;
+    let rigs = cfg.render.fine.rigs.clone();
+    let mut today = rigs.clone();
+    today.remove("bellwing");
+    let film0 = Instant::now();
+    let mut t = 0.0;
+    let mut last = None;
+    let at = |k: usize, id: u64| body_at(&f, &ticks[k], id).unwrap_or(f.flower);
+    let fly_at = unwrap(&f, at(fly.0, fly.1), f.flower);
+    for a in ticks[fly.0].iter().filter(|a| is_bellwing(a)) {
+        let p = unwrap(&f, at(fly.0, a.id), fly_at);
+        let d = (0..3).map(|j| (p[j] - fly_at[j]).powi(2)).sum::<f32>().sqrt();
+        if d < 12.0 {
+            run.note(format!("  bellwing {} {d:.1} vox from the hovering one: {:?}/{:?} at {p:?}", a.id, a.mobility.mode, a.state));
+        }
+    }
+    let width = f.sim.world().config().width as f32;
+    for (name, set) in [("today", &today), ("new", &rigs)] {
+        sink.set_fine_rigs(set.clone())?;
+        sink.set_fine_pigment_override(None);
+        t = still(&mut sink, &f, &ticks, &mut last, film0, fly.0, t, &closest(fly_at, size), size, &dir.join(format!("{name}-closest.png")))?;
+        t = still(&mut sink, &f, &ticks, &mut last, film0, fly.0, t, &camera(fly_at, width, size), size, &dir.join(format!("{name}-opening.png")))?;
+        run.note(format!("{name}: fine {:?}", sink.fine_stats()));
+    }
+    for (label, amounts) in [("none", [0.0, 0.0]), ("magenta-half", [0.5, 0.0]), ("magenta-full", [1.0, 0.0]), ("amber-half", [0.0, 0.5]), ("amber-full", [0.0, 1.0]), ("mix-full", [1.0, 1.0])] {
+        sink.set_fine_pigment_override(Some(amounts));
+        t = still(&mut sink, &f, &ticks, &mut last, film0, fly.0, t, &camera(fly_at, 3.0, size), size, &dir.join(format!("pigment-{label}.png")))?;
+    }
+    sink.set_fine_pigment_override(None);
+    t = still(&mut sink, &f, &ticks, &mut last, film0, fly.0, t, &camera(fly_at, 6.0, size), size, &dir.join("hovering.png"))?;
+    run.note(format!("hovering: fine levels drawn {:?}", sink.free_fine_picks().iter().map(|pk| pk.level).collect::<Vec<_>>()));
+    // A perched one (landed bellwings hold the still hovering pose), the nearest to the hoverer.
+    let perched = ticks[fly.0].iter().filter(|a| is_bellwing(a) && a.mobility.mode == MobilityMode::Perched && body_at(&f, &ticks[fly.0], a.id).is_some_and(|p| off_seam(&f, p)))
+        .map(|a| (a.id, unwrap(&f, at(fly.0, a.id), fly_at)))
+        .min_by(|a, b| {
+            let d = |p: [f32; 3]| (p[0] - fly_at[0]).hypot(p[2] - fly_at[2]);
+            d(a.1).total_cmp(&d(b.1))
+        });
+    if let Some((id, p)) = perched {
+        run.note(format!("perched body {id} at {p:?}"));
+        t = still(&mut sink, &f, &ticks, &mut last, film0, fly.0, t, &camera(p, 6.0, size), size, &dir.join("perched.png"))?;
+        run.note(format!("perched: fine levels drawn {:?}", sink.free_fine_picks().iter().map(|pk| pk.level).collect::<Vec<_>>()));
+    }
+    if let Some((k, id)) = sip {
+        let p = unwrap(&f, at(k, id), f.flower);
+        let a = ticks[k].iter().find(|a| a.id == id).context("the sipper")?;
+        run.note(format!("sipping body {id} at tick {k}: pigment {:?}, state {:?}", a.pigment, a.state));
+        note_flowers(&f, &ticks[k], id, run);
+        still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(p, 6.0, size), size, &dir.join("sipping.png"))?;
+    } else {
+        run.note("no bellwing sipped in the pool: no sipping still");
+    }
+    Ok(())
+}
+
+/// What the bellwings do (no GPU), every `every` seconds of sim time: their modes and states,
+/// how many sip, and the bloomcrowns in flower and holding nectar.
+fn probe(cfg: &VoxelConfig, run: &mut Run, seconds: f64, every: f64) -> Result<()> {
+    let mut f = fixture(cfg, 1.0, 0.0, run)?;
+    for s in 0..((seconds / every) as usize) {
+        let ticks = record(&mut f, (HZ * every) as usize);
+        let animals: Vec<&Animal> = ticks.last().context("no tick")?.iter().filter(|a| is_bellwing(a)).collect();
+        let mut modes = std::collections::BTreeMap::<String, usize>::new();
+        for a in &animals {
+            *modes.entry(format!("{:?}/{:?}", a.mobility.mode, a.state)).or_default() += 1;
+        }
+        let sipping_ticks: usize = ticks.iter().map(|t| t.iter().filter(|a| is_bellwing(a) && eating(a)).count()).sum();
+        let fv = f.sim.flora().view();
+        let blooms: Vec<_> = fv.stands.iter().filter(|s| s.species == Species::Bloomcrown).collect();
+        let flowering = blooms.iter().filter(|s| s.crop.phase == cubarium_voxel_flora::CropPhase::Flower).count();
+        let with = blooms.iter().filter(|s| s.nectar > 0.0).count();
+        run.note(format!(
+            "t {:5.0} s: {} bellwings {modes:?}; {sipping_ticks} body-ticks sipping in the window; bloomcrowns {} ({flowering} in flower, {with} holding nectar)",
+            (s + 1) as f64 * every, animals.len(), blooms.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Where bellwings sip (no GPU): after `warm_s`, for `seconds`, each sipping body-tick at a
+/// stand (its `last_bloom`), the body's anchor against the stand's site and crown, by species.
+fn sips(cfg: &VoxelConfig, run: &mut Run, warm_s: f64, seconds: f64) -> Result<()> {
+    let f = fixture(cfg, 1.0, warm_s, run)?;
+    let mut f = f;
+    let fc = f.sim.flora().config().clone();
+    let vm = f.sim.world().config().voxel_m;
+    let mut rows: std::collections::BTreeMap<String, Vec<(f32, f32, f32)>> = Default::default();
+    let mut vine = 0usize;
+    let mut examples = Vec::new();
+    for _ in 0..(seconds * HZ) as usize {
+        let animals = record(&mut f, 1).pop().context("no tick")?;
+        let fv = f.sim.flora().view();
+        for a in animals.iter().filter(|a| is_bellwing(a) && eating(a) && a.mobility.mode == MobilityMode::Fly) {
+            match a.last_bloom {
+                Some(cubarium_voxel_fauna::Bloom::Stand(site)) => {
+                    let Some(st) = fv.stand_at(site) else { continue };
+                    let Some(p) = body_at(&f, &animals, a.id) else { continue };
+                    let q = unwrap(&f, [site.x as f32 + 0.5, site.y as f32, site.z as f32 + 0.5], p);
+                    let sc = fc.species(st.species);
+                    let top = site.y as f32 + sc.crown_height(st.wood, vm) as f32;
+                    let across = (q[0] - p[0]).hypot(q[2] - p[2]);
+                    let anchor_y = p[1] - 0.8;
+                    rows.entry(format!("{:?}", st.species)).or_default().push((across, anchor_y - top, anchor_y - site.y as f32));
+                    if examples.len() < 6 && (across > 3.0 || (anchor_y - top).abs() > 3.0) {
+                        examples.push(format!("body {} at {p:?} sips {:?} at {site:?} (crown top y {top:.1})", a.id, st.species));
+                    }
+                }
+                Some(cubarium_voxel_fauna::Bloom::Vine(_)) => vine += 1,
+                None => {}
+            }
+        }
+    }
+    for (sp, v) in &rows {
+        let mut a: Vec<f32> = v.iter().map(|r| r.0).collect();
+        let mut t: Vec<f32> = v.iter().map(|r| r.1).collect();
+        a.sort_by(f32::total_cmp);
+        t.sort_by(f32::total_cmp);
+        let q = |x: &[f32], k: f32| x[((x.len() - 1) as f32 * k) as usize];
+        run.note(format!("{sp}: {} sipping body-ticks; across the site: median {:.1}, max {:.1} vox; anchor above the crown top: min {:.1}, median {:.1}, max {:.1} vox",
+            v.len(), q(&a, 0.5), q(&a, 1.0), q(&t, 0.0), q(&t, 0.5), q(&t, 1.0)));
+    }
+    run.note(format!("vine sips: {vine} body-ticks"));
+    for e in examples {
+        run.note(format!("  far: {e}"));
+    }
+    Ok(())
+}
+
+/// A bellwing as it is in a saved world (World 5): a few seconds stepped so the bodies move,
+/// one picked (sipping, else flying, else any), drawn at the opening and the closest zoom.
+fn world5(cfg: &VoxelConfig, run: &mut Run, save: &Path, smoke: bool) -> Result<()> {
+    let s = cubarium_session::store::load_save(save)?;
+    run.note(format!("loaded {} (tick {})", save.display(), s.world.tick()));
+    let sim = Sim::new(s.world, s.flora, s.fauna, SimConfig::with_threads(8), None);
+    let mut f = Fixture { sim, flower: [0.0; 3] };
+    let ticks = record(&mut f, if smoke { 4 } else { HZ as usize });
+    let k = ticks.len() - 1;
+    let animals = &ticks[k];
+    let bw: Vec<&Animal> = animals.iter().filter(|a| is_bellwing(a)).collect();
+    let open = |a: &&Animal| body_at(&f, animals, a.id).is_some_and(|p| off_seam(&f, p));
+    let rank = |a: &Animal| match (a.mobility.mode == MobilityMode::Fly, eating(a)) {
+        (true, true) => 0,
+        (true, false) => 1,
+        _ => 2,
+    };
+    let mut modes = std::collections::BTreeMap::<String, usize>::new();
+    for a in &bw {
+        *modes.entry(format!("{:?}/{:?}", a.mobility.mode, a.state)).or_default() += 1;
+    }
+    run.note(format!("the bellwings: {modes:?}"));
+    let mut cands: Vec<&Animal> = bw.iter().copied().filter(|a| open(a)).collect();
+    cands.sort_by_key(|a| rank(a));
+    // The first, by rank, seen clear from 6 voxels; else the first.
+    let a = *cands.iter().find(|a| body_at(&f, animals, a.id).is_some_and(|p| clear_view(&f, p, 6.0)))
+        .inspect(|_| run.note("seen clear"))
+        .or_else(|| cands.first())
+        .context("no bellwing in the save")?;
+    let c = f.sim.world().config().clone();
+    run.note(format!("world {}x{}x{}: {} bellwings; drawing body {} ({:?}/{:?}, pigment {:?})", c.width, c.height, c.depth, bw.len(), a.id, a.mobility.mode, a.state, a.pigment));
+    let p = body_at(&f, animals, a.id).context("the body")?;
+    f.flower = p;
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = if smoke { (320, 180) } else { (1280, 720) };
+    let dir = run.out.join("stills");
+    std::fs::create_dir_all(&dir)?;
+    let film0 = Instant::now();
+    let mut last = None;
+    let t = still(&mut sink, &f, &ticks, &mut last, film0, k, 0.0, &closest(p, size), size, &dir.join("world5-closest.png"))?;
+    still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(p, c.width as f32, size), size, &dir.join("world5-opening.png"))?;
+    run.note(format!("world5: fine {:?}", sink.fine_stats()));
+    Ok(())
+}
+
+/// Where body `id` sips from: the nearest bloomcrown and lanternberry stands to it, their
+/// crowns' tops and the body's height (world voxels).
+fn note_flowers(f: &Fixture, animals: &[Animal], id: u64, run: &mut Run) {
+    let Some(p) = body_at(f, animals, id) else { return };
+    let fl = f.sim.flora();
+    let fc = fl.config();
+    let vm = f.sim.world().config().voxel_m;
+    for sp in [Species::Bloomcrown, Species::Lanternberry] {
+        let near = fl.view().stands.iter().filter(|s| s.species == sp).map(|s| {
+            let q = unwrap(f, [s.site.x as f32 + 0.5, s.site.y as f32, s.site.z as f32 + 0.5], p);
+            ((q[0] - p[0]).hypot(q[2] - p[2]), s)
+        }).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((d, s)) = near {
+            let sc = fc.species(sp);
+            run.note(format!("  nearest {sp:?}: {d:.1} vox across, ground y {}, crown top y {:.1}, radius {:.1}, phase {:?}, nectar {:.4}; the body at y {:.1}",
+                s.site.y, s.site.y as f64 + sc.crown_height(s.wood, vm), sc.crown_radius(s.wood, vm), s.crop.phase, s.nectar, p[1] - 0.8));
+        }
+    }
+}
+
+fn film(cfg: &VoxelConfig, run: &mut Run, gain: f64, smoke: bool) -> Result<()> {
+    // Warmed at the shipped gain (a pigment fades over days: a sped-up warm-up would leave
+    // every bellwing that has sipped already magenta); the gain sped up from the search on.
+    let mut f = fixture(cfg, 1.0, if smoke { 1.0 } else { WARM_S }, run)?;
+    if gain != 1.0 {
+        let mut c = f.sim.fauna().config().clone();
+        c.founders[Founder::Bellwing.index()].pigment.gain = GAIN * gain;
+        f.sim.fauna_mut().replace_config(c).map_err(anyhow::Error::msg)?;
+        ensure!((f.sim.fauna().config().founder(Founder::Bellwing).pigment.gain - GAIN * gain).abs() < 1e-9, "the gain did not take");
+    }
+    let film_s = if smoke { 1.0 } else { 14.0 };
+    let n = (film_s * HZ) as usize;
+    // The sim runs on (at most `SEARCH_S`) until a bellwing away from the seams flies in and
+    // sips at a bloomcrown: its first sip a quarter to a half into the last `n` ticks, its
+    // magenta up by `RISE` over them. The film is those ticks.
+    const SEARCH_S: f64 = 900.0;
+    const RISE: f32 = 0.25;
+    let mut ring: std::collections::VecDeque<Vec<Animal>> = std::collections::VecDeque::new();
+    let mut found = None;
+    let limit = if smoke { 2 * n } else { (SEARCH_S * HZ) as usize };
+    for step in 0..limit {
+        ring.extend(record(&mut f, 1));
+        if ring.len() > n + 1 {
+            ring.pop_front();
+        }
+        if ring.len() <= n || step % 10 != 0 {
+            continue;
+        }
+        let (first, newest) = (&ring[0], &ring[n]);
+        for b in newest.iter().filter(|a| is_bellwing(a)) {
+            let Some(a) = first.iter().find(|a| a.id == b.id) else { continue };
+            let rise = b.pigment[0] - a.pigment[0];
+            if rise < RISE || smoke {
+                continue;
+            }
+            let sip = (0..=n).find(|&k| ring[k].iter().any(|x| x.id == b.id && eating(x)));
+            let off = (0..=n).step_by(10).all(|k| body_at(&f, &ring[k], b.id).is_some_and(|p| off_seam(&f, p)));
+            if off && sip.is_some_and(|k| k >= n / 4 && k <= n / 2) {
+                found = Some((b.id, rise, sip.unwrap_or(0)));
+                break;
+            }
+        }
+        if found.is_some() {
+            run.note(format!("found after {:.0} s of search", step as f64 / HZ));
+            break;
+        }
+    }
+    let (hero, rise, sip) = match found {
+        Some(x) => x,
+        None if smoke => (ring[n].iter().find(|a| is_bellwing(a)).context("no bellwing")?.id, 0.0, 0),
+        None => anyhow::bail!("no bellwing sipped at a bloomcrown away from the seams in {SEARCH_S} s"),
+    };
+    let pool: Vec<Vec<Animal>> = ring.into_iter().collect();
+    f.flower = body_at(&f, &pool[sip], hero).context("the hero")?;
+    let k0 = 0;
+    run.note(format!("film: body {hero}, first sip {:.1} s in, magenta rise {rise:.2}, gain x{gain} after the warm-up", sip as f64 / HZ));
+    note_flowers(&f, &pool[sip], hero, run);
+    let ticks: Vec<Vec<Animal>> = pool[k0..k0 + n + 1].to_vec();
+    let mut sink = new_sink(cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    let size = if smoke { (320, 180) } else { (1920, 1080) };
+    let path = run.out.join("bellwing-move.mkv");
+    let mut pipe = Pipe::new(&path, size)?;
+    let film0 = Instant::now();
+    let mut last = None;
+    let start = body_at(&f, &ticks[0], hero).unwrap_or(f.flower);
+    let mut focus = unwrap(&f, start, f.flower);
+    let frames = (film_s * f64::from(FPS)) as u32;
+    let mut notes = Vec::new();
+    for i in 0..frames {
+        let t = f64::from(i) / f64::from(FPS);
+        let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+        let a = body_at(&f, &ticks[k], hero).unwrap_or(focus);
+        let b = body_at(&f, &ticks[k + 1], hero).unwrap_or(a);
+        let w = (t * HZ).fract() as f32;
+        let p = unwrap(&f, std::array::from_fn(|j| a[j] + (b[j] - a[j]) * w), focus);
+        // A camera that eases after the body (a quarter second).
+        let e = 1.0 - (-1.0 / (0.25 * FPS as f32)).exp();
+        focus = std::array::from_fn(|j| focus[j] + (p[j] - focus[j]) * e);
+        // The drawn bell sits about a voxel above the body's anchor (the sipping pose hangs
+        // from the siphon's tip), so the camera looks that much higher.
+        let aim = [focus[0], focus[1] + FILM_LIFT, focus[2]];
+        let fr = frame(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(aim, FILM_ACROSS, size), size, free_cam::app_look())?;
+        pipe.put(&fr.rgba)?;
+        if i % 60 == 0 {
+            let body = ticks[k].iter().find(|x| x.id == hero);
+            notes.push(format!("{t:.0}s {:?} {:?}/{:?}{}", body.map(|x| x.pigment), body.map(|x| x.mobility.mode), body.map(|x| x.state), body.map_or("", |x| if eating(x) { " sipping" } else { "" })));
+        }
+    }
+    pipe.finish()?;
+    run.note(format!("film written ({frames} frames); pigment by second: {}", notes.join("; ")));
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let usage = "bellwing_look_capture sheet|film|world5|probe|smoke OUT --config TOML [--root DIR] [--bellwing-rig DIR] [--size WxHxD] [--gain G] [--save DIR]";
+    let mode = argv.first().context(usage)?.clone();
+    let out = PathBuf::from(argv.get(1).context(usage)?);
+    let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
+    std::fs::create_dir_all(&out)?;
+    let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now() };
+    let config = PathBuf::from(flag("--config").context(usage)?);
+    let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
+    let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
+    if let Some(s) = flag("--size") {
+        let d: Vec<u32> = s.split('x').map(str::parse).collect::<Result<_, _>>()?;
+        ensure!(d.len() == 3, "{usage}");
+        (cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth) = (d[0], d[1], d[2]);
+    } else {
+        (cfg.sim.world.width, cfg.sim.world.depth) = (160, 160);
+    }
+    let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
+    let rooted = |p: &Path| if p.is_relative() { root.join(p) } else { p.to_path_buf() };
+    // The app's defaults: models, lit, the fine pass on at its normal detail.
+    cfg.figures.plants = PlantDraw::Models;
+    cfg.lighting = Lighting::Lit;
+    cfg.render.fine.enabled = true;
+    cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
+    cfg.models_dir = rooted(&cfg.models_dir);
+    cfg.textures_dir = rooted(&cfg.textures_dir);
+    let mut rigs = cfg.render.fine.rig_entries();
+    for r in rigs.values_mut() {
+        r.dir = rooted(&r.dir);
+    }
+    // The bellwing's rig where it was built (`--bellwing-rig DIR`; default under the root).
+    if let (Some(dir), Some(r)) = (flag("--bellwing-rig"), rigs.get_mut("bellwing")) {
+        r.dir = PathBuf::from(dir);
+    }
+    cfg.render.fine.rigs = rigs;
+    cfg.render.fine.rig_dir = None;
+    cfg.render.fine.rig_per_world = None;
+    run.note(format!("{mode}: config {}, world {}x{}x{}, root {}", config.display(), cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, root.display()));
+    cubarium_gpu::wgpu_backend::allow_ray_queries(true);
+    let gain: f64 = flag("--gain").map_or(Ok(400.0), |s| s.parse())?;
+    match mode.as_str() {
+        "sheet" => sheet(&cfg, &mut run, false)?,
+        "film" => film(&cfg, &mut run, gain, false)?,
+        "world5" => world5(&cfg, &mut run, Path::new(&flag("--save").context("world5 needs --save DIR")?), false)?,
+        "sips" => sips(&cfg, &mut run, flag("--warm").map_or(Ok(600.0), |s| s.parse())?, flag("--seconds").map_or(Ok(300.0), |s| s.parse())?)?,
+        "probe" => probe(&cfg, &mut run, flag("--seconds").map_or(Ok(80.0), |s| s.parse())?, flag("--every").map_or(Ok(1.0), |s| s.parse())?)?,
+        "smoke" => {
+            sheet(&cfg, &mut run, true)?;
+            film(&cfg, &mut run, gain, true)?;
+        }
+        _ => anyhow::bail!("{usage}"),
+    }
+    run.note(format!("done in {:.1} s", run.t0.elapsed().as_secs_f64()));
+    Ok(())
+}

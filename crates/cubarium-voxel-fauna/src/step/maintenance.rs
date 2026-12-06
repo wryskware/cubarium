@@ -1658,10 +1658,18 @@ pub(crate) fn hunger(a: &Animal, sc: &SpeciesConfig) -> f64 {
 /// [`SpeciesConfig::n_pool_half_life_s`] and is held to [`SpeciesConfig::n_pool_cap`] ×
 /// `n_tissue` × body; the decayed and overflowing N (deaminated: its N leaves as urea) goes
 /// to the gut and out with the next void as dung. Mineral only moves.
+///
+/// BELLWING-PIGMENT: the same pass fades each body's nectar pigment by its lineage's
+/// half-life ([`crate::pigment::fade`]), its own write, so the fade costs no pass of its own.
 pub(super) fn n_pool_step(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, threads: usize) {
     let config: &crate::FaunaConfig = &fauna.config;
+    let pigment_kept: [f32; crate::Founder::COUNT] =
+        crate::Founder::ALL.map(|f| crate::pigment::kept(config.founder(f).pigment.half_life_s, DT));
     // ECS-S2: each body's own pool; the N-POOL readouts are booked in id order after.
     let built = bodies.each_body(fauna, threads, |_, a, out: &mut Emit<'_, (Option<crate::Founder>, f64)>| {
+        if let Some(f) = a.founder {
+            crate::pigment::fade(&mut a.pigment, pigment_kept[f.index()]);
+        }
         if !(a.n_pool > 0.0) {
             return;
         }
