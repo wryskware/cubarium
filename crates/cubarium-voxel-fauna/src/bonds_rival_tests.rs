@@ -664,9 +664,11 @@ fn bonds_rival_even_scene_at_a_carcass_the_first_back_on_the_meat_holds_it() {
 
 /// **A draw leaves neither a rival it lost to or beat** (BONDS-RIVAL-MEAT3). Two hounds 2 m apart
 /// facing each other, no carcass, both wounded 0.6: each reads 0.5^(0.6 / 0.5) ≈ 0.44 against
-/// 0.5 × 1 and yields at its first meeting step; 10 s. Both yield, one draw is booked, and
-/// neither holds the other in a rival's slot (won or lost). Against it, the same with only A
-/// wounded: A yields, B holds (1 against 0.5 × 1), no draw, and A holds B as a rival it lost to.
+/// 0.5 × 1 and yields at its first meeting step; 10 s. Both yield, one draw is booked, and each
+/// holds the other as a neutral acquaintance, a companion (BONDS-RIVAL-MEAT4: the rule leaves
+/// each side a neutral tie, never nothing and never a rival's). Against it, the same with only
+/// A wounded: A yields, B holds (1 against 0.5 × 1), no draw, A holds B as a rival it lost to
+/// and B holds A as one it beat (a one-sided yield writes both).
 #[test]
 fn bonds_rival_a_draw_leaves_neither_a_rival_it_lost_to_or_beat() {
     let run = |wounded: [bool; 2]| {
@@ -696,20 +698,24 @@ fn bonds_rival_a_draw_leaves_neither_a_rival_it_lost_to_or_beat() {
     assert_eq!(yielded, [true, true], "fixture: both yield");
     assert_eq!(draws, 1, "one draw booked");
     assert!(!is_rival(kinds[0]) && !is_rival(kinds[1]), "after a draw neither holds the other as a rival it lost to or beat: {kinds:?}");
+    assert_eq!(kinds, [Some(BondKind::Companion), Some(BondKind::Companion)], "after a draw each holds the other as a neutral acquaintance (A's slot for B, B's for A)");
     let (yielded, draws, kinds) = run([true, false]);
     assert_eq!(yielded, [true, false], "control: only the wounded A yields");
     assert_eq!(draws, 0, "control: no draw");
     assert_eq!(kinds[0], Some(BondKind::Rival { won: false }), "control: A holds B as a rival it lost to");
+    assert_eq!(kinds[1], Some(BondKind::Rival { won: true }), "control: B holds A as a rival it beat");
 }
 
 /// What hound `id`'s meeting reads this tick against `o` by the fixture's arithmetic (resolve
-/// 1 each, `meat` for a mouth on the meat, × 0.5^(wound / 0.5), × 1.5 a rival it beat or 0.5 one
-/// it lost to): its own side and the yield line 0.5 × (1 + `meat` if `o`'s mouth is on the meat).
+/// 1 each, `meat` for a mouth on the meat, × 0.5^(wound / 0.5), × (1 ± `rival_factor`) a rival
+/// it beat or lost to): its own side and the yield line 0.5 × (1 + `meat` if `o`'s mouth is on
+/// the meat).
 fn own_and_line(f: &Fauna, w: &World, id: u64, o: u64, meat: f64) -> (f64, f64) {
     let at = |x: u64| f.animals().iter().position(|a| a.id == x).is_some_and(|j| crate::hunt::mouth_at_meat(f, j, &w.view()));
+    let k = f.config().founders[VH.index()].pack.expect("pack").tactics.rival_factor;
     let rf = match rival_kind(f, id, o) {
-        Some(BondKind::Rival { won: true }) => 1.5,
-        Some(BondKind::Rival { won: false }) => 0.5,
+        Some(BondKind::Rival { won: true }) => 1.0 + k,
+        Some(BondKind::Rival { won: false }) => (1.0 - k).max(0.0),
         _ => 1.0,
     };
     let on = |b: bool| if b { meat } else { 0.0 };
@@ -722,11 +728,16 @@ fn own_and_line(f: &Fauna, w: &World, id: u64, o: u64, meat: f64) -> (f64, f64) 
 /// and holds; A reads 0.44 under 0.5 × (1 + 0.5) and yields; B chases it off the meat, where
 /// it reads 0.44 under 0.5. 15 s: B stands in the chase at some tick with its own side under
 /// the line (so the case is not empty), and B never goes from the chase to a yield.
+/// `rival_factor` is 0 here (BONDS-RIVAL-MEAT4): A's yielded meeting ends one-sided before B's
+/// chase, which writes B's win over A, and × 1.5 would lift B off the meat to 0.66, over its
+/// line; this case is the chase rule's, not the rival factor's.
 #[test]
 fn bonds_rival_a_chaser_never_yields_mid_chase() {
     let meat = 0.5;
     let w = clock_off(5741);
-    let mut f = fauna(config(3.0, 2.0, meat, LONG_KEEP_OFF_S));
+    let mut c = config(3.0, 2.0, meat, LONG_KEEP_OFF_S);
+    c.founders[VH.index()].pack.as_mut().expect("pack").tactics.rival_factor = 0.0;
+    let mut f = fauna(c);
     let b = hound(&mut f, &w, 5.525, EAST);
     let a = hound(&mut f, &w, 11.5, EAST);
     let _ = lay_carcass(&mut f);

@@ -2911,14 +2911,16 @@ pub(crate) fn tactic(
 ///   + `resolve_meat` for one it sees with its mouth on the meat (sight among the senses that
 ///   last detected it; a den does not show, a hound at the meat does).
 /// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
-///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]) at its
+///   other as a rival it lost to (when its yielded meeting ends one-sided, the other's table
+///   gets it as one it beat: BONDS-RIVAL-MEAT4, [`yielded_meeting_over`]) and breaks off home
+///   ([`yield_home`]) at its
 ///   sprint while it senses the other; with the other out of its senses (turned away), on at
 ///   a walk until `meet_m` from where it last sensed it. Not while it stood in the chase at its
 ///   last step (BONDS-RIVAL-MEAT3: the other has broken off; it assesses again when the chase
 ///   ends, or at a catch).
 /// - **A draw** (BONDS-RIVAL-MEAT3): the second of the two to yield in one meeting (the other's
 ///   yield record names it, [`Meeting::keep_off`]) writes no loss and turns both rival slots
-///   neutral ([`crate::bonds::on_draw`]).
+///   neutral, never absent ([`crate::bonds::on_draw`]).
 /// - **The keep-off** (BONDS-RIVAL-MEAT3, [`Tactics::yield_keep_off_s`]): after its meeting,
 ///   for that long from its yield, while it senses the one it yielded to it does not come
 ///   within `meet_m` of it (it breaks off again inside, stands facing it within a body length
@@ -2963,6 +2965,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // A hunt in hand runs on by the hunt's own rules.
     if mem.committed {
         if before != before.over() {
+            yielded_meeting_over(fauna, id, &before, &r, now);
             mem.meet = before.over();
             fauna.side.hounds.insert(id, mem);
         }
@@ -3046,6 +3049,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                     fauna.side.bonds.entry(id).or_default().note(rv, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
                 }
             }
+            yielded_meeting_over(fauna, id, &mem.meet, &r, now);
             mem.meet = mem.meet.over();
             // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06: a hound
             // that yielded keeps off): within `yield_keep_off_s` of its yield, while it senses
@@ -3125,11 +3129,13 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             // yield against this one (its meeting may have begun a tick before this one's). The
             // second to yield books the contest's ending for both, as `bonds::on_contest` does
             // (the tactic runs on the serial lane): each one's rival slot for the other turns
-            // neutral and no loss is written. Otherwise it writes the other as a rival it lost to.
+            // neutral, a fresh neutral one where it has none ([`crate::bonds::on_draw`]).
+            // Otherwise it writes the other as a rival it lost to (the other's win is written
+            // when this yielded meeting ends one-sided: [`yielded_meeting_over`]).
             let om = memory(fauna, t.id).meet;
             let drew = om.keep_off.is_some_and(|(o, at)| o == id && (at >= mem.meet.since || (om.rival == Some(id) && om.phase == MeetPhase::Yield)));
             if drew {
-                crate::bonds::on_draw(&mut fauna.side.bonds, id, t.id);
+                crate::bonds::on_draw(&mut fauna.side.bonds, &r, now, id, t.id);
                 fauna.ledger_mut().meeting_draws += 1;
             } else {
                 fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
@@ -3199,6 +3205,26 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         let _ = call_kind(fauna, i, REGROUP_HOWL);
     }
     Some(face_point(&a, t.x, t.z, ring, 0.0))
+}
+
+/// **A yielded meeting's end, one-sided** (BONDS-RIVAL-MEAT4; the parent's rule, 2026-12-06: "a
+/// one-sided yield writes lost on the yielder and won on the other"): body `id`'s meeting `m`
+/// ending while it stands yielded to its rival, with its own slot for that rival still a rival's
+/// it lost to (a draw has turned it a companion's, [`crate::bonds::on_draw`]): the rival's
+/// table gets `id` as a rival it beat, at `familiar_level` or its tie if stronger, as
+/// [`crate::bonds::on_contest`] writes it. The winner no longer has to see its own meeting end
+/// with the yielder turned away (it stays the winner's only other way to a win): a yielder
+/// keeping off out of the winner's senses can stand inside `meet_m`, turned away, and the
+/// winner's meeting then holds without end (the BONDS P4 den case). Written at the yielder's
+/// end, not at its yield: a win written at the yield (× `1 + rival_factor` at once) lifted the
+/// other over its line in the same tick, and two hounds that both read under it (the draw case)
+/// no longer drew. Two bodies' tables, on the serial lane, as `on_draw`.
+fn yielded_meeting_over(fauna: &mut crate::live::Cx<'_>, id: u64, m: &Meeting, r: &crate::bonds::Rules, now: u64) {
+    let Some(rv) = m.rival.filter(|_| m.phase == MeetPhase::Yield) else { return };
+    let lost = fauna.side.bonds.get(&id).and_then(|b| b.get(rv, now, r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Rival { won: false });
+    if lost && fauna.animal_by_id(rv).is_some() {
+        fauna.side.bonds.entry(rv).or_default().note(id, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, r, 0);
+    }
 }
 
 /// **Whether grown hound `b` is old** (BONDS-RESOLVE, [`Tactics::old_age`]): its age at or
