@@ -22,6 +22,7 @@
 //!   `OUT/panels.txt` for `art/gen/tools/veilhound_fine_sheet.py`.
 //! - `film OUT --film walk`: 10 s real time (`OUT/<arm>-walk.mkv`, lossless): rest 2 s, walk 3 s,
 //!   run 3 s, rest 2 s. `--film upright`: rest 2 s, upright 4 s, rest 2 s.
+//! - `all OUT`: both arms' stills and both films, in one process.
 //! - `smoke OUT`: one still and a second of film at 320 x 180.
 #![forbid(unsafe_code)]
 
@@ -58,6 +59,8 @@ struct Run {
     out: PathBuf,
     log: String,
     t0: Instant,
+    /// The next tick staged: every play stages later ticks than the last.
+    tick: u64,
 }
 
 impl Run {
@@ -274,7 +277,8 @@ fn warm<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, run: &mut Run) -
     let tiny = (160u32, 90u32);
     let at = hound_at(f, &f.base);
     let view = CoreCamera::framing(at, YAW, PITCH, free_cam::FOV_Y_DEG, 40.0, tiny).view(tiny);
-    stage(sink, f, &f.base, 1000)?;
+    stage(sink, f, &f.base, run.tick)?;
+    run.tick += 10;
     let t = Instant::now();
     for i in 0..400 {
         sink.free_frame(&view, free_cam::app_look(), tiny, i == 0)?;
@@ -339,22 +343,29 @@ fn stills(cfg: &VoxelConfig, arm: &str, heading: f64, run: &mut Run, smoke: bool
     let mut sink = new_sink(cfg, &f)?;
     set_arm(&mut sink, cfg, arm)?;
     warm(&mut sink, &f, run)?;
+    let mut panels = String::new();
+    stills_on(&mut sink, &f, arm, run, smoke, &mut panels)?;
+    std::fs::write(run.out.join("panels.txt"), panels)?;
+    Ok(())
+}
+
+/// `stills` on a sink already warm with `arm`'s rigs, the panels appended to `panels`.
+fn stills_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, run: &mut Run, smoke: bool, panels: &mut String) -> Result<()> {
     let size = if smoke { (320, 180) } else { (640, 360) };
     let dir = run.out.join("stills");
     std::fs::create_dir_all(&dir)?;
     let film0 = Instant::now();
-    let mut clock = (0.0, 2000u64, None);
-    let mut panels = String::new();
+    let mut clock = (0.0, run.tick, None);
     let states = if smoke { vec![Doing::Walk] } else { vec![Doing::Rest, Doing::Walk, Doing::Run, Doing::Eat, Doing::Asleep, Doing::Upright] };
     let ages: &[bool] = if arm == "new" && !smoke { &[false, true] } else { &[false] };
     for &old in ages {
         for &doing in &states {
-            let ticks = ticks(&f, &[(doing, 2.5)], old);
+            let ticks = ticks(f, &[(doing, 2.5)], old);
             let age = if old { "old" } else { "young" };
-            let close = play(&mut sink, &f, &ticks, 0.0, 1.5, CLOSE, size, film0, &mut clock, |_| Ok(()))?;
-            let lc = hound_level(&sink, &f);
-            let far = play(&mut sink, &f, &ticks, 1.5, 0.5, PLAY, size, film0, &mut clock, |_| Ok(()))?;
-            let lf = hound_level(&sink, &f);
+            let close = play(sink, f, &ticks, 0.0, 1.5, CLOSE, size, film0, &mut clock, |_| Ok(()))?;
+            let lc = hound_level(sink, f);
+            let far = play(sink, f, &ticks, 1.5, 0.5, PLAY, size, film0, &mut clock, |_| Ok(()))?;
+            let lf = hound_level(sink, f);
             clock.1 += ticks.len() as u64 + 10;
             for (dist, fr) in [("close", &close), ("play", &far)] {
                 let name = format!("{arm}-{age}-{}-{dist}.png", doing.name());
@@ -369,7 +380,7 @@ fn stills(cfg: &VoxelConfig, arm: &str, heading: f64, run: &mut Run, smoke: bool
             run.note(format!("{arm} {age} {}: fine level close {lc:?}, play {lf:?}", doing.name()));
         }
     }
-    std::fs::write(run.out.join("panels.txt"), panels)?;
+    run.tick = clock.1 + 100;
     run.note(format!("fine {:?}", sink.fine_stats()));
     Ok(())
 }
@@ -379,6 +390,11 @@ fn film(cfg: &VoxelConfig, arm: &str, which: &str, heading: f64, run: &mut Run, 
     let mut sink = new_sink(cfg, &f)?;
     set_arm(&mut sink, cfg, arm)?;
     warm(&mut sink, &f, run)?;
+    film_on(&mut sink, &f, arm, which, run, smoke)
+}
+
+/// `film` on a sink already warm with `arm`'s rigs.
+fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, which: &str, run: &mut Run, smoke: bool) -> Result<()> {
     let size = if smoke { (320, 180) } else { (960, 540) };
     let segments: Vec<(Doing, f64)> = match which {
         "walk" => vec![(Doing::Rest, 2.0), (Doing::Walk, 3.0), (Doing::Run, 3.0), (Doing::Rest, 2.0)],
@@ -386,20 +402,21 @@ fn film(cfg: &VoxelConfig, arm: &str, which: &str, heading: f64, run: &mut Run, 
         _ => anyhow::bail!("--film walk|upright"),
     };
     let seconds: f64 = if smoke { 1.0 } else { segments.iter().map(|s| s.1).sum() };
-    let ticks = ticks(&f, &segments, false);
+    let ticks = ticks(f, &segments, false);
     let path = run.out.join(format!("{arm}-{which}.mkv"));
     let mut pipe = Pipe::new(&path, size)?;
-    let mut clock = (0.0, 2000u64, None);
+    let mut clock = (0.0, run.tick, None);
     let mut n = 0usize;
     // A second of the first state before the film, so the pass and the pose have settled.
-    play(&mut sink, &f, &ticks, 0.0, 1.0, CLOSE, size, Instant::now(), &mut clock, |_| Ok(()))?;
+    play(sink, f, &ticks, 0.0, 1.0, CLOSE, size, Instant::now(), &mut clock, |_| Ok(()))?;
     clock.1 += ticks.len() as u64 + 10;
     let film0 = Instant::now();
-    play(&mut sink, &f, &ticks, 0.0, seconds, CLOSE, size, film0, &mut clock, |fr| {
+    play(sink, f, &ticks, 0.0, seconds, CLOSE, size, film0, &mut clock, |fr| {
         n += 1;
         pipe.put(&fr.rgba)
     })?;
-    let level = hound_level(&sink, &f);
+    let level = hound_level(sink, f);
+    run.tick = clock.1 + ticks.len() as u64 + 100;
     pipe.finish()?;
     run.note(format!("{arm} {which}: {n} frames to {}; fine level at the end {level:?}", path.display()));
     Ok(())
@@ -408,12 +425,12 @@ fn film(cfg: &VoxelConfig, arm: &str, which: &str, heading: f64, run: &mut Run, 
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "veilhound_fine_capture stills|film|smoke OUT --config TOML --arm new|today [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD]";
+    let usage = "veilhound_fine_capture stills|film|all|smoke OUT --config TOML [--arm new|today] [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     std::fs::create_dir_all(&out)?;
-    let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now() };
+    let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now(), tick: 1000 };
     let config = PathBuf::from(flag("--config").context(usage)?);
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
@@ -424,7 +441,7 @@ fn main() -> Result<()> {
     } else {
         (cfg.sim.world.width, cfg.sim.world.depth) = (160, 160);
     }
-    let arm = flag("--arm").context(usage)?;
+    let arm = flag("--arm").unwrap_or_else(|| "new".into());
     ensure!(arm == "new" || arm == "today", "{usage}");
     let heading: f64 = flag("--heading").map_or(Ok(2.0), |s| s.parse())?;
     // The rig folders' relative paths are the main checkout's (`art/gen/runs/` is not in git):
@@ -453,6 +470,21 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "stills" => stills(&cfg, &arm, heading, &mut run, false)?,
         "film" => film(&cfg, &arm, &flag("--film").context(usage)?, heading, &mut run, false)?,
+        // Every still and film of both arms in one process (one world, one sink).
+        "all" => {
+            let f = fixture(&cfg, heading, &mut run)?;
+            let mut sink = new_sink(&cfg, &f)?;
+            let mut panels = String::new();
+            for arm in ["new", "today"] {
+                set_arm(&mut sink, &cfg, arm)?;
+                warm(&mut sink, &f, &mut run)?;
+                stills_on(&mut sink, &f, arm, &mut run, false, &mut panels)?;
+                for which in ["walk", "upright"] {
+                    film_on(&mut sink, &f, arm, which, &mut run, false)?;
+                }
+            }
+            std::fs::write(run.out.join("panels.txt"), panels)?;
+        }
         "smoke" => {
             stills(&cfg, &arm, heading, &mut run, true)?;
             film(&cfg, &arm, "walk", heading, &mut run, true)?;
