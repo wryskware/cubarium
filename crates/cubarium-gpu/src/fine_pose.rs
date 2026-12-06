@@ -701,3 +701,8 @@ mod tests {
         }
     }
 }
+
+/// VEILHOUND-FINE-TESTS: the independent pass's tests of the new clips (public interface only).
+#[cfg(test)]
+#[path = "fine_pose_indep_tests.rs"]
+mod indep_tests;

@@ -92,6 +92,12 @@ mod bellwing_look_indep_tests;
 #[path = "veilhound_fine_tests.rs"]
 mod veilhound_fine_tests;
 
+/// VEILHOUND-FINE-TESTS: the Veilhound's fine rig in the app against the package's
+/// requirements (independent pass).
+#[cfg(test)]
+#[path = "veilhound_fine_indep_tests.rs"]
+mod veilhound_fine_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
