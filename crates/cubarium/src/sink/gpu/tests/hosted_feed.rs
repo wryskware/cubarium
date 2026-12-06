@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
+use crate::sink::gpu::voxel::warm::Deadline;
 use super::super::encode::tests::{Rig, assert_live, config, script};
 use cubarium_voxel::config::Topology;
 
@@ -53,7 +54,7 @@ fn clock(r: &Rig, stepped: u64) -> HookClock {
 /// Until (bounded) the presenter has adopted the version of `tick` of the world installed
 /// as `generation`, frames taken meanwhile.
 fn adopted(host: &Hosted, generation: u64, tick: u64, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut deadline = Deadline::after(Duration::from_secs(90));
     loop {
         if let Some(e) = host.error() {
             panic!("{what}: the renderer failed: {e}");
@@ -63,7 +64,7 @@ fn adopted(host: &Hosted, generation: u64, tick: u64, what: &str) {
         if at == Some(Some(tick)) {
             return;
         }
-        assert!(Instant::now() < deadline, "{what}: tick {tick} of world {generation} not adopted (at {at:?})");
+        assert!(!deadline.passed(), "{what}: tick {tick} of world {generation} not adopted (at {at:?})");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -74,7 +75,7 @@ fn adopted(host: &Hosted, generation: u64, tick: u64, what: &str) {
 /// (`feed_world`'s oracles). Returns the marks drawn in air (REMAINS-MODEL: a dead body is a
 /// figure, no mark, [`assert_figures`]; the script's marks are now its fallen logs).
 fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::material::Materials, what: &str) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut deadline = Deadline::after(Duration::from_secs(90));
     loop {
         if let Some(e) = host.error() {
             panic!("{what}: the renderer failed: {e}");
@@ -92,7 +93,7 @@ fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::materi
                 return marked;
             }
         }
-        assert!(Instant::now() < deadline, "{what}: the GPU world did not settle");
+        assert!(!deadline.passed(), "{what}: the GPU world did not settle");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -117,7 +118,7 @@ fn assert_figures(host: &Hosted, generation: u64, rig: &Rig, what: &str) -> usiz
         .map(|r| (REMAINS_KEY | r.id, r))
         .collect();
     let (voxel_m, width) = (rig.world.config().voxel_m, rig.world.config().width as f32);
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut deadline = Deadline::after(Duration::from_secs(90));
     loop {
         if let Some(e) = host.error() {
             panic!("{what}: the renderer failed: {e}");
@@ -131,7 +132,7 @@ fn assert_figures(host: &Hosted, generation: u64, rig: &Rig, what: &str) -> usiz
             let models = st.sink.feed_figures.as_ref().map_or(&st.sink.packer.figure_models, |(m, _)| m.as_ref());
             let (_, drawn) = track.frame(rig.world.tick() as f64, None, models);
             let ids: std::collections::BTreeSet<u64> = drawn.iter().map(|f| f.id).collect();
-            if bodies.keys().all(|k| ids.contains(k)) || Instant::now() >= deadline {
+            if bodies.keys().all(|k| ids.contains(k)) || deadline.passed() {
                 for f in &drawn {
                     assert!(
                         living.contains(&f.id) || bodies.contains_key(&f.id),
@@ -278,7 +279,7 @@ fn rf_switch_2_still() {
         hook.installed(&world.world, &world.flora, &world.fauna, clock(&world, 0));
         let g = generation(&host);
         let mut seen = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut deadline = Deadline::after(Duration::from_secs(60));
         let mut last: Option<HostedFrame> = None;
         let mut quiet = Instant::now();
         loop {
@@ -300,7 +301,7 @@ fn rf_switch_2_still() {
                 break;
             }
             seen.dedup();
-            assert!(Instant::now() < deadline, "{name}: no settled free frame (free, generation, width, settled): {seen:?}");
+            assert!(!deadline.passed(), "{name}: no settled free frame (free, generation, width, settled): {seen:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
         let f = last.expect("a frame");
@@ -348,7 +349,7 @@ fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
     host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::March);
     host.free_set_focus(anchor);
     // The newest free frame's surface, until a plant pixel sits inside a block of its slot.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut deadline = Deadline::after(Duration::from_secs(60));
     let (px, slot) = loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -371,7 +372,7 @@ fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
         if let Some(f) = found {
             break f;
         }
-        if Instant::now() >= deadline {
+        if deadline.passed() {
             let guard = host.shared.sink.lock().unwrap();
             let st = guard.as_ref().unwrap();
             let (core, _) = st.sink.core.as_ref().unwrap();
@@ -384,13 +385,13 @@ fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
     };
     let want = img.instances.get(&slot).map(|r| r.stand_id()).expect("the slot holds a stand in the presenter's image");
     host.free_set_pointer(Some(px), 0.0);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut deadline = Deadline::after(Duration::from_secs(30));
     let pick = loop {
         while host.take_frame().is_some() {}
         if let Some(p) = host.free_pick().filter(|p| p.at == px && p.hit.is_some()) {
             break p;
         }
-        assert!(Instant::now() < deadline, "no pick at {px:?}: {:?}", host.free_pick());
+        assert!(!deadline.passed(), "no pick at {px:?}: {:?}", host.free_pick());
         std::thread::sleep(Duration::from_millis(2));
     };
     let hit = pick.hit.unwrap();
@@ -488,7 +489,7 @@ fn dev_glyphs_expand_on_the_gpu() {
         hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock(&rig, rig.world.tick() - before));
         adopted(&host, g, rig.world.tick(), &format!("version {t}"));
     }
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut deadline = Deadline::after(Duration::from_secs(90));
     loop {
         while host.take_frame().is_some() {}
         {
@@ -509,7 +510,7 @@ fn dev_glyphs_expand_on_the_gpu() {
                 return;
             }
         }
-        assert!(Instant::now() < deadline, "the GPU world did not settle");
+        assert!(!deadline.passed(), "the GPU world did not settle");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -580,7 +581,7 @@ fn the_first_frame_after_a_fed_install_draws_the_whole_world() {
     hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
     let g = generation(&host);
     assert!(host.shared.pack_side.lock().unwrap().as_ref().is_some_and(|s| s.fed()), "fixture: the world is fed");
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut deadline = Deadline::after(Duration::from_secs(60));
     let first = loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -588,13 +589,13 @@ fn the_first_frame_after_a_fed_install_draws_the_whole_world() {
         if let Some(f) = std::iter::from_fn(|| host.take_frame()).find(|f| f.free && f.generation == g && f.width == 320) {
             break f;
         }
-        assert!(Instant::now() < deadline, "no free frame of the installed world");
+        assert!(!deadline.passed(), "no free frame of the installed world");
         std::thread::sleep(Duration::from_millis(1));
     };
     // The session's periods go on (paused: the install's own tick posts once), until settled.
     let mut last = None;
     let mut quiet = Instant::now();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut deadline = Deadline::after(Duration::from_secs(60));
     loop {
         hook.period(&rig.world, &rig.flora, &rig.fauna, false, clock(&rig, 0));
         while let Some(f) = host.take_frame() {
@@ -612,7 +613,7 @@ fn the_first_frame_after_a_fed_install_draws_the_whole_world() {
         if last.is_some() && settled && quiet.elapsed() > Duration::from_millis(1000) {
             break;
         }
-        assert!(Instant::now() < deadline, "the GPU world did not settle");
+        assert!(!deadline.passed(), "the GPU world did not settle");
         std::thread::sleep(Duration::from_millis(5));
     }
     let last = last.expect("a settled frame");

@@ -268,13 +268,13 @@ const SIZE: (u32, u32) = (96, 80);
 fn frames_until(sink: &mut VoxelGpuSink<Offscreen>, frames: u32, mut done: impl FnMut(&VoxelGpuSink<Offscreen>) -> bool) -> bool {
     use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
     let view = CoreCamera::orthographic([16., 4., 4.], 0., 85., 16.).view(SIZE);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let mut deadline = crate::sink::gpu::voxel::warm::Deadline::after(std::time::Duration::from_secs(90));
     for _ in 0..frames {
         sink.free_frame(&view, CoreLook::default(), SIZE, true).expect("a frame");
         if done(sink) {
             return true;
         }
-        if std::time::Instant::now() > deadline {
+        if deadline.passed() {
             break;
         }
     }
