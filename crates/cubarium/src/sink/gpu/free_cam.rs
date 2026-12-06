@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox, horizon::Bend};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
 
@@ -86,6 +86,14 @@ pub enum Collide {
 /// view tilted steeper to keep the eye a voxel over the columns under it).
 pub const COLLIDE: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
 
+/// HORIZON: where the torus's fade starts, in map widths, the horizon applied: the steep
+/// views' zoom ceiling keeps the frame's ground corners short of it, as before.
+fn haze_start_worlds(p: &cubarium_gpu::voxel::VoxelParams) -> f32 {
+    let side = p.width.max(p.depth).max(1) as f32;
+    let today = (p.torus_haze_start_worlds * side, (p.torus_haze_start_worlds + p.torus_haze_ramp_worlds) * side);
+    p.horizon.haze_depths(side, today).0 / side
+}
+
 /// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a
 /// hundredth of a degree (`ground(x, z)`: the top of column `(x, z)`'s terrain, voxels).
 pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i32) -> Option<f32>) -> f32 {
@@ -127,6 +135,19 @@ pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i3
         if clear(m) { hi = m } else { lo = m }
     }
     hi
+}
+
+/// HORIZON: the lowest the drawn eye of perspective camera `cam` may be. Down to today's lowest
+/// tilt ([`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)) the camera
+/// orbits its focus as before: `None`, no rule. Tilted further up, the eye stays as high over
+/// the focus as it was at that tilt, `zoom sin(PITCH_MIN)`: the
+/// view lifts its head instead of swinging the eye down behind and under the ground it orbits
+/// (at -10 degrees and the opening's distance of 28 voxels, 4.8 voxels under the focus). The
+/// whole camera rises straight up to it, as CAM-COLLIDE's clearance lifts it; the asked camera
+/// is kept.
+pub fn low_eye_floor(cam: &CoreCamera) -> Option<f32> {
+    use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+    (cam.pitch_deg < PITCH_MIN).then(|| cam.focus[1] + cam.zoom * PITCH_MIN.to_radians().sin())
 }
 
 /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25: "fixed camera would be fine on square worlds tbh
@@ -278,6 +299,16 @@ pub struct FreeRig {
     /// CAM-COLLIDE: the drawn camera this rig last left; a `current` changed since (placed by a
     /// tool or the wheel) carries no offset.
     drawn: Option<CoreCamera>,
+    /// HORIZON: the lowest tilt an orbit may ask, degrees below the horizon (negative: above
+    /// it); the app's `[light] camera_pitch_min_deg`, taken on each framed frame
+    /// ([`Self::advance_framed`]). [`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)
+    /// until then, the limit before.
+    pub pitch_min: f32,
+    /// HORIZON: the bend the land is drawn under (its strength and play area; measured from
+    /// whichever focus the camera has, [`Bend::centred`]), so a pan holds the point pressed on
+    /// where it is DRAWN under the cursor and an orbit keeps its pivot's pixel. Flat until the
+    /// app sets it (`Hosted`, from the frame shown).
+    pub bend: Bend,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -296,6 +327,8 @@ struct PanHold {
 struct Pivot {
     at: [f32; 3],
     held: bool,
+    /// HORIZON: the world point `at` is the drawn place of (equal when flat).
+    world: [f32; 3],
 }
 
 impl FreeRig {
@@ -310,8 +343,10 @@ impl FreeRig {
             pivot: None,
             pan: None,
             offset: [0.0; 3],
+            pitch_min: cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN,
             held: None,
             drawn: None,
+            bend: Bend::default(),
         }
     }
 
@@ -346,21 +381,35 @@ impl FreeRig {
     /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         if self.lock.is_none() {
-            self.target.orbit(dyaw, dpitch);
+            let lowest = self.lowest();
+            self.target.orbit_within(dyaw, dpitch, lowest);
         }
     }
 
-    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor, voxels;
-    /// `None`, sky: about the focus), taken on the lap nearest the asked focus. Locked: no
-    /// orbit, no pivot.
+    /// HORIZON: the lowest tilt an orbit may ask now: [`Self::pitch_min`] in perspective; an
+    /// orthographic view keeps today's [`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)
+    /// (parallel rays have no horizon: tilted level they see the land side on, from under it
+    /// past level).
+    pub fn lowest(&self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        match self.target.projection {
+            Projection::Perspective { .. } => self.pitch_min,
+            Projection::Orthographic => self.pitch_min.max(PITCH_MIN),
+        }
+    }
+
+    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor as
+    /// DRAWN, voxels: HORIZON's bend lowers far land; `None`, sky: about the focus), taken on
+    /// the lap nearest the asked focus. Locked: no orbit, no pivot.
     pub fn grab(&mut self, pivot: Option<[f32; 3]>, wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        let bend = self.bend.centred([self.target.focus[0], self.target.focus[2]]);
         self.pivot = pivot
             .filter(|p| self.lock.is_none() && p.iter().all(|v| v.is_finite()))
             .map(|p| wraps.nearest(self.target.focus, p))
             // CAM-COLLIDE: the eased camera turns about the point that, moved by the clearance's
             // offset, is the one pressed on, so the pressed point holds its pixel in the picture.
-            .map(|p| Pivot { at: std::array::from_fn(|i| p[i] - self.clearance_offset()[i]), held: true });
+            .map(|p| Pivot { at: std::array::from_fn(|i| p[i] - self.clearance_offset()[i]), held: true, world: bend.unbent(p) });
     }
 
     /// ORBIT-PIVOT: the drag is let go. The drawn camera keeps easing about the pivot until it
@@ -388,9 +437,28 @@ impl FreeRig {
         if self.lock.is_some() {
             return;
         }
+        let lowest = self.lowest();
         match self.pivot() {
-            Some(p) => self.target.orbit_about(p, dyaw, dpitch),
-            None => self.target.orbit(dyaw, dpitch),
+            Some(p) => {
+                let before = self.target.focus;
+                self.target.orbit_about_within(p, dyaw, dpitch, lowest);
+                // HORIZON: the turn about the drawn pivot moved the focus the bend is measured
+                // from, so the pivot's world point is now drawn at another height (a tilt
+                // changes its ground distance from the focus; a turn about the upright through
+                // it does not). The whole camera follows that height, so the point keeps its
+                // pixel; the pivot is where it is now drawn.
+                if !self.bend.is_flat()
+                    && let Some(pv) = self.pivot.as_mut()
+                {
+                    let sunk = |f: [f32; 3]| self.bend.centred([f[0], f[2]]).drop_at(pv.world);
+                    let lift = sunk(before) - sunk(self.target.focus);
+                    if lift.is_finite() {
+                        self.target.focus[1] += lift;
+                        pv.at[1] += lift;
+                    }
+                }
+            }
+            None => self.target.orbit_within(dyaw, dpitch, lowest),
         }
     }
 
@@ -478,7 +546,15 @@ impl FreeRig {
     /// middle shows). Already nearer (the eye in foliage), zooming in leaves it where it is.
     pub(super) fn zoom_to_ground_near(&mut self, mut shown: CoreCamera, depth: f32, factor: f32, wraps: Wraps, nearest: f32) {
         shown.focus = wraps.nearest(self.current.focus, shown.focus);
+        let bend = self.bend.centred([shown.focus[0], shown.focus[2]]);
         shown.refocus(depth);
+        // HORIZON: the ground the middle shows is DRAWN at the new focus; the focus is the world
+        // point it is of. The bend is measured from the focus, so that point is drawn at its own
+        // height from now on, and the camera rises with it: it keeps its pixel (the middle).
+        let lift = bend.drop_at(shown.focus);
+        if lift.is_finite() {
+            shown.focus[1] += lift;
+        }
         let on_ground = |c: CoreCamera| {
             let p = wraps.nearest(c.focus, shown.focus);
             (0..3).all(|i| (p[i] - c.focus[i]).abs() < 1e-3)
@@ -517,8 +593,9 @@ impl FreeRig {
 
     /// CAM (Wrysk, 2026-12-01: "panning should feel 1:1 with the mouse movement at all zoom
     /// levels"): a pan drag is pressed at picture point `q` of a `size` picture, over world
-    /// point `surface` (what the cursor is over; `None`, sky: where the press's ray meets the
-    /// level of the drawn focus). [`Self::pan_to`] keeps that point under the cursor, at every
+    /// point `surface` (what the cursor is over, unbent: HORIZON's [`Bend::unbent`] of the
+    /// point drawn there; `None`, sky: where the press's ray meets the level of the drawn
+    /// focus as drawn). [`Self::pan_to`] keeps that point under the cursor, at every
     /// zoom and tilt, perspective or orthographic, locked or free.
     pub fn pan_grab(&mut self, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
         self.pan_grab_from(self.camera(), q, surface, size, wraps);
@@ -527,10 +604,12 @@ impl FreeRig {
     /// Begin a drag using the camera of the picture handed over to the player.
     pub(super) fn pan_grab_from(&mut self, shown: CoreCamera, q: [f32; 2], surface: Option<[f32; 3]>, size: (u32, u32), wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        // HORIZON: a sky press holds the point of the focus's level drawn under it.
+        let bend = self.bend.centred([shown.focus[0], shown.focus[2]]);
         let at = surface
             .filter(|p| p.iter().all(|v| v.is_finite()))
             .map(|p| wraps.nearest(self.target.focus, p))
-            .or_else(|| shown.level_point(q, size, shown.focus[1]));
+            .or_else(|| shown.level_point_bent(q, size, shown.focus[1], bend));
         self.pan = Some(PanHold { at, last: q });
     }
 
@@ -551,7 +630,7 @@ impl FreeRig {
                 let off = self.clearance_offset();
                 let mut drawn = self.target;
                 drawn.focus = std::array::from_fn(|i| drawn.focus[i] + off[i]);
-                if drawn.hold_under(p, q, size) {
+                if drawn.hold_under_bent(p, q, size, self.bend) {
                     self.target.focus[0] = drawn.focus[0] - off[0];
                     self.target.focus[2] = drawn.focus[2] - off[2];
                 }
@@ -660,11 +739,14 @@ impl FreeRig {
         let offset = self.clearance_offset();
         self.held = self.held.filter(|_| self.drawn == Some(self.current));
         self.current.focus = std::array::from_fn(|i| self.current.focus[i] - offset[i]);
+        if let Some((_, p)) = limit {
+            self.pitch_min = p.camera_pitch_min_deg;
+        }
         let mut goal = self.target;
         goal.pitch_deg = lifted_pitch(&goal, collide, &ground);
         if let Some((size, p)) = limit {
             if p.wrap_z {
-                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, p.torus_haze_start_worlds,
+                goal.clamp_torus_zoom(size, p.width.max(p.depth) as f32, haze_start_worlds(p),
                     p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg, p.torus_zoom_haze_fraction);
                 self.target.zoom = goal.zoom;
             }
@@ -699,7 +781,7 @@ impl FreeRig {
         c.slice = t.slice;
         if let Some((size, p)) = limit.filter(|(_, p)| p.wrap_z) {
             let ceiling = |camera: &CoreCamera| camera.torus_zoom_max(size, p.width.max(p.depth) as f32,
-                p.torus_haze_start_worlds, p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
+                haze_start_worlds(p), p.torus_zoom_low_pitch_deg, p.torus_zoom_steep_pitch_deg,
                 p.torus_zoom_haze_fraction);
             // A steepening pitch waits for the eased zoom to fit. Merely easing the
             // two independently can reach a steep view while still far outside its
@@ -787,6 +869,7 @@ impl FreeRig {
             None => need,
         };
         self.held = (height > base[1] + 1e-4).then_some(height);
+        let height = low_eye_floor(&eased).map_or(height, |floor| height.max(floor));
         let want = [offset[0] * (1.0 - k), offset[1] + (height - base[1] - offset[1]) * k, offset[2] * (1.0 - k)];
         let to = std::array::from_fn(|i| base[i] + want[i]);
         let at = rule.sweep(before.eye(), to);
@@ -810,6 +893,8 @@ impl FreeRig {
                 (Projection::Perspective { .. }, false) => {
                     c.projection = Projection::Orthographic;
                     c.zoom = h;
+                    // HORIZON: no orthographic view looks above today's lowest tilt.
+                    c.pitch_deg = c.pitch_deg.max(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN);
                 }
                 _ => {}
             }
@@ -2696,6 +2781,8 @@ mod tests {
         };
         let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
         p.wrap_z = true;
+        // The torus haze's own start (today's land's end, by name: the others move the fade).
+        p.horizon.end = cubarium_gpu::wgpu_backend::render_core::horizon::LandEnd::Today;
         p.torus_haze_start_worlds = 1.1;
         p.torus_zoom_low_pitch_deg = 32.0;
         p.torus_zoom_steep_pitch_deg = 73.0;
@@ -3093,6 +3180,84 @@ mod tests {
         let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
         p.wrap_z = torus;
         p
+    }
+
+    /// HORIZON: the app's free camera tilts up to its configured lowest tilt (above the
+    /// horizon by default) and no further; set to today's 5 degrees it stops there as before.
+    #[test]
+    fn the_free_camera_tilts_to_the_configured_limit_and_no_further() {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        let size = (1920, 1080);
+        let mut p = world_params(64, 32, 64, true);
+        assert!(p.camera_pitch_min_deg < 0.0, "the app's default looks above the horizon");
+        for limit in [p.camera_pitch_min_deg, PITCH_MIN, -20.0] {
+            p.camera_pitch_min_deg = limit;
+            let mut r = FreeRig::new(CoreCamera::perspective([32.0, 10.0, 32.0], 0.0, 45.0, FOV_Y_DEG, 40.0));
+            step(&mut r, &p, size, 1);
+            r.orbit(0.0, -200.0);
+            assert_eq!(r.target.pitch_deg, limit, "a key turn stops at {limit}");
+            r.orbit(0.0, 100.0);
+            r.grab(Some([32.0, 0.0, 40.0]), Wraps::of(p.width, p.depth, p.wrap_z));
+            r.drag_orbit(0.0, -200.0);
+            assert!((r.target.pitch_deg - limit).abs() < 1e-4, "a drag about a pivot stops at {limit}");
+            step(&mut r, &p, size, 600);
+            assert!((r.current.pitch_deg - limit).abs() < 0.02, "the drawn camera lands at {limit}: {}", r.current.pitch_deg);
+        }
+        // A rig the app never framed keeps today's limit.
+        let mut bare = FreeRig::new(CoreCamera::perspective([0.0; 3], 0.0, 45.0, FOV_Y_DEG, 40.0));
+        bare.orbit(0.0, -200.0);
+        assert_eq!(bare.target.pitch_deg, PITCH_MIN);
+    }
+
+    /// HORIZON: across the tilts from today's lowest (5 degrees down) to the limit (10 up), over
+    /// flat ground with CAM-COLLIDE on, the drawn eye never goes into the ground or below the
+    /// height it had at 5 degrees over the focus; at and above 5 degrees nothing is lifted (the
+    /// camera orbits its focus as before); the asked camera keeps its tilt and focus. An
+    /// orthographic view stops at today's 5 degrees.
+    #[test]
+    fn a_low_tilt_lifts_its_head_instead_of_putting_the_eye_under_the_ground() {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN;
+        let size = (1920, 1080);
+        let p = world_params(64, 32, 64, true);
+        let ground = |_: i32, _: i32| Some(10.0f32);
+        let terrain = clear::Columns(ground);
+        let wraps = Wraps::of(p.width, p.depth, p.wrap_z);
+        let focus = [32.0, 10.0, 32.0];
+        let zoom = 28.0;
+        // At the opening's 28 voxels a 5-degree eye is 2.4 voxels over this ground, inside
+        // CAM-COLLIDE's clearance, which lifts it as it did before the horizon; at 80 voxels
+        // nothing but the orbit places it.
+        for (zoom, pitch) in [28.0, 80.0].into_iter().flat_map(|z| [45.0, 5.0, 0.0, -5.0, -10.0].map(|p| (z, p))) {
+            let mut r = FreeRig::new(CoreCamera::perspective(focus, 0.0, 45.0, FOV_Y_DEG, zoom));
+            r.advance_framed(1.0 / 60.0, wraps, COLLIDE, ground, Some(&terrain), size, &p);
+            r.orbit(0.0, pitch - 45.0);
+            for _ in 0..600 {
+                r.advance_framed(1.0 / 60.0, wraps, COLLIDE, ground, Some(&terrain), size, &p);
+            }
+            assert!((r.target.pitch_deg - pitch).abs() < 1e-4, "asked {pitch}: {}", r.target.pitch_deg);
+            assert_eq!(r.target.focus, focus, "the asked focus is kept at {pitch}");
+            let eye = r.current.eye();
+            // (the zoom as the torus's ceiling left it)
+            // Where the camera stood before the horizon: on its orbit, lifted clear of the ground.
+            let rest = (focus[1] + r.current.zoom * pitch.max(PITCH_MIN).to_radians().sin()).max(10.0 + clear::EYE_CLEARANCE);
+            assert!(eye[1] >= 10.0 + clear::EYE_CLEARANCE - 1e-3, "{zoom} {pitch}: the eye at {} is in the ground", eye[1]);
+            if pitch >= PITCH_MIN {
+                assert!((eye[1] - rest).abs() < 0.01, "{zoom} {pitch}: the eye orbits the focus as before ({} vs {rest})", eye[1]);
+                assert!(low_eye_floor(&r.current).is_none(), "{zoom} {pitch}: no horizon floor at today's tilts");
+            } else {
+                assert!(eye[1] >= rest - 0.01, "{zoom} {pitch}: the eye at {} dropped below its height at {PITCH_MIN} ({rest})", eye[1]);
+                assert!((r.current.pitch_deg - pitch).abs() < 0.02, "{pitch}: the drawn view keeps the asked tilt");
+            }
+        }
+        let mut ortho = FreeRig::new(CoreCamera::orthographic(focus, 0.0, 45.0, 60.0));
+        step(&mut ortho, &p, size, 1);
+        ortho.orbit(0.0, -60.0);
+        assert_eq!(ortho.target.pitch_deg, PITCH_MIN, "orthographic has no horizon to look at");
+        let mut flip = FreeRig::new(CoreCamera::perspective(focus, 0.0, 45.0, FOV_Y_DEG, zoom));
+        step(&mut flip, &p, size, 1);
+        flip.orbit(0.0, -55.0);
+        flip.set_perspective(false);
+        assert_eq!(flip.target.pitch_deg, PITCH_MIN, "turned orthographic, it comes back to today's lowest tilt");
     }
 
     /// A locked rig framed afresh on `p` at `size` as the app frames one.
@@ -3549,3 +3714,13 @@ mod pan_tests;
 #[cfg(test)]
 #[path = "free_cam_clear_tests.rs"]
 mod clear_tests;
+
+/// HORIZON-CURVE: pan, sky press, pivot tilt and wheel anchor under the bend.
+#[cfg(test)]
+#[path = "free_cam_bend_tests.rs"]
+mod bend_tests;
+
+/// HORIZON-TESTS: the free camera across the new tilt range over rising land (independent pass).
+#[cfg(test)]
+#[path = "free_cam_horizon_indep_tests.rs"]
+mod horizon_indep_tests;

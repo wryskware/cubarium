@@ -574,21 +574,21 @@ fn meadow_model(name: &str, levels: &LevelCells) -> Result<Model> {
 fn moss_crown_colours(model: &mut Model) {
     let Some((fine, coarser)) = model.levels.split_first_mut() else { return; };
     let index = |word: u32, origin: [i32; 3]| {
-        std::array::from_fn(|i| origin[i] + ((word >> (i * 8)) & 255) as i32)
+        { let v = cubarium_gpu::fine::word_voxel(word); std::array::from_fn(|i| origin[i] + v[i] as i32) }
     };
     let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
     for (k, level) in coarser.iter_mut().enumerate() {
         let scale = 1 << (k + 1);
         let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
         for &[word, material] in &fine.faces {
-            if word >> 24 == 3 {
+            if cubarium_gpu::fine::word_face(word) == 3 {
                 let at: [i32; 3] = index(word, origin);
                 tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
             }
         }
         let lo = level.origin.map(|v| (v / level.size).round() as i32);
         for [word, material] in &mut level.faces {
-            if *word >> 24 != 3 { continue; }
+            if cubarium_gpu::fine::word_face(*word) != 3 { continue; }
             if let Some(samples) = tops.get_mut(&index(*word, lo)) {
                 let mid = samples.len() / 2;
                 let (_, palette_index, _) = samples.select_nth_unstable_by_key(mid, |&i| {
@@ -626,11 +626,12 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     let min = fine.origin.map(|v| (v * 8.).round() as i32);
     fine.faces.retain(|face| {
         let p = face[0];
-        if p >> 24 != 2 { return true; }
-        let y = min[1] + ((p >> 8) & 255) as i32;
+        if cubarium_gpu::fine::word_face(p) != 2 { return true; }
+        let v = cubarium_gpu::fine::word_voxel(p);
+        let y = min[1] + v[1] as i32;
         if y % 8 != 0 || y < 8 { return true; }
-        let x = key.x as i32 + (min[0] + (p & 255) as i32).div_euclid(8);
-        let z = key.z as i32 + (min[2] + ((p >> 16) & 255) as i32).div_euclid(8);
+        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
+        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
         !solid.at(x, y / 8 - 1, z)
     });
     model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });

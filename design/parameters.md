@@ -8452,6 +8452,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
 
+**`light.*`** (HORIZON: where a torus's copies stop and the free camera's lowest tilt; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.camera_pitch_min_deg` | -10.0 | degrees | [-30, 90) | free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON) |
+| `light.horizon_band_worlds` | 0.5 | larger world-widths | [0, inf) | haze: the fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_curve_worlds` | 2.0 | larger world-widths | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
+| `light.horizon_deep_curve_worlds` | 0.75 | larger world-widths | (0, inf) | curve-deep: radius of the smaller world |
+| `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
+| `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
+| `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
+
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
 | path | value | unit | range | what |

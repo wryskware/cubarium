@@ -125,7 +125,9 @@ tools = []                  # none configured; the probe adds labd's own rust-<v
                             # after `lab bootstrap eidolon`, and the host's available nextest (labkit/toolchain.py).
                             # Until then, and after the desktop's rustc changes, cargo jobs stay home.
 mem_gb = 62
-max_mem_gb = 48
+# Wrysk, 2026-12-06: "wardian can use like all the ram; i never use it for anything. same with eidolon
+# pretty much.. i mean besides leaving enough core for the OS". The cap leaves the OS its share.
+max_mem_gb = 58
 # Wrysk, 2026-10-20: eidolon needs no CPU reserve.
 max_cpu_fraction = 1.0
 reserve_cpus = 0
@@ -156,7 +158,9 @@ groups = "auto"
 l3_mb = [32]
 tools = []                  # the probe adds labd's rust after `lab bootstrap wardian`, and nextest once installed
 mem_gb = 15
-max_mem_gb = 12
+# Wrysk, 2026-12-06: "wardian can use like all the ram; i never use it for anything. same with eidolon
+# pretty much.. i mean besides leaving enough core for the OS". The cap leaves the OS its share.
+max_mem_gb = 14
 max_cpu_fraction = 1.0
 reserve_cpus = 0
 idle = true

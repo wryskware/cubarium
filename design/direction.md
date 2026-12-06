@@ -792,6 +792,32 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   mate marks, so a pack with no pair holds no marked ground until a pair forms; packmates still read the pack's
   marks as their own. Wrysk, before the options were laid out: "just do your recommendation. ive been choosing
   what youve recommended for like evrey decision so far lol".
+- **Veilhound rule details taken by the agent on Wrysk's go** (2026-12-06; Wrysk: "just do your recommendation.
+  ive been choosing what youve recommended for like evrey decision so far lol"; leanings, each reported to Wrysk
+  at the time, none asked as a question). At a carcass: a hound displaying or fighting takes no mouthful until the
+  meeting is settled; a hound that yielded keeps beyond meeting range of that rival for a set time (knob
+  `pack.tactics.yield_keep_off_s`, 60 s; real starvation ends it early), built because the feeding bonus alone,
+  measured, left the loser returning every few seconds (this was option 2 of the draw question, which Wrysk had
+  not picked; told to Wrysk as such); a draw, where both yield, leaves no winner or loser, each remembers the other
+  as an acquaintance; a hound chasing a rival off does not yield mid-chase. Pack odour: a mark carries its maker's
+  full odour and is read by the same match rule as a hound; every hound always has an odour (one placed alone
+  gets a key of its own); odour moves only in light rest beside a sleeping hound; littermates keep their memory
+  of each other; "has a mate" for marking means its own mate is alive. Open look call for Wrysk: the inspector
+  shows the odour on the Group line.
+- **In a Veilhound meeting only the rival's own pack counts on the other side** (2026-12-06, the agent's call on
+  Wrysk's go, reported to Wrysk; a leaning). Before, every strange hound in sight was added together, so two
+  unrelated packs counted as one side. Also: a hound keeping off the rival it yielded to can still meet any other
+  hound, and a winner whose chase is over ends its meeting once the loser is turned away or keeping off.
+- **World 5 is not converted; its landform is founded fresh and an ecology run's result is kept** (Wrysk
+  2026-12-06, a leaning). Asked whether a one-off script could convert World 5 to the bonded-groups branch.
+  Offered: (1) the same 512 planned landform founded fresh on the branch; (2) the played terrain carried over with
+  fresh life; (3) a full conversion of plants and animals (four save-format steps: kilogram units, arrival roster,
+  bonds, odour). Wrysk: "thats fine i guess. do 1. we can do an ecology run, and then just keep the world after
+  its done. so its not totally t=0".
+- **The ecology series and bonded groups go back to main** (Wrysk 2026-12-06, a leaning on process): "i didnt
+  realize that the day stuff wasnt merged yet either ... 200 is a LOT to be diverged. we needa work on getting this
+  all back to main." And for the World 5 run: "go ahead and try to get this ran on eidolon headless btw since its
+  totalyl quiet rn".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that

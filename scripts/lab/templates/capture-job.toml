@@ -1,0 +1,32 @@
+# Tests + capture + sheet/film, on any card of any machine (scripts/lab/README.md "Tree jobs" and
+# "Any card"). Copy it to /build/scratch/LABEL/job.toml, fill in the four paths, `lab submit` it.
+# Never name a card or a host, never `local_only`: labd places it on the first card that can run it.
+#
+# The two scripts, beside this file in /build/scratch/LABEL/:
+#   capture.sh  the tests and the capture. Runs in the tree: on the desktop your worktree as it is,
+#               elsewhere the same commit (commit or `git add` new files first). Write everything under
+#               the outputs folder (S=/build/scratch/LABEL); read saves and configs from the paths you
+#               list in `files`; use target/release/... as usual. Write FAILED (first line: the stage) on
+#               a failure that must stop the job; record test exit codes and carry on.
+#   sheet.sh    the sheet and the film from $S/cap, on the desktop after the outputs are home (python
+#               PIL, ffmpeg and the fonts are there). Ends with `echo ok > $S/DONE`.
+# Literal /build or /home paths in capture.sh that are not the tree, the outputs folder or a `files`
+# entry keep the job on the desktop (`lab submit` names them). Each script also gets LAB_TREE, LAB_OUT
+# (where to write on this machine) and LAB_COMMIT (instead of `git rev-parse HEAD`).
+name = "LABEL"
+kind = "command"
+tree = "/build/cubarium-worktrees/LABEL"
+argv = ["bash", "/build/scratch/LABEL/capture.sh"]
+home = ["bash", "/build/scratch/LABEL/sheet.sh"]
+outputs = "/build/scratch/LABEL"
+files = ["/build/scratch/HORIZON/world5"]   # saves, configs and other inputs outside the tree
+# tree_files = [...]   # default: the voxel textures and the fine models (art/gen/runs), which the
+#                      # commit's source archive leaves out
+gpu = true             # any card
+vram_gb = 6            # the capture's peak (+ 3 GB reserve must fit the card: 6 rules out the 8 GB 3070)
+threads = 4
+mem_gb = 12            # wardian takes at most 12, vesper 24, eidolon 48
+est_h = 1.0
+timeout_h = 2.0
+done_marker = "DONE"
+fail_marker = "FAILED"

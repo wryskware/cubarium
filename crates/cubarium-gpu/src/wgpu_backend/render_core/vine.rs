@@ -59,8 +59,9 @@ impl RenderCore {
             haze_full: super::haze_cull_depth(
                 look,
                 self.cull_haze_laps && self.sky_look.on,
-                self.haze_full(),
+                self.haze_full(&look),
             ),
+            bend: self.bend(look.horizon, view.bend.at),
             ..*view
         }
     }

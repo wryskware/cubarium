@@ -88,9 +88,9 @@ tests: `tests/test_needs.py`.
 | --- | --- | --- |
 | a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds labd's installed Rust toolchains and the host's available nextest | `needs = ["nextest"]` |
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
-| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
+| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind); a tree job only when its scripts name a local path nothing stages (Tree jobs below) | `local_only = true`; better: a tree job |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti, eidolon's 5600 XT for basic renders) when a spec names it; the 5080 when a spec names it; a shared 5090 task the 5090 lacks the VRAM for may move to the 5080, vesper's 3080 Ti or wardian's 3070 (GPU fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
+| GPU | `gpu = true` is any card: the first that can run it now (Any card below); a card name (`"5090"`, `"5080"`, `"3080ti"`, `"3070"`, `"5600xt"` for basic renders) is that card, for timings, benches and a card's feature | `gpu = "5090"`; `gpu_fallback = false` keeps a `gpu = true` task on the 5090 |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -392,6 +392,35 @@ plan B on 2026-10-28; review finding 5: a few samples' p90 is no safe admission 
 replay), the eta, the bound or why there is none, and learned host speed against the host with the
 most samples (shown only; placement does not use it). The `learn_*` settings live under `[lab]`.
 
+## Tree jobs: captures on any machine
+
+Wrysk 2026-12-06: "make the capture jobs able to run on the remote cards too!!! stop depending on local
+files! we can copy them!". A command job that names its checkout runs unchanged on the desktop or on
+another host's card; the template is `templates/capture-job.toml` (tests + capture + sheet/film):
+
+- `tree`: the worktree it runs in. At submit labd pins its commit (uncommitted edits to tracked files
+  become a snapshot commit; untracked files are left out and `lab submit` says which).
+- `outputs`: the folder it writes (outside the tree). Elsewhere it writes under the job's folder there
+  and labd mirrors it home into this folder as it runs and at the end. The scripts and helpers in it are
+  uploaded with it.
+- `files`: what it reads outside the tree (saves, configs), staged to the host.
+- `tree_files`: what the tree needs that the source archive and git leave out; by default the voxel
+  textures and the fine models under `art/gen/runs` (`PORTABLE_TREE_FILES`, `[lab] tree_files`).
+- `home` (optional): a CPU-only step on the desktop after the run's outputs are home, for sheets and
+  films (PIL is not on the other hosts). It takes the job's `done_marker`.
+On the desktop the run is the spec as written, in `tree`. Elsewhere labd ships the commit's source
+archive (the cargo-test kind's), `snaprun.py --link-target` unpacks it under the host's labd root with
+`target/` linked to the host's shared target dir, and `portrun.py` links `tree_files` into it and rewrites
+each whole literal local path in the job's scripts (the tree, `outputs`, every staged file) to its copy
+there. A script that runs `cargo` or `nextest` runs under labd's toolchain there (the needs come from the
+scripts' text). A literal `/build` or `/home` path the scripts name that none of these cover keeps the job
+on the desktop, and `lab submit` names it: add it to `files`, or write under `outputs`. Every run gets
+`LAB_TREE`, `LAB_OUT` and `LAB_COMMIT`. No host keeps a git checkout of its own (vesper's `~/cubarium` is a
+deployed copy): the commit's tree under `~/cubarium-train/lab/trees/` is the up-to-date checkout there,
+built from exactly the submitted commit. Code: `labkit/kinds/command.py` (`portable`, `plan_portable`),
+`labkit/daemon.py` (`prepare`, `remote_out`), `labkit/portrun.py`, `labkit/snaprun.py` (`link_target`);
+tests: `tests/test_tree_jobs.py`.
+
 ## GPU
 
 Code: `labkit/gpuguard.py` (inference, kernel-log watch, the hold), `labkit/hosts.py` (slots, lane);
@@ -441,12 +470,52 @@ The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd 
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
 refusal (see `lab events`).
 
-**GPU fallback (2026-12-04, widened 2026-12-06).** Wrysk: "labd needs to stop banning the 5080 because
+**Any card (LAB-ANY-GPU, 2026-12-06).** Wrysk: "they shouldnt even be asking for a specific card.. the
+jobs should just be assigned. thats the whole point of labd" and "nothign is going to run on the 5090 lane
+for a while ... SO many gpus!". A task with `gpu = true` (labd's GPU inference marks a task so too) that is
+not in a timing job and did not say `gpu_fallback = false` asks for any card. labd gives it, in this
+order, the first card that can run it now, exclusive or shared, `local_only` included:
+1. the **5090** when it is really free: no labd task holds the seat it needs, the owner is not using it
+   (In use below: ComfyUI's queue, any outside program computing there) and, for a shared task, its VRAM
+   admission. An exclusive task on it asks an idle ComfyUI to release its memory at launch, as before;
+2. the **5080** under its rules (allow marker, Godot app closed, one task, its VRAM, not in use);
+3. **vesper's 3080 Ti**, then **wardian's 3070**, when the task can run on that host at all (no local
+   files, memory and threads within the host's caps, labd's toolchain there) and the card admits it.
+There is no fixed delay: only while the 5090 lacks memory that an IDLE ComfyUI is being asked to free does
+a remote card wait `[lab] gpu_any_card_remote_after_s` (20 s). A task with no `vram_gb` runs off the 5090
+under `[lab] gpu_default_vram_gb` (5). Its running reason, `lab status` and `lab gpu status` say `given the
+LANE (asked for any card): why` (`given the 5090` when it got the 5090); with no card open it waits and
+says why card by card (`not moved: 5080: ...; 3080ti: vesper cannot run it: ...; 3070: ...`). A retry
+asks for any card again. Never moved: a task naming a card, both phases of a `timing` job, `gpu_fallback =
+false`. Not done: a task already running is never moved to another card, even before it opens the card
+(it cannot be told apart from one mid-way through work it would lose; a `prebuild` phase gives that for
+free: the GPU phase is placed only when the build is done). Code: `labkit/gpuguard.py` (`any_card`,
+`GpuGuard.any_card_refusal`, `GpuGuard.fallback`), `labkit/daemon.py` (`schedule`); tests:
+`tests/test_any_card.py`.
+
+**In use outside labd (2026-12-06).** Wrysk: "if i run something, it should implicitly get put into labd
+as like 'in use'". Every 5 s on the desktop and 20 s on each ssh host with an NVIDIA card, labd runs one
+probe through that host's own shell (`GpuGuard.in_use_tick`, `IN_USE_PROBE`): `nvidia-smi` lists every
+process on each card with its SM share and memory, and a process whose environment lacks labd's
+`LABD_TASK=1` is the owner's. A card whose outside processes together reach `[lab] gpu_in_use_sm` (40 %)
+SM, or whose ComfyUI queue is busy (the evictor's reading, `labkit/evict.py`), is in use, and stays so for
+`[lab] gpu_in_use_hold_s` (120 s) after the last such reading, so labd never lands between two ComfyUI
+steps. An in-use card takes no task on the 5080 or a remote card (wardian is the owner's display PC,
+vesper a laptop they use) and no any-card task on the 5090; a task naming the 5090 keeps the 5090's
+older rules. Memory alone is not use (an idle ComfyUI is asked to release; VRAM admission counts what
+is free); a desktop session's compositor and browser stay under the threshold; an unreadable card is not
+in use. `lab status` and `lab gpu status` print it: `desktop-5090: in use by Wrysk: python3, 90 %, 26.3
+GB`. This joins what labd already had: the ComfyUI queue reading and idle release (`evict.py`), the
+Godot app check for the 5080, the idle-exclusive SM sampling (visibility only), and on every host the
+outside CPU load (`external_load`) and live memory that placement already subtracts. `LABD_GPU_IN_USE=off`
+(or `[lab] gpu_in_use = "off"`) stops the probe; the test suite sets it.
+
+**GPU fallback (2026-12-04, widened 2026-12-06; for a task naming the 5090).** Wrysk: "labd needs to stop banning the 5080 because
 some bs from comfyui" and, on moving GPU tests there by itself, "yes, as long as the app is closed";
 LAB-UNBLOCK (2026-12-06): "we really need to stop blocking everything because the 5090 is in use". A
-shared 5090 task (`gpu = true` or `"5090"` with `gpu_share = true`: device tests, captures, the merge
-checks' godot, render and water jobs) that the 5090 refuses for VRAM, whoever holds it, starts on the
-first of these lanes that admits it like a task naming it:
+shared task naming the 5090 (`gpu = "5090"` with `gpu_share = true`; `gpu = true` is Any card above)
+that the 5090 refuses for VRAM, whoever holds it, starts on the first of these lanes that admits it like
+a task naming it:
 - the desktop's **5080**, at once: only while `[lab] gpu_5080_allow_file` (default
   `/build/cubarium-tools/allow-5080`, the marker `cargo-slot.sh` checks) exists, the Godot app is not
   running, nothing else runs on that lane, and it has the declared `vram_gb` plus 3 GiB free;
