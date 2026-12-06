@@ -3714,3 +3714,8 @@ mod clear_tests;
 #[cfg(test)]
 #[path = "free_cam_bend_tests.rs"]
 mod bend_tests;
+
+/// HORIZON-TESTS: the free camera across the new tilt range over rising land (independent pass).
+#[cfg(test)]
+#[path = "free_cam_horizon_indep_tests.rs"]
+mod horizon_indep_tests;
