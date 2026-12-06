@@ -8431,7 +8431,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
 | `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance |
 | `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
-| `light.horizon` | "haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
+| `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
 
 **`render.fine.*`** (opt-in fine-model presentation trial)
 

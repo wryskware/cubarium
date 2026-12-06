@@ -603,6 +603,48 @@ fn found(args: &Args, root: &Path) -> Result<()> {
 }
 
 /// HORIZON's stills and clips (`--horizons`).
+/// HORIZON-CURVE: markers far from the focus. The pointer goes to the picture's middle column
+/// at a fifth, three tenths, two fifths and half of its height; the app's pick names the cell
+/// drawn there, and the app's marker projection (`free_world_screen`, what the Godot view's
+/// labels and orders use) puts that cell's picked face back on the picture. Each mark: the
+/// pointer, the cell, where the marker lands, and how far the cell lies from the focus. A
+/// marker that does not follow the curve lands far from its pointer (by the drop, tens of
+/// pixels) out there; one that does lands within about a voxel's pixels.
+fn horizon_marks(args: &Args, live: &mut Live) -> Result<Vec<serde_json::Value>> {
+    let mut marks = Vec::new();
+    for frac in [0.2f32, 0.3, 0.4, 0.5] {
+        let at = (args.width / 2, (args.height as f32 * frac) as u32);
+        live.host.free_set_pointer(Some(at), 0.0);
+        let mut pick = None;
+        for _ in 0..12 {
+            live.settled(Duration::from_millis(150), Duration::from_millis(100), Duration::from_secs(4))?;
+            if let Some(p) = live.host.free_pick().filter(|p| p.at == at) {
+                pick = Some(p);
+                break;
+            }
+        }
+        let Some(p) = pick else {
+            marks.push(json!({"at": [at.0, at.1], "pick": "none landed"}));
+            continue;
+        };
+        let Some(h) = p.hit else {
+            marks.push(json!({"at": [at.0, at.1], "sky": true}));
+            continue;
+        };
+        let n: [f32; 3] = match h.face { 0 => [0., 0., -1.], 1 => [0., 1., 0.], 2 => [0., 0., 1.], 3 => [-1., 0., 0.], 4 => [1., 0., 0.], _ => [0., -1., 0.] };
+        let q = std::array::from_fn(|i| h.cell[i] as f32 + 0.5 + 0.5 * n[i]);
+        let screen = live.host.free_world_screen(q);
+        let f = p.cam.focus;
+        let wrap = |d: f32, w: f32| d - w * (d / w).round();
+        // Ground distance from the focus on the nearest lap (World 5 is 512 square).
+        let ground = wrap(q[0] - f[0], 512.0).hypot(wrap(q[2] - f[2], 512.0));
+        marks.push(json!({"at": [at.0, at.1], "cell": h.cell, "face": h.face, "marker": screen.map(|s| [s.0, s.1]),
+            "from_focus": ground}));
+    }
+    live.host.free_set_pointer(None, 0.0);
+    Ok(marks)
+}
+
 fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
     shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
     // The opening camera as `--start` pictured it, before any `--cameras` was aimed.
@@ -636,7 +678,9 @@ fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>,
             let dir = out.join(&label);
             std::fs::create_dir_all(&dir)?;
             png(&dir.join("000000.png"), &f)?;
-            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "capture_day": day}));
+            let marks = if day.is_none() { horizon_marks(args, live)? } else { Vec::new() };
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick,
+                "capture_day": day, "marks": marks}));
         }
         live.host.free_edit_look(|look| look.capture_day = None);
         if args.horizon_move > 0.0 {

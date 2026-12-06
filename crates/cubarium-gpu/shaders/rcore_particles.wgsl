@@ -68,7 +68,7 @@ fn rpVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> P
     // HORIZON: drawn lower by the bend, as the terrain is (`CoreCam::bend`).
     var clip = pc.vp * vec4(p.pos.xyz, 1.0) - rcBendDrop(cam.bend, p.pos.xyz) * pc.vp[1];
     if (clip.w <= 1e-4) { return pDead(); }
-    let z = dot(p.pos.xyz - cam.origin.xyz, cam.fwd.xyz);
+    let z = dot(rcBent(p.pos.xyz) - cam.origin.xyz, cam.fwd.xyz);
     let vpp = pVpp(z);
     // Coverage is conserved under a pixel: drawn at least a pixel in radius, its amplitude the
     // true area over the drawn (the cone's integral is pi R^2 / 3 either way).
@@ -125,7 +125,8 @@ fn rpFrag(v: PVary) -> POut {
     let q = v.pos.xy;
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
-    let z = dot(v.centre.xyz - o, cam.fwd.xyz);
+    // HORIZON: the drawn centre's depth, as the surface's it is tested against.
+    let z = dot(rcBent(v.centre.xyz) - o, cam.fwd.xyz);
     if (z <= 0.0) { discard; }
     // Visibility over a cross: the pixel's own test, half; each edge neighbour's, an eighth.
     let px = vec2<i32>(q);

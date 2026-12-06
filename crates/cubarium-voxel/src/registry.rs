@@ -1271,13 +1271,14 @@ pub enum Horizon {
     /// The picture before HORIZON: the torus haze alone (`torus_haze_*`), no bend.
     Today,
     /// The land fades into the sky behind it over `horizon_band_worlds` before the distance.
-    #[default]
     Haze,
     /// The ground drops away with distance as on a small world (`horizon_curve_worlds`).
     Curve,
     /// The same on a smaller world (`horizon_deep_curve_worlds`): the first copy sinks.
     CurveDeep,
-    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance.
+    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance. The default (Wrysk,
+    /// 2026-12-06: "curve haze probably").
+    #[default]
     CurveHaze,
 }
 

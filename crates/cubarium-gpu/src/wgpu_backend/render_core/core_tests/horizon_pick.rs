@@ -162,6 +162,28 @@ fn under_the_curve_the_surface_names_the_cell_drawn_at_each_pixel() {
         );
         assert!(got.checked > 2000, "{end:?}: the floor must fill much of the view ({})", got.checked);
         assert!(stray.len() <= STRAY, "{end:?}: {} pixels off the limb name a cell not drawn there: {stray:?}", stray.len());
+        // The surface's depth is the DRAWN point's: along each pixel's ray it reaches the
+        // floor as drawn, which unbent is the named cell's top (level 2), within the facet
+        // error and a voxel's rounding. (A depth of the cell's own place would land the
+        // point the drop times the ray's slope away: tens of voxels out here.)
+        let sag = facet(bend);
+        let mut off = Vec::new();
+        for py in 0..SIZE.1 {
+            for px in 0..SIZE.0 {
+                let t = shot.surface[(py * SIZE.0 + px) as usize];
+                if kind(t) != 1 || face(t) != 1 || top[px as usize].is_none_or(|l| py < l + LIMB_ROWS) {
+                    continue;
+                }
+                let (o, d) = view.rays.at([px as f32 + 0.5, py as f32 + 0.5]);
+                let along: f32 = (0..3).map(|i| d[i] * view.forward[i]).sum();
+                let s = f32::from_bits(t[2]) / along;
+                let w = bend.unbent([o[0] + d[0] * s, o[1] + d[1] * s, o[2] + d[2] * s]);
+                if (w[1] - 2.0).abs() > 0.5 + sag {
+                    off.push((px, py, w[1]));
+                }
+            }
+        }
+        assert!(off.len() <= STRAY, "{end:?}: {} pixels' depths put the floor off level 2: {:?}", off.len(), &off[..off.len().min(8)]);
         let at_limb = got.misses.len() - stray.len();
         let limb_px = top.iter().flatten().count() as u32 * LIMB_ROWS;
         assert!(at_limb as f32 <= 0.1 * limb_px as f32, "{end:?}: {at_limb} of the limb's {limb_px} pixels miss");

@@ -347,6 +347,11 @@ fn rcBendDrop(b: vec4<f32>, p: vec3<f32>) -> f32 {
     let e = max(length(p.xz - b.xy) - b.w, 0.0);
     return b.z * e * e;
 }
+// HORIZON: where world point `p` is drawn this frame (`horizon::Bend::bent`). Every depth a
+// pass writes and every picture point it projects is the drawn point's, as the raster's.
+fn rcBent(p: vec3<f32>) -> vec3<f32> {
+    return vec3(p.x, p.y - rcBendDrop(cam.bend, p), p.z);
+}
 fn rcFullHaze(distance: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
     if (distance >= cam.haze.z) { return 1.0; }

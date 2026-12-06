@@ -7540,7 +7540,7 @@ flora.wood_decomposition	0.0001
 light.antialiasing	"smooth"
 light.camera_pitch_min_deg	-10.0
 light.figure_sun_per_cube	false
-light.horizon	"haze"
+light.horizon	"curve-haze"
 light.horizon_band_worlds	0.5
 light.horizon_curve_worlds	2.0
 light.horizon_deep_curve_worlds	0.75

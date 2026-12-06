@@ -371,11 +371,19 @@ fn mwRay(p: vec2<i32>, s: i32, n: i32, hp: vec3<f32>, hn: vec3<i32>) -> MwRay {
     r.o = rcRayO(q);
     r.d = rcRayD(q);
     let a = select(select(2, 1, hn.y != 0), 0, hn.x != 0);
+    // HORIZON: the face as drawn: a level face lowered by the bend's drop at it (an upright
+    // face's plane is x or z, which the bend never moves).
+    var plane = hp[a];
+    if (a == 1) { plane -= rcBendDrop(cam.bend, hp); }
     if (abs(r.d[a]) > 1e-6) {
-        r.t = (hp[a] - r.o[a]) / r.d[a];
+        r.t = (plane - r.o[a]) / r.d[a];
     } else {
         r.t = dot(hp - r.o, r.d);
     }
+    // The ray's start rises by the drop where it meets the face, so `o + d t` is the world
+    // point drawn there (the walks, the sun, the glow and the ripples read the world) while
+    // `t` stays the drawn ray's (its depth is the drawn depth).
+    r.o.y += rcBendDrop(cam.bend, r.o + r.d * r.t);
     return r;
 }
 
@@ -383,7 +391,7 @@ fn mwRay(p: vec2<i32>, s: i32, n: i32, hp: vec3<f32>, hn: vec3<i32>) -> MwRay {
 // the picture point the mirrored point lands on (today's rule: the backdrop behind the
 // mirrored point), the placeholder `fallback` behind the camera.
 fn mwMirrorSky(pe: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
-    let c = mwc.vp * vec4(pe, 1.0);
+    let c = mwc.vp * vec4(rcBent(pe), 1.0);
     if (c.w <= 1e-6) { return fallback; }
     let ndc = c.xy / c.w;
     let size = vec2<f32>(rcSize());

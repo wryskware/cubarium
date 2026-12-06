@@ -412,9 +412,9 @@ fn free_camera_wheel_ground_ends_at_the_strip_and_respects_the_slice() {
     let ring = map(8, 12, 4, &[(3, 1, 2), (3, 6, 2)]);
     let size = (401, 301);
     let mut cam = CoreCamera::perspective([3.5, 0.0, 6.5], 0.0, 90.0, 40.0, 10.0);
-    assert_eq!(ring.middle_ground(cam, size), None);
+    assert_eq!(ring.middle_ground(cam, size, cubarium_gpu::wgpu_backend::render_core::horizon::Bend::default()), None);
     let torus = ring.wrapping_z(true);
-    assert_eq!(torus.middle_ground(cam, size), Some(3.0));
+    assert_eq!(torus.middle_ground(cam, size, cubarium_gpu::wgpu_backend::render_core::horizon::Bend::default()), Some(3.0));
     cam.set_slice(Some(1));
-    assert_eq!(torus.middle_ground(cam, size), Some(8.0));
+    assert_eq!(torus.middle_ground(cam, size, cubarium_gpu::wgpu_backend::render_core::horizon::Bend::default()), Some(8.0));
 }

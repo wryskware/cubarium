@@ -150,6 +150,59 @@ impl Bend {
     pub fn row(&self) -> [f32; 4] {
         [self.at[0], self.at[1], self.k.max(0.0), self.flat.max(0.0)]
     }
+
+    /// The same bend measured from the ground point `at` (x, z): the bend a camera whose focus
+    /// moved there draws with.
+    pub fn centred(&self, at: [f32; 2]) -> Bend {
+        Bend { at, ..*self }
+    }
+
+    /// **The inverse of [`Self::bent`]**: the world point drawn at `q`. The drop depends on x
+    /// and z alone, which the bend never moves, so this is exact.
+    pub fn unbent(&self, q: [f32; 3]) -> [f32; 3] {
+        [q[0], q[1] + self.drop_at(q), q[2]]
+    }
+
+    /// Where the ray from `o` along `d` (drawn space: the camera's own ray) first meets the
+    /// level `y = level` as drawn (that level lowered by the drop), for `t` in `from..=to`:
+    /// the `t`. Flat, the plane's own crossing. Bent, the first sign change of `o.y + t d.y +
+    /// drop - level` on a fine walk, refined by halving (the drawn level is a paraboloid past
+    /// the play area, so a ray may meet it twice or, past the curved horizon, not at all).
+    pub fn ray_meets_level(&self, o: [f32; 3], d: [f32; 3], level: f32, from: f32, to: f32) -> Option<f32> {
+        if !(from <= to) || !o.iter().chain(&d).all(|v| v.is_finite()) || !level.is_finite() {
+            return None;
+        }
+        if self.is_flat() {
+            if d[1].abs() < 1e-9 {
+                return None;
+            }
+            let t = (level - o[1]) / d[1];
+            return (from..=to).contains(&t).then_some(t);
+        }
+        let f = |t: f32| o[1] + d[1] * t + self.drop_at([o[0] + d[0] * t, 0.0, o[2] + d[2] * t]) - level;
+        // A step of at most a voxel and a half of ray: the drawn level bends far less than
+        // that over one step, so no crossing goes unseen but a grazing touch.
+        let steps = (((to - from) / 1.5).ceil() as usize).clamp(1, 8192);
+        let h = (to - from) / steps as f32;
+        let (mut a, mut fa) = (from, f(from));
+        if fa == 0.0 {
+            return Some(from);
+        }
+        for i in 1..=steps {
+            let b = if i == steps { to } else { from + h * i as f32 };
+            let fb = f(b);
+            if fa.signum() != fb.signum() || fb == 0.0 {
+                let (mut lo, mut hi) = (a, b);
+                for _ in 0..32 {
+                    let m = 0.5 * (lo + hi);
+                    if f(m).signum() == fa.signum() { lo = m } else { hi = m }
+                }
+                return Some(0.5 * (lo + hi));
+            }
+            (a, fa) = (b, fb);
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +265,37 @@ mod tests {
         assert!((p[1] - (7.0 - b.drop(228.0))).abs() < 1e-4);
         let up = b.bent([focus[0], 90.0, focus[1] + 228.0]);
         assert!((up[1] - (90.0 - b.drop(228.0))).abs() < 1e-4, "the same at any height");
+    }
+
+    #[test]
+    fn unbent_undoes_the_bend_and_a_ray_finds_the_drawn_level() {
+        // R 1024, play area 128 round the focus (0, 0).
+        let b = Bend { at: [0.0, 0.0], k: 0.5 / 1024.0, flat: 128.0 };
+        for p in [[0.0, 5.0, 0.0], [300.0, 12.0, -40.0], [-700.0, 3.0, 500.0]] {
+            let back = b.unbent(b.bent(p));
+            assert!((0..3).all(|i| (back[i] - p[i]).abs() < 1e-3), "{p:?} -> {back:?}");
+        }
+        // A ray from 40 up falling 1 in 4 along +x meets flat level 0 at x 160, 32 past the
+        // play area, where the drawn ground has dropped 32^2 / 2048 = 0.5: it meets the drawn
+        // ground a little later (x ~ 162), on the drawn level itself.
+        let o = [0.0, 40.0, 0.0];
+        let unit = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); v.map(|c| c / l) };
+        let d = unit([1.0, -0.25, 0.0]);
+        let flat = Bend { k: 0.0, ..b }.ray_meets_level(o, d, 0.0, 0.0, 2000.0).unwrap();
+        let t = b.ray_meets_level(o, d, 0.0, 0.0, 2000.0).expect("the falling ray meets the drawn ground");
+        let q = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+        assert!(t > flat && q[0] > 160.0 && q[0] < 164.0, "later than the flat crossing: x {}", q[0]);
+        assert!(b.unbent(q)[1].abs() < 1e-2, "the point found is drawn level 0: {:?}", b.unbent(q));
+        // Falling only 1 in 20, the ray would meet flat ground at x 800, but by then the drawn
+        // ground is 220 voxels down: past the curved horizon it never meets it.
+        assert!(b.ray_meets_level(o, unit([1.0, -0.05, 0.0]), 0.0, 0.0, 2000.0).is_none());
+        // Within the play area the bent answer is the flat one.
+        let steep = [1.0 / 2f32.sqrt(), -1.0 / 2f32.sqrt(), 0.0];
+        let a = b.ray_meets_level(o, steep, 0.0, 0.0, 2000.0).unwrap();
+        assert!((a - 40.0 * 2f32.sqrt()).abs() < 1e-2);
+        // A level ray from above the ground never meets it on a flat world, but the curve's
+        // ground falls away from it too: no crossing.
+        assert_eq!(b.ray_meets_level(o, [1.0, 0.0, 0.0], 0.0, 0.0, 2000.0), None);
     }
 
     /// The counts the cost is judged by (the report's): a level look over a 512 x 256 x 512
