@@ -24,13 +24,11 @@ Jobs (LABEL defaults to mc-<sha8>):
 "Changed" is `git diff --name-only BASE SHA`, BASE defaulting to SHA's first parent (the previous
 main for a merge commit).
 
-The GPU jobs' card (--gpu, LAB-UNBLOCK 2026-12-06: ComfyUI filled the 5090 and the render suite did not
-finish on any commit all day). `auto` (the default) picks at submit time and prints its choice: the 5090
-when it has the render job's VRAM plus labd's 3 GiB reserve free now (labd may still move it to another
-card later if the 5090 fills before it starts); else the first of the desktop 5080 (only while
-/build/cubarium-tools/allow-5080 exists and the Godot app is closed), vesper's 3080 Ti and wardian's
-3070 (8 GB: only when the job's VRAM plus the reserve fits) that has it free; else the 5090 (labd's own
-fallback then decides). A card given by name is kept: such jobs never move.
+The GPU jobs' card (--gpu). `auto` (the default, LAB-ANY-GPU 2026-12-06: "they shouldnt even be asking
+for a specific card.. the jobs should just be assigned"): the jobs ask labd for any card (gpu = true,
+shared, their VRAM peak) and labd gives each the first card that can run it when it starts
+(scripts/lab/README.md "Any card"); the card that looks open now is printed for information only. A card
+given by name (5090, 5080, 3080ti, 3070) is kept: such jobs never move.
 """
 
 import argparse
@@ -153,7 +151,7 @@ def choose_lane(vram=GPU_VRAM_GB, free=free_gib, app=app_running, allow=ALLOW_50
     return "5090", f"{'; '.join(notes)}: no card has it now; labd waits on the 5090 and moves it when one does"
 
 
-def specs(repo, sha, label, base, render, godot_tree, out, card="5090", named=True):
+def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=False):
     gpu = gpu_filter(repo, sha)
     # The device jobs' lane. The RTX 5080 (Wrysk's display card) is for when ComfyUI fills the 5090:
     # labd admits a 5080 task only while the Godot app is closed and the card has the declared memory
@@ -162,15 +160,20 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="5090", named=Tr
     # is full. The godot job builds in one shared tree on the desktop, so it stays on the 5090.
     # "3070" is wardian's card (the display PC, an ssh host), the same way (8 GB).
     remote = card in ("3080ti", "3070")
-    # A card the caller named stays named (gpu_fallback = false: labd never moves it); an `auto` 5090
-    # may still move to another card when the 5090 fills before it starts.
-    lane = {"gpu": "5090", "gpu_share": True, "gpu_fallback": not named} if card == "5090" else {"gpu": card}
+    # `any`: labd places each job on a card (no selector here: labd sets the card's). A card the
+    # caller named stays named (gpu_fallback = false: labd never moves it).
+    if card == "any":
+        lane = {"gpu": True, "gpu_share": True}
+    elif card == "5090":
+        lane = {"gpu": "5090", "gpu_share": True, "gpu_fallback": not named}
+    else:
+        lane = {"gpu": card}
     if remote:
         lane["hosts"] = [FALLBACK[card][0]]
     godot_lane = {"gpu": "5090", "gpu_share": True} if remote else lane
-    select = GPU_DEVICES[card]
     # Hosted device fixtures refuse the display card unless the test lane is named as well.
-    lane_env = {"MESA_VK_DEVICE_SELECT": select, **({"CUBARIUM_TEST_GPU_LANE": card} if card != "5090" else {})}
+    lane_env = {} if card == "any" else {
+        "MESA_VK_DEVICE_SELECT": GPU_DEVICES[card], **({"CUBARIUM_TEST_GPU_LANE": card} if card != "5090" else {})}
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -229,10 +232,8 @@ def main():
                     help="the render and water jobs: by changed paths (auto), always, or never")
     ap.add_argument("--godot-tree", help="the Godot job's worktree (default <main>/.claude/worktrees/pm-shell)")
     ap.add_argument("--gpu", choices=["auto", "5090", "5080", "3080ti", "3070"], default="auto",
-                    help="the card for the godot, render and water jobs: auto (default) picks the 5090 if it has "
-                         "the VRAM free now, else the first open fallback with it (5080 only with the allow "
-                         "marker and the app closed; 3080ti vesper, 3070 wardian: render and water there, godot "
-                         "stays on the 5090); a named card is kept")
+                    help="the card for the godot, render and water jobs: auto (default) asks labd for any card "
+                         "(labd places each job when it starts); a named card is kept (benches, a feature)")
     ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS))
     ap.add_argument("--dry-run", action="store_true", help="write and print the specs, submit nothing")
     a = ap.parse_args()
@@ -255,11 +256,11 @@ def main():
 
     card, named = a.gpu, a.gpu != "auto"
     only = set(a.only.split(",")) if a.only else None
-    if not named and (only is None or only & {"godot", "render", "water"}):
-        card, why = choose_lane()
-        print(f"{label}: GPU jobs on the {card}: {why}")
-    elif not named:
-        card = "5090"
+    if not named:
+        card = "any"
+        if only is None or only & {"godot", "render", "water"}:
+            looks, why = choose_lane()
+            print(f"{label}: GPU jobs ask labd for any card (open now: the {looks}; {why})")
     s, notes = specs(repo, sha, label, base, a.render, tree, out, card, named)
     if only and not only <= set(JOBS):
         sys.exit(f"submit.py: --only takes {','.join(JOBS)}")

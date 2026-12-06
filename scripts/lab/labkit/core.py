@@ -139,12 +139,13 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
-    gpu: bool | str = False          # true = 5090; a GPU_DEVICES name (5090/5080/3070/3080ti/5600xt)
+    gpu: bool | str = False          # true = any card (labkit/gpuguard.py any_card: the 5090 when it is
+                                     # free, else another); a GPU_DEVICES name (5090/5080/3070/3080ti/5600xt) is that card
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
     gpu_share: bool = False          # opt-in on 5090; always enabled on a remote lane (3070, 3080ti, 5600xt)
     vram_gb: float | None = None     # peak budget required for shared tasks and guarded lanes
-    gpu_fallback: bool = True        # a shared 5090 task may move to the 5080 while ComfyUI holds the
-                                     # 5090 (labkit/gpuguard.py, GpuGuard.fallback); false pins the 5090
+    gpu_fallback: bool = True        # gpu = true may get another card, a shared "5090" task may move
+                                     # (labkit/gpuguard.py, GpuGuard.fallback); false pins the 5090
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log

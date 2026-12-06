@@ -371,6 +371,17 @@ def seed(args, tree, log):
     return f"seeded: {how} in {time.monotonic() - started:.1f}s{note}"
 
 
+def link_target(tree, target_dir):
+    """tree/target as a link to the host's shared target dir (made if missing): cargo builds there
+    (CARGO_TARGET_DIR) and a script's target/<profile>/... path finds the same files."""
+    shared = Path(target_dir).expanduser().resolve()
+    shared.mkdir(parents=True, exist_ok=True)
+    link = tree / "target"
+    if not link.exists() and not link.is_symlink():
+        link.symlink_to(shared)
+    return f"linked {link} -> {shared}"
+
+
 def delete_tree_target(path):
     """Remove a target this process just created: a subvolume by `btrfs subvolume delete` when
     allowed, else rm."""
@@ -640,7 +651,7 @@ def run_in_slot(args, command, out, log):
 
 
 def build_and_collect(args, command, tree, out, seeded, lease=None):
-    target = Path(args.target_dir or tree / "target").resolve()
+    target = Path(args.target_dir or tree / "target").expanduser().resolve()
     if on_tmpfs(target):
         raise SystemExit(f"refusing tmpfs target {target}")
     env = os.environ | {"CARGO_TARGET_DIR": str(target)}
@@ -741,6 +752,9 @@ def main():
     parser.add_argument("--profile", default="release")
     parser.add_argument("--source-tar")
     parser.add_argument("--target-dir")
+    parser.add_argument("--link-target", action="store_true",
+                        help="with --target-dir: make the tree's target/ a link to it (a tree job's scripts "
+                             "name target/release/...; labkit/portrun.py); no seeding")
     parser.add_argument("--artifact", action="append", default=[])
     parser.add_argument("--out")
     parser.add_argument("--resume-skip", help="tests that passed in an earlier run (labd's revive): left out")
@@ -783,7 +797,7 @@ def main():
     tree = trees / args.commit[:16]
     with tree_lock(trees, args.commit[:16]):
         snapshot(args, tree)
-        seeded = seed(args, tree, log)
+        seeded = link_target(tree, args.target_dir) if args.link_target and args.target_dir else seed(args, tree, log)
         log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
         log.flush()
         os.utime(tree)
