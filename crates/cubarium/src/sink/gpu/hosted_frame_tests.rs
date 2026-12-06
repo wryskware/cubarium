@@ -1186,3 +1186,7 @@ fn a_hosted_pick_between_load_and_redraw_reads_the_shown_scaled_frame() {
     sink.free_picks(&mut flight, |tag, probe, hit| answers.push((tag, probe.at, hit))).unwrap();
     assert_eq!(answers, vec![(2, at, Some(expected))]);
 }
+
+/// LOAD-HOLD: a held world's first picture on the hosted renderer.
+#[path = "hosted_load_hold_tests.rs"]
+mod load_hold;
