@@ -2841,6 +2841,7 @@ impl Shared {
                     m.extend(v);
                 }
                 // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
+                #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
                 let mut rtx = serde_json::json!({"rec_inputs_ms":c.inputs_ms,"rec_sun_ms":c.sun_ms});
                 #[cfg(feature = "rtx")]
                 // The latest sync, the first build's steps (drawn with the march) included.
