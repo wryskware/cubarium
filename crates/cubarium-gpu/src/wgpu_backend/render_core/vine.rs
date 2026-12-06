@@ -16,6 +16,13 @@ pub struct CopyDraw {
     pub weight_b: f32,
 }
 
+/// VINE-PICK: one vine copy changed since the last set: set anew (or kept, when it comes
+/// again the same), or taken away from its origin.
+pub enum CopyChange {
+    Set(CopyDraw),
+    Gone([i32; 3]),
+}
+
 impl RenderCore {
     /// Count dominant vine picks after plants, figures and water. The probe changes only
     /// an unused vine texel coordinate and restores normal drawing even on readback failure.
@@ -73,6 +80,12 @@ impl RenderCore {
     /// table could not be made (the vines are then forgotten by the caller).
     pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
         self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.set_vines(gpu, copies))
+    }
+
+    /// VINE-PICK: only the vine copies that changed, and the packed meshes no longer wanted;
+    /// the table bytes written. `Err` as [`Self::set_vine_draws`].
+    pub fn change_vine_draws(&mut self, gpu: &Gpu, changes: Vec<CopyChange>, released: Vec<Faces>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
+        self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.change_vines(gpu, changes, released))
     }
 
     /// PRESENTER-LEAN: the vine draw lists the core built afresh, and those it kept because

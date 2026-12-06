@@ -2819,7 +2819,10 @@ impl Shared {
                     "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
-                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds});
+                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds,
+                    // VINE-PICK: copies admitted, whether everything was, and the totals held.
+                    "vine_admitted":st.sink.vine_presenter.counts.admitted,"vine_full":st.sink.vine_presenter.counts.full,
+                    "vine_quads":st.sink.vine_presenter.counts.submitted_quads,"vine_demoted":st.sink.vine_presenter.counts.demoted});
                 // PIC-VINES: the vine part of prepare_fine (choice, set on the core), the draw
                 // calls the vine pass records, the vine buffers made so far and the set's work
                 // (a second object: one `json!` this long passes the macro's recursion limit).

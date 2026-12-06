@@ -1,23 +1,37 @@
 //! Per-visible-copy LOD and admission. A worker owns each immutable bake input.
 //! The render thread only tries channels; it never waits for a bake or a slot.
+//!
+//! VINE-PICK: **the pick keeps its choice from frame to frame and changes only what changed.**
+//! Every copy of a vine brick in view (a brick in one lap of the world) keeps its level state
+//! and its admission (the meshes it draws, what it holds of the frame's caps) in a table. A
+//! frame tests again only the copies whose answer can have changed: those whose brick changed
+//! in a new world version (the source's change log), those whose turn has come as the camera
+//! moved ([`super::watch`]: a copy waits until the camera has moved far enough that its place
+//! in view or its level could differ; laps and clusters of bricks wait the same way, so whole
+//! groups enter and leave view together), and those still in progress (fading, waiting for a
+//! bake or an upload, set back, or cut by a cap). Those alone are admitted again, against the
+//! table's totals, and only their changes go to the core ([`CopyChange`]). A new projection,
+//! picture size, level aim, cutaway, haze, cap or world tests and admits everything, in
+//! priority order, as every frame did before; so does a frame on which a cap cuts a copy.
 use super::{
     Cell,
     live::{CLUSTER_BRICKS, OwnerRun, SIDE, Source, StampCache},
+    watch::{self, Pose, Schedule},
 };
 use cubarium_gpu::{
     fine::{LodLook, LodState, ideal_level},
     wgpu_backend::{
-        mesh_core::{haze_reach, in_view, laps_2d},
+        mesh_core::laps_2d,
         render_core::{
             CoreView,
             fine::px_per_voxel,
-            vine::{CopyDraw, Faces, Ranges},
+            vine::{CopyChange, CopyDraw, Faces, Ranges},
         },
     },
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{
-    Arc, Mutex, Condvar,
+    Arc, Mutex, Condvar, Weak,
     mpsc::{Receiver, channel},
 };
 
@@ -29,7 +43,8 @@ const WORLD: u8 = 3;
 const JOBS_PER_WORKER: usize = 24;
 const UPLOAD_BYTES: usize = 512 * 1024;
 const UPLOAD_WRITES: u32 = 64;
-type CopyId = (Cell, (i32, i32));
+type Lap = (i32, i32);
+type CopyId = (Cell, Lap);
 
 #[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Counts {
@@ -50,7 +65,8 @@ pub struct Counts {
     /// First fully ready frame since detail was enabled; zero while still cold.
     pub first_ready_frame: u64,
     /// PRESENTER-LEAN: vine bricks whose visibility and level this frame tested (0 when the
-    /// frame kept the last frame's copies, [`Presenter::keep`]).
+    /// frame kept the last frame's copies, [`Presenter::keep`]). VINE-PICK: only those whose
+    /// turn had come, whose brick changed, or still in progress.
     pub scanned: u32,
     /// PIC-VINES: this frame's vine work on the presenter, ms: choosing the copies (the scan
     /// and admission, uploads included) and setting them on the core (draws, rows, table).
@@ -58,7 +74,20 @@ pub struct Counts {
     pub set_ms: f32,
     /// PIC-VINES: of the choice, the scan (bricks tested, levels moved, sorted), ms.
     pub scan_ms: f32,
+    /// VINE-PICK: copies admitted this frame, and whether the frame tested and admitted
+    /// everything (1) rather than only what changed (0).
+    pub admitted: u32,
+    pub full: u32,
 }
+
+/// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
+/// meshes no copy wants any more ([`cubarium_gpu::wgpu_backend::render_core::RenderCore::change_vine_draws`]).
+#[derive(Default)]
+pub struct Picked {
+    pub changes: Vec<CopyChange>,
+    pub released: Vec<Faces>,
+}
+
 #[derive(Default)]
 struct Queue {
     pending: std::collections::VecDeque<Job>,
@@ -119,12 +148,158 @@ impl Worker {
     }
 }
 
+/// VINE-PICK: a box the pick watches: a lap of the world, a cluster of bricks in a lap, or a
+/// vine brick in a lap (a copy).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Unit {
+    Lap(Lap),
+    Cluster(Cell, Lap),
+    Brick(Cell, Lap),
+}
+
+/// A watched box: whether it was in view when last tested, the boxes in it watched while it
+/// is (none for a brick), and for a brick what its admission was last given.
+struct Node {
+    unit: Unit,
+    parent: u32,
+    /// Bumped whenever the box is scheduled again or let go: a scheduled turn carrying an
+    /// older ticket is stale.
+    ticket: u32,
+    visible: bool,
+    children: Vec<u32>,
+    /// The frame that last tested it, and the frame that queued it for admission.
+    tested: u64,
+    queued: u64,
+    pixels: f32,
+    distance2: f32,
+    a: u8,
+    b: Option<(u8, f32)>,
+}
+
+const NO_PARENT: u32 = u32::MAX;
+
+/// What a copy draws: its place and lap, its meshes, the faces it keeps, its fade weight.
+#[derive(Clone)]
+struct Drawn {
+    origin: Cell,
+    lap: Lap,
+    layers: [Option<Faces>; 2],
+    ranges: Option<Ranges>,
+    weight_b: f32,
+}
+
+impl Drawn {
+    fn same(&self, o: &Drawn) -> bool {
+        let arc = |a: &Option<Faces>, b: &Option<Faces>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.origin == o.origin
+            && self.lap == o.lap
+            && arc(&self.layers[0], &o.layers[0])
+            && arc(&self.layers[1], &o.layers[1])
+            && match (&self.ranges, &o.ranges) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.weight_b == o.weight_b
+    }
+    fn copy(&self) -> CopyDraw {
+        CopyDraw { origin: self.origin, lap: self.lap, layers: self.layers.clone(), ranges: self.ranges.clone(), weight_b: self.weight_b }
+    }
+}
+
+/// VINE-PICK: one copy's admission and what it holds of the table's totals: the keys it
+/// looked at (their costs kept), those whose meshes it keeps, those whose bytes it is charged
+/// for, its quads, levels and state.
+#[derive(Default)]
+struct Outcome {
+    drawn: Option<Drawn>,
+    /// The mesh it falls back to next time while another is unfinished.
+    last: Option<Key>,
+    quads: u64,
+    seen: Vec<Key>,
+    retained: Vec<Key>,
+    charged: Vec<Key>,
+    levels: [u32; 4],
+    waiting: bool,
+    fading: bool,
+    demoted: u32,
+    /// Its level state set back to the mesh it shows (the next update may start a fade).
+    reset: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Totals {
+    quads: u64,
+    bytes: u64,
+    levels: [u32; 4],
+    waiting: u32,
+    fading: u32,
+    demoted: u32,
+}
+
+impl Totals {
+    fn add(&mut self, o: &Outcome, sign: i64) {
+        let f = |v: &mut u32, d: u32| *v = (i64::from(*v) + sign * i64::from(d)) as u32;
+        for (l, d) in self.levels.iter_mut().zip(o.levels) {
+            f(l, d);
+        }
+        f(&mut self.waiting, u32::from(o.waiting));
+        f(&mut self.fading, u32::from(o.fading));
+        f(&mut self.demoted, o.demoted);
+    }
+}
+
+/// A frame's admission: the running totals against the caps, and the bakes asked for.
+struct Pass {
+    quads: u64,
+    bytes: u64,
+    qcap: u64,
+    bcap: u64,
+    window: usize,
+    requests: Vec<Key>,
+    requested: FxHashSet<Key>,
+    reset: bool,
+    demoted: bool,
+}
+
+/// VINE-PICK: what the watch's margins hold for; any change tests everything again.
+#[derive(Clone, Copy, PartialEq)]
+struct Aim {
+    size: (u32, u32),
+    look: LodLook,
+    top: i32,
+    haze_full: f32,
+    limits: (u32, u32),
+}
+
+/// A frame's inputs, for testing boxes.
+struct Ctx<'a> {
+    source: &'a Source,
+    view: &'a CoreView,
+    pose: Option<Pose>,
+    size: (u32, u32),
+    look: LodLook,
+    now: f64,
+    top: i32,
+    dims: [f32; 3],
+}
+
+impl Ctx<'_> {
+    fn lap_offset(&self, (lx, lz): Lap) -> [i32; 3] {
+        let c = &self.source.config;
+        [lx * c.width as i32, 0, lz * c.depth as i32]
+    }
+}
+
 #[derive(Default)]
 pub struct Presenter {
     worker: Option<Worker>,
     world_id: Option<Arc<()>>,
     threads: usize,
-    last: FxHashMap<CopyId, Key>,
     owners: FxHashMap<Key, Vec<OwnerRun>>,
     survivors: FxHashMap<Key, (u64, Option<Ranges>)>,
     received: Vec<Key>,
@@ -132,9 +307,10 @@ pub struct Presenter {
     /// merely to rediscover that it cannot fit.
     costs: FxHashMap<Key, usize>,
     ready: FxHashMap<Key, Faces>,
-    /// Packed GPU allocations still referenced by a draw or an upload.
+    /// Packed GPU allocations (some of the mesh sent), and those sent whole.
     allocated: FxHashSet<Key>,
-    book: FxHashMap<(Cell, (i32, i32)), LodState>,
+    resident: FxHashSet<Key>,
+    book: FxHashMap<CopyId, LodState>,
     /// VINE-VRAM: bumped when what was uploaded is gone ([`Self::forget_device`]); bakes
     /// asked before it are discarded when they arrive.
     generation: u64,
@@ -144,9 +320,38 @@ pub struct Presenter {
     /// PRESENTER-LEAN: what the last chosen frame was chosen for, when it left nothing in
     /// progress ([`Self::keep`]).
     settled: Option<Settled>,
-    /// PRESENTER-LEAN: a level state set back by the admission this frame (its next update
-    /// may start a fade): the frame is not settled.
-    reset: bool,
+    /// VINE-PICK: each copy's admission, and the keys' holders: copies that looked at a key,
+    /// keep its mesh, or are charged its bytes (charged once, the amount charged).
+    outcomes: FxHashMap<CopyId, Outcome>,
+    seen_by: FxHashMap<Key, u32>,
+    kept_by: FxHashMap<Key, u32>,
+    charged: FxHashMap<Key, (u32, u64)>,
+    totals: Totals,
+    /// Keys whose holders may have gone this frame (or that arrived): let go at its end
+    /// when no copy holds them.
+    loose: Vec<Key>,
+    /// VINE-PICK: the watched boxes, a free list, and each box's node.
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+    units: FxHashMap<Unit, u32>,
+    laps: Vec<u32>,
+    lap_range: Option<(std::ops::Range<i32>, std::ops::Range<i32>)>,
+    schedule: Schedule,
+    pose: Option<Pose>,
+    /// The pose and aim of the last frame that tested everything.
+    reference: Option<(Pose, Aim)>,
+    /// Copies fading (tested every frame until the fade ends), and copies owed another
+    /// admission (waiting, set back, or cut by a cap).
+    fading: FxHashSet<CopyId>,
+    owed: FxHashSet<CopyId>,
+    /// This frame's copies to admit (nodes queued this frame) and copies gone from view.
+    dirty: Vec<u32>,
+    gone: Vec<CopyId>,
+    moving: bool,
+    /// The source the last frame read, and its revision.
+    source_seen: Weak<Source>,
+    revision_seen: Option<u64>,
+    stamp: u64,
     pub counts: Counts,
     pub frames: u64,
 }
@@ -186,13 +391,18 @@ pub(super) fn surviving_ranges(source: &Source, runs: &[OwnerRun]) -> Option<Ran
 struct Visible {
     brick: Cell,
     rev: u64,
-    lap: (i32, i32),
+    lap: Lap,
     origin: Cell,
     pixels: f32,
     distance2: f32,
     a: u8,
     b: Option<(u8, f32)>,
 }
+
+fn by_priority(visible: &mut [Visible]) {
+    visible.sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then_with(|| a.distance2.total_cmp(&b.distance2)).then(a.origin.cmp(&b.origin)));
+}
+
 impl Presenter {
     pub fn with_workers(limit: u32) -> Self {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
@@ -219,6 +429,8 @@ impl Presenter {
             self.frames += 1;
             let c = &mut self.counts;
             c.scanned = 0;
+            c.admitted = 0;
+            c.full = 0;
             c.upload_writes = 0;
             c.upload_bytes = 0;
             c.table_bytes = 0;
@@ -250,6 +462,21 @@ impl Presenter {
         };
     }
 
+    /// Every copy drawn taken away and every mesh uploaded let go (the presenter is about to
+    /// start afresh).
+    fn drop_all(&mut self, out: &mut Picked) {
+        for o in self.outcomes.values() {
+            if let Some(d) = &o.drawn {
+                out.changes.push(CopyChange::Gone(d.origin));
+            }
+        }
+        for k in &self.allocated {
+            if let Some(f) = self.ready.get(k) {
+                out.released.push(f.clone());
+            }
+        }
+    }
+
     pub fn frame(
         &mut self,
         source: Option<&Arc<Source>>,
@@ -258,22 +485,25 @@ impl Presenter {
         look: LodLook,
         now: f64,
         limits: Option<(u32, u32)>,
-        upload: impl FnMut(&Faces, usize) -> (bool, usize),
-    ) -> Vec<CopyDraw> {
+        mut upload: impl FnMut(&Faces, usize) -> (bool, usize),
+    ) -> Picked {
+        let mut out = Picked::default();
         let (Some(source), Some((qcap, bcap))) = (source, limits) else {
             if self.world_id.is_some() {
+                self.drop_all(&mut out);
                 *self = Self { threads: self.threads, ..Default::default() };
             }
-            return Vec::new();
+            return out;
         };
         if self.world_id.as_ref().is_some_and(|id| !Arc::ptr_eq(id, &source.world_id)) {
+            self.drop_all(&mut out);
             *self = Self { threads: self.threads, ..Default::default() };
         }
         self.world_id = Some(source.world_id.clone());
         self.forgotten = false;
         self.settled = None;
-        self.reset = false;
-        let mut moving = false;
+        self.moving = false;
+        self.stamp += 1;
         let previous = self.counts;
         self.counts = Counts::default();
         self.frames += 1;
@@ -285,73 +515,116 @@ impl Presenter {
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
                     self.ready.insert(k, faces);
+                    self.loose.push(k);
                 }
             }
         }
         let c = &source.config;
-        let dims = [c.width, c.height, c.depth].map(|v| v as f32);
-        let laps = laps_2d(view, dims, c.topology.wraps_z(), 0.);
+        let aim = Aim { size, look, top: view.visible_top(c.height), haze_full: view.haze_full, limits: (qcap, bcap) };
+        let pose = Pose::of(view, size);
+        let changed = self.source_changes(source);
+        let step = match (&pose, &self.reference, &self.pose) {
+            (Some(p), Some((r, a)), Some(prev)) if *a == aim && p.same_projection(r) => Some(p.step(prev)),
+            _ => None,
+        };
+        let full = step.is_none() || changed.is_none();
+        self.pose = pose;
+        let ctx = Ctx {
+            source,
+            view,
+            pose,
+            size,
+            look,
+            now,
+            top: aim.top,
+            dims: [c.width, c.height, c.depth].map(|v| v as f32),
+        };
+        let window = self.threads.max(1) * JOBS_PER_WORKER;
+        let mut pass = Pass {
+            quads: 0,
+            bytes: 0,
+            qcap: u64::from(qcap),
+            bcap: u64::from(bcap),
+            window,
+            requests: Vec::with_capacity(window),
+            requested: FxHashSet::default(),
+            reset: false,
+            demoted: false,
+        };
         let scan_at = std::time::Instant::now();
-        let mut old = std::mem::take(&mut self.book);
-        let mut visible = Vec::new();
-        for (lx, lz) in laps.in_view(view, dims, 0.) {
-            let at = |p: Cell, step| {
-                [
-                    p[0] * step + lx * c.width as i32,
-                    p[1] * step,
-                    p[2] * step + lz * c.depth as i32,
-                ]
-            };
-            let in_picture = |lo: [f32; 3], edge: i32| {
-                let hi = lo.map(|v| v + edge as f32);
-                lo[1] < view.visible_top(c.height) as f32
-                    && in_view(&view.view_proj, lo, hi)
-                    && haze_reach(view, lo, hi)
-            };
-            let edge = SIDE * CLUSTER_BRICKS;
-            for (_, bricks) in source
-                .clusters
-                .iter()
-                .filter(|(g, _)| in_picture(at(**g, edge).map(|v| v as f32), edge))
-            {
-                for &brick in bricks {
-                    let rev = source.bricks[&brick];
-                    let origin = at(brick, SIDE);
-                    let lo = origin.map(|v| v as f32);
-                    if !in_picture(lo, SIDE) {
-                        continue;
-                    }
-                    let centre = lo.map(|v| v + SIDE as f32 * 0.5);
-                    let pixels = px_per_voxel(view, size, centre);
-                    let ideal = ideal_level(pixels, 0.125, look.target_px);
-                    let id = (brick, (lx, lz));
-                    let mut lod = old.remove(&id).unwrap_or_else(|| LodState::new(ideal, 4));
-                    lod.update(ideal, 4, now, &look);
-                    self.counts.scanned += 1;
-                    moving |= lod.fading(now, &look);
-                    let (a, b) = lod.draw(now, &look);
-                    self.book.insert(id, lod);
-                    if a == WORLD && b.is_none() {
-                        self.counts.copies_by_level[3] += 1;
-                        continue;
-                    }
-                    visible.push(Visible {
-                        brick,
-                        rev,
-                        lap: (lx, lz),
-                        origin,
-                        pixels,
-                        distance2: (0..3).map(|i| (centre[i] - view.eye[i]).powi(2)).sum(),
-                        a,
-                        b,
-                    });
+        self.dirty.clear();
+        self.gone.clear();
+        if full {
+            self.counts.full = 1;
+            self.schedule.clear();
+            self.reference = pose.map(|p| (p, aim));
+            self.watch_laps(&ctx, true);
+            let laps = self.laps.clone();
+            for id in laps {
+                self.test(id, &ctx, true);
+            }
+        } else {
+            let (travel, turn) = step.unwrap();
+            self.schedule.advance(travel, turn);
+            self.watch_laps(&ctx, false);
+            let mut due = Vec::new();
+            self.schedule.due(&mut due);
+            let nodes = &self.nodes;
+            due.retain(|&(id, ticket)| nodes.get(id as usize).is_some_and(|n| n.ticket == ticket));
+            due.sort_unstable_by_key(|&(id, _)| match nodes[id as usize].unit {
+                Unit::Lap(_) => 0,
+                Unit::Cluster(..) => 1,
+                Unit::Brick(..) => 2,
+            });
+            for (id, ticket) in due {
+                if self.nodes[id as usize].ticket == ticket && self.nodes[id as usize].tested != self.stamp {
+                    self.test(id, &ctx, false);
+                }
+            }
+            self.apply_changes(&ctx, changed.unwrap_or_default());
+            let again: Vec<CopyId> = self.fading.iter().chain(&self.owed).copied().collect();
+            for (brick, lap) in again {
+                if let Some(&id) = self.units.get(&Unit::Brick(brick, lap)) {
+                    self.touch(id, &ctx, true);
                 }
             }
         }
-        visible
-            .sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then_with(|| a.distance2.total_cmp(&b.distance2)).then(a.origin.cmp(&b.origin)));
-        self.counts.scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
-        let draws = self.admit(source, visible, u64::from(qcap), u64::from(bcap), upload);
+        let scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
+        if full {
+            let visible = self.all_visible(source);
+            self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
+        } else {
+            let mut visible = Vec::with_capacity(self.dirty.len());
+            for &id in &self.dirty {
+                let n = &self.nodes[id as usize];
+                if n.queued == self.stamp && n.visible {
+                    let Unit::Brick(brick, lap) = n.unit else { continue };
+                    if let Some(v) = self.visible_of(source, brick, lap, n) {
+                        visible.push(v);
+                    }
+                }
+            }
+            by_priority(&mut visible);
+            self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
+            if pass.demoted {
+                // A cap cut a copy: the copies' priority decides who keeps the room.
+                self.counts.full = 1;
+                let visible = self.all_visible(source);
+                self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
+            }
+        }
+        if self.worker.is_none() && !pass.requests.is_empty() {
+            self.worker = Worker::new(self.threads.max(1)).ok();
+        }
+        if let Some(worker) = &self.worker {
+            worker.prioritize(source, &pass.requests, &mut self.received, self.generation);
+        }
+        self.let_go(&mut out);
+        let live = self.nodes.len() - self.free.len();
+        let nodes = &self.nodes;
+        self.schedule.tidy(live, |id, ticket| nodes.get(id as usize).is_some_and(|n| n.ticket == ticket));
+        self.count_totals();
+        self.counts.scan_ms = scan_ms;
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
         self.counts.peak_total_writes = previous.peak_total_writes;
@@ -362,153 +635,622 @@ impl Presenter {
         } else {
             first_ready
         };
-        if !self.pending() && !moving && !self.reset {
+        if !self.pending() && !self.moving && !pass.reset {
             self.settled = Some(Settled { source: source.clone(), view: *view, size, look, limits: (qcap, bcap) });
         }
-        draws
+        out
     }
 
-    fn admit(
+    fn count_totals(&mut self) {
+        let t = self.totals;
+        let c = &mut self.counts;
+        c.copies_by_level = t.levels;
+        c.submitted_quads = t.quads;
+        c.resident_bytes = t.bytes;
+        c.demoted = t.demoted;
+        c.waiting = t.waiting;
+        c.fading = t.fading;
+    }
+
+    /// VINE-PICK: the bricks changed since the source the last frame read (from its change
+    /// log); `None` when that cannot be told (a first frame, a gap in the log, a fixture's
+    /// unpublished source): then every brick is read again.
+    fn source_changes(&mut self, source: &Arc<Source>) -> Option<Vec<Cell>> {
+        let same = std::ptr::eq(self.source_seen.as_ptr(), Arc::as_ptr(source));
+        let changed = if same {
+            Some(Vec::new())
+        } else {
+            match self.revision_seen {
+                Some(r) if r > 0 && source.revision == r => Some(Vec::new()),
+                Some(r) if r > 0 && source.revision > r && source.changes.front().is_some_and(|(first, _)| *first <= r + 1) => {
+                    let mut bricks: Vec<Cell> = source.changes.iter().filter(|(v, _)| *v > r).flat_map(|(_, b)| b.iter().copied()).collect();
+                    bricks.sort_unstable();
+                    bricks.dedup();
+                    Some(bricks)
+                }
+                _ => None,
+            }
+        };
+        self.source_seen = Arc::downgrade(source);
+        self.revision_seen = Some(source.revision);
+        changed
+    }
+
+    // --- the watched boxes ------------------------------------------------------------------
+
+    fn node(&mut self, unit: Unit, parent: u32) -> u32 {
+        let node = Node { unit, parent, ticket: 0, visible: false, children: Vec::new(), tested: 0, queued: 0, pixels: 0., distance2: 0., a: WORLD, b: None };
+        let id = if let Some(id) = self.free.pop() {
+            let ticket = self.nodes[id as usize].ticket;
+            self.nodes[id as usize] = Node { ticket, ..node };
+            id
+        } else {
+            self.nodes.push(node);
+            (self.nodes.len() - 1) as u32
+        };
+        self.units.insert(unit, id);
+        if parent != NO_PARENT {
+            self.nodes[parent as usize].children.push(id);
+        }
+        id
+    }
+
+    /// Box `id` let go with everything in it; a copy in view leaves the picture.
+    fn remove(&mut self, id: u32, detach: bool) {
+        let children = std::mem::take(&mut self.nodes[id as usize].children);
+        for c in children {
+            self.remove(c, false);
+        }
+        let n = &mut self.nodes[id as usize];
+        n.ticket = n.ticket.wrapping_add(1);
+        n.queued = 0;
+        let (unit, parent) = (n.unit, n.parent);
+        if let Unit::Brick(brick, lap) = unit {
+            let id = (brick, lap);
+            self.book.remove(&id);
+            self.fading.remove(&id);
+            self.owed.remove(&id);
+            if self.outcomes.contains_key(&id) {
+                self.gone.push(id);
+            }
+        }
+        self.units.remove(&unit);
+        self.free.push(id);
+        if detach && parent != NO_PARENT {
+            self.nodes[parent as usize].children.retain(|&c| c != id);
+        }
+    }
+
+    /// The laps the view can see watched: those that left the range let go, new ones tested.
+    fn watch_laps(&mut self, x: &Ctx, full: bool) {
+        let c = &x.source.config;
+        let laps = laps_2d(x.view, x.dims, c.topology.wraps_z(), 0.);
+        let range = (laps.x.clone(), laps.z.clone());
+        if self.lap_range.as_ref() == Some(&range) {
+            return;
+        }
+        let ids = std::mem::take(&mut self.laps);
+        for id in ids {
+            let Unit::Lap((lx, lz)) = self.nodes[id as usize].unit else { continue };
+            if range.0.contains(&lx) && range.1.contains(&lz) {
+                self.laps.push(id);
+            } else {
+                self.remove(id, false);
+            }
+        }
+        for l in laps.iter() {
+            if !self.units.contains_key(&Unit::Lap(l)) {
+                let id = self.node(Unit::Lap(l), NO_PARENT);
+                self.laps.push(id);
+                if !full {
+                    self.test(id, x, false);
+                }
+            }
+        }
+        self.lap_range = Some(range);
+    }
+
+    /// Box `id` tested unless this frame already did; a brick in view queued for admission
+    /// when `admit` (its brick changed) or its test moved it.
+    fn touch(&mut self, id: u32, x: &Ctx, admit: bool) {
+        if self.nodes[id as usize].tested != self.stamp {
+            self.test(id, x, false);
+        }
+        if admit && self.nodes[id as usize].visible {
+            self.queue(id);
+        }
+    }
+
+    fn queue(&mut self, id: u32) {
+        let n = &mut self.nodes[id as usize];
+        if n.queued != self.stamp {
+            n.queued = self.stamp;
+            self.dirty.push(id);
+        }
+    }
+
+    /// VINE-PICK: **box `id` tested again** and scheduled for its next turn. A lap or cluster
+    /// coming into view starts watching what is in it, one leaving view lets it go; `full`
+    /// tests everything in it again and follows the source's clusters and bricks. A brick's
+    /// level state moves as before; a brick whose place or level changed is queued for
+    /// admission, one that left view leaves the picture.
+    fn test(&mut self, id: u32, x: &Ctx, full: bool) {
+        let unit = self.nodes[id as usize].unit;
+        self.nodes[id as usize].tested = self.stamp;
+        let was = self.nodes[id as usize].visible;
+        let (lo, hi, top) = match unit {
+            Unit::Lap(l) => {
+                let o = x.lap_offset(l).map(|v| v as f32);
+                (o, [o[0] + x.dims[0], o[1] + x.dims[1], o[2] + x.dims[2]], None)
+            }
+            Unit::Cluster(g, l) | Unit::Brick(g, l) => {
+                let edge = if matches!(unit, Unit::Cluster(..)) { SIDE * CLUSTER_BRICKS } else { SIDE };
+                let o = x.lap_offset(l);
+                let lo = [g[0] * edge + o[0], g[1] * edge, g[2] * edge + o[2]].map(|v| v as f32);
+                (lo, lo.map(|v| v + edge as f32), Some(x.top))
+            }
+        };
+        let judged = watch::judge(x.view, x.pose.as_ref(), lo, hi, top);
+        let mut margin = judged.margin;
+        self.nodes[id as usize].visible = judged.visible;
+        match unit {
+            Unit::Lap(l) => {
+                if judged.visible && (!was || full) {
+                    let wanted: Vec<Unit> = x.source.clusters.keys().map(|g| Unit::Cluster(*g, l)).collect();
+                    self.follow(id, &wanted, x, full);
+                } else if !judged.visible && was {
+                    self.let_children_go(id);
+                }
+            }
+            Unit::Cluster(g, l) => {
+                if judged.visible && (!was || full) {
+                    let wanted: Vec<Unit> = x.source.clusters.get(&g).into_iter().flatten().map(|b| Unit::Brick(*b, l)).collect();
+                    self.follow(id, &wanted, x, full);
+                } else if !judged.visible && was {
+                    self.let_children_go(id);
+                }
+            }
+            Unit::Brick(brick, lap) => {
+                self.counts.scanned += 1;
+                let cid = (brick, lap);
+                if judged.visible {
+                    let centre = lo.map(|v| v + SIDE as f32 * 0.5);
+                    let pixels = px_per_voxel(x.view, x.size, centre);
+                    let ideal = ideal_level(pixels, 0.125, x.look.target_px);
+                    let mut lod = self.book.remove(&cid).unwrap_or_else(|| LodState::new(ideal, 4));
+                    lod.update(ideal, 4, x.now, &x.look);
+                    let fading = lod.fading(x.now, &x.look);
+                    let (a, b) = lod.draw(x.now, &x.look);
+                    margin = margin.min(match (&x.pose, fading) {
+                        (Some(p), false) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
+                        _ => 0.0,
+                    });
+                    self.book.insert(cid, lod);
+                    self.moving |= fading;
+                    if fading {
+                        self.fading.insert(cid);
+                    } else {
+                        self.fading.remove(&cid);
+                    }
+                    let n = &mut self.nodes[id as usize];
+                    let moved = !was || n.a != a || n.b != b;
+                    n.pixels = pixels;
+                    n.distance2 = (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum();
+                    (n.a, n.b) = (a, b);
+                    if moved {
+                        self.queue(id);
+                    }
+                } else {
+                    self.book.remove(&cid);
+                    self.fading.remove(&cid);
+                    self.owed.remove(&cid);
+                    if was && self.outcomes.contains_key(&cid) {
+                        self.gone.push(cid);
+                    }
+                }
+            }
+        }
+        let n = &mut self.nodes[id as usize];
+        n.ticket = n.ticket.wrapping_add(1);
+        let ticket = n.ticket;
+        self.schedule.put(id, ticket, judged.reach, watch::usable(margin, judged.reach));
+    }
+
+    /// Box `id` (in view) watches exactly the boxes `wanted` in it: new ones made and tested,
+    /// those no longer in the source let go; on `full` the others tested again too.
+    fn follow(&mut self, id: u32, wanted: &[Unit], x: &Ctx, full: bool) {
+        let mut have: FxHashMap<Unit, u32> = self.nodes[id as usize].children.iter().map(|&c| (self.nodes[c as usize].unit, c)).collect();
+        for &unit in wanted {
+            match have.remove(&unit) {
+                Some(c) => {
+                    if full {
+                        self.test(c, x, true);
+                    }
+                }
+                None => {
+                    let c = self.node(unit, id);
+                    self.test(c, x, full);
+                }
+            }
+        }
+        for (_, c) in have {
+            self.remove(c, true);
+        }
+    }
+
+    fn let_children_go(&mut self, id: u32) {
+        let children = std::mem::take(&mut self.nodes[id as usize].children);
+        for c in children {
+            self.remove(c, false);
+        }
+    }
+
+    /// VINE-PICK: the bricks a new world version changed, followed in the laps in view: a new
+    /// brick (or cluster) in a cluster (lap) in view is watched and tested, a gone one let go,
+    /// a changed one queued for admission (its revision or the faces it keeps moved).
+    fn apply_changes(&mut self, x: &Ctx, bricks: Vec<Cell>) {
+        if bricks.is_empty() {
+            return;
+        }
+        let laps: Vec<(u32, Lap)> = self.laps.iter().filter_map(|&id| {
+            let n = &self.nodes[id as usize];
+            match n.unit { Unit::Lap(l) if n.visible => Some((id, l)), _ => None }
+        }).collect();
+        for b in bricks {
+            let g = b.map(|v| v / CLUSTER_BRICKS);
+            let present = x.source.bricks.contains_key(&b);
+            let cluster_present = x.source.clusters.contains_key(&g);
+            for &(lap_id, l) in &laps {
+                match self.units.get(&Unit::Cluster(g, l)).copied() {
+                    None => {
+                        if cluster_present {
+                            let c = self.node(Unit::Cluster(g, l), lap_id);
+                            self.test(c, x, false);
+                        }
+                    }
+                    Some(c) => {
+                        if !cluster_present {
+                            self.remove(c, true);
+                            continue;
+                        }
+                        if !self.nodes[c as usize].visible {
+                            continue;
+                        }
+                        match self.units.get(&Unit::Brick(b, l)).copied() {
+                            None if present => {
+                                let id = self.node(Unit::Brick(b, l), c);
+                                self.test(id, x, false);
+                            }
+                            None => {}
+                            Some(id) if present => self.touch(id, x, true),
+                            Some(id) => self.remove(id, true),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn visible_of(&self, source: &Source, brick: Cell, lap: Lap, n: &Node) -> Option<Visible> {
+        let rev = *source.bricks.get(&brick)?;
+        let c = &source.config;
+        let origin = [brick[0] * SIDE + lap.0 * c.width as i32, brick[1] * SIDE, brick[2] * SIDE + lap.1 * c.depth as i32];
+        Some(Visible { brick, rev, lap, origin, pixels: n.pixels, distance2: n.distance2, a: n.a, b: n.b })
+    }
+
+    /// Every brick copy in view, in priority order.
+    fn all_visible(&self, source: &Source) -> Vec<Visible> {
+        let mut visible: Vec<Visible> = self
+            .units
+            .iter()
+            .filter_map(|(unit, &id)| match *unit {
+                Unit::Brick(brick, lap) if self.nodes[id as usize].visible => self.visible_of(source, brick, lap, &self.nodes[id as usize]),
+                _ => None,
+            })
+            .collect();
+        by_priority(&mut visible);
+        visible
+    }
+
+    // --- admission --------------------------------------------------------------------------
+
+    fn cost(&self, k: &Key) -> u64 {
+        self.costs.get(k).copied().unwrap_or(0) as u64
+    }
+
+    fn charge(&mut self, o: &mut Outcome, pass: &mut Pass, k: Key, amount: u64) {
+        if o.charged.contains(&k) {
+            return;
+        }
+        o.charged.push(k);
+        let e = self.charged.entry(k).or_insert((0, amount));
+        if e.0 == 0 {
+            e.1 = amount;
+            pass.bytes += amount;
+        }
+        e.0 += 1;
+    }
+
+    fn see(&mut self, o: &mut Outcome, k: Key) {
+        if !o.seen.contains(&k) {
+            o.seen.push(k);
+            *self.seen_by.entry(k).or_default() += 1;
+        }
+    }
+
+    fn keep_mesh(&mut self, o: &mut Outcome, k: Key) {
+        if !o.retained.contains(&k) {
+            o.retained.push(k);
+            *self.kept_by.entry(k).or_default() += 1;
+        }
+    }
+
+    /// Copy `o`'s hold on the totals and keys given back.
+    fn unaccount(&mut self, o: &Outcome, pass: &mut Pass) {
+        pass.quads -= o.quads;
+        self.totals.add(o, -1);
+        for k in &o.charged {
+            let e = self.charged.get_mut(k).expect("a charged key");
+            e.0 -= 1;
+            if e.0 == 0 {
+                pass.bytes -= e.1;
+                self.charged.remove(k);
+            }
+        }
+        let drop_ref = |map: &mut FxHashMap<Key, u32>, k: &Key, loose: &mut Vec<Key>| {
+            let n = map.get_mut(k).expect("a held key");
+            *n -= 1;
+            if *n == 0 {
+                map.remove(k);
+                loose.push(*k);
+            }
+        };
+        for k in &o.seen {
+            drop_ref(&mut self.seen_by, k, &mut self.loose);
+        }
+        for k in &o.retained {
+            drop_ref(&mut self.kept_by, k, &mut self.loose);
+        }
+    }
+
+    /// Copy `id`'s new admission `o` recorded, its change for the core, and whether it is owed
+    /// another admission next frame.
+    fn record(&mut self, id: CopyId, old: Option<Outcome>, o: Outcome, out: &mut Picked) {
+        self.totals.add(&o, 1);
+        match (old.as_ref().and_then(|o| o.drawn.as_ref()), &o.drawn) {
+            (Some(a), Some(b)) if a.same(b) => {}
+            (_, Some(b)) => out.changes.push(CopyChange::Set(b.copy())),
+            (Some(a), None) => out.changes.push(CopyChange::Gone(a.origin)),
+            (None, None) => {}
+        }
+        if o.waiting || o.reset || o.demoted > 0 {
+            self.owed.insert(id);
+        } else {
+            self.owed.remove(&id);
+        }
+        self.outcomes.insert(id, o);
+    }
+
+    /// VINE-PICK: **only the copies given admitted again** (in the order given), against the
+    /// table's totals less what each held; the copies gone from view taken away.
+    fn admit_some(
         &mut self,
         source: &Arc<Source>,
         visible: Vec<Visible>,
-        qcap: u64,
-        bcap: u64,
-        mut upload: impl FnMut(&Faces, usize) -> (bool, usize),
-    ) -> Vec<CopyDraw> {
-        let mut draws = Vec::new();
-        let mut kept = FxHashSet::default();
-        let mut retained = FxHashSet::default();
-        let mut seen = FxHashSet::default();
-        let mut drawn = FxHashSet::default();
-        let window = self.threads.max(1) * JOBS_PER_WORKER;
-        let mut requests = Vec::with_capacity(window);
-        let mut requested = FxHashSet::default();
-        let previous = std::mem::take(&mut self.last);
-        let mut quads = 0;
-        let mut bytes = 0;
-        'copies: for v in visible {
+        pass: &mut Pass,
+        upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
+        out: &mut Picked,
+    ) {
+        pass.quads = self.totals.quads;
+        pass.bytes = self.totals.bytes;
+        for id in std::mem::take(&mut self.gone) {
+            if let Some(o) = self.outcomes.remove(&id) {
+                self.unaccount(&o, pass);
+                self.owed.remove(&id);
+                self.record_gone(o, out);
+            }
+        }
+        for v in visible {
             let id = (v.brick, v.lap);
-            let key = |l| (v.brick, v.rev, l);
-            let cost = |k: &Key| self.costs.get(k).copied().unwrap_or(0) as u64;
-            let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
-            let held = previous.get(&id).copied().and_then(|k| {
-                let faces = self.ready.get(&k)?;
-                let ranges = if k.1 < membership {
-                    let entry = self.survivors.entry(k).or_insert((k.1, None));
-                    if entry.0 != membership {
-                        *entry = (membership, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
-                    }
-                    entry.1.clone()
-                } else {
-                    None
-                };
-                let n = ranges.as_ref().map_or(faces.len() as u64,
-                    |runs| runs.iter().map(|r| u64::from(r.end - r.start)).sum());
-                let extra = if kept.contains(&k) { 0 } else { cost(&k) * 8 };
-                (n > 0 && quads + n <= qcap && bytes + extra <= bcap).then_some((k, ranges, n, extra))
-            });
-            let mut a = v.a;
-            let mut b = v.b;
-            let mut available = None;
-            loop {
-                let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
-                let keys = || layers.iter().flatten().copied();
-                seen.extend(keys());
-                if keys().next().is_none() {
-                    break;
-                }
-                let q = keys().map(|k| cost(&k)).sum::<u64>();
-                let mem = keys().filter(|k| !kept.contains(k)).map(|k| cost(&k) * 8).sum::<u64>();
-                // An incomplete replacement and the held mesh may both need space.
-                let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
-                    if keys().any(|next| next == *k) { 0 } else { *extra });
-                if qcap == 0 || bcap == 0 || quads + q > qcap || bytes + mem + reserve > bcap {
-                    if a == v.a && b == v.b { self.counts.demoted += 1; }
-                    a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
-                    b = None;
-                    continue;
-                }
-                let mut complete = true;
-                for k in keys() {
-                    if let Some(faces) = self.ready.get(&k) {
-                        retained.insert(k);
-                        if !drawn.contains(&k) {
-                            let budget = if self.counts.upload_writes < UPLOAD_WRITES {
-                                UPLOAD_BYTES - self.counts.upload_bytes
-                            } else { 0 };
-                            let (done, sent) = upload(faces, budget);
-                            self.counts.upload_bytes += sent;
-                            self.counts.upload_writes += u32::from(sent != 0);
-                            if done { drawn.insert(k); } else { complete = false; }
-                            if (done || sent > 0 || self.allocated.contains(&k)) && kept.insert(k) {
-                                bytes += faces.len() as u64 * 8;
-                            }
-                        }
-                    } else {
-                        complete = false;
-                        if requests.len() < window && requested.insert(k) { requests.push(k); }
-                    }
-                }
-                if !complete {
-                    self.counts.waiting += 1;
-                    available = keys().find(|k| drawn.contains(k)).map(|k| (k, None, cost(&k)));
-                    break;
-                }
-                quads += q;
-                self.counts.copies_by_level[a as usize] += 1;
-                if let Some((other, _)) = b {
-                    self.counts.copies_by_level[other as usize] += 1;
-                    self.counts.fading += 1;
-                }
-                let weight_b = b.map_or(0., |p| p.1);
-                if let Some(k) = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]) {
-                    self.last.insert(id, k);
-                }
-                draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges: None,
-                    layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
-                continue 'copies;
+            let old = self.outcomes.remove(&id);
+            if let Some(o) = &old {
+                self.unaccount(o, pass);
             }
-            // A rejected, unfinished or superseded request can fall back to the
-            // last complete mesh, even when all candidate levels exceeded a cap.
-            let fallback = held.filter(|(k, _, _, _)|
-                drawn.contains(k) || upload(&self.ready[k], 0).0)
-                .map(|(k, ranges, n, _)| (k, ranges, n))
-                .or(available);
-            if let Some((k, ranges, n)) = fallback {
-                quads += n;
-                if kept.insert(k) { bytes += cost(&k) * 8; }
-                drawn.insert(k);
-                retained.insert(k);
-                seen.insert(k);
-                self.last.insert(id, k);
-                self.counts.copies_by_level[k.2 as usize] += 1;
-                draws.push(CopyDraw { origin: v.origin, lap: v.lap, ranges,
-                    layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
-                self.book.insert(id, LodState::new(f32::from(k.2), 4));
-                self.reset = true;
+            let o = self.admit_copy(source, &v, old.as_ref().and_then(|o| o.last), pass, upload);
+            pass.reset |= o.reset;
+            pass.demoted |= o.demoted > 0;
+            self.counts.admitted += 1;
+            self.record(id, old, o, out);
+        }
+        self.totals.quads = pass.quads;
+        self.totals.bytes = pass.bytes;
+    }
+
+    fn record_gone(&mut self, o: Outcome, out: &mut Picked) {
+        if let Some(d) = o.drawn {
+            out.changes.push(CopyChange::Gone(d.origin));
+        }
+    }
+
+    /// **Every visible copy admitted afresh**, in priority order, the totals counted from
+    /// nothing (as every frame did before VINE-PICK); copies no longer visible taken away.
+    fn admit_all(
+        &mut self,
+        source: &Arc<Source>,
+        visible: Vec<Visible>,
+        pass: &mut Pass,
+        upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
+        out: &mut Picked,
+    ) {
+        let mut old = std::mem::take(&mut self.outcomes);
+        self.seen_by.clear();
+        self.kept_by.clear();
+        self.charged.clear();
+        self.owed.clear();
+        self.gone.clear();
+        self.totals = Totals::default();
+        pass.quads = 0;
+        pass.bytes = 0;
+        for v in visible {
+            let id = (v.brick, v.lap);
+            let before = old.remove(&id);
+            let o = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
+            pass.reset |= o.reset;
+            self.counts.admitted += 1;
+            self.record(id, before, o, out);
+        }
+        for (_, o) in old {
+            self.record_gone(o, out);
+        }
+        self.totals.quads = pass.quads;
+        self.totals.bytes = pass.bytes;
+        self.loose.extend(self.ready.keys().chain(self.costs.keys()).chain(self.allocated.iter()).copied());
+    }
+
+    /// Keys no copy holds let go: a mesh no copy keeps leaves the CPU and the device, a cost
+    /// no copy looked at is forgotten.
+    fn let_go(&mut self, out: &mut Picked) {
+        for k in std::mem::take(&mut self.loose) {
+            if !self.kept_by.contains_key(&k) {
+                let faces = self.ready.remove(&k);
+                self.owners.remove(&k);
+                self.survivors.remove(&k);
+                self.resident.remove(&k);
+                if self.allocated.remove(&k) && let Some(f) = faces {
+                    out.released.push(f);
+                }
+            }
+            if !self.seen_by.contains_key(&k) {
+                self.costs.remove(&k);
+            }
+        }
+    }
+
+    /// One copy's admission: its levels against the caps (coarser while they do not fit),
+    /// its meshes uploaded within the frame's budget or asked for, the last complete mesh
+    /// drawn meanwhile. The rules of the admission before VINE-PICK, a copy at a time.
+    fn admit_copy(
+        &mut self,
+        source: &Source,
+        v: &Visible,
+        held_key: Option<Key>,
+        pass: &mut Pass,
+        upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
+    ) -> Outcome {
+        let mut o = Outcome::default();
+        if v.a == WORLD && v.b.is_none() {
+            o.levels[3] = 1;
+            return o;
+        }
+        let key = |l| (v.brick, v.rev, l);
+        let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
+        let held = held_key.and_then(|k| {
+            let faces = self.ready.get(&k)?.clone();
+            let ranges = if k.1 < membership {
+                let entry = self.survivors.entry(k).or_insert((k.1, None));
+                if entry.0 != membership {
+                    *entry = (membership, self.owners.get(&k).and_then(|runs| surviving_ranges(source, runs)));
+                }
+                entry.1.clone()
             } else {
-                if b.is_some() {
-                    self.book.insert(id, LodState::new(f32::from(WORLD), 4));
-                    self.reset = true;
-                }
-                self.counts.copies_by_level[3] += 1;
+                None
+            };
+            let n = ranges.as_ref().map_or(faces.len() as u64,
+                |runs| runs.iter().map(|r| u64::from(r.end - r.start)).sum());
+            let extra = if self.charged.contains_key(&k) { 0 } else { self.cost(&k) * 8 };
+            (n > 0 && pass.quads + n <= pass.qcap && pass.bytes + extra <= pass.bcap).then_some((k, ranges, n, extra))
+        });
+        let mut a = v.a;
+        let mut b = v.b;
+        let mut available = None;
+        loop {
+            let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
+            let keys = || layers.iter().flatten().copied();
+            for k in keys() {
+                self.see(&mut o, k);
             }
+            if keys().next().is_none() {
+                break;
+            }
+            let q = keys().map(|k| self.cost(&k)).sum::<u64>();
+            let mem = keys().filter(|k| !self.charged.contains_key(k)).map(|k| self.cost(&k) * 8).sum::<u64>();
+            // An incomplete replacement and the held mesh may both need space.
+            let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
+                if keys().any(|next| next == *k) { 0 } else { *extra });
+            if pass.qcap == 0 || pass.bcap == 0 || pass.quads + q > pass.qcap || pass.bytes + mem + reserve > pass.bcap {
+                if a == v.a && b == v.b { o.demoted += 1; }
+                a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
+                b = None;
+                continue;
+            }
+            let mut complete = true;
+            for k in keys() {
+                if let Some(faces) = self.ready.get(&k).cloned() {
+                    self.keep_mesh(&mut o, k);
+                    if !self.resident.contains(&k) {
+                        let budget = if self.counts.upload_writes < UPLOAD_WRITES {
+                            UPLOAD_BYTES - self.counts.upload_bytes
+                        } else { 0 };
+                        let (done, sent) = upload(&faces, budget);
+                        self.counts.upload_bytes += sent;
+                        self.counts.upload_writes += u32::from(sent != 0);
+                        if done { self.resident.insert(k); } else { complete = false; }
+                        if done || sent > 0 { self.allocated.insert(k); }
+                    }
+                    if self.allocated.contains(&k) {
+                        self.charge(&mut o, pass, k, faces.len() as u64 * 8);
+                    }
+                } else {
+                    complete = false;
+                    if pass.requests.len() < pass.window && pass.requested.insert(k) { pass.requests.push(k); }
+                }
+            }
+            if !complete {
+                o.waiting = true;
+                available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.cost(&k)));
+                break;
+            }
+            pass.quads += q;
+            o.quads = q;
+            o.levels[a as usize] += 1;
+            if let Some((other, _)) = b {
+                o.levels[other as usize] += 1;
+                o.fading = true;
+            }
+            let weight_b = b.map_or(0., |p| p.1);
+            o.last = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]);
+            o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges: None,
+                layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
+            return o;
         }
-        if self.worker.is_none() && !requests.is_empty() {
-            self.worker = Worker::new(self.threads.max(1)).ok();
+        // A rejected, unfinished or superseded request can fall back to the
+        // last complete mesh, even when all candidate levels exceeded a cap.
+        let fallback = held
+            .filter(|(k, _, _, _)| self.resident.contains(k))
+            .map(|(k, ranges, n, _)| (k, ranges, n))
+            .or(available);
+        let id = (v.brick, v.lap);
+        if let Some((k, ranges, n)) = fallback {
+            pass.quads += n;
+            o.quads = n;
+            let amount = self.cost(&k) * 8;
+            self.charge(&mut o, pass, k, amount);
+            self.keep_mesh(&mut o, k);
+            self.see(&mut o, k);
+            o.last = Some(k);
+            o.levels[k.2 as usize] += 1;
+            o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges,
+                layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
+            self.book.insert(id, LodState::new(f32::from(k.2), 4));
+            o.reset = true;
+        } else {
+            if b.is_some() {
+                self.book.insert(id, LodState::new(f32::from(WORLD), 4));
+                o.reset = true;
+            }
+            o.levels[3] += 1;
         }
-        if let Some(worker) = &self.worker {
-            worker.prioritize(source, &requests, &mut self.received, self.generation);
-        }
-        self.owners.retain(|k, _| retained.contains(k));
-        self.survivors.retain(|k, _| retained.contains(k));
-        self.ready.retain(|k, _| retained.contains(k));
-        self.costs.retain(|k, _| seen.contains(k));
-        self.allocated = kept;
-        self.counts.submitted_quads = quads;
-        self.counts.resident_bytes = bytes;
-        draws
+        o
     }
 }
 
@@ -518,6 +1260,28 @@ mod tests {
     use crate::voxel::vine_fine::live::empty_source;
     use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
     use cubarium_voxel::{Config, Topology};
+
+    impl Presenter {
+        /// The whole admission of `visible` (in the order given) as a frame makes it; the
+        /// draws of the copies given, in that order.
+        fn admit(&mut self, source: &Arc<Source>, visible: Vec<Visible>, qcap: u64, bcap: u64,
+                 mut upload: impl FnMut(&Faces, usize) -> (bool, usize)) -> Vec<CopyDraw> {
+            let ids: Vec<CopyId> = visible.iter().map(|v| (v.brick, v.lap)).collect();
+            let window = self.threads.max(1) * JOBS_PER_WORKER;
+            let mut pass = Pass { quads: 0, bytes: 0, qcap, bcap, window, requests: Vec::new(),
+                requested: FxHashSet::default(), reset: false, demoted: false };
+            let mut out = Picked::default();
+            self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
+            self.let_go(&mut out);
+            self.count_totals();
+            ids.iter().filter_map(|id| self.outcomes.get(id)?.drawn.as_ref().map(Drawn::copy)).collect()
+        }
+
+        /// Every copy drawn now.
+        fn drawn_now(&self) -> Vec<CopyDraw> {
+            self.outcomes.values().filter_map(|o| o.drawn.as_ref().map(Drawn::copy)).collect()
+        }
+    }
 
     fn copy(lap: i32, fade: Option<(u8, f32)>) -> Visible {
         Visible {
@@ -610,7 +1374,7 @@ mod tests {
         assert!(Arc::ptr_eq(&new, swap[0].layers[0].as_ref().unwrap()));
         assert_eq!(p.counts.resident_bytes, 40);
         assert!(p.admit(&source, vec![], 10, 80, |_,_| (true,0)).is_empty());
-        assert!(p.ready.is_empty() && p.last.is_empty());
+        assert!(p.ready.is_empty() && p.outcomes.is_empty());
     }
 
     #[test]
@@ -677,7 +1441,7 @@ mod tests {
             target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125,
             ..Default::default()
         };
-        let draws = p.frame(
+        p.frame(
             Some(&Arc::new(source)),
             &view,
             size,
@@ -685,6 +1449,7 @@ mod tests {
             0.,
             Some((1000, 1000)), |_, _| (true, 0),
         );
+        let draws = p.drawn_now();
         let level = |lap| {
             draws.iter().find(|d| d.lap == (0, lap)).unwrap().layers[0]
                 .as_ref()
@@ -811,7 +1576,10 @@ mod tests {
         let size = (320, 180);
         let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
         let look = LodLook { target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125, ..Default::default() };
-        let frame = |p: &mut Presenter| p.frame(Some(&source), &view, size, look, 0., Some((1000, 1000)), |_, _| (true, 0));
+        let frame = |p: &mut Presenter| {
+            p.frame(Some(&source), &view, size, look, 0., Some((1000, 1000)), |_, _| (true, 0));
+            p.drawn_now()
+        };
         assert!(frame(&mut p).is_empty(), "nothing baked yet: plain marks");
         // A worker takes the first bake asked (generation 0) ...
         let (key, _, asked_in) = {
@@ -859,8 +1627,8 @@ mod tests {
             p.costs.insert(([0; 3], 1, l), 1);
         }
         let limits = Some((1000, 1000));
-        let drawn = p.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
-        assert!(!drawn.is_empty() && !p.pending());
+        p.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
+        assert!(!p.drawn_now().is_empty() && !p.pending());
         assert!(p.counts.scanned > 0, "the first frame tests the visible bricks");
         // The same inputs a moment later: kept, nothing scanned.
         assert!(p.keep(Some(&source), &view, size, look, limits));
@@ -889,5 +1657,152 @@ mod tests {
         assert!(!p.keep(Some(&source), &view, size, coarse, limits), "a fade in progress is drawn every frame");
         p.frame(Some(&source), &view, size, coarse, 2.01 + f64::from(look.fade_s) + 0.01, limits, |_, _| (true, 0));
         assert!(p.keep(Some(&source), &view, size, coarse, limits), "settled once the fade is over");
+    }
+
+    /// VINE-PICK: a field of `n x n` vine bricks on the ground of a torus `8n` wide, at
+    /// revision 1, and every level of each baked (one quad, its level in the first word).
+    fn field(n: i32) -> (Arc<Source>, Vec<(Key, Faces)>) {
+        let c = Config { width: (8 * n) as u32, height: 16, depth: (8 * n) as u32, topology: Topology::Torus, ..Default::default() };
+        let mut source = empty_source(c);
+        let mut meshes = Vec::new();
+        for x in 0..n {
+            for z in 0..n {
+                source.set_brick([x, 0, z], Some(1));
+                for l in 0..3u8 {
+                    meshes.push((([x, 0, z], 1, l), Arc::new(vec![[u32::from(l), 0]])));
+                }
+            }
+        }
+        (Arc::new(source), meshes)
+    }
+
+    /// Every mesh in `meshes` ready in `p` (the same one when it is still there).
+    fn stock(p: &mut Presenter, meshes: &[(Key, Faces)]) {
+        for (k, f) in meshes {
+            p.ready.entry(*k).or_insert_with(|| f.clone());
+            p.costs.insert(*k, f.len());
+        }
+    }
+
+    /// What is drawn, comparable between presenters given the same meshes.
+    fn picture(p: &Presenter) -> Vec<(Cell, (i32, i32), [usize; 2], u32, bool)> {
+        let mut v: Vec<_> = p.drawn_now().into_iter().map(|d| (d.origin, d.lap,
+            d.layers.each_ref().map(|l| l.as_ref().map_or(0, |f| Arc::as_ptr(f) as usize)),
+            d.weight_b.to_bits(), d.ranges.is_some())).collect();
+        v.sort_unstable();
+        v
+    }
+
+    fn camera(yaw: f32, x: f32, size: (u32, u32)) -> CoreView {
+        CoreCamera::perspective([20. + x, 0., 24.], yaw, 45., 45., 40.).view(size)
+    }
+
+    /// VINE-PICK: a camera orbiting and drifting in steps, with levels changing and fading on
+    /// the way and copies entering and leaving view: the pick that tests only what may have
+    /// changed draws, frame after frame, exactly what testing and admitting everything every
+    /// frame (as before) draws; at a slow turn (a few degrees a second at 60 frames a second)
+    /// it tests a small share of the bricks. Rejects a margin that is not safe (a copy that
+    /// should have entered, left or changed level is missed) and an incremental admission that
+    /// differs from the whole one.
+    #[test]
+    fn testing_only_what_may_have_changed_draws_what_testing_everything_draws() {
+        let (source, meshes) = field(12);
+        let size = (320, 180);
+        let look = LodLook { target_px: px_per_voxel(&camera(0., 0., size), size, [20., 0., 24.]) * 0.125 * 2., ..Default::default() };
+        let limits = Some((1 << 20, 1 << 30));
+        // Degrees and voxels a frame: (bricks tested, bricks there, copies fading, frames
+        // whose picture changed).
+        let walk = |turn: f32, drift: f32| {
+            let (mut a, mut r) = (Presenter::default(), Presenter::default());
+            let (mut tested, mut everything, mut fades, mut moves) = (0, 0, 0, 0);
+            let mut last = Vec::new();
+            for i in 0..160 {
+                let view = camera(i as f32 * turn, i as f32 * drift, size);
+                let now = f64::from(i) * 0.05;
+                stock(&mut a, &meshes);
+                stock(&mut r, &meshes);
+                a.frame(Some(&source), &view, size, look, now, limits, |_, _| (true, 0));
+                r.reference = None;
+                r.frame(Some(&source), &view, size, look, now, limits, |_, _| (true, 0));
+                assert_eq!(picture(&a), picture(&r), "frame {i} turning {turn}");
+                assert_eq!(a.counts.copies_by_level, r.counts.copies_by_level, "frame {i} turning {turn}");
+                assert_eq!(a.counts.submitted_quads, r.counts.submitted_quads, "frame {i} turning {turn}");
+                if i > 0 {
+                    tested += a.counts.scanned;
+                    everything += r.counts.scanned;
+                }
+                fades += r.counts.fading;
+                let now_drawn = picture(&r);
+                moves += usize::from(now_drawn != last);
+                last = now_drawn;
+            }
+            (tested, everything, fades, moves)
+        };
+        let (_, _, fades, moves) = walk(0.6, 0.15);
+        assert!(fades > 0 && moves > 20, "the fast walk changes levels ({fades}) and copies ({moves})");
+        let (tested, everything, fades, moves) = walk(0.1, 0.03);
+        assert!(fades > 0 && moves > 5, "the slow walk changes levels ({fades}) and copies ({moves})");
+        assert!(tested * 5 < everything, "tested {tested} bricks of {everything}");
+    }
+
+    /// VINE-PICK: a still camera over the same world version tests and admits nothing and
+    /// changes nothing on the core.
+    #[test]
+    fn a_still_camera_on_the_same_version_tests_nothing() {
+        let (source, meshes) = field(8);
+        let size = (320, 180);
+        let view = camera(30., 0., size);
+        let look = LodLook { target_px: 1.0, ..Default::default() };
+        let limits = Some((1 << 20, 1 << 30));
+        let mut p = Presenter::default();
+        stock(&mut p, &meshes);
+        p.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
+        assert!(p.counts.scanned > 0 && !p.drawn_now().is_empty() && !p.pending());
+        let out = p.frame(Some(&source), &view, size, look, 1., limits, |_, _| (true, 0));
+        assert_eq!((p.counts.scanned, p.counts.admitted, p.counts.full), (0, 0, 0));
+        assert!(out.changes.is_empty() && out.released.is_empty());
+    }
+
+    /// VINE-PICK: a new world version whose change log names one brick admits that brick's
+    /// copies alone and changes only their draws; a version past a gap in the log tests and
+    /// admits everything again.
+    #[test]
+    fn a_version_admits_only_the_bricks_its_log_names() {
+        let (field_source, mut meshes) = field(8);
+        let mut first = (*field_source).clone();
+        first.revision = 1;
+        first.changes.push_back((1, Arc::new(Vec::new())));
+        let first = Arc::new(first);
+        let size = (320, 180);
+        let view = camera(30., 0., size);
+        let look = LodLook { target_px: 1.0, ..Default::default() };
+        let limits = Some((1 << 20, 1 << 30));
+        let mut p = Presenter::default();
+        stock(&mut p, &meshes);
+        p.frame(Some(&first), &view, size, look, 0., limits, |_, _| (true, 0));
+        let brick = [3, 0, 3];
+        let copies = p.drawn_now().iter().filter(|d| d.origin[1] == 0 && d.origin[0].rem_euclid(64) == 24 && d.origin[2].rem_euclid(64) == 24).count();
+        assert!(copies > 0, "the changed brick is drawn");
+        let mut next = (*first).clone();
+        next.set_brick(brick, Some(2));
+        next.revision = 2;
+        next.changes.push_back((2, Arc::new(vec![brick])));
+        for l in 0..3u8 {
+            meshes.push(((brick, 2, l), Arc::new(vec![[u32::from(l) + 10, 0]])));
+        }
+        stock(&mut p, &meshes);
+        let out = p.frame(Some(&Arc::new(next.clone())), &view, size, look, 1., limits, |_, _| (true, 0));
+        assert_eq!(p.counts.full, 0);
+        let in_view = p.units.iter().filter(|(u, id)| matches!(u, Unit::Brick(b, _) if *b == brick) && p.nodes[**id as usize].visible).count();
+        assert_eq!(p.counts.admitted as usize, in_view);
+        assert_eq!(out.changes.len(), copies, "only the changed brick's copies are set again");
+        assert!(out.changes.iter().all(|c| matches!(c, CopyChange::Set(d) if d.layers[0].as_ref().unwrap()[0][0] >= 10)));
+        // A version past a gap in the log: everything again.
+        let mut later = next;
+        later.revision = 9;
+        later.changes.clear();
+        later.changes.push_back((9, Arc::new(Vec::new())));
+        p.frame(Some(&Arc::new(later)), &view, size, look, 2., limits, |_, _| (true, 0));
+        assert_eq!(p.counts.full, 1);
     }
 }

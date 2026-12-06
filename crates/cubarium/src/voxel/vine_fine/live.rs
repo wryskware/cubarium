@@ -27,7 +27,16 @@ pub struct Source {
     pub(super) membership: FxHashMap<Cell, u64>,
     faces: FxHashMap<Cell, Arc<Bucket>>,
     solid: Arc<Vec<u64>>,
+    /// VINE-PICK: the publisher's revision when a brick last changed here (0: never
+    /// published, as a fixture), and the bricks each of the last [`CHANGE_LOG`] such
+    /// revisions changed (their revision, membership or presence), oldest first: a reader
+    /// holding an older source learns what changed without comparing every brick.
+    pub(super) revision: u64,
+    pub(super) changes: std::collections::VecDeque<(u64, Arc<Vec<Cell>>)>,
 }
+
+/// VINE-PICK: the revisions of changed bricks a source remembers ([`Source::changes`]).
+const CHANGE_LOG: usize = 32;
 
 #[derive(Default)]
 pub struct Publisher {
@@ -169,6 +178,8 @@ impl Publisher {
                 membership: Default::default(),
                 faces: Default::default(),
                 solid: Default::default(),
+                revision: 0,
+                changes: Default::default(),
             })
         });
         let mut changed = FxHashSet::default();
@@ -337,6 +348,11 @@ impl Publisher {
         if !changed.is_empty() {
             self.revision += 1;
             let s = Arc::make_mut(source);
+            s.revision = self.revision;
+            if s.changes.len() == CHANGE_LOG {
+                s.changes.pop_front();
+            }
+            s.changes.push_back((self.revision, Arc::new(changed.iter().copied().collect())));
             for b in changed {
                 let lo = b.map(|v| v * SIDE);
                 let mut near = false;
@@ -626,6 +642,8 @@ pub(super) fn empty_source(config: Config) -> Source {
         membership: Default::default(),
         faces: Default::default(),
         solid: Default::default(),
+        revision: 0,
+        changes: Default::default(),
     }
 }
 

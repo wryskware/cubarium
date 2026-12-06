@@ -8,7 +8,7 @@
 //! nothing is rebuilt for the whole view, and no buffer is made while the slab, the table and
 //! the argument buffer have room.
 use super::*;
-use crate::wgpu_backend::render_core::vine::{CopyDraw, Faces, Ranges};
+use crate::wgpu_backend::render_core::vine::{CopyChange, CopyDraw, Faces, Ranges};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -335,6 +335,9 @@ struct Mesh {
     sent: usize,
     cells: Coverage,
     uses: u32,
+    /// VINE-PICK: released by the caller ([`MeshCore::change_vines`]): it leaves the slab
+    /// when the last copy drawing it goes.
+    doomed: bool,
 }
 
 /// One draw of a copy: its argument (in its lap's region), side, mesh and faces.
@@ -807,7 +810,7 @@ impl Vines {
                 let slab = self.slab.buffer.as_ref().unwrap();
                 gpu.queue.write_buffer(slab, u64::from(at) * 8, bytemuck::cast_slice(faces.as_slice()));
                 self.mesh_bytes += faces.len() * 8;
-                self.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: faces.len() * 8, cells: Coverage::default(), uses: 0 });
+                self.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: faces.len() * 8, cells: Coverage::default(), uses: 0, doomed: false });
             }
         }
         let mut draws = Vec::new();
@@ -843,6 +846,14 @@ impl Vines {
         self.copies.insert(c.origin, Placed { slot, lap, built: BuiltCopy::of(&c), draws, rows, stamp: self.stamp });
     }
 
+    /// VINE-PICK: mesh `key` out of the slab.
+    fn free_mesh(&mut self, key: usize) {
+        if let Some(m) = self.meshes.remove(&key) {
+            self.slab.give(m.at, m.faces.len() as u32);
+            self.mesh_bytes -= m.faces.len() * 8;
+        }
+    }
+
     /// The hash made again with room for `more` rows; the copies' row lists follow.
     fn rehash(&mut self, more: u32) {
         let moved = self.table.rehash(more);
@@ -863,8 +874,12 @@ impl Vines {
             self.args.give(c.lap, d.arg);
         }
         for faces in c.built.layers.iter().flatten().filter(|f| !f.is_empty()) {
-            if let Some(m) = self.meshes.get_mut(&(Arc::as_ptr(faces) as usize)) {
+            let key = Arc::as_ptr(faces) as usize;
+            if let Some(m) = self.meshes.get_mut(&key) {
                 m.uses -= 1;
+                if m.uses == 0 && m.doomed {
+                    self.free_mesh(key);
+                }
             }
         }
         for at in c.rows {
@@ -957,7 +972,7 @@ impl MeshCore {
             v.allocation_left -= size;
             let at = v.place(gpu, faces.len() as u32);
             v.mesh_bytes += size;
-            v.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: 0, cells: Coverage::default(), uses: 0 });
+            v.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: 0, cells: Coverage::default(), uses: 0, doomed: false });
         }
         v.requested.insert(key);
         let m = v.meshes.get_mut(&key).unwrap();
@@ -980,7 +995,6 @@ impl MeshCore {
     /// its own and installed only when it was made: a refused one hands its fault back (the
     /// caller forgets the vines) and the valid table and group stay bound.
     pub(crate) fn set_vines(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
-        let wrap_z = self.pipes.wrap_z;
         let v = &mut self.vines;
         v.stamp += 1;
         let stamp = v.stamp;
@@ -989,32 +1003,9 @@ impl MeshCore {
         let mut n = SetCounts::default();
         let at = std::time::Instant::now();
         for c in copies {
-            let lap = lap_entry(wrap_z, c.lap.0, c.lap.1);
-            let slot = match v.copies.get_mut(&c.origin) {
-                Some(old) if old.lap == lap && old.built.same_shape(&c) => {
-                    old.stamp = stamp;
-                    let weight = weight_of(&c);
-                    if old.built.weight != weight {
-                        old.built.weight = weight;
-                        let [x, y, z] = c.origin;
-                        v.table.set_copy(old.slot, [x, y, z, weight << 2]);
-                        changed = true;
-                        n.weights += 1;
-                    }
-                    continue;
-                }
-                Some(_) => {
-                    let old = v.copies.remove(&c.origin).unwrap();
-                    let slot = old.slot;
-                    v.release(old, true);
-                    slot
-                }
-                None => v.table.take_slot(),
-            };
-            changed = true;
-            n.installed += 1;
-            v.install(gpu, c, lap, slot, &mut cells);
+            changed |= self.set_copy(gpu, c, &mut cells, &mut n);
         }
+        let v = &mut self.vines;
         n.us[0] = at.elapsed().as_micros() as u32;
         let at = std::time::Instant::now();
         let gone: Vec<[i32; 3]> = v.copies.iter().filter(|(_, c)| c.stamp != stamp).map(|(o, _)| *o).collect();
@@ -1034,12 +1025,95 @@ impl MeshCore {
             keep
         });
         v.requested.clear();
+        n.us[1] = at.elapsed().as_micros() as u32;
+        self.finish_set(gpu, changed, n)
+    }
+
+    /// VINE-PICK: **only the vine copies that changed set**, in the order given: a copy set
+    /// anew ([`CopyChange::Set`], kept as it is when it comes again the same, its weight
+    /// rewritten when only that moved) or taken away ([`CopyChange::Gone`]); copies not named
+    /// stay as they are. Then the meshes the caller no longer wants (`released`, packed faces
+    /// it uploaded) leave the slab, each once no copy draws it. Nothing here visits the
+    /// copies or meshes not named. Growth, writes and faults as [`Self::set_vines`].
+    pub(crate) fn change_vines(&mut self, gpu: &Gpu, changes: Vec<CopyChange>, released: Vec<Faces>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
+        self.vines.stamp += 1;
+        let mut changed = false;
+        let mut cells = Vec::new();
+        let mut n = SetCounts::default();
+        let at = std::time::Instant::now();
+        for change in changes {
+            match change {
+                CopyChange::Set(c) => changed |= self.set_copy(gpu, c, &mut cells, &mut n),
+                CopyChange::Gone(origin) => {
+                    let v = &mut self.vines;
+                    if let Some(c) = v.copies.remove(&origin) {
+                        v.release(c, false);
+                        n.removed += 1;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let v = &mut self.vines;
+        n.us[0] = at.elapsed().as_micros() as u32;
+        let at = std::time::Instant::now();
+        for faces in released {
+            let key = Arc::as_ptr(&faces) as usize;
+            if let Some(m) = v.meshes.get_mut(&key) {
+                m.doomed = true;
+                if m.uses == 0 {
+                    v.free_mesh(key);
+                }
+            }
+        }
+        // The full set's keep-alive list has no use here (each mesh leaves when released).
+        v.requested.clear();
+        n.us[1] = at.elapsed().as_micros() as u32;
+        self.finish_set(gpu, changed, n)
+    }
+
+    /// One copy of a set: kept, its weight rewritten, or set anew in its slot. Whether
+    /// anything changed.
+    fn set_copy(&mut self, gpu: &Gpu, c: CopyDraw, cells: &mut Vec<([i32; 3], u8)>, n: &mut SetCounts) -> bool {
+        let wrap_z = self.pipes.wrap_z;
+        let v = &mut self.vines;
+        let stamp = v.stamp;
+        let lap = lap_entry(wrap_z, c.lap.0, c.lap.1);
+        let slot = match v.copies.get_mut(&c.origin) {
+            Some(old) if old.lap == lap && old.built.same_shape(&c) => {
+                old.stamp = stamp;
+                let weight = weight_of(&c);
+                if old.built.weight == weight {
+                    return false;
+                }
+                old.built.weight = weight;
+                let [x, y, z] = c.origin;
+                v.table.set_copy(old.slot, [x, y, z, weight << 2]);
+                n.weights += 1;
+                return true;
+            }
+            Some(_) => {
+                let old = v.copies.remove(&c.origin).unwrap();
+                let slot = old.slot;
+                v.release(old, true);
+                slot
+            }
+            None => v.table.take_slot(),
+        };
+        n.installed += 1;
+        v.install(gpu, c, lap, slot, cells);
+        true
+    }
+
+    /// The end of a set: the table or argument buffer grown (each in a scope of its own), what
+    /// was laid out again written whole, room for the scatter; the counts kept for the meter.
+    fn finish_set(&mut self, gpu: &Gpu, changed: bool, mut n: SetCounts) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
+        let v = &mut self.vines;
         if changed {
             v.builds.0 += 1;
         } else {
             v.builds.1 += 1;
         }
-        n.us[1] = at.elapsed().as_micros() as u32;
         let at = std::time::Instant::now();
         // Growth of the table or the argument buffer, each made in a scope of its own.
         let table_rows = v.table.rows.len();

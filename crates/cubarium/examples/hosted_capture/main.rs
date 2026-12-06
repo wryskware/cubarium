@@ -728,7 +728,9 @@ fn main() -> Result<()> {
                     "visible_fine_pick_pixels":visible, "sun":format!("{:?}",look.sun),
                     "adapter":gpu.name,"weather":weather_mode,"submitted_exposed_cells_by_level_and_tone":tones,"indexed_plant_quads":look.indexed_plant_quads,"sun_direction":r.sun_direction(),"primary":format!("{:?}",look.primary),"temporal":look.temporal.is_some()});
                 let reference = if detail {
-                    core.set_vine_draws(gpu,Vec::new()).map_err(|f| anyhow::anyhow!("{f}"))?;
+                    // VINE-PICK: forgotten (not set empty behind the presenter's back), so the
+                    // presenter, which now sends only changes, starts afresh next frame.
+                    core.forget_vines();
                     let plain = render(core)?;
                     Some((plain,core.work_counts(gpu)?.vine_pixels))
                 } else { None };
