@@ -650,6 +650,10 @@ pub struct AnimalRow {
     /// The support face it stands on, as voxel indices.
     pub site: [u32; 3],
     pub pack: Option<u64>,
+    /// BONDS-ODOUR: its pack odour, `(founding label, weight)` heaviest first; empty for a
+    /// body that carries none. The read-out groups packs by it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub odour: Vec<(u64, f64)>,
 }
 
 /// [`AnimalRow`] of one body.
@@ -687,6 +691,9 @@ fn row_with_group(fauna: &Fauna, a: &Animal, group: Option<u64>) -> AnimalRow {
         heading_rad: a.pose.heading_rad,
         site: [a.site.x, a.site.y, a.site.z],
         pack: group,
+        odour: fauna
+            .odour_of(a.id)
+            .map_or_else(Vec::new, |o| o.entries().map(|(k, w)| (cubarium_voxel_fauna::odour::Odour::label(k), w)).collect()),
     }
 }
 

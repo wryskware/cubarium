@@ -175,6 +175,12 @@ func _fill_stats(body) -> void:
 			values["Gestating"] = "yes"
 		if body.get("pack") != null:
 			values["Group"] = "#%s" % body["pack"]
+		# BONDS-ODOUR: the pack odour the group is read by, founding label and share.
+		var odour := PackedStringArray()
+		for k in body.get("odour", []):
+			odour.append("#%s %d %%" % [k[0], int(round(100.0 * k[1]))])
+		if not odour.is_empty():
+			values["Group"] = (values.get("Group", "none") + "\nodour " + " ".join(odour))
 		if body.get("mate") != null:
 			values["Mate"] = "#%s" % body["mate"]
 			if body.get("mate_relatedness") != null:

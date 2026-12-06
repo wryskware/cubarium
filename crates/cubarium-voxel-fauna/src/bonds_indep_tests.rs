@@ -10,8 +10,7 @@ use crate::DT;
 use crate::Social;
 use crate::bonds::{BondKind, Bonds, Rules};
 use crate::kin::{Kin, relatedness};
-use crate::marks::{MarkCell, MarkClass, MarkField, class_of};
-use crate::social::{Group, ReadOut, Seat, read_out};
+use crate::marks::{MarkCell, MarkField};
 
 const DAY_S: f64 = 100.0;
 
@@ -331,80 +330,42 @@ fn a_half_aunt_or_uncle_is_an_eighth() {
 
 // ------------------------------------------------------------------------------- 6. marks
 
-fn table(ties: &[(u64, BondKind, f64)]) -> Bonds {
-    let r = rules();
-    let mut t = Bonds::default();
-    for &(p, k, s) in ties {
-        assert!(t.note(p, k, s, 0, &r, 0));
-    }
-    t
-}
-
 #[test]
-fn one_mark_is_classed_by_each_reader_through_its_own_bonds() {
+fn one_mark_is_its_packs_ground_to_every_reader_of_its_odour_and_foreign_to_the_rest() {
+    // BONDS-ODOUR: a mark carries its pack's odour; readers class it by the overlap rule.
     let r = rules();
     let cell = MarkCell(42);
     let mut field = MarkField::default();
-    field.lay(&r, cell, 5, 0);
-    let now = 1;
-    let packmate = table(&[(5, BondKind::Companion, 0.9)]);
-    let rival = table(&[(5, BondKind::Rival { won: false }, 0.9)]);
-    let acquaintance = table(&[(5, BondKind::Companion, 0.5)]);
-    let other = table(&[(8, BondKind::Companion, 0.9)]);
-    let readers: [(u64, Option<&Bonds>, MarkClass); 6] = [
-        (5, None, MarkClass::Own),
-        (6, Some(&packmate), MarkClass::Packmate),
-        (7, Some(&rival), MarkClass::Neighbour),
-        (8, Some(&acquaintance), MarkClass::Neighbour),
-        (9, Some(&other), MarkClass::Stranger),
-        (10, None, MarkClass::Stranger),
-    ];
-    for (reader, bonds, want) in readers {
-        assert_eq!(class_of(&r, now, reader, bonds, 5), want, "reader {reader}");
-        let g = field.classify(&r, cell, now, reader, bonds);
-        let got = [g.own, g.packmate, g.neighbour, g.stranger];
-        let at = match want {
-            MarkClass::Own => 0,
-            MarkClass::Packmate => 1,
-            MarkClass::Neighbour => 2,
-            MarkClass::Stranger => 3,
-        };
-        for (i, v) in got.iter().enumerate() {
-            assert_eq!(*v > 0.0, i == at, "reader {reader}: {g:?}");
-        }
-        let own = matches!(want, MarkClass::Own | MarkClass::Packmate);
-        assert_eq!((g.is_own(), g.is_foreign()), (own, !own), "reader {reader}: {g:?}");
+    field.lay(&r, cell, &o(5), 0);
+    for (key, own) in [(Some(5), true), (Some(6), false), (None, false)] {
+        let reader = key.map(o);
+        let g = field.classify(&r, cell, 1, reader.as_ref());
+        assert_eq!((g.is_own(), g.is_foreign()), (own, !own), "reader of {key:?}: {g:?}");
     }
-    // A packmate's tie faded under group_level is a neighbour's; under bond_drop a stranger's.
-    let h = ticks(H_S);
-    assert_eq!(class_of(&r, h, 6, Some(&packmate), 5), MarkClass::Neighbour, "0.45 one half-fade on");
-    assert_eq!(class_of(&r, 4 * h, 6, Some(&packmate), 5), MarkClass::Stranger, "0.056 four on");
 }
 
 #[test]
-fn a_body_with_no_bonds_reads_every_other_mark_as_a_strangers() {
+fn a_body_with_no_odour_reads_every_mark_as_foreign() {
     let r = rules();
     let cell = MarkCell(7);
     let mut field = MarkField::default();
     for m in 1..=4 {
-        field.lay(&r, cell, m, 0);
+        field.lay(&r, cell, &o(m), 0);
     }
-    let empty = Bonds::default();
-    for bonds in [None, Some(&empty)] {
-        for m in 1..=4 {
-            assert_eq!(class_of(&r, 1, 9, bonds, m), MarkClass::Stranger);
-        }
-        let g = field.classify(&r, cell, 1, 9, bonds);
-        assert!(g.stranger > 0.0 && g.own == 0.0 && g.packmate == 0.0 && g.neighbour == 0.0, "{g:?}");
-        assert!(g.is_foreign());
-        // A marker reading with no bonds: its own mark is its own, the rest strangers'.
-        let g = field.classify(&r, cell, 1, 2, bonds);
-        assert!(g.own > 0.0 && g.stranger > 0.0 && g.packmate == 0.0 && g.neighbour == 0.0, "{g:?}");
-    }
+    let g = field.classify(&r, cell, 1, None);
+    assert!(g.foreign > 0.0 && g.own == 0.0 && g.is_foreign(), "{g:?}");
+    // A reader of one of the keys: its own ground, whatever else is there.
+    let g = field.classify(&r, cell, 1, Some(&o(2)));
+    assert!(g.own > 0.0 && g.foreign > 0.0 && g.is_own() && !g.is_foreign(), "{g:?}");
+}
+
+/// The one-key odour of `k`.
+fn o(k: u64) -> crate::odour::Odour {
+    crate::odour::Odour::of_key(k)
 }
 
 fn markers(field: &MarkField, cell: MarkCell, now: u64) -> Vec<u64> {
-    let mut m: Vec<u64> = field.read(&rules(), cell, now).map(|(m, _)| m.marker).collect();
+    let mut m: Vec<u64> = field.read(&rules(), cell, now).filter_map(|(m, _)| m.odour.key()).collect();
     m.sort_unstable();
     m
 }
@@ -414,21 +375,21 @@ fn a_cell_keeps_four_markers_a_fifth_replaces_the_most_faded_and_a_marker_refres
     let r = rules();
     let (cell, other) = (MarkCell(1), MarkCell(2));
     let mut field = MarkField::default();
-    field.lay(&r, other, 9, 0);
+    field.lay(&r, other, &o(9), 0);
     // Laid out of age order: 2 is the oldest though laid second.
     for (m, at) in [(1, 10), (2, 5), (3, 20), (4, 30)] {
-        field.lay(&r, cell, m, at);
+        field.lay(&r, cell, &o(m), at);
     }
     assert_eq!(markers(&field, cell, 40), vec![1, 2, 3, 4]);
-    field.lay(&r, cell, 5, 40);
+    field.lay(&r, cell, &o(5), 40);
     assert_eq!(markers(&field, cell, 40), vec![1, 3, 4, 5], "the most faded (2) went");
     // The same marker again: its own entry, now fresh; nobody else's.
-    field.lay(&r, cell, 3, 50);
+    field.lay(&r, cell, &o(3), 50);
     assert_eq!(markers(&field, cell, 50), vec![1, 3, 4, 5]);
-    assert_eq!(field.laid_by(&r, cell, 3), Some(50));
+    assert_eq!(field.laid_by(&r, cell, &o(3)), Some(50));
     assert_eq!(field.read(&r, cell, 50).count(), 4);
     // The next newcomer takes the now most faded, 1 (laid at 10), not the refreshed 3.
-    field.lay(&r, cell, 6, 60);
+    field.lay(&r, cell, &o(6), 60);
     assert_eq!(markers(&field, cell, 60), vec![3, 4, 5, 6]);
     assert_eq!(markers(&field, other, 60), vec![9], "another cell untouched");
 }
@@ -439,12 +400,12 @@ fn a_mark_stops_counting_when_its_half_life_and_freshness_say() {
     let cell = MarkCell(3);
     let mut field = MarkField::default();
     let laid = 1_000;
-    field.lay(&r, cell, 5, laid);
+    field.lay(&r, cell, &o(5), laid);
     // Half-life 1.5 days of 100 s; fresh above 1/8, so for three half-lives, 450 s.
     let half = ticks(150.0);
     let fade = |now: u64| field.read(&r, cell, now).next().unwrap().1;
     close(fade(laid + half), 0.5, "one half-life");
-    let own = |now: u64| field.classify(&r, cell, now, 5, None).own;
+    let own = |now: u64| field.classify(&r, cell, now, Some(&o(5))).own;
     assert!(own(laid + ticks(449.0)) > 0.0, "fresh just inside 450 s");
     assert_eq!(own(laid + ticks(451.0)), 0.0, "stale just past 450 s");
     assert!(field.read(&r, cell, laid + ticks(451.0)).count() == 1, "stale, not gone");
@@ -460,81 +421,4 @@ fn a_mark_cell_is_a_column_that_wraps_in_x() {
     assert_ne!(at(1.0, 5.0), at(4.0, 5.0), "the next cell in x");
     assert_ne!(at(1.0, 5.0), at(1.0, 8.0), "the next cell in z");
     assert_eq!(at(0.1, 3.1), at(2.9, 5.9), "one 3 m cell");
-}
-
-// --------------------------------------------------------------------------- 7. read-out
-
-/// Two mated pairs, 1-2 and 3-4; helper 5 two-sided with 2 at `to_2` and with 3 at `to_3`;
-/// 6 holds 1 at 0.9 but 1 holds nothing of it (one-sided); 7 and 4 are tied both ways under
-/// group_level; 8 is a dependent young fed by 4, whose recorded mother (99) is no body here.
-fn tables(to_2: f64, to_3: f64) -> Vec<(u64, bool, Bonds)> {
-    let r = rules();
-    let u = 1_000_000;
-    let mut t: Vec<(u64, bool, Bonds)> = (1..=8).map(|id| (id, id == 8, Bonds::default())).collect();
-    let mut tie = |a: u64, b: u64, k: BondKind, s: f64, care: u64| {
-        assert!(t[(a - 1) as usize].2.note(b, k, s, 0, &r, care), "{a} holds {b}");
-    };
-    tie(1, 2, BondKind::Mate, 0.9, 0);
-    tie(2, 1, BondKind::Mate, 0.9, 0);
-    tie(3, 4, BondKind::Mate, 0.9, 0);
-    tie(4, 3, BondKind::Mate, 0.9, 0);
-    tie(5, 2, BondKind::Companion, to_2, 0);
-    tie(2, 5, BondKind::Companion, to_2, 0);
-    tie(5, 3, BondKind::Companion, to_3, 0);
-    tie(3, 5, BondKind::Companion, to_3, 0);
-    tie(6, 1, BondKind::Companion, 0.9, 0);
-    tie(7, 4, BondKind::Companion, 0.5, 0);
-    tie(4, 7, BondKind::Companion, 0.5, 0);
-    tie(8, 4, BondKind::Parent, 1.0, u);
-    tie(4, 8, BondKind::Young, 1.0, u);
-    t
-}
-
-fn seats<'a>(t: &'a [(u64, bool, Bonds)], order: &[usize]) -> Vec<Seat<'a>> {
-    order
-        .iter()
-        .map(|&i| {
-            let (id, dependent, ref b) = t[i];
-            Seat { id, dependent, mother: Some(99), bonds: Some(b), rules: rules() }
-        })
-        .collect()
-}
-
-fn group(label: u64, pair: (u64, u64), grown: &[u64], dependants: &[u64]) -> Group {
-    Group { label, pairs: vec![pair], grown: grown.to_vec(), dependants: dependants.to_vec() }
-}
-
-#[test]
-fn two_pairs_and_a_helper_tied_to_both_read_as_two_packs_with_loners_and_a_dependent() {
-    let t = tables(0.7, 0.8);
-    let want = ReadOut {
-        groups: vec![group(1, (1, 2), &[1, 2], &[]), group(3, (3, 4), &[3, 4, 5], &[8])],
-        loners: vec![6, 7],
-        strays: vec![],
-    };
-    let ids: Vec<usize> = (0..t.len()).collect();
-    let out = read_out(&seats(&t, &ids), 1);
-    assert_eq!(out, want, "the helper joins its stronger pair; one-sided and weak ties make loners");
-    // Any body order gives the same read-out.
-    let n = t.len();
-    let orders: Vec<Vec<usize>> = vec![
-        ids.iter().rev().copied().collect(),
-        (0..n).map(|i| (i + 3) % n).collect(),
-        vec![7, 4, 0, 6, 2, 5, 1, 3],
-        vec![4, 3, 2, 1, 0, 7, 6, 5],
-    ];
-    for order in orders {
-        assert_eq!(read_out(&seats(&t, &order), 1), want, "order {order:?}");
-    }
-}
-
-#[test]
-fn a_helper_tied_equally_to_two_pairs_joins_the_lower_label_and_fuses_nothing() {
-    let t = tables(0.7, 0.7);
-    for order in [(0..8).collect::<Vec<usize>>(), (0..8).rev().collect()] {
-        let out = read_out(&seats(&t, &order), 1);
-        assert_eq!(out.groups.len(), 2, "{out:?}");
-        assert_eq!(out.groups[0], group(1, (1, 2), &[1, 2, 5], &[]), "order {order:?}");
-        assert_eq!(out.groups[1], group(3, (3, 4), &[3, 4], &[8]), "order {order:?}");
-    }
 }

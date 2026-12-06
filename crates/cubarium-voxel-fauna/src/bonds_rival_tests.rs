@@ -107,8 +107,11 @@ fn put(f: &mut Fauna, id: u64, (x, z): (f64, f64), heading_rad: f64) {
 }
 
 /// A full-size grown hound, no den, no bonds, on its own rules, at `(x, LANE_Z)` facing `heading`.
+/// It carries an odour of its own (one key, its own label: BONDS-ODOUR), so any two made here
+/// are strangers by odour, never packmates.
 fn hound(f: &mut Fauna, w: &World, x: f64, heading: f64) -> u64 {
     let id = introduce(f, w, VH, StartingStores { body: 1.0, reserve: 1.0 });
+    crate::test_social::set_odour(f, id, crate::FOUNDING_GROUP_TAG | id);
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(VH, teachers));
     f.body_mut(id).temperament = crate::Temperament::NEUTRAL;
@@ -307,7 +310,7 @@ impl Setup {
     }
 }
 
-/// Two full-size hungry hounds of different packs (no ties: strangers), 1.2 m apart facing each
+/// Two full-size hungry hounds of different packs (each its own odour: strangers), 1.2 m apart facing each
 /// other with a fresh carcass halfway between them (B `b_back_m` farther), kept hungry (latch on,
 /// half reserve; the loser in real need when [`Setup::need_after_s`] says) every tick. `old_a`:
 /// A aged a tick past `old_age` 2 × the 1000 s independence age, B aged 0, neither with a

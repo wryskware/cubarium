@@ -854,7 +854,7 @@ pub struct Pack {
     #[serde(default = "pack_pup_kill_m")]
     pub pup_kill_m: f64,
     /// **BONDS-PUPFLEE** (Wrysk 2026-12-05: "pups run home when strangers show up"): a
-    /// dependent pup that senses a grown Veilhound it holds no packmate tie with runs to its
+    /// dependent pup that senses a grown Veilhound not of its pack (by odour) runs to its
     /// den and stays within `den_radius_m` while it senses one and for this long after it last
     /// did, seconds ([`crate::pack::tactics`]). 60 (a placeholder: a stranger gone from sight for
     /// a minute no longer keeps the litter in).

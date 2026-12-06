@@ -493,8 +493,10 @@ struct OrderCase {
 /// mother M (`case`: nursing pup P, or carrying with P another's); P (body 0.3, under the travel
 /// age; begging: stomach empty, latch on; else half full, latch off); W, wounded and lying up,
 /// hungry, reserve 0.05 (the leanest of all). G holds M and W as packmates. The reserve fallback
-/// is barred for everyone (its floor 0.99) and the regurgitation floor is 0.2, so only G's meal
-/// moves and every stomach gain is G's gift; G's ration is a tenth of the smallest stomach room,
+/// is barred for everyone (its floor 0.99) and the regurgitation floor is 0.25, above every
+/// reserve but G's, so only G's meal moves and every stomach gain is G's gift (BONDS-ODOUR: M
+/// and W are one pack by odour, so a mother at 0.2 over a floor of 0.2 passed what G gave her
+/// on to W later in the same pass; the floor keeps the case about G's order); G's ration is a tenth of the smallest stomach room,
 /// so the first in the order takes all of it. Returns the stomach gains of (P, M, W) and G's loss.
 fn order_case(case: OrderCase) -> ([f64; 3], f64) {
     let w = clock_off(9101);
@@ -504,7 +506,7 @@ fn order_case(case: OrderCase) -> ([f64; 3], f64) {
         let pk = c.founders[VH.index()].pack.as_mut().expect("pack");
         pk.den_radius_m = DEN_R;
         pk.provision_reserve_fraction = 0.99;
-        pk.regurgitate_reserve_fraction = 0.2;
+        pk.regurgitate_reserve_fraction = 0.25;
         pk.provision_efficiency = 0.6;
         pk.provision_scramble = false;
         pk.provision_rate_per_s = 1.0;

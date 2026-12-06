@@ -819,7 +819,9 @@ pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     }
     let day = is_day(&fauna.config, clock_on, daylight);
     let bins = Bins::build(fauna, view);
-    let results: Vec<(usize, Vec<Track>, Cost)> = {
+    let dt_s = stagger as f64 * DT;
+    type Sensed = (usize, Vec<Track>, Cost, Option<crate::odour::Odour>);
+    let results: Vec<Sensed> = {
         let fz = crate::live::AsSee::see(fauna);
         let fauna = &fz;
         let bins = &bins;
@@ -827,25 +829,31 @@ pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
             let mut cost = Cost::default();
             let mut scratch = Vec::new();
             let t = sense_one(fauna, view, bins, day, i, &mut cost, &mut scratch);
-            (i, t, cost)
+            // BONDS-ODOUR: asleep beside sleeping kin, its odour moves (read from the frozen
+            // view here; written to its own body in the fold).
+            let odour = crate::odour::slept(fauna, &fauna.animals[i], &t, dt_s);
+            (i, t, cost, odour)
         };
         let ranges = crate::par::ranges(sensing.len(), threads.max(1) * 2, 4);
         if ranges.len() <= 1 {
             sensing.iter().map(|&i| one(i)).collect()
         } else {
             let sensing = &sensing;
-            let jobs: Vec<crate::par::Job<'_, Vec<(usize, Vec<Track>, Cost)>>> = ranges
+            let jobs: Vec<crate::par::Job<'_, Vec<Sensed>>> = ranges
                 .into_iter()
-                .map(|r| -> crate::par::Job<'_, Vec<(usize, Vec<Track>, Cost)>> {
+                .map(|r| -> crate::par::Job<'_, Vec<Sensed>> {
                     Box::new(move || sensing[r].iter().map(|&i| one(i)).collect())
                 })
                 .collect();
             crate::par::run(threads, jobs).into_iter().flatten().collect()
         }
     };
-    for (i, tracks, cost) in results {
+    for (i, tracks, cost, odour) in results {
         let (id, founder) = (fauna.animals[i].id, fauna.animals[i].founder.expect("a live lineage"));
         fold(fauna, id, founder, &tracks, None);
+        if let Some(o) = odour {
+            fauna.side.odour.insert(id, o);
+        }
         // BONDS stage 1: time together grows its bonds; it reads and lays the marks where it stands.
         social_sense(fauna, i, view, &tracks);
         // CALLS-REST step 2: the sensed calls (the frondgrazer's bolt alarm) are heard here.
@@ -876,13 +884,15 @@ fn calm(fauna: &crate::live::Cx<'_>, a: &Animal, now: u64) -> bool {
 ///   flight running, no emergency), adds the sensing's interval as time together to its own
 ///   slot ([`crate::bonds::Bonds::grow`]), at `together_rest_weight` when both rest (asleep)
 ///   or both are in a feeding bout. Its own table only.
-/// - **Reading the ground**: its own mark cell classed through its own slots into
-///   [`Percept::ground`].
-/// - **Laying** (a grown body holding a den, awake): on ground that is not foreign it lays a
-///   mark in its cell when its own there is older than `mark_refresh` or missing, and at once
-///   over a fresh mark of a non-packmate (over-marking). It never marks foreign ground (fresh
-///   marks of others and none of its own or its packmates'). The shared field, written here
-///   in body order.
+/// - **Reading the ground**: its own mark cell classed by its pack odour (the overlap rule,
+///   [`crate::marks::MarkField::classify`]) into [`Percept::ground`].
+/// - **Laying** (a grown body holding a den and a living mate, awake; Wrysk 2026-12-06: as in
+///   wolves, the breeding pair marks): on ground that is not foreign it lays a mark of its
+///   whole odour in its cell when its pack's mark there is older than `mark_refresh` or
+///   missing (any marking packmate refreshes it), and at once over a fresh mark of another
+///   pack (over-marking). It never marks foreign ground (fresh marks of other packs and none
+///   of its own). A grown hound with no mate lays nothing and still reads its pack's marks
+///   as its own. The shared field, written here in body order.
 fn social_sense(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tracks: &[Track]) {
     let a = fauna.animals[i];
     let Some(r) = crate::bonds::Rules::of_body(&fauna.config, &a) else { return };
@@ -919,18 +929,23 @@ fn social_sense(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>,
     // The ground it stands on.
     let width_m = f64::from(view.config.width) * view.config.voxel_m;
     let cell = crate::marks::MarkCell::at(a.pose.x, a.pose.z, width_m, s.mark_cell_m);
-    let ground = fauna.marks.classify(&r, cell, now, a.id, fauna.side.bonds.get(&a.id));
+    let odour = fauna.side.odour.get(&a.id).copied();
+    let ground = fauna.marks.classify(&r, cell, now, odour.as_ref());
     crate::own::Rules::percept_mut(fauna, a.id).ground = ground;
-    // Laying.
+    // Laying: its whole odour (BONDS-ODOUR), by the breeding pair only.
     let den = fauna.side.place_memory.get(&a.id).and_then(|m| m.den);
+    let Some(odour) = odour else { return };
     if den.is_none() || a.state == crate::State::Asleep || crate::social::dependent(&fauna.config, &a) || ground.is_foreign() {
         return;
     }
+    if crate::bonded::living_mate(fauna, a.id).is_none() {
+        return;
+    }
     let refresh = (s.mark_refresh_days * r.day_s / DT) as u64;
-    let stale = fauna.marks.laid_by(&r, cell, a.id).is_none_or(|t| now.saturating_sub(t) >= refresh);
-    let intruder = ground.neighbour > 0.0 || ground.stranger > 0.0;
+    let stale = fauna.marks.laid_by(&r, cell, &odour).is_none_or(|t| now.saturating_sub(t) >= refresh);
+    let intruder = ground.foreign > 0.0;
     if stale || intruder {
-        fauna.marks.lay(&r, cell, a.id, now);
+        fauna.marks.lay(&r, cell, &odour, now);
         fauna.ledger_mut().marks_laid += 1;
     }
 }

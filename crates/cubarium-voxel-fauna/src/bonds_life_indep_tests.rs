@@ -264,7 +264,8 @@ fn mate_choice_ranks_by_relatedness_before_tie_strength_and_waits_for_close_kin(
     animal_mut(&mut f, a).age_ticks = (2.0 * day_s / DT).ceil() as u64 + 1;
     assert_eq!(first(&f), Some(h), "after patience: the half sibling before the full sibling");
     detach(&mut f, h);
-    assert_eq!(first(&f), Some(s), "with no one else, the full sibling (a preference, not a ban)");
+    // BONDS-ODOUR (Wrysk 2026-12-06): siblings never pair; it was a preference before.
+    assert_eq!(first(&f), None, "with no one else, still not the full sibling (a ban, not a preference)");
 }
 
 /// **A parent and its own young never pair, however long they wait; an unrelated newcomer
@@ -355,7 +356,9 @@ fn loners_that_meet_on_unmarked_ground_pair_and_settle_a_den_there() {
     let me = animal(&f, lo);
     let d = ((dx - me.pose.x).powi(2) + (dz - me.pose.z).powi(2)).sqrt();
     assert!(d <= 3.0 + 1e-9, "the den is within den_search_m of it: {d} m");
-    let others: Vec<u64> = f.fresh_markers_at(VH, den, &w.view()).into_iter().filter(|&m| m != lo && m != hi).collect();
+    // BONDS-ODOUR: marks name packs by key; the pair's own are the keys of their odours.
+    let own: Vec<u64> = [lo, hi].iter().filter_map(|&id| f.odour_of(id).and_then(|o| o.key())).collect();
+    let others: Vec<u64> = f.fresh_markers_at(VH, den, &w.view()).into_iter().filter(|m| !own.contains(m)).collect();
     assert!(others.is_empty(), "the den is on ground no other body marked: {others:?}");
 }
 
@@ -752,34 +755,41 @@ fn a_regroup_howl_is_heeded_from_a_packmate_and_not_from_a_neighbour_or_stranger
 // ------------------------------------------------------------------ 7. marks
 
 /// **A hound lays marks only on ground not foreign to it, and only holding a den** (plan §2
-/// "Marks"; decision 1). A founded hound awake on its den cell, the sense pass run for two
-/// sensings, the cell:
-/// - unmarked: it lays its mark;
-/// - freshly marked by a stranger (no tie): foreign ground, it lays none;
-/// - freshly marked by a packmate (tied both ways at 1): its own ground, it lays;
+/// "Marks"; decision 1; BONDS-ODOUR: marks carry the pack's odour; BONDS-ODOUR2: only a hound
+/// with a mate marks, so `h` is the first of a founded pair, its mate off its cell). `h` awake
+/// on its den cell, the sense pass run for two sensings, the cell:
+/// - unmarked: its pack's mark is there (it laid it);
+/// - freshly marked by a hound of another odour: foreign ground, no mark of its pack;
+/// - freshly marked by a packmate (one odour): its own ground, its pack's mark is there;
 /// - the same hound with no den, on unmarked ground: none.
 #[test]
 fn a_hound_marks_unmarked_or_own_ground_and_never_foreign_ground_or_without_a_den() {
     let w = clock_off(89);
     let c = config();
     let stagger = c.perception.stagger_ticks();
-    // Whether `h` has a mark in its cell after the sensings.
+    // Whether `h`'s pack has a mark in `h`'s cell after the sensings.
     let run = |other_marks: Option<&str>, denless: bool| -> bool {
         let mut f = Fauna::new(c.clone());
         f.set_births_enabled(false);
-        let h = f.found_group(&w, den(), VH, StartingStores::FULL, EAST, 1)[0];
+        let pair = f.found_group(&w, den(), VH, StartingStores::FULL, EAST, 2);
+        let (h, m) = (pair[0], pair[1]);
         let o = introduce(&mut f, &w, VH, StartingStores::FULL);
         let (x, z) = den_xz();
         place(&mut f, h, x, z, EAST);
+        place(&mut f, m, x - 4.0, z, WEST);
         place(&mut f, o, x + 5.0, z, WEST);
         f.tick = 50;
         let site = animal(&f, h).site;
+        assert!(crate::bonded::living_mate(&f, h) == Some(m), "fixture: h is mated");
         match other_marks {
             Some("packmate") => {
                 tie(&mut f, h, o, BondKind::Companion);
                 mark(&mut f, &w.view(), site, o);
             }
-            Some(_) => mark(&mut f, &w.view(), site, o),
+            Some(_) => {
+                assert!(!crate::pack::packmate(&f, h, o), "fixture: another odour");
+                mark(&mut f, &w.view(), site, o)
+            }
             None => {}
         }
         if denless {
@@ -789,7 +799,8 @@ fn a_hound_marks_unmarked_or_own_ground_and_never_foreign_ground_or_without_a_de
         let r = rules(&f);
         let a = animal(&f, h);
         let cell = MarkCell::at(a.pose.x, a.pose.z, 48.0 * VOXEL_M, r.social.mark_cell_m);
-        f.marks.laid_by(&r, cell, h).is_some()
+        let smell = f.odour_of(h).expect("every hound carries an odour");
+        f.marks.laid_by(&r, cell, &smell).is_some()
     };
     assert!(run(None, false), "unmarked ground: it marks");
     assert!(!run(Some("stranger"), false), "a stranger's fresh mark: foreign ground, no mark");

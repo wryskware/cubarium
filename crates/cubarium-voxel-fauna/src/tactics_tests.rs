@@ -44,6 +44,10 @@ mod bonds_batch2;
 #[path = "bonds_batch3_tests.rs"]
 mod bonds_batch3;
 
+// BONDS-ODOUR: the pup alarm and the meeting ladder by pack odour, whole ticks.
+#[path = "bonds_odour_scene_tests.rs"]
+mod bonds_odour_scene;
+
 // BONDS-INDEP5: the independent pass over STAY, BATCH2, RESOLVE, CHASE and BATCH3.
 #[path = "bonds_indep5_tests.rs"]
 mod bonds_indep5;
@@ -51,6 +55,10 @@ mod bonds_indep5;
 // BONDS-RIVAL: a meeting goes on until one side yields, also at a carcass.
 #[path = "bonds_rival_tests.rs"]
 mod bonds_rival;
+
+// BONDS-INDEP6: the independent pass over the pack odour (BONDS-ODOUR, BONDS-ODOUR2).
+#[path = "bonds_indep6_tests.rs"]
+mod bonds_indep6;
 
 use super::*;
 use crate::controller::Actions;

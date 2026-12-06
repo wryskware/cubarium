@@ -383,9 +383,10 @@ fn view_den(fauna: &crate::live::Cx<'_>, id: u64) -> Option<Site> {
 /// `carrier`, whose den is `den`, sired by `sire` (its id and its pedigree at conception):
 /// - each newborn's pedigree from its carrier and its sire ([`crate::kin::Kin::of_birth`]);
 /// - each newborn's den is its carrier's;
+/// - each newborn's odour is its carrier's (BONDS-ODOUR: the den smell, [`crate::odour`]),
+///   and always one (a carrier carrying none, which no world path makes: its own key);
 /// - the birth's bonds ([`crate::bonds::on_birth`]): carrier and newborns, the sire (if it is
-///   still the carrier's living mate) and newborns, the grown of its lineage asleep within
-///   `den_radius_m` of the den and newborns, littermates;
+///   still the carrier's living mate) and newborns, littermates;
 /// - the carrier's and the sire's last litter is now.
 ///
 /// A serial stage (the births lane): it writes several bodies' side tables, the newborns'
@@ -398,35 +399,19 @@ pub(crate) fn born_social(fauna: &mut crate::live::Cx<'_>, den: Option<Site>, ca
     let ckin = fauna.side.kin.get(&carrier).copied();
     // The carrier's den keeps its age for the young born to it (BONDS-DENS).
     let since = fauna.side.place_memory.get(&carrier).filter(|m| m.den.is_some() && m.den == den).map_or(now, |m| m.den_since);
+    let smell = fauna.side.odour.get(&carrier).copied();
     for &n in litter {
         let k = crate::kin::Kin::of_birth(n, (carrier, ckin.as_ref()), sire.as_ref().map(|(m, k)| (*m, Some(k))));
         fauna.side.kin.insert(n, k);
         fauna.side.place_memory.entry(n).or_default().adopt_den(den, since, now);
+        fauna.side.odour.insert(n, smell.unwrap_or_else(|| crate::odour::arrival_odour(n)));
     }
     let mate = crate::bonded::living_mate(fauna, carrier).filter(|&m| sire.is_some_and(|s| s.0 == m));
-    let others: Vec<u64> = match (den, c.founder, fauna.config.founder(c.founder.expect("a lineage")).pack) {
-        (Some(d), Some(f), Some(t)) => {
-            let v = fauna.world_geometry.map_or(1.0, |(_, v)| v);
-            let ring = fauna.geometry_wrap();
-            let (x, z) = crate::pack::centre(d, v);
-            fauna
-                .animals
-                .iter()
-                .filter(|o| o.founder == Some(f) && o.state == crate::State::Asleep && !crate::social::dependent(&fauna.config, o))
-                .filter(|o| {
-                    let (dx, dz) = ring.delta((o.pose.x, o.pose.z), (x, z));
-                    (dx * dx + dz * dz).sqrt() <= t.den_radius_m
-                })
-                .map(|o| o.id)
-                .collect()
-        }
-        _ => Vec::new(),
-    };
     let care_ticks = c
         .founder
         .and_then(|f| fauna.config.founder(f).pack)
         .map_or(0, |t| (t.independence_age_s / DT).ceil().max(0.0) as u64);
-    crate::bonds::on_birth(&mut fauna.side.bonds, &r, now, care_ticks, carrier, mate, &others, litter);
+    crate::bonds::on_birth(&mut fauna.side.bonds, &r, now, care_ticks, carrier, mate, litter);
     fauna.animals[ci].reproduction.last_litter_tick = Some(now);
     if let Some(m) = sire.and_then(|(m, _)| fauna.animals.index_of(m)) {
         fauna.animals[m].reproduction.last_litter_tick = Some(now);
