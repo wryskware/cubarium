@@ -54,6 +54,8 @@ mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
 pub use registry::registry;
+mod pigment;
+pub use pigment::Pigment;
 mod layers;
 #[cfg(test)]
 mod grow2_cover_cache_tests;
@@ -1535,6 +1537,17 @@ pub struct SpeciesConfig {
     /// by what it holds). Latticevine nectar does not read this: it is mineral-free.
     #[serde(default)]
     pub nectar_mineral_fraction: f64,
+    /// **The pigment its nectar carries** (BELLWING-PIGMENT, Wrysk 2026-12-05: "Pigment is a
+    /// property of each nectar plant"): `None` for a nectar without colour. A nectar feeder
+    /// that takes up pigment ([`crate::Pigment`]) gains this one in proportion to the nectar it
+    /// drinks times [`SpeciesConfig::nectar_pigment_strength`]. Magenta for the bloomcrown,
+    /// amber for the lanternberry, none for every other species. Never changes the nectar.
+    #[serde(default)]
+    pub nectar_pigment: Option<crate::Pigment>,
+    /// **The strength of that pigment** (BELLWING-PIGMENT): a unit of this nectar counts as
+    /// this many units of full-strength pigment nectar. 0 is none, whatever the pigment.
+    #[serde(default)]
+    pub nectar_pigment_strength: f64,
     /// **Fruit** (F3, the roster brief's Brief F3; predation-and-flight §3.7): organic
     /// matter an adult stand moves from its reserve into its [`Stand::fruit`] stock per
     /// second, in daylight only, until the stock reaches [`SpeciesConfig::fruit_cap`].
@@ -2229,6 +2242,9 @@ impl SpeciesConfig {
             nectar_per_s: 0.0,
             nectar_cap: 0.0,
             nectar_mineral_fraction: 0.0,
+            // BELLWING-PIGMENT: no colour in nectar but the bloomcrown's and the lanternberry's.
+            nectar_pigment: None,
+            nectar_pigment_strength: 0.0,
             // F3: no species but lanternberry makes fruit ([`SpeciesConfig::lanternberry`]).
             fruit_per_s: 0.0,
             fruit_cap: 0.0,
@@ -2395,6 +2411,10 @@ impl SpeciesConfig {
             // (`design/7_Research/eco-waste-2026-10-22/report.md` §1 P2).
             // Nectar rate & cap derived in with_default_derived from derive::photo_spec.
             nectar_mineral_fraction: 0.015,
+            // BELLWING-PIGMENT (Wrysk 2026-12-05): its nectar is the magenta pigment's, at full
+            // strength.
+            nectar_pigment: Some(crate::Pigment::Magenta),
+            nectar_pigment_strength: 1.0,
             // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
             // swelling heart, one big fruit per plant at pineapple scale; the values are the
             // pitch's §3, `design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, on the
@@ -3389,6 +3409,10 @@ impl SpeciesConfig {
             // (Wrysk: "about 2–3"), so a full crop (0.02) is 0.05, a tenth of the reserve cap.
             flower_s: 900.0,
             nectar_mineral_fraction: 0.015,
+            // BELLWING-PIGMENT (Wrysk 2026-12-05, "amber 2a"): its nectar is the amber pigment's,
+            // at full strength.
+            nectar_pigment: Some(crate::Pigment::Amber),
+            nectar_pigment_strength: 1.0,
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 3.0,

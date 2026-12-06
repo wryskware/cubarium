@@ -1478,6 +1478,11 @@ pub struct FineConfig {
     pub walk_min_bl_s: f64,
     /// Seconds the drawn ground speed is smoothed over before walking is decided.
     pub speed_smooth_s: f64,
+    /// BELLWING-LOOK, for captures: every tinted rig's body drawn as if it carried these
+    /// amounts of its two pigments (the bellwing: magenta, amber; each 0..1) in place of its
+    /// own. `None` (the app): each body's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pigment_override: Option<[f32; 2]>,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1490,6 +1495,7 @@ impl Default for FineConfig {
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
+                ("bellwing".to_string(), FineRig::bellwing()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1497,6 +1503,7 @@ impl Default for FineConfig {
             clip_fade_s: 0.3,
             walk_min_bl_s: 0.05,
             speed_smooth_s: 0.25,
+            pigment_override: None,
         }
     }
 }
@@ -1601,6 +1608,38 @@ impl FineRig {
             walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
+            true_size: true,
+        }
+    }
+}
+
+impl FineRig {
+    /// The bellwing's entry (BELLWING-LOOK, Wrysk 2026-12-06: "yeah start the bellwing colours
+    /// and model"): the picked high-detail model (`art/gen/tools/bellwing_rig.py`, from
+    /// `bellwing/build_bellwing.py`), 1.953 mm voxels, seven levels down to the world voxel.
+    /// - **Size**: drawn at its own size (scale 1), 10.5 x 23.4 x 23.0 cm hovering; the sim's
+    ///   body (12.5 x 12.5 x 6.25 cm) does not change. SIZE-TRUE rounds each level's extent.
+    /// - **Offset**: the rig's origin is the bell's axis at its lowest voxel (the siphon's
+    ///   tip), set on the figure's anchor as the coarse model's lowest cells are.
+    /// - **Clips**: `hover`, its wing beat, while it flies (moving or not) at its own rate (the
+    ///   rate held at 1); `feed`, the sipping pose beating, while it eats. Landed it holds the
+    ///   rig's rest pose (hovering, still).
+    /// - **Colour**: its folder's `tints.json` (`cubarium_gpu::fine_tint`): each body drawn in
+    ///   the row of its own nectar pigment.
+    pub fn bellwing() -> FineRig {
+        FineRig {
+            dir: "art/gen/runs/bellwing-rig-2026-12-06/rig".into(),
+            per_world: 64,
+            scale: 1.0,
+            levels: 7,
+            offset: [0.0, 0.0, 0.0],
+            walk_clip: "hover".into(),
+            eat_clip: "feed".into(),
+            rest_clip: String::new(),
+            rest_at_s: 0.0,
+            walk_rate: 1.0,
+            walk_rate_min: 1.0,
+            walk_rate_max: 1.0,
             true_size: true,
         }
     }

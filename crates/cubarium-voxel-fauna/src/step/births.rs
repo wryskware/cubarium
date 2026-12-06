@@ -652,6 +652,8 @@ pub(crate) fn newborn(
         bite: crate::LastBite::default(),
         anchor: None,
         colony: crate::colony::ColonyStores::default(),
+        // BELLWING-PIGMENT (Wrysk 2026-12-04, "diet only"): no colour from its parents.
+        pigment: Default::default(),
     }
 }
 

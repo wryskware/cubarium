@@ -67,7 +67,10 @@ pub enum FinePlace {
     /// The figure is not drawn while a fine instance follows it. `pose`: its own skinning
     /// rows (`count` from row `first` of [`FinePass::set_poses`], as [`FinePlace::Posed`]'s) in
     /// place of the figure's bones (FINE-SKIN-APP: a rigged model posed from the sim).
-    Figure { id: u64, pose: Option<(u32, u32)> },
+    /// BELLWING-LOOK: `tint` is where its colours start in its model's palette (a row of
+    /// `cubarium_gpu::fine_tint`; 0 the model's own colours, and so for an offset past the
+    /// palette).
+    Figure { id: u64, pose: Option<(u32, u32)>, tint: u32 },
     /// A plant whose root cell's low corner is `root` (world voxels), turned by `quarter`
     /// quarter turns as today's stamp turns its model (`cubarium::voxel::model::turn`, about the
     /// root cell's middle): it sways along +x with plant `plant` of the plant pass's list (its
@@ -1468,9 +1471,11 @@ impl FinePass {
             let levels = model.levels.len().min(255) as u8;
             let mut posed: Option<(u32, u32)> = None;
             let mut building = false;
+            let mut tint = 0u32;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
-                FinePlace::Figure { id, pose } => {
+                FinePlace::Figure { id, pose, tint: t } => {
                     posed = pose;
+                    tint = t;
                     let Some(&fi) = by_id.get(&id) else {
                         // Not drawn this frame: like an instance out of sight, it takes the style
                         // asked for at once, so it never fades in on its return.
@@ -1517,6 +1522,11 @@ impl FinePass {
                     posed = Some((first, count));
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
+            };
+            // BELLWING-LOOK: its colour row, in each model that holds it.
+            let pal = |m: usize| -> i32 {
+                let within = (tint as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
+                pal_of[m] + if within { tint as i32 } else { 0 }
             };
             // MODELS-WORLD: a building eases in from the frame its key is first seen.
             let appear_w = if building {
@@ -1618,7 +1628,7 @@ impl FinePass {
                         };
                         let c = world_of(lm);
                         let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
                         casters += 1;
                         if raster.is_some() && frame_index >= 0 {
                             hidden[frame_index as usize] = true;
@@ -1819,7 +1829,7 @@ impl FinePass {
                     // Its own model's sphere: a switch's arriving model joins the window only
                     // once it draws a share.
                     let r = lm.radius + if bone_span.is_some() || posed.is_some() || sway[2] > 0.5 { CULL_MARGIN } else { 1.0 };
-                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal_of[m], 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
+                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
@@ -1881,7 +1891,7 @@ impl FinePass {
                             az: v(axes[2], 0.0),
                             origin: v(lv.origin, lm.top),
                             sway,
-                            k: [bone_base, local, self.models[m].palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                            k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: [0.0; 4],
                         },
                         eye_dist2(at),

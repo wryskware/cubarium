@@ -517,6 +517,9 @@ fn founder_rows() -> Vec<Row> {
         r("rest.bed_scent", "x smell_min", nonneg, "CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands)"),
         r("rest.bed_search_s", "s", nonneg, "CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset"),
         r("rest.brain_bout_s", "s", nonneg, "BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake)"),
+        // Nectar pigment (`pigment::PigmentUptake`, BELLWING-PIGMENT).
+        r("pigment.gain", "per adult body mass of nectar", nonneg, "BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9"),
+        r("pigment.half_life_s", "s (<= 0: no fade)", Range::any(), "BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock)"),
         // HUNKER (`Hunker`); `hunker.enabled` is a switch: no row.
         r("hunker.run_start_m", "m", nonneg, "HERD: run from a pressing hunter within this (herd_enabled)"),
         r("hunker.catch_m", "m", nonneg, "HERD: a moving faster hunter inside this catches it (0 off)"),

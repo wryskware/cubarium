@@ -2708,6 +2708,11 @@ fn print_header() {
     // the den (one per giver, carrier and tick) and the organic matter carriers received by them
     // (`FaunaLedger::carrier_feeds`, `carrier_fed_organic`).
     header.push_str(",veilhound_carrier_feeds,veilhound_carrier_fed_organic");
+    // BELLWING-PIGMENT (2026-12-05): the mean amount of each nectar pigment over the living
+    // bellwings at the sample, 0 to 1 (0 with none alive).
+    for p in cubarium_voxel_fauna::pigment::Pigment::ALL {
+        header.push_str(&format!(",pigment_{}_bellwing", p.name()));
+    }
     println!("{header}");
 }
 
@@ -3451,6 +3456,10 @@ fn print_row(
     row.extend([l.meetings, l.meeting_yields, l.meeting_chases, l.meeting_fights].map(|n| n.to_string()));
     row.push(l.carrier_feeds.to_string());
     row.push(format!("{:.6}", l.carrier_fed_organic));
+    {
+        let (mean, _) = cubarium_voxel_fauna::pigment::mean_of(a.animals.iter(), Founder::Bellwing);
+        row.extend(mean.iter().map(|m| format!("{m:.4}")));
+    }
     println!("{}", row.join(","));
 }
 

@@ -80,7 +80,10 @@ fn ladder_to_nothing_and_back(name: &str, light: &str, strikes: u64) -> Option<L
     until(&host, Duration::from_secs(60), "today's first frame", || host.take_frame().map(|_| ()));
     host.set_free(true);
     until(&host, Duration::from_secs(90), "the first free frame", || host.take_frame().filter(|f| f.free).map(|_| ()));
+    // BLANK-START: the render core's own lines (a build begun and finished, a compile set back)
+    // arrive in the same queue and are no fault.
     let mut notes: Vec<String> = host.take_fit_notes();
+    notes.retain(|n| !n.starts_with("render core") && !n.starts_with("render warm-up"));
     assert!(notes.is_empty(), "notes before any fault: {notes:?}");
 
     let failing = Arc::new(AtomicBool::new(true));

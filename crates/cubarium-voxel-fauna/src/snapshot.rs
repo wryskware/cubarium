@@ -979,6 +979,7 @@ mod tests {
             bite: crate::LastBite::default(),
             anchor: None,
             colony: crate::colony::ColonyStores::default(),
+            pigment: Default::default(),
         }
     }
 

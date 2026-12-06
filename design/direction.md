@@ -850,6 +850,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   fresh life; (3) a full conversion of plants and animals (four save-format steps: kilogram units, arrival roster,
   bonds, odour). Wrysk: "thats fine i guess. do 1. we can do an ecology run, and then just keep the world after
   its done. so its not totally t=0".
+- **The ecology series and bonded groups go back to main** (Wrysk 2026-12-06, a leaning on process): "i didnt
+  realize that the day stuff wasnt merged yet either ... 200 is a LOT to be diverged. we needa work on getting this
+  all back to main." And for the World 5 run: "go ahead and try to get this ran on eidolon headless btw since its
+  totalyl quiet rn".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that

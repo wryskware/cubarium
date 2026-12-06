@@ -320,12 +320,12 @@ fn bodies_of_both_species_coming_and_going_stay_with_their_own_driver() {
     let (a, b) = (rig_a(), rig_b());
     let offset_b = [-0.5f32, 0.016, 0.0];
     let mut rigged = vec![
-        FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, UNIT, [None, None], &PoseClips::default()) },
-        FineRigged { founder: Founder::Blind, offset: offset_b, driver: PoseDriver::with_clips(&b, UNIT, [None, None], &PoseClips { eat: "cropping".into(), ..PoseClips::default() }) },
+        FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, UNIT, [None, None], &PoseClips::default()), tints: None },
+        FineRigged { founder: Founder::Blind, offset: offset_b, driver: PoseDriver::with_clips(&b, UNIT, [None, None], &PoseClips { eat: "cropping".into(), ..PoseClips::default() }), tints: None },
     ];
     let species = [(Founder::Browser, 0usize), (Founder::Blind, 1)];
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
-    let body = |id: u64, founder: Founder| FineAnimal { id, founder, eating: id == 2 };
+    let body = |id: u64, founder: Founder| FineAnimal::plain(id, founder, id == 2);
     let mut rows = Vec::new();
     for f in 0..90 {
         let t = f as f64 * FRAME;

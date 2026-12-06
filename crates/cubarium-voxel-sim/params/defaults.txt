@@ -489,6 +489,8 @@ fauna.founders.bellwing.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.bellwing.pack.tactics.yield_ratio	(absent)
 fauna.founders.bellwing.pack.tactics.young_gain	(absent)
 fauna.founders.bellwing.pack.tactics.young_length_fraction	(absent)
+fauna.founders.bellwing.pigment.gain	10.0
+fauna.founders.bellwing.pigment.half_life_s	2160.0
 fauna.founders.bellwing.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.bellwing.rest.bed_scent	0.0
 fauna.founders.bellwing.rest.bed_search_s	0.0
@@ -1063,6 +1065,8 @@ fauna.founders.capgnawer.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.capgnawer.pack.tactics.yield_ratio	(absent)
 fauna.founders.capgnawer.pack.tactics.young_gain	(absent)
 fauna.founders.capgnawer.pack.tactics.young_length_fraction	(absent)
+fauna.founders.capgnawer.pigment.gain	0.0
+fauna.founders.capgnawer.pigment.half_life_s	0.0
 fauna.founders.capgnawer.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.capgnawer.rest.bed_scent	0.0
 fauna.founders.capgnawer.rest.bed_search_s	0.0
@@ -1637,6 +1641,8 @@ fauna.founders.chorister.pack.tactics.yield_keep_off_s	60.0
 fauna.founders.chorister.pack.tactics.yield_ratio	0.8
 fauna.founders.chorister.pack.tactics.young_gain	3.0
 fauna.founders.chorister.pack.tactics.young_length_fraction	0.8
+fauna.founders.chorister.pigment.gain	0.0
+fauna.founders.chorister.pigment.half_life_s	0.0
 fauna.founders.chorister.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.chorister.rest.bed_scent	0.0
 fauna.founders.chorister.rest.bed_search_s	0.0
@@ -2211,6 +2217,8 @@ fauna.founders.colonist.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.colonist.pack.tactics.yield_ratio	(absent)
 fauna.founders.colonist.pack.tactics.young_gain	(absent)
 fauna.founders.colonist.pack.tactics.young_length_fraction	(absent)
+fauna.founders.colonist.pigment.gain	0.0
+fauna.founders.colonist.pigment.half_life_s	0.0
 fauna.founders.colonist.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.colonist.rest.bed_scent	0.0
 fauna.founders.colonist.rest.bed_search_s	0.0
@@ -2785,6 +2793,8 @@ fauna.founders.colony.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.colony.pack.tactics.yield_ratio	(absent)
 fauna.founders.colony.pack.tactics.young_gain	(absent)
 fauna.founders.colony.pack.tactics.young_length_fraction	(absent)
+fauna.founders.colony.pigment.gain	0.0
+fauna.founders.colony.pigment.half_life_s	0.0
 fauna.founders.colony.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.colony.rest.bed_scent	0.0
 fauna.founders.colony.rest.bed_search_s	0.0
@@ -3359,6 +3369,8 @@ fauna.founders.frondgrazer.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.frondgrazer.pack.tactics.yield_ratio	(absent)
 fauna.founders.frondgrazer.pack.tactics.young_gain	(absent)
 fauna.founders.frondgrazer.pack.tactics.young_length_fraction	(absent)
+fauna.founders.frondgrazer.pigment.gain	0.0
+fauna.founders.frondgrazer.pigment.half_life_s	0.0
 fauna.founders.frondgrazer.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.frondgrazer.rest.bed_scent	0.0
 fauna.founders.frondgrazer.rest.bed_search_s	0.0
@@ -3933,6 +3945,8 @@ fauna.founders.lanternjaw.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.lanternjaw.pack.tactics.yield_ratio	(absent)
 fauna.founders.lanternjaw.pack.tactics.young_gain	(absent)
 fauna.founders.lanternjaw.pack.tactics.young_length_fraction	(absent)
+fauna.founders.lanternjaw.pigment.gain	0.0
+fauna.founders.lanternjaw.pigment.half_life_s	0.0
 fauna.founders.lanternjaw.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.lanternjaw.rest.bed_scent	0.0
 fauna.founders.lanternjaw.rest.bed_search_s	0.0
@@ -4507,6 +4521,8 @@ fauna.founders.littershredder.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.littershredder.pack.tactics.yield_ratio	(absent)
 fauna.founders.littershredder.pack.tactics.young_gain	(absent)
 fauna.founders.littershredder.pack.tactics.young_length_fraction	(absent)
+fauna.founders.littershredder.pigment.gain	0.0
+fauna.founders.littershredder.pigment.half_life_s	0.0
 fauna.founders.littershredder.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.littershredder.rest.bed_scent	0.0
 fauna.founders.littershredder.rest.bed_search_s	0.0
@@ -5081,6 +5097,8 @@ fauna.founders.loftstrider.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.loftstrider.pack.tactics.yield_ratio	(absent)
 fauna.founders.loftstrider.pack.tactics.young_gain	(absent)
 fauna.founders.loftstrider.pack.tactics.young_length_fraction	(absent)
+fauna.founders.loftstrider.pigment.gain	0.0
+fauna.founders.loftstrider.pigment.half_life_s	0.0
 fauna.founders.loftstrider.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.loftstrider.rest.bed_scent	1.0
 fauna.founders.loftstrider.rest.bed_search_s	30.0
@@ -5655,6 +5673,8 @@ fauna.founders.ripple-snail.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.ripple-snail.pack.tactics.yield_ratio	(absent)
 fauna.founders.ripple-snail.pack.tactics.young_gain	(absent)
 fauna.founders.ripple-snail.pack.tactics.young_length_fraction	(absent)
+fauna.founders.ripple-snail.pigment.gain	0.0
+fauna.founders.ripple-snail.pigment.half_life_s	0.0
 fauna.founders.ripple-snail.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.ripple-snail.rest.bed_scent	0.0
 fauna.founders.ripple-snail.rest.bed_search_s	0.0
@@ -6229,6 +6249,8 @@ fauna.founders.seedporter.pack.tactics.yield_keep_off_s	(absent)
 fauna.founders.seedporter.pack.tactics.yield_ratio	(absent)
 fauna.founders.seedporter.pack.tactics.young_gain	(absent)
 fauna.founders.seedporter.pack.tactics.young_length_fraction	(absent)
+fauna.founders.seedporter.pigment.gain	0.0
+fauna.founders.seedporter.pigment.half_life_s	0.0
 fauna.founders.seedporter.protein_digestibility.*	0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9
 fauna.founders.seedporter.rest.bed_scent	0.0
 fauna.founders.seedporter.rest.bed_search_s	0.0
@@ -6806,6 +6828,7 @@ flora.bloomcrown.nectar_between_share	0.0
 flora.bloomcrown.nectar_cap	0.0031480949005115774
 flora.bloomcrown.nectar_mineral_fraction	0.015
 flora.bloomcrown.nectar_per_s	0.00006296189801023155
+flora.bloomcrown.nectar_pigment_strength	1.0
 flora.bloomcrown.night_bloom_scale	0.3
 flora.bloomcrown.night_floor	0.2
 flora.bloomcrown.night_min_s	600.0
@@ -6969,6 +6992,7 @@ flora.glowcap.nectar_between_share	0.0
 flora.glowcap.nectar_cap	0.0
 flora.glowcap.nectar_mineral_fraction	0.0
 flora.glowcap.nectar_per_s	0.0
+flora.glowcap.nectar_pigment_strength	0.0
 flora.glowcap.night_bloom_scale	0.3
 flora.glowcap.night_floor	0.2
 flora.glowcap.night_min_s	600.0
@@ -7103,6 +7127,7 @@ flora.lanternberry.nectar_between_share	0.0
 flora.lanternberry.nectar_cap	0.0016827998195461883
 flora.lanternberry.nectar_mineral_fraction	0.015
 flora.lanternberry.nectar_per_s	0.000033655996390923764
+flora.lanternberry.nectar_pigment_strength	1.0
 flora.lanternberry.night_bloom_scale	0.3
 flora.lanternberry.night_floor	0.2
 flora.lanternberry.night_min_s	600.0
@@ -7186,6 +7211,7 @@ flora.latticevine.leaf_mass	0.00625
 flora.latticevine.leaf_upkeep	0.0000023044091273774126
 flora.latticevine.mineral_fraction	0.025
 flora.latticevine.nectar_per_face_s	0.0000009765625
+flora.latticevine.nectar_pigment_strength	0.0
 flora.latticevine.pollination_floor	0.1
 flora.latticevine.pollination_visits	1.0
 flora.latticevine.regrow_rate	0.013992537313432835
@@ -7292,6 +7318,7 @@ flora.siphonreed.nectar_between_share	0.0
 flora.siphonreed.nectar_cap	0.0
 flora.siphonreed.nectar_mineral_fraction	0.0
 flora.siphonreed.nectar_per_s	0.0
+flora.siphonreed.nectar_pigment_strength	0.0
 flora.siphonreed.night_bloom_scale	0.3
 flora.siphonreed.night_floor	0.2
 flora.siphonreed.night_min_s	600.0
@@ -7422,6 +7449,7 @@ flora.springturf.nectar_between_share	0.0
 flora.springturf.nectar_cap	0.0
 flora.springturf.nectar_mineral_fraction	0.0
 flora.springturf.nectar_per_s	0.0
+flora.springturf.nectar_pigment_strength	0.0
 flora.springturf.night_bloom_scale	0.3
 flora.springturf.night_floor	0.2
 flora.springturf.night_min_s	600.0
@@ -7554,6 +7582,7 @@ flora.stonecushion.nectar_between_share	0.0
 flora.stonecushion.nectar_cap	0.0
 flora.stonecushion.nectar_mineral_fraction	0.0
 flora.stonecushion.nectar_per_s	0.0
+flora.stonecushion.nectar_pigment_strength	0.0
 flora.stonecushion.night_bloom_scale	0.3
 flora.stonecushion.night_floor	0.2
 flora.stonecushion.night_min_s	600.0
@@ -7685,6 +7714,7 @@ flora.umbrellafrond.nectar_between_share	0.0
 flora.umbrellafrond.nectar_cap	0.0
 flora.umbrellafrond.nectar_mineral_fraction	0.0
 flora.umbrellafrond.nectar_per_s	0.0
+flora.umbrellafrond.nectar_pigment_strength	0.0
 flora.umbrellafrond.night_bloom_scale	0.3
 flora.umbrellafrond.night_floor	0.2
 flora.umbrellafrond.night_min_s	600.0
@@ -7815,6 +7845,7 @@ flora.vaulttree.nectar_between_share	0.0
 flora.vaulttree.nectar_cap	0.0
 flora.vaulttree.nectar_mineral_fraction	0.0
 flora.vaulttree.nectar_per_s	0.0
+flora.vaulttree.nectar_pigment_strength	0.0
 flora.vaulttree.night_bloom_scale	0.3
 flora.vaulttree.night_floor	0.2
 flora.vaulttree.night_min_s	600.0
@@ -7944,6 +7975,7 @@ flora.velvetpad.nectar_between_share	0.0
 flora.velvetpad.nectar_cap	0.0
 flora.velvetpad.nectar_mineral_fraction	0.0
 flora.velvetpad.nectar_per_s	0.0
+flora.velvetpad.nectar_pigment_strength	0.0
 flora.velvetpad.night_bloom_scale	0.3
 flora.velvetpad.night_floor	0.2
 flora.velvetpad.night_min_s	600.0
@@ -8103,6 +8135,16 @@ render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
 render.fine.normal_px	4.0
+render.fine.rigs.bellwing.levels	7
+render.fine.rigs.bellwing.offset.0	0.0
+render.fine.rigs.bellwing.offset.1	0.0
+render.fine.rigs.bellwing.offset.2	0.0
+render.fine.rigs.bellwing.per_world	64
+render.fine.rigs.bellwing.rest_at_s	0.0
+render.fine.rigs.bellwing.scale	1.0
+render.fine.rigs.bellwing.walk_rate	1.0
+render.fine.rigs.bellwing.walk_rate_max	1.0
+render.fine.rigs.bellwing.walk_rate_min	1.0
 render.fine.rigs.frondgrazer.levels	6
 render.fine.rigs.frondgrazer.offset.0	0.0
 render.fine.rigs.frondgrazer.offset.1	0.0

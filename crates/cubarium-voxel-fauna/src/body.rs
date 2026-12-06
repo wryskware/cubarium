@@ -821,6 +821,10 @@ pub struct FounderPhysiology {
     /// the inheritance knobs. Every lineage ships the same calls.
     #[serde(default)]
     pub temperament: crate::TemperamentTable,
+    /// **Its nectar pigment uptake** (BELLWING-PIGMENT, [`crate::pigment::PigmentUptake`]): the
+    /// bellwing's gain and fade; off (no pigment) for every other lineage.
+    #[serde(default)]
+    pub pigment: crate::pigment::PigmentUptake,
 }
 
 /// A pack lineage's table ([`FounderPhysiology::pack`], roster R3; the chorister's numbers
@@ -2401,6 +2405,7 @@ impl FounderPhysiology {
         p.cadence = crate::rhythm::cadence_of(founder);
         p.arrival_group = arrival_group_of(founder);
         p.arrival_effort = arrival_effort_of(founder);
+        p.pigment = crate::pigment::uptake_derived(founder, clocks);
         p
     }
 
@@ -2564,6 +2569,7 @@ impl FounderPhysiology {
                 pack: None,
                 social: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             }
             }
             Founder::Browser => {
@@ -2692,6 +2698,7 @@ impl FounderPhysiology {
                 pack: None,
                 social: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             }
             }
             // The lanternjaw (`design/predation-and-flight-2026-09-28.md` §2.12): a slim
@@ -2848,6 +2855,7 @@ impl FounderPhysiology {
                 pack: None,
                 social: None,
                 temperament: crate::TemperamentTable::default(),
+                pigment: crate::pigment::PigmentUptake::default(),
             }
             }
             // The capgnawer (roster R1, `design/handoffs/voxel-roster-2026-10-01.md`): the

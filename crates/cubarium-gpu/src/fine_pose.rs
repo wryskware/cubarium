@@ -196,6 +196,13 @@ impl PoseDriver {
     /// The bodies `seen` this frame at frame clock `now` (seconds); bodies not seen are
     /// forgotten.
     pub fn step(&mut self, now: f64, seen: &[Seen], look: &PoseLook) {
+        self.step_flying(now, seen, &std::collections::HashSet::new(), look);
+    }
+
+    /// BELLWING-LOOK: as [`PoseDriver::step`], the bodies in `flying` (in powered flight: the
+    /// bellwing's `Fly`) in the air: one plays the walk clip (its wing beat) whether it moves or
+    /// holds still, and the eat clip while it eats; never the rest pose.
+    pub fn step_flying(&mut self, now: f64, seen: &[Seen], flying: &std::collections::HashSet<u64>, look: &PoseLook) {
         let dt = self.now.map_or(0.0, |t| (now - t).max(0.0));
         self.now = Some(now);
         let keep: std::collections::HashSet<u64> = seen.iter().map(|s| s.id).collect();
@@ -203,8 +210,15 @@ impl PoseDriver {
         let smooth = if dt > 0.0 { 1.0 - (-dt / look.speed_smooth_s.max(1e-6)).exp() } else { 0.0 };
         let walk_period = self.walk.map_or(1.0, |k| self.clips[k].seconds());
         for s in seen {
+            let flies = flying.contains(&s.id);
             let Some(mut tr) = self.tracks.remove(&s.id) else {
-                let act = if s.eating { Act::Graze } else { Act::Rest };
+                let act = if s.eating && (!flies || self.graze.is_some()) {
+                    Act::Graze
+                } else if flies && self.walk.is_some() {
+                    Act::Walk
+                } else {
+                    Act::Rest
+                };
                 self.tracks.insert(s.id, Track { act, t: 0.0, walk_t: phase_of(s.id) * walk_period, from: None, last: s.pos, speed: 0.0 });
                 continue;
             };
@@ -217,7 +231,9 @@ impl PoseDriver {
             }
             let bl_s = tr.speed / self.length.max(1e-6);
             let walking = if tr.act == Act::Walk { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
-            let act = if walking && self.walk.is_some() {
+            let act = if flies && s.eating && self.graze.is_some() {
+                Act::Graze
+            } else if (walking || flies) && self.walk.is_some() {
                 Act::Walk
             } else if s.eating && self.graze.is_some() {
                 Act::Graze
@@ -308,6 +324,30 @@ mod tests {
         run(&mut d, 60, 0.0, true, &mut at);
         assert_eq!(d.act(7), Some((Act::Graze, false)));
         run(&mut d, 60, 0.0, false, &mut at);
+        assert_eq!(d.act(7), Some((Act::Rest, false)));
+    }
+
+    /// BELLWING-LOOK: a body in the air beats (walks) even holding still, and feeds while it
+    /// eats; landed, the same body rests.
+    #[test]
+    fn a_flying_body_plays_its_walk_still_and_its_eat_while_eating() {
+        let mut d = driver();
+        let flying: std::collections::HashSet<u64> = [7].into();
+        let mut now = 0.0;
+        let mut step = |d: &mut PoseDriver, frames: usize, eating: bool, air: bool| {
+            for _ in 0..frames {
+                now += FRAME;
+                let none = std::collections::HashSet::new();
+                d.step_flying(now, &[Seen { id: 7, pos: [10.0, 3.0], eating }], if air { &flying } else { &none }, &LOOK);
+            }
+        };
+        step(&mut d, 1, false, true);
+        assert_eq!(d.act(7).unwrap().0, Act::Walk, "a new flying body beats at once");
+        step(&mut d, 60, false, true);
+        assert_eq!(d.act(7), Some((Act::Walk, false)));
+        step(&mut d, 60, true, true);
+        assert_eq!(d.act(7), Some((Act::Graze, false)));
+        step(&mut d, 60, false, false);
         assert_eq!(d.act(7), Some((Act::Rest, false)));
     }
 

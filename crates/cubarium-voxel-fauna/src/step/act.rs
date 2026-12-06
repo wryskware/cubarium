@@ -1586,6 +1586,9 @@ pub(super) struct SipSearch {
     sipped: Vec<cubarium_voxel_flora::Face>,
     /// The per-bloom sip ledger's kind ([`crate::sip_kind`]).
     kind: usize,
+    /// BELLWING-PIGMENT: the pigment the bloom's nectar carries and its strength
+    /// ([`crate::pigment::of_bloom`]), read with the kind.
+    pigment: (Option<crate::pigment::Pigment>, f64),
 }
 
 /// [`flyer_sip`]'s search, read only: the bloom in the mouth's reach and the gut's bite of it.
@@ -1625,7 +1628,7 @@ fn sip_found(
     };
     let bite = gut_bite(a, phys, Food::Nectar, manifest.controller_period_s, effort, stock);
     if !(bite > 0.0) {
-        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0 });
+        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0, pigment: (None, 0.0) });
     }
     // VINE-C (Wrysk 2026-10-09, option C): a sip at a vine draws on every open flower in the
     // mouth's reach, each in proportion to what it holds (the stock read above is their sum).
@@ -1638,7 +1641,8 @@ fn sip_found(
     // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
     // nothing still is the species it was).
     let kind = crate::sip_kind(fv, bloom, place);
-    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind })
+    let pigment = crate::pigment::of_bloom(fv, bloom, place);
+    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind, pigment })
 }
 
 /// [`sip_search`] before BELLWING-T1 (tests only, the oracle): the patch read for the stock
@@ -1663,7 +1667,7 @@ pub(super) fn sip_search_unfused(
     };
     let bite = gut_bite(a, phys, Food::Nectar, manifest.controller_period_s, effort, stock);
     if !(bite > 0.0) {
-        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0 });
+        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0, pigment: (None, 0.0) });
     }
     let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
         crate::Bloom::Stand(_) => Vec::new(),
@@ -1673,7 +1677,8 @@ pub(super) fn sip_search_unfused(
         }
     };
     let kind = crate::sip_kind(fv, bloom, place);
-    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind })
+    let pigment = crate::pigment::of_bloom(fv, bloom, place);
+    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind, pigment })
 }
 
 /// [`flyer_sip`]'s withdrawal and books, from its search, in the order the sip always booked
@@ -1694,7 +1699,7 @@ pub(super) fn sip_take(
         SipFound::NotEating => return false,
         _ => fauna.animals[i].founder.expect("a founder body"),
     };
-    let SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind }) = found else {
+    let SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind, pigment }) = found else {
         fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
         return false;
     };
@@ -1748,6 +1753,12 @@ pub(super) fn sip_take(
         }
     }
     fauna.animals[i].last_bloom = Some(named);
+    // BELLWING-PIGMENT: the nectar drunk carries its plant's pigment into the body's own
+    // amounts (a lineage that takes none up has no gain). The sip itself is unchanged.
+    {
+        let a = &mut fauna.animals[i];
+        crate::pigment::gain(&mut a.pigment, pigment.0, pigment.1, taken.organic, phys.core.body_max, &phys.pigment);
+    }
     swallow(fauna, i, Food::Nectar, taken);
     true
 }

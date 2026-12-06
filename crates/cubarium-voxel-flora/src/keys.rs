@@ -4,7 +4,7 @@
 
 use cubarium_voxel::statecodec::Key;
 
-use crate::{DeathCause, Species};
+use crate::{DeathCause, Pigment, Species};
 
 impl Key for Species {
     const COUNT: usize = Species::COUNT;
@@ -20,8 +20,17 @@ impl Key for DeathCause {
     }
 }
 
+/// BELLWING-PIGMENT: a body's per-pigment amounts, by the pigment's name.
+impl Key for Pigment {
+    const COUNT: usize = Pigment::COUNT;
+    fn key(i: usize) -> &'static str {
+        Pigment::ALL[i].name()
+    }
+}
+
 cubarium_voxel::keyed_with! {
     pub by_species = Keyed<crate::Species, Plain>;
+    pub by_pigment = Keyed<crate::Pigment, Plain>;
     pub by_cause_species = Keyed<crate::DeathCause, Keyed<crate::Species, Plain>>;
     pub by_species_species = Keyed<crate::Species, Keyed<crate::Species, Plain>>;
 }
