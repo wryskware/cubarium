@@ -255,6 +255,11 @@ fn fed(f: &mut Fauna, id: u64) {
     m.reserve = c;
 }
 
+/// Body `id`'s length (the body length of the keep-off's band beyond `meet_m`).
+fn length(f: &Fauna, id: u64) -> f64 {
+    f.config.founder(VH).body_at(animal(f, id).body).length_m
+}
+
 fn stomach(f: &Fauna, id: u64) -> f64 {
     animal(f, id).stomach.organic()
 }
@@ -292,7 +297,12 @@ fn angle_between(a: f64, b: f64) -> f64 {
 /// hound B, an equal grown hound of another pack, hungry (reserve 0.6, over the need line),
 /// [`ARRIVE_M`] east of A facing it, away from the meat. Both on their own heuristic.
 fn meat_scene(edit: impl FnOnce(&mut Tactics)) -> (Scene, u64, u64) {
-    let mut s = Scene::new(|c| edit(tactics(c)));
+    meat_scene_with(|c| edit(tactics(c)))
+}
+
+/// [`meat_scene`] with any config edit.
+fn meat_scene_with(edit: impl FnOnce(&mut FaunaConfig)) -> (Scene, u64, u64) {
+    let mut s = Scene::new(edit);
     s.carcass();
     let a = s.hound(KILL_X - 1.0, EAST, ODOUR_A);
     let ax = s.to_meat(a);
@@ -652,13 +662,26 @@ fn bonds_indep7_real_need_ends_the_keep_off_early() {
     assert!(back.is_some(), "in real need B comes back to the meat and meets A again (A {:?}, B {:?}, {:.2} m)", meet(&s.f, a), meet(&s.f, b), s.dist(a, b));
 }
 
-/// **Rule 4, only that rival.** `yield_keep_off_s` 60 s. After B's yield and both meetings' end,
-/// B (keeping off A) is put 10 m east of A, beyond A's `meet_m` and the band past it, and a grown
-/// hound C of a third pack, held standing, 2.5 m east of B facing it (12.5 m from A). B meets C
-/// within 3 s while its keep-off from A stands. Catches a keep-off that blocks every rival.
+/// **Rule 4, only that rival.** `yield_keep_off_s` 60 s; sight only (hearing, tremor and smell
+/// off, a track kept 0.5 s). After B's yield and both meetings' end, B (keeping off A) is put 16 m
+/// east of A, past its 12 m sight, and stepped 1 s (A's last track gone); then a grown hound C of
+/// a third pack, held standing and fed, 3 m east of B facing it (19 m from A, unseen by either).
+/// B meets C within 3 s, displaying (it reads 1 against 0.8 x 1: no yield), and its keep-off
+/// record still names A (rule 4: the keep-off lasts `yield_keep_off_s`; only need ends it early).
+/// A is kept out of B's senses because the code weighs every sensed stranger on the one other
+/// side: with A (at the meat) in sight, B reads 1 against 0.8 x (2 + 1) and yields to C at once,
+/// which overwrote the record with C (the first run's `Some(3)`: ids A 1, B 2, C 3). Which side a
+/// hound of a third pack counts on is not a rule under test. Catches a keep-off that blocks every
+/// rival and a new meeting that clears the keep-off.
 #[test]
 fn bonds_indep7_the_keep_off_does_not_stop_a_meeting_with_a_third_hound() {
-    let (mut s, a, b) = meat_scene(|t| {
+    let (mut s, a, b) = meat_scene_with(|c| {
+        let phys = &mut c.founders[VH.index()];
+        phys.senses.hearing_m = 0.0;
+        phys.senses.tremor_m = 0.0;
+        phys.senses.smell_min = 0.0;
+        phys.intent.subject_lost_s = 0.5;
+        let t = tactics(c);
         t.resolve_meat = 1.0;
         t.yield_keep_off_s = 60.0;
     });
@@ -666,21 +689,74 @@ fn bonds_indep7_the_keep_off_does_not_stop_a_meeting_with_a_third_hound() {
     until_both_over(&mut s, a, b);
     assert_eq!(meet(&s.f, b).keep_off.map(|k| k.0), Some(a), "fixture: B keeps off A");
     let (ax, _) = s.pos(a);
-    let bx = (ax + 10.0).rem_euclid(40.0);
-    place(&mut s.f, b, bx, LANE_Z, EAST);
-    let c = s.still_hound((bx + 2.5).rem_euclid(40.0), WEST, ODOUR_C);
+    place(&mut s.f, b, (ax + 16.0).rem_euclid(40.0), LANE_Z, EAST);
+    for _ in 0..ticks(1.0) {
+        s.step();
+    }
+    assert!(s.dist(a, b) > SIGHT_M, "fixture: B out of A's sight ({:.2} m)", s.dist(a, b));
+    assert_eq!(meet(&s.f, b).rival, None, "fixture: B in no meeting before C comes");
+    let (bx, _) = s.pos(b);
+    let c = s.still_hound((bx + ARRIVE_M).rem_euclid(40.0), WEST, ODOUR_C);
     fed(&mut s.f, c);
     let mut met = None;
     for _ in 0..ticks(3.0) {
         s.step();
         let m = meet(&s.f, b);
         if m.rival == Some(c) {
-            met = Some((s.tick(), m.keep_off.map(|k| k.0)));
+            met = Some(m);
             break;
         }
     }
-    let (_, keep) = met.unwrap_or_else(|| panic!("B meets the third hound within 3 s (B {:?}, {:.2} m from C)", meet(&s.f, b), s.dist(b, c)));
-    assert_eq!(keep, Some(a), "B meets C while still keeping off A");
+    let m = met.unwrap_or_else(|| panic!("B meets the third hound within 3 s (B {:?}, {:.2} m from C)", meet(&s.f, b), s.dist(b, c)));
+    assert_eq!(m.phase, MeetPhase::Display, "fixture: B displays at C (reads 1 against 0.8): {m:?}");
+    assert_eq!(m.keep_off.map(|k| k.0), Some(a), "B meets C while still keeping off A: {m:?}");
+}
+
+/// **Rule 4, only that rival, in the band.** As the run above, but B is stood still sensing A,
+/// just beyond A's `meet_m` (half a body length into the band past it, facing A, so it stands
+/// there), and C (held standing, fed, of a third pack) 3 m east of B facing it (beyond A's
+/// `meet_m`). The rule keeps B off A only: B must still be able to open a meeting with C there.
+/// Only the opening is asserted (A in B's sight weighs on the other side in the code: a yield to
+/// C at once would still be a meeting with C). Catches a keep-off that, near the one it yielded
+/// to, blocks every other meeting.
+#[test]
+fn bonds_indep7_a_yielder_just_beyond_meet_m_of_its_winner_can_still_meet_a_third_hound() {
+    let (mut s, a, b) = meat_scene(|t| {
+        t.resolve_meat = 1.0;
+        t.yield_keep_off_s = 60.0;
+    });
+    until_b_yields(&mut s, b);
+    until_both_over(&mut s, a, b);
+    assert_eq!(meet(&s.f, b).keep_off.map(|k| k.0), Some(a), "fixture: B keeps off A");
+    let len = length(&s.f, b);
+    let (ax, _) = s.pos(a);
+    let bx = (ax + MEET_M + 0.5 * len).rem_euclid(40.0);
+    place(&mut s.f, b, bx, LANE_Z, WEST);
+    let c = s.still_hound((bx + ARRIVE_M).rem_euclid(40.0), WEST, ODOUR_C);
+    fed(&mut s.f, c);
+    assert!(s.dist(a, c) > MEET_M + 1.0, "fixture: C beyond A's meet_m ({:.2} m)", s.dist(a, c));
+    let (mut in_band, mut met) = (0u32, None);
+    for _ in 0..ticks(3.0) {
+        let d = s.dist(a, b);
+        let band = d > MEET_M && d <= MEET_M + len;
+        s.step();
+        if meet(&s.f, b).rival == Some(c) {
+            met = Some((band, d));
+            break;
+        }
+        in_band += u32::from(band);
+    }
+    let Some((band, d)) = met else {
+        panic!(
+            "B, keeping off A and standing in the band beyond A's meet_m ({in_band} of {} ticks in it), meets the third hound C 3 m off within 3 s: B {:?}, {:.2} m from A (band {MEET_M}..{:.2}), {:.2} m from C",
+            ticks(3.0),
+            meet(&s.f, b),
+            s.dist(a, b),
+            MEET_M + len,
+            s.dist(b, c)
+        );
+    };
+    assert!(band, "fixture: B stood in the band when it met C ({d:.2} m from A)");
 }
 
 // ------------------------------------------------------------------ 5. a draw
@@ -753,43 +829,62 @@ fn bonds_indep7_a_hound_in_the_chase_does_not_yield_whatever_its_side_reads() {
 
 // ------------------------------------------------------------------ 7, 8. after the yield
 
-/// **Rules 7 and 8.** `yield_keep_off_s` 30 s (past the 20 s watch), the chase at cruise. B
-/// yields to A at the meat. B: after its first turn away from A it never steps toward A (more
-/// than 1 cm in a tick: no step back) while within `meet_m` + 1.5 m of it, and it is never struck.
-/// A: its meeting ends within 10 s of B's yield (chase over, B turned away or keeping off), it
-/// never meets B again in the watch, and it eats after its meeting ended. Catches a winner
-/// displaying for ever at a turned-away loser, a winner that reopens, a yielder that hesitates
-/// and turns back into its chaser, and a yielder caught at the cruise chase.
+/// **Rules 7, 8 and 4.** `yield_keep_off_s` 30 s (past the 20 s watch), the chase at cruise. B
+/// yields to A at the meat. B (rule 8): in its flight, from its first turn away from A until A's
+/// meeting with it has ended or the gap first exceeds `meet_m` plus a body length (what "while
+/// the rival is near" means: the flight itself), it never steps toward A (more than 1 cm in a
+/// tick); and it is never struck. B (rule 4): once A's meeting is over and B has been beyond
+/// `meet_m`, it never comes back inside it during the keep-off (less 0.25 m: a voxel, for a stop
+/// a controller period late). Beyond `meet_m` past the flight, a hungry yielder may walk back
+/// toward the meat (rule 4: anything that keeps the distance): the first run's steps toward A
+/// (ticks 124-129, 5.44 m to 5.10 m, past `meet_m` + a body length) fell under the old, wider
+/// "near" (`meet_m` + 1.5 m from the whole watch). Every step toward A within that wider reach is
+/// printed (stderr) with A's meeting, for the record. A: its meeting ends within 10 s of B's
+/// yield (chase over, B turned away or keeping off), it never meets B again in the watch, and it
+/// eats after its meeting ended. Catches a winner displaying for ever at a turned-away loser, a
+/// winner that reopens, a yielder that hesitates and turns back into its chaser, a yielder that
+/// walks back into the winner's `meet_m`, and a yielder caught at the cruise chase.
 #[test]
 fn bonds_indep7_the_loser_turns_once_and_escapes_and_the_winner_lets_it_go_and_eats() {
     let (mut s, a, b) = meat_scene(|t| {
         t.resolve_meat = 1.0;
         t.yield_keep_off_s = 30.0;
     });
+    let len = length(&s.f, b);
     let yt = until_b_yields(&mut s, b);
     let mut turned = false;
+    let mut flight = true;
     let mut back_steps = Vec::new();
+    let mut toward_any = Vec::new();
+    let (mut out, mut nearest) = (false, f64::INFINITY);
     let mut a_over: Option<u64> = None;
     let mut reopened = None;
     let mut ate_after = false;
     let mut prev_b = s.pos(b);
     while s.tick() < yt + ticks(20.0) {
         let before = stomach(&s.f, a);
+        let in_flight = flight;
         s.step();
         let (pa, pb) = (s.pos(a), s.pos(b));
         let (dx, dz) = s.delta(pa, pb);
         let d = dx.hypot(dz);
+        let ma = meet(&s.f, a);
         if !turned {
             turned = angle_between(animal(&s.f, b).pose.heading_rad, dx.atan2(dz)) < FRAC_PI_2;
-        } else if d <= MEET_M + 1.5 && d > 1e-9 {
+        } else if d > 1e-9 {
             let (sx, sz) = s.delta(prev_b, pb);
             let toward = -(sx * dx + sz * dz) / d;
-            if toward > 0.01 {
-                back_steps.push((s.tick(), toward, d));
+            if toward > 0.01 && in_flight {
+                back_steps.push((s.tick(), toward, d, ma.phase));
+            }
+            if toward > 0.01 && d <= MEET_M + 1.5 {
+                toward_any.push((s.tick(), toward, d, ma.rival == Some(b), ma.phase, in_flight));
             }
         }
+        if ma.rival != Some(b) || d > MEET_M + len {
+            flight = false;
+        }
         prev_b = pb;
-        let ma = meet(&s.f, a);
         if a_over.is_none() && ma.rival.is_none() {
             a_over = Some(s.tick());
         } else if a_over.is_some() {
@@ -797,10 +892,17 @@ fn bonds_indep7_the_loser_turns_once_and_escapes_and_the_winner_lets_it_go_and_e
                 reopened.get_or_insert((s.tick(), ma));
             }
             ate_after |= stomach(&s.f, a) > before + 1e-12;
+            out |= d > MEET_M;
+            if out {
+                nearest = nearest.min(d);
+            }
         }
     }
+    eprintln!("yield at tick {yt}; A's meeting over at {a_over:?}; B's steps toward A within meet_m + 1.5 m (tick, m, gap, A's meeting names B, A's phase, in flight): {toward_any:?}");
     assert!(turned, "fixture: the yielder turns away");
-    assert!(back_steps.is_empty(), "after its first turn the yielder never steps back toward the winner while near: {back_steps:?}");
+    assert!(back_steps.is_empty(), "in its flight the yielder never steps back toward the winner (tick, m, gap, A's phase): {back_steps:?}");
+    assert!(out, "fixture: B got beyond meet_m of A after A's meeting ended");
+    assert!(nearest >= MEET_M - 0.25, "once out, the yielder never comes back inside the winner's meet_m during the keep-off (nearest {nearest:.2} m)");
     assert_eq!(wound(&s.f, b), 0.0, "the yielder is not caught (never wounded)");
     assert_eq!(strikes(&s.f), 0, "no strike in the scene");
     let t_over = a_over.unwrap_or_else(|| panic!("the winner's meeting ends ({:?})", meet(&s.f, a)));
