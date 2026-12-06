@@ -782,8 +782,11 @@ impl CoverScene {
         self.latest = built.bricks;
         self.flat = built.flat;
         self.quarters = built.quarters;
+        // The ground table is owed only when it changed: a build whose packed table equals the
+        // one held (a plant step that moved no paint) uploads nothing.
+        let same = built.ground.is_some() && built.ground == self.ground;
         self.ground = built.ground;
-        self.paint_owed = true;
+        self.paint_owed |= !same;
     }
 
     /// **The whole list**: every brick of the newest build in slots `0..`, its models in slot
