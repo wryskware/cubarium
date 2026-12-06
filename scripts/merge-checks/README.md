@@ -10,11 +10,10 @@ submits a subset; `--render yes|no` forces the GPU jobs on or off; `--base REF` 
 another commit than `<sha>^1` when deciding them. Specs and the Godot job's outputs land in
 `runs/merge-checks/<label>/` of the main checkout (label `mc-<sha8>`, or `--name`).
 
-The GPU jobs' card is picked at submit time and printed (`--gpu auto`, the default; 2026-12-06): the
-RTX 5090 when it has the job's 4 GB plus labd's 3 GiB reserve free now, else the first of the desktop
-5080 (only while `/build/cubarium-tools/allow-5080` exists and the Godot app is closed), vesper's 3080 Ti
-and wardian's 3070 with it free, else the 5090 (labd may still move it later). `--gpu 5090|5080|3080ti|3070`
-names a card, which is kept. A render job a VRAM watchdog stopped resumes with `lab revive <id>`: only
+The GPU jobs ask labd for any card (`--gpu auto`, the default; LAB-ANY-GPU 2026-12-06): labd gives each
+the first card that can run it when it starts (`scripts/lab/README.md` "Any card"; the Godot job, which
+builds in a desktop tree, only the desktop's cards). The card that looks open at submit is printed for
+information. `--gpu 5090|5080|3080ti|3070` names a card, which is kept. A render job a VRAM watchdog stopped resumes with `lab revive <id>`: only
 the tests that had not passed run again, on whichever card is open.
 
 | job | what it covers | where it runs | expected |

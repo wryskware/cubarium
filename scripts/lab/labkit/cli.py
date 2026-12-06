@@ -21,7 +21,7 @@ from . import budget, history, hostos, learn, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, remote_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
-from .gpuguard import FAULT_NOTE_H, FAULTS_KEY, HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
+from .gpuguard import FAULT_NOTE_H, FAULTS_KEY, HOLD_KEY, IN_USE_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason, moved_note
 from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
 from .preempt import frozen_info, frozen_seconds, operator_end, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
@@ -82,6 +82,8 @@ def submit_spec(spec, paths):
     note = apply_spec(spec, ctx)   # every GPU job flagged (labkit/gpuguard.py); stdout stays the job id
     if note:
         print(f"lab: {note}", file=sys.stderr)
+    for note in spec.get("portable_notes") or ():   # a tree job (kinds/command.py): what keeps it home
+        print(f"lab: note: {note}", file=sys.stderr)
     if "same_host" in spec and not isinstance(spec["same_host"], bool):
         raise SpecError("same_host must be true or false")
     note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
@@ -455,6 +457,7 @@ def print_gpu_lanes(store, paths):
                if json.loads(r["spec"]).get("gpu")]
     for note in fault_notes(store, time.time()):
         print(note)
+    in_use = store.kv_get(IN_USE_KEY, {})   # the owner's own use of each card (GpuGuard.in_use)
     for key in dict.fromkeys(list(names) + list(holds)):
         host_name, lane_name, label = names.get(key, (key, "5090", key))
         hold = holds.get(key)
@@ -481,10 +484,14 @@ def print_gpu_lanes(store, paths):
                     shared_budget += spec["vram_gb"]
                     detail += f" (shared {spec['vram_gb']:g} GiB)"
                 moved = spec.get("meta", {}).get("gpu_moved")
-                if moved:
+                if moved and moved.get("gpu") is not True:
                     detail += f" (moved from the 5090: {moved['why']})"
+                elif moved or spec.get("meta", {}).get("gpu_given"):
+                    detail += f" ({moved_note(Task.from_dict(spec))})"
                 mine.append(detail)
-            line = f"{label}: open" + (f"; running {', '.join(mine)}" if mine else "")
+            outside = in_use.get(label) or {}
+            state = outside["reason"].removeprefix(f"{label} ") if outside.get("reason") else "open"
+            line = f"{label}: {state}" + (f"; running {', '.join(mine)}" if mine else "")
             if shared_count:
                 cap = share_caps.get(host_name, "?")
                 line += f"; shared {shared_count}/{cap}, VRAM budget {shared_budget:g} GiB + 3 GiB reserve"

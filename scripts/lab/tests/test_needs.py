@@ -162,19 +162,22 @@ class NeedsTests(unittest.TestCase):
         self.assertEqual(self.d.store.one("SELECT grp FROM tasks WHERE job='pair' AND name='tip2'")["grp"], 1)
 
     # ------------------------------------------------------------------ GPU
-    def test_gpu_true_only_places_on_the_5090_and_an_exclusive_task_never_moves_to_the_5080(self):
+    def test_gpu_true_waits_lane_by_lane_when_no_other_card_can_take_it(self):
         desktop, far = self.hosts()
         desktop.gpu_lanes = ["5090", "5080"]
         far.gpu_lanes = ["3070"]
+        # The 5080 closed to agents (no allow marker): LAB-ANY-GPU moves an any-card task, exclusive
+        # too, to any card that can run it now (tests/test_any_card.py); with none open it waits and
+        # says why lane by lane.
+        self.d.inv.lab["gpu_5080_allow_file"] = str(self.paths.state / "no-allow-5080")
         self.insert("holder", Task(name="run", argv=["true"], gpu=True))
         self.d.store.update("tasks", dict(job="holder", name="run"), state="running", host="desktop", grp=-1)
         self.insert("compute", Task(name="run", argv=["true"], gpu=True))
         self.d.schedule()
-        # The 5090 is taken: an exclusive task waits rather than take the free 5080 or eidolon's 3070.
-        # Only a shared 5090 task may move to the 5080, and only while ComfyUI holds the 5090 and the
-        # Godot app is closed (labkit/gpuguard.py GpuGuard.fallback; tests/test_gpu_fallback.py).
         self.assertEqual(self.launched, [])
-        self.assertIn("GPU", self.state("compute")["reason"])
+        reason = self.state("compute")["reason"]
+        self.assertIn("GPU", reason)
+        self.assertIn("5080: closed to agents", reason)
         usage = self.d.usage()["desktop"]
         self.assertIsNone(fits(Task(name="t", argv=["true"], gpu=True), desktop, usage))
         self.assertFalse(could_ever_fit(Task(name="t", argv=["true"], gpu=True), far))
