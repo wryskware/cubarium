@@ -75,8 +75,8 @@ fn crown_for(rise: i64) -> (Plant, f64) {
             Plant::Springturf,
             0.5 * FloraConfig::default().springturf.wood_max,
         ),
-        1 => (Plant::Bloomcrown, 0.12),
-        _ => (Plant::Bloomcrown, 0.30),
+        1 => (Plant::Bloomcrown, 0.20 * FloraConfig::default().bloomcrown.wood_max),
+        _ => (Plant::Bloomcrown, 0.50 * FloraConfig::default().bloomcrown.wood_max),
     }
 }
 
@@ -120,6 +120,8 @@ fn exact_bites() -> FaunaConfig {
     let mut c = FaunaConfig::placeholder();
     for f in Founder::ALL {
         c.founders[f.index()].core.bite_half_stock = 0.0;
+        // Isolate exact bite debit from basal upkeep over the pre-bite ticks.
+        c.founders[f.index()].core.maintenance_per_s = 0.0;
     }
     // Crown reach is tested independently of juvenile appetite scaling.
     c.founders[Founder::Browser.index()].gut.mass_exponent = 1.0;

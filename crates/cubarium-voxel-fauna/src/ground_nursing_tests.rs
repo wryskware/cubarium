@@ -524,6 +524,11 @@ fn nursing_off_leaves_every_lineage_independent_of_a_maternal_link() {
     // Main: non-gliders never enter the mother-goal block; gliders get no goal
     // from a nursing-off table. Both use their normal controller afterward.
     for founder in Founder::ALL {
+        // BONDS stage 1: a pack lineage's young is dependent by its mother link (it reads its
+        // mother's den and bonds), so its behaviour follows the link by design.
+        if crate::FaunaConfig::default().founder(founder).pack.is_some() {
+            continue;
+        }
         let (linked, y) = independent_scene(founder, true, true, false, false);
         let (unlinked, other_y) = independent_scene(founder, true, false, false, false);
         let mut a = animal(&linked, y);

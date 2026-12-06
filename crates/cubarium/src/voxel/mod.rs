@@ -50,6 +50,7 @@ pub mod colour_fade;
 pub mod chiplet;
 pub mod hunker;
 pub mod idle;
+pub mod live_option;
 pub mod colours;
 pub mod figure;
 pub mod fine;
@@ -830,6 +831,10 @@ pub enum CordShapeConfig {
 /// day_sky = "warm"     # the lit sky by day: "warm", "mint" or "lilac" (interim variants)
 /// star_bloom = 0.15    # the brightest stars' share into the bloom (0: none)
 /// day_sky_brightness = 1.0  # the day sky and its clouds, times this (dimmer below 1)
+/// # NIGHT-LIGHT (2026-12-05): the night's light from the sky, today's night by default
+/// night_direct = 0.3   # the night's directional light (today's moon), a share of the sun's (0: none)
+/// night_direct_colour = [150, 110, 255] # its hue, sRGB 0-255, at today's brightness (absent: today's)
+/// night_ambient = 0.34 # the ambient light at night, a share of the day's (0: none)
 /// candle_min = 0.25    # a glowcap lip's dimmest, of full (1: no candle, every lip full)
 /// candle_period_s = 8.0  # seconds a glowcap's candle takes to wander, about
 /// # GLOW-EASE (2026-10-10): no emitter ever steps
@@ -1051,6 +1056,17 @@ pub struct LightConfig {
     /// (Wrysk, 2026-09-25: the red-dwarf day is too bright on some screens). `1` is the
     /// look as chosen; the terrain's light is not touched.
     pub day_sky_brightness: f32,
+    /// **NIGHT-LIGHT** (2026-12-05; knobs for the owner's previews of nights from truly dark
+    /// to a faint glow, [`cubarium_gpu::weather::NightLight`]): the night's directional
+    /// light, today a moon opposite the sun, as a share of the sun's strength (`0`: none).
+    /// The glowing things, the stars and the sky's own colours are not touched by it.
+    pub night_direct: f32,
+    /// The hue a texel lit by the night's directional light leans toward, sRGB `0..=255`,
+    /// used at the brightness of today's; absent, today's (the palette's light toward white).
+    pub night_direct_colour: Option<[u8; 3]>,
+    /// The ambient light at night as a share of the day's (`0`: none; the glowing things'
+    /// own light still adds).
+    pub night_ambient: f32,
     /// The glowcap candle ([`candle`]): the dimmest a cap's lip gets, as a fraction of its
     /// full emission (unitless, `0 < candle_min <= 1`). At any moment the caps' brightness
     /// is spread reciprocally over `[candle_min, 1]` (density ∝ 1/b), so at 0.25 about
@@ -1173,6 +1189,22 @@ impl LightConfig {
             horizon_flat_worlds: self.horizon_flat_worlds,
             camera_pitch_min_deg: self.camera_pitch_min_deg,
         }
+    }
+
+    /// NIGHT-LIGHT's strengths as their registry table, for
+    /// [`cubarium_voxel::registry::NightLightConfig::check`].
+    pub fn night_light_config(&self) -> cubarium_voxel::registry::NightLightConfig {
+        cubarium_voxel::registry::NightLightConfig {
+            night_direct: self.night_direct,
+            night_ambient: self.night_ambient,
+        }
+    }
+
+    /// Every `[light]` knob with a registry range in it, and the horizon's fade inside its
+    /// draw distance: the error names the key.
+    pub fn check(&self) -> Result<(), String> {
+        self.horizon_config().check()?;
+        self.night_light_config().check()
     }
 
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
@@ -1300,6 +1332,9 @@ impl Default for LightConfig {
             day_sky: DaySky::Warm,
             star_bloom: cubarium_gpu::weather::STAR_BLOOM_DEFAULT,
             day_sky_brightness: 1.0,
+            night_direct: cubarium_gpu::weather::MOON,
+            night_direct_colour: None,
+            night_ambient: cubarium_gpu::weather::NIGHT_AMBIENT,
             candle_min: 0.25,
             candle_period_s: 8.0,
             emit_fade_s: 2.0,
@@ -1530,10 +1565,9 @@ pub fn load_config(path: &Path) -> Result<VoxelConfig> {
         .try_into()
         .with_context(|| format!("parsing the voxel config {}", path.display()))?;
     cfg.light
-        .horizon_config()
         .check()
         .map_err(anyhow::Error::msg)
-        .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+        .with_context(|| format!("the voxel config {}: [light]", path.display()))?;
     Ok(cfg)
 }
 
@@ -3064,6 +3098,13 @@ mod water_config_tests;
 /// WATER-V2B independent `[water]` tests (wv2b-tests).
 #[cfg(test)]
 mod water_config_indep_tests;
+
+/// NIGHT-LIGHT: `[light] night_*` reach the renderer.
+#[cfg(test)]
+mod night_light_config_tests;
+/// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
+#[cfg(test)]
+mod night_light_config_independent;
 
 #[cfg(test)]
 mod tests {

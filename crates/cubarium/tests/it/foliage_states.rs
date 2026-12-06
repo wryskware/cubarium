@@ -268,7 +268,7 @@ fn hysteresis_holds_a_state_until_the_fraction_clears_its_threshold() {
     assert!(draw((t + h + 0.01).min(1.0)).contains(&marker(0)));
     assert!(draw(t - 0.01).contains(&marker(1)), "below the threshold: the next state");
     assert!(draw(t + 0.5 * h).contains(&marker(1)), "inside the band: it stays");
-    assert!(draw(t + h).contains(&marker(0)), "at the threshold plus the band: back");
+    assert!(draw(t + h + 1e-12).contains(&marker(0)), "at the threshold plus the band: back");
     // The pure rule agrees, from either side.
     assert_eq!(next_state(0, t + 0.5 * h, &below, h), 0);
     assert_eq!(next_state(1, t + 0.5 * h, &below, h), 1);

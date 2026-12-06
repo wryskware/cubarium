@@ -106,6 +106,8 @@ fn turf(flora: &mut Flora, world: &World, x: i64) {
 /// digestion moves a reserve these cases weigh to the last place.
 fn config(edit: impl FnOnce(&mut FaunaConfig)) -> FaunaConfig {
     let mut c = FaunaConfig::placeholder();
+    // Placeholder browser fixture sized to hold >= 2 * birth_cost + floor for multi-birth tests.
+    c.founders[Founder::Browser.index()].core.reserve_cap = 0.5;
     for p in c.founders.iter_mut() {
         p.gut.s0 = 0.0;
     }

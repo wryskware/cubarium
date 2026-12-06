@@ -46,10 +46,10 @@ fn populated() -> (World, Flora, Fauna) {
         let mut e = Edit::new(&world, &mut flora, &mut fauna);
         e.place_plant(Species::Bloomcrown, At::Column { x: 40, z: 6 }, PlantStage::Mature).unwrap();
         e.place_plant(Species::Bloomcrown, At::Column { x: 44, z: 6 }, PlantStage::Seedling).unwrap();
-        e.place_animal(Founder::Chorister, At::Column { x: 30, z: 20 }, BodySpec { group: Group::New, ..adult() }).unwrap();
-        e.place_animal(Founder::Chorister, At::Column { x: 33, z: 20 }, adult()).unwrap();
-        e.place_animal(Founder::Chorister, At::Column { x: 31, z: 22 }, BodySpec { stage: BodyStage::Juvenile, ..adult() })
-            .unwrap();
+        crate::habitat::found_group_at(
+            &world, e.fauna, Founder::Chorister, Site { x: 30, y: 2, z: 20 },
+            cubarium_voxel_fauna::StartingStores::FULL, Some(3), 0.5,
+        ).unwrap();
         e.place_animal(Founder::Browser, At::Column { x: 50, z: 26 }, adult()).unwrap();
     }
     (world, flora, fauna)
@@ -60,12 +60,29 @@ fn bodies_of(fauna: &Fauna, f: Founder) -> usize {
 }
 
 #[test]
+fn an_authored_den_by_itself_founds_a_bonded_group() {
+    let face = [30, 2, 20];
+    let intent = PopulationIntent {
+        mode: Mode::Authored,
+        next_id: 2,
+        dens: vec![DenEntry { id: 1, lineage: Founder::Chorister.name().into(), face }],
+        ..PopulationIntent::default()
+    };
+    let applied = apply(world(), &layers(), &intent, &()).unwrap();
+    assert!(applied.refused.is_empty(), "{:?}", applied.refused);
+    let read = cubarium_voxel_fauna::social::groups(&applied.fauna);
+    assert_eq!(read.pairs(), 1);
+    let group = &read.groups[0];
+    assert!(group.grown.iter().all(|&id| applied.fauna.den_of(id) == Some(site(face))));
+}
+
+#[test]
 fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
     let (world, flora, fauna) = populated();
     let mut next = 0;
     let mut intent = freeze(&world, &flora, &fauna, &mut next).intent;
     assert_eq!(intent.mode, Mode::Authored);
-    assert_eq!(intent.dens.len(), fauna.packs().len());
+    assert_eq!(intent.dens.len(), cubarium_voxel_fauna::social::groups(&fauna).groups.len());
     assert_eq!(intent.animals.len(), fauna.view().animals.len());
     assert_eq!(intent.plants.len(), flora.view().stands.len());
     // Editor ids are positive, distinct and below next_id.
@@ -100,14 +117,14 @@ fn freeze_then_apply_keeps_the_entries_and_refusals_stay_in_the_intent() {
     for f in [Founder::Chorister, Founder::Browser] {
         assert_eq!(bodies_of(&applied.fauna, f), bodies_of(&fauna, f), "{}", f.name());
     }
-    assert_eq!(applied.fauna.packs().len(), 1);
-    let pack = applied.fauna.packs()[0].id;
-    assert_eq!(applied.fauna.view().animals.iter().filter(|a| a.pack.map(|m| m.pack) == Some(pack)).count(), 3);
-    assert_eq!(applied.fauna.packs()[0].den, fauna.packs()[0].den, "the den is where it was");
+    let social = cubarium_voxel_fauna::social::groups(&applied.fauna);
+    assert_eq!((social.groups.len(), social.pairs()), (1, 1));
+    assert_eq!(social.groups[0].grown.len(), 3);
+    assert!(social.groups[0].grown.iter().all(|id| applied.fauna.den_of(*id) == Some(site(before.dens[0].face))));
     let mut again = 0;
     let refrozen = freeze(&applied.world, &applied.flora, &applied.fauna, &mut again).intent;
     assert_eq!(refrozen.entries(), before.entries().with_plants(before.plants.len() - 1));
-    assert!(applied.approximate >= 1, "the pup is placed at the juvenile stage");
+    assert_eq!(applied.approximate, 0, "the grown group fits its authored sites");
 }
 
 #[test]
@@ -122,7 +139,7 @@ fn a_member_whose_den_is_refused_is_refused_too() {
     for m in intent.animals.iter().filter(|a| a.pack == Some(den)) {
         assert!(applied.refused.iter().any(|r| r.id == m.id), "member {} refused", m.id);
     }
-    assert!(applied.fauna.packs().is_empty());
+    assert!(cubarium_voxel_fauna::social::groups(&applied.fauna).groups.is_empty());
 }
 
 #[test]
@@ -200,13 +217,13 @@ fn hand_freeze_ids_resolve_to_every_frozen_runtime_kind() {
         match r {
             RuntimeId::Plant(id) => assert!(flora.view().stands.iter().any(|s| s.id == *id)),
             RuntimeId::Animal(id) => assert!(fauna.view().animals.iter().any(|s| s.id == *id)),
-            RuntimeId::Pack(id) => assert!(fauna.pack(*id).is_some()),
+            RuntimeId::Pack(id) => assert!(fauna.den_of(*id).is_some()),
             RuntimeId::Eggs(s) => assert!(fauna.view().clutches.iter().any(|c| c.site == *s)),
             RuntimeId::Cover(ids) => assert!(ids.iter().all(|id| flora.view().stands.iter().any(|s| s.id == *id))),
             RuntimeId::Seeds(_) => panic!("fixture has no seed entry"),
         }
     }
-    assert_eq!(frozen.ids.values().filter(|r| matches!(r,RuntimeId::Pack(_))).count(),fauna.packs().len());
+    assert_eq!(frozen.ids.values().filter(|r| matches!(r,RuntimeId::Pack(_))).count(),cubarium_voxel_fauna::social::groups(&fauna).groups.len());
     assert_eq!(frozen.ids.values().filter(|r| matches!(r,RuntimeId::Animal(_))).count(),fauna.view().animals.len());
 }
 
@@ -219,8 +236,9 @@ fn hand_around_keeps_the_designated_den_and_deducts_scaled_counts() {
     let mut counts = [0;Founder::COUNT]; counts[Founder::Chorister.index()] = 1;
     let prepared = crate::found::WaterPrepared { revision:world.water_digest(),pre:crate::habitat::PreRoll::from_standing(&world),mid_shower:None };
     let crate::found::TerrainFounding::Founded(f) = crate::found::place_life_judged(&world,&prepared,&crate::found::Population::Around(Box::new(fixed.clone())),&layers,counts,1,&(),|_| true) else { panic!("authored plus fill founded"); };
-    assert_eq!(f.fauna.packs().len(),1,"designated den counts toward the requested pack total");
-    assert_eq!([f.fauna.packs()[0].den.x,f.fauna.packs()[0].den.y,f.fauna.packs()[0].den.z],fixed.dens[0].face);
+    assert_eq!(cubarium_voxel_fauna::social::groups(&f.fauna).groups.len(),1,"designated den counts toward the requested pack total");
+    let g = cubarium_voxel_fauna::social::groups(&f.fauna);
+    assert_eq!(f.fauna.den_of(g.groups[0].label), Some(site(fixed.dens[0].face)));
     let frozen = freeze_around(&f.world,&f.flora,&f.fauna,&fixed,&f.placed.ids,&mut fixed.next_id.clone());
     for entry in fixed.all() { assert_eq!(frozen.intent.get(entry.id()),Some(entry)); }
     for p in &fixed.plants {

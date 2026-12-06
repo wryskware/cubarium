@@ -173,20 +173,10 @@ fn main() {
     t0_report(&sim, &params);
     {
         let f = sim.fauna();
-        let packs: Vec<String> = f
-            .packs()
-            .iter()
-            .map(|p| {
-                let members = f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == p.id)).count();
-                let how = match p.den_choice {
-                    Some(cubarium_voxel_fauna::DenChoice::Covered) => "covered",
-                    Some(cubarium_voxel_fauna::DenChoice::MostOverhead) => "most_overhead",
-                    Some(cubarium_voxel_fauna::DenChoice::FoundingPoint) => "founding_point",
-                    None => "given",
-                };
-                format!("pack{}:den={},{},{}:{how}:members={members}", p.id, p.den.x, p.den.y, p.den.z)
-            })
-            .collect();
+        let read = cubarium_voxel_fauna::social::groups(f);
+        let packs: Vec<String> = read.groups.iter().map(|g| format!(
+            "pack{}:den={:?}:grown={}:dependants={}", g.label, f.den_of(g.label), g.grown.len(), g.dependants.len()
+        )).collect();
         println!("packs@0 n={} {}", packs.len(), packs.join(" "));
     }
     if reach {
@@ -492,7 +482,7 @@ fn main() {
             l.provision_given_organic,
             l.provision_received_organic,
             l.carcass_yields,
-            sim.fauna().packs().len(),
+            cubarium_voxel_fauna::social::groups(sim.fauna()).groups.len(),
         );
         let sp_ticks: u64 = sp_modes.iter().sum();
         let sp_share = |n: u64| if sp_ticks > 0 { n as f64 / sp_ticks as f64 } else { 0.0 };
@@ -849,52 +839,26 @@ fn bellwing_reserve(sim: &Sim, params: &cubarium_voxel_sim::params::Params) -> f
     if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 }
 }
 
-/// Per pack (repair 3's measure): chases started with their participant counts, chase
-/// ends by reason, and each feast's carrion eaten and why it ended; a feast still open at
-/// the end is listed as `eaten:Open(carrion left)`.
+/// Derived social counts and hunt events keyed by hound or remains.
 fn print_packs(sim: &Sim, events: &[cubarium_voxel_fauna::PackEvent]) {
     use cubarium_voxel_fauna::PackEvent;
-    let mut packs: Vec<u64> = events
-        .iter()
-        .map(|e| match e {
-            PackEvent::ChaseStart { pack, .. } | PackEvent::ChaseEnd { pack, .. } | PackEvent::FeastEnd { pack, .. } => *pack,
-        })
-        .collect();
-    packs.extend(sim.fauna().packs().iter().filter(|p| p.feast.is_some()).map(|p| p.id));
-    packs.sort_unstable();
-    packs.dedup();
-    for p in packs {
-        let parts: Vec<String> = events
-            .iter()
-            .filter_map(|e| match e {
-                PackEvent::ChaseStart { pack, participants, .. } if *pack == p => Some(participants.to_string()),
-                _ => None,
-            })
-            .collect();
-        let mut ends = std::collections::BTreeMap::<String, u32>::new();
-        let mut feasts: Vec<String> = Vec::new();
-        for e in events {
-            match e {
-                PackEvent::ChaseEnd { pack, why, .. } if *pack == p => *ends.entry(format!("{why:?}")).or_default() += 1,
-                PackEvent::FeastEnd { pack, eaten, why, .. } if *pack == p => feasts.push(format!("{eaten:.3}:{why:?}")),
-                _ => {}
+    let fauna = sim.fauna();
+    let social = cubarium_voxel_fauna::social::groups(fauna);
+    println!("packs={} pairs={} loners={} strays={} dependants={:?}",
+        social.groups.len(), social.pairs(), social.loners.len(), social.strays.len(),
+        social.groups.iter().map(|g| (g.label, g.dependants.len())).collect::<Vec<_>>());
+    for e in events {
+        match e {
+            PackEvent::ChaseStart { taker, target, participants, .. } => {
+                println!("hound{taker}: chase target={target} participants={participants}");
+            }
+            PackEvent::ChaseEnd { by, target, why, .. } => {
+                println!("hound{by}: chase target={target} ended={why:?}");
+            }
+            PackEvent::FeastEnd { remains, eaten, why, .. } => {
+                println!("remains{remains}: feast eaten={eaten:.3} ended={why:?}");
             }
         }
-        if let Some(open) = sim.fauna().packs().iter().find(|r| r.id == p) {
-            if let Some(fs) = open.feast {
-                // REMAINS: what the feast's dead body still holds.
-                let left = sim.fauna().view().remains.iter().find(|r| r.id == fs).map_or(0.0, |r| r.held.organic);
-                feasts.push(format!("{:.3}:Open({left:.3})", open.feast_eaten));
-            }
-        }
-        let ends: Vec<String> = ends.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        println!(
-            "pack{p}: chases={} participants=[{}] chase_ends=[{}] feasts=[{}]",
-            parts.len(),
-            parts.join(","),
-            ends.join(" "),
-            feasts.join(" ")
-        );
     }
 }
 
@@ -1221,68 +1185,22 @@ fn print_pack_trace(sim: &Sim, tick: u64) {
         (dx * dx + dz * dz).sqrt()
     };
     let t = tick / u64::from(cubarium_voxel::TICK_HZ);
-    for p in f.packs() {
-        // REMAINS: the feast is a dead body, where it lies and what it holds.
-        let lying = |c: u64| f.view().remains.iter().find(|r| r.id == c).cloned();
-        let feast = p.feast.map(|c| match lying(c) {
-            Some(r) => format!("body{c} ({},{},{}) carrion={:.5}", r.site.x, r.site.y, r.site.z, r.held.organic),
-            None => format!("body{c} gone"),
-        });
-        let target = p.target.and_then(|id| f.view().animal(id).copied());
-        println!(
-            "packtrace t={t} pack{} target={:?} {} since={}s feast={} eaten={:.4} abandoned={:?}",
-            p.id,
-            p.target,
-            target.map_or(String::new(), |o| format!(
-                "{} site=({},{},{}) mode={:?} state={:?}",
-                o.founder.map_or("-", |f| f.name()),
-                o.site.x,
-                o.site.y,
-                o.site.z,
-                o.mobility.mode,
-                o.state
-            )),
-            tick.saturating_sub(p.chase_since_tick) / u64::from(cubarium_voxel::TICK_HZ),
-            feast.unwrap_or_else(|| "-".into()),
-            p.feast_eaten,
-            p.abandoned,
-        );
-        // The route from each member to the target (bellwing3): steps on the lineage's
-        // route graph (out to 400) and whether the straight line is walkable.
-        let graph = target.map(|_| {
-            f.config().walking_graph(&sim.world().view(), f.config().founder(Founder::Chorister))
-        });
-        let field = target
-            .zip(graph.as_ref())
-            .and_then(|(o, g)| g.node_near(o.site, (o.pose.x, o.pose.z), 8).map(|j| g.distances(j, 400)));
-        for a in f.view().animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == p.id)) {
-            if let (Some(o), Some(g)) = (target, graph.as_ref()) {
-                let node = g.node_near(a.site, (a.pose.x, a.pose.z), 2);
-                let steps = node.and_then(|i| field.as_ref().and_then(|fl| fl.get(&i).copied()));
-                print!(
-                    "  route id={} steps={:?} straight={} ",
-                    a.id,
-                    steps,
-                    node.is_some_and(|i| g.walk_line(i, (a.pose.x, a.pose.z), (o.pose.x, o.pose.z)))
-                );
-            }
-            let pup = a.pack.is_some_and(|m| m.pup);
-            println!(
-                "  member id={} pup={pup} site=({},{},{}) state={:?} eating={} emergency={} reserve={:.4} held=({:.2},{:.2},{:.2}) d_feast={} d_target={}",
-                a.id,
-                a.site.x,
-                a.site.y,
-                a.site.z,
-                a.state,
-                a.eating,
-                a.emergency,
-                a.reserve,
-                a.founder_state.held.forward,
-                a.founder_state.held.turn,
-                a.founder_state.held.feed,
-                p.feast.and_then(lying).map_or("-".into(), |r| format!("{:.2}", dist(a, r.site))),
-                target.map_or("-".into(), |o| format!("{:.2}", dist(a, o.site))),
-            );
+    let view = f.view();
+    let graph = f.config().walking_graph(&sim.world().view(), f.config().founder(Founder::Chorister));
+    for a in view.animals.iter().filter(|a| a.founder == Some(Founder::Chorister)) {
+        let h = f.hound(a.id);
+        let target = h.and_then(|h| h.target).and_then(|id| view.animal(id));
+        let carcass = h.and_then(|h| h.carcass).and_then(|id| view.remains.iter().find(|r| r.id == id));
+        let pup = cubarium_voxel_fauna::social::dependent(f.config(), a);
+        println!("houndtrace t={t} id={} pup={pup} den={:?} state={:?} target={:?} carcass={:?} d_target={:?} d_feast={:?}",
+            a.id, f.den_of(a.id), a.state, target.map(|o| o.id), carcass.map(|r| r.id),
+            target.map(|o| dist(a, o.site)), carcass.map(|r| dist(a, r.site)));
+        if let Some(o) = target {
+            let from = graph.node_near(a.site, (a.pose.x, a.pose.z), 2);
+            let to = graph.node_near(o.site, (o.pose.x, o.pose.z), 8);
+            let steps = from.zip(to).and_then(|(i, j)| graph.distances(j, 400).get(&i).copied());
+            let straight = from.is_some_and(|i| graph.walk_line(i, (a.pose.x, a.pose.z), (o.pose.x, o.pose.z)));
+            println!("  route steps={steps:?} straight={straight}");
         }
     }
 }

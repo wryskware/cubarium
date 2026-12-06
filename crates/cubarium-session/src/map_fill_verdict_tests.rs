@@ -63,11 +63,11 @@ fn counts(extra: &[(Founder, usize)]) -> Value {
 
 /// The pack lineage's territory set to 3 m, an explicit test setting so a short ring has
 /// room for a designated den.
-fn small_territories() -> toml::Table {
+fn close_dens() -> toml::Table {
     let mut pack = toml::Table::new();
-    pack.insert("territory_radius_m".into(), toml::Value::Float(3.0));
+    pack.insert("found_den_spacing_m".into(), toml::Value::Float(6.0));
     let mut lineage = toml::Table::new();
-    lineage.insert("pack".into(), toml::Value::Table(pack));
+    lineage.insert("social".into(), toml::Value::Table(pack));
     let mut founders = toml::Table::new();
     founders.insert(Founder::Chorister.name().into(), toml::Value::Table(lineage));
     let mut fauna = toml::Table::new();
@@ -180,7 +180,7 @@ fn entries(s: &Session) -> u64 {
 /// A watered 96 × 24 ring with one Veilhound den designated by hand (its pack founded at
 /// once): the session, the den's face, its id and its members' ids.
 fn with_designated_den() -> (Session, [u32; 3], u64, Vec<u64>) {
-    let s = watered(96, 24, small_territories());
+    let s = watered(96, 24, close_dens());
     let (face, got) = on_some_face(&s, "Veilhound den", |face| json!({"op": "life_den", "code": Founder::Chorister.name(), "face": face}));
     let den = got["den"]["id"].as_u64().unwrap_or_else(|| panic!("life_den replies the den's id: {got}"));
     let members: Vec<u64> = got["members"].as_array().map(|m| m.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
@@ -274,7 +274,7 @@ fn fill_around_is_refused_when_an_asked_for_pack_cannot_be_founded_beside_a_desi
 #[test]
 fn populate_without_authored_entries_still_refuses_a_foodless_automatic_pack() {
     for fill in [false, true] {
-        let s = watered(96, 24, small_territories());
+        let s = watered(96, 24, close_dens());
         let err = refusal(wait(&s, s.map_populate(&json!({"fill": fill, "counts": counts(&[(Founder::Chorister, 1)]), "tries": 2}))));
         eprintln!("fill {fill} refusal: {err}");
         assert!(err.starts_with("map_populate_refused"), "fill {fill}: {err}");

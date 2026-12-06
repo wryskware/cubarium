@@ -278,7 +278,7 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
     let a = &*me;
     // PUP: a pup of a lineage whose pups live on their reserve starves when it is
     // spent and its stomach is empty.
-    let pup_spent = a.pack.is_some_and(|m| m.pup)
+    let pup_spent = crate::social::dependent(config, a)
         && a.founder.and_then(|f| config.founder(f).pack).is_some_and(|t| t.pup_starves_on_empty)
         && !(a.reserve > 0.0)
         && !(a.fuel > 0.0)
@@ -320,6 +320,8 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
         .collect();
     let ids: Vec<u64> = dead.iter().map(|(a, _)| a.id).collect();
     fauna.animals.retain(|a| !ids.contains(&a.id));
+    // BONDS stage 1: the survivors forget the dead (a widowed mate may pair again).
+    crate::bonded::forget_dead(fauna, &ids);
     for id in &ids {
         // A dead body's controller goes with it. Ids are never reused, so a table that
         // only ever grows is a leak once the world breeds and buries.
@@ -328,7 +330,7 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
     }
     for (a, cause) in &dead {
         sp_miss_depart(fauna, a, *cause);
-        if a.pack.is_some_and(|m| m.pup) {
+        if crate::pack::hound(&fauna.config, a) && crate::social::dependent(&fauna.config, a) {
             if *cause == Departure::Starved {
                 fauna.ledger_mut().pups_starved += 1;
             } else {

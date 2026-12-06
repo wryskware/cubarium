@@ -241,10 +241,10 @@ fn find_bank(sim: &Sim, max_dig: usize, walk: &Walk, min_den_m: f64) -> Option<B
     let c = w.config();
     let ring = f64::from(c.width) * c.voxel_m;
     let near_den = |x0: i64, z0: u32| {
-        sim.fauna().packs().iter().any(|p| {
-            let dx = (f64::from(p.den.x) - x0 as f64) * c.voxel_m;
+        sim.fauna().animals().iter().filter_map(|a| sim.fauna().den_of(a.id)).any(|den| {
+            let dx = (f64::from(den.x) - x0 as f64) * c.voxel_m;
             let dx = dx - ring * (dx / ring).round();
-            dx.hypot((f64::from(p.den.z) - f64::from(z0)) * c.voxel_m) < min_den_m
+            dx.hypot((f64::from(den.z) - f64::from(z0)) * c.voxel_m) < min_den_m
         })
     };
     let s = sim.fauna().config().settlement.dig.shelter;
@@ -423,13 +423,14 @@ fn quick(
     let ring = f64::from(sim.world().config().width) * v;
     let dens: Vec<String> = sim
         .fauna()
-        .packs()
+        .animals()
         .iter()
-        .map(|p| {
-            let dx = (f64::from(p.den.x) - bank.x0 as f64) * v;
+        .filter_map(|a| sim.fauna().den_of(a.id).map(|den| (a.id, den)))
+        .map(|(id, den)| {
+            let dx = (f64::from(den.x) - bank.x0 as f64) * v;
             let dx = dx - ring * (dx / ring).round();
-            let dz = (f64::from(p.den.z) - f64::from(bank.z0)) * v;
-            format!("pack {} den {:.1} m", p.id, dx.hypot(dz))
+            let dz = (f64::from(den.z) - f64::from(bank.z0)) * v;
+            format!("hound {id} den {:.1} m", dx.hypot(dz))
         })
         .collect();
     out.line(&format!("colony_dig_build: dens from the bank: {dens:?}"));

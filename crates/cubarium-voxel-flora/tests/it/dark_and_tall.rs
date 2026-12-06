@@ -277,7 +277,7 @@ fn a_spreading_vine_keeps_back_its_flowering_reserve() {
     let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
     // Just over one face's cost: with no hold the founder spends it on a new face and is
     // left under its spurs' threshold.
-    let tight = new_cost + 0.005;
+    let tight = new_cost + vc.spur_reserve_min;
     let (faces, per_face, _) = hold_run(0.0, tight, 100);
     assert_eq!(faces, 2, "no hold: it should have spread");
     assert!(per_face < vc.spur_reserve_min, "no hold kept {per_face} per face");
@@ -288,7 +288,7 @@ fn a_spreading_vine_keeps_back_its_flowering_reserve() {
     assert!(per_face >= vc.spur_reserve_min, "{per_face} per face under the spur threshold");
 
     // With reserve to spare the hold does not stop the spread, and it keeps the share.
-    let (faces, per_face, _) = hold_run(vc.spread_hold, 0.5, 400);
+    let (faces, per_face, _) = hold_run(vc.spread_hold, 8.0 * new_cost, 400);
     assert!(faces >= 4, "the hold stopped a vine with reserve to spare: {faces} faces");
     assert!(per_face >= vc.spread_hold * vc.spur_reserve_min);
 }

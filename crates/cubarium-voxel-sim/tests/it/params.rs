@@ -105,12 +105,12 @@ fn later_layers_win() {
         genome: Some(&double),
         sets: vec![
             "fauna.founders.frondgrazer.core.maintenance_per_s=0.003".into(),
-            "world.climate.dry_gap_min_s=200".into(),
+            "world.climate.dry_gap_min_s=150".into(),
         ],
     })
     .expect("the --set layer");
     assert_eq!(browser_upkeep(&set), 0.003);
-    assert_eq!(set.world.climate.dry_gap_min_s, 200.0);
+    assert_eq!(set.world.climate.dry_gap_min_s, 150.0);
     // Nothing else moved.
     assert_eq!(set.fauna.founder(Founder::Blind), shipped.fauna.founder(Founder::Blind));
     assert_eq!(set.flora, shipped.flora);
@@ -325,4 +325,137 @@ fn authored_inverts_rescaled_to() {
 
 fn registry_get(cfg: &FloraConfig, path: &str) -> toml::Value {
     cubarium_voxel_flora::registry().get(cfg, path).expect(path)
+}
+
+/// CLOCK-KNOBS: changing any of the six derivation inputs (in TOML or via `--set`)
+/// re-derives plant and animal rates from `EcologyClocks::from_world`, while explicit
+/// `[flora]`/`[fauna]` keys and `--set` overrides win over derivation.
+#[test]
+fn clock_and_scaling_inputs_derive_rates_and_explicit_overrides_win() {
+    let base = Params::defaults();
+    let fg_base = base.fauna.founder(Founder::Browser);
+
+    // Halving k_metab_over_day halves daily metabolic burn while leaving lifespan unchanged.
+    let half_k = Params::resolve(&Layers {
+        sets: vec!["world.ecology.k_metab_over_day=0.75".into()],
+        ..Layers::default()
+    })
+    .expect("k_metab_over_day=0.75");
+    assert_eq!(half_k.world.ecology.k_metab_over_day, 0.75);
+    assert_eq!(half_k.fauna, FaunaConfig::derived(half_k.world.ecology_clocks()));
+    let fg_half = half_k.fauna.founder(Founder::Browser);
+    assert_eq!(fg_half.core.lifespan_median_s, fg_base.core.lifespan_median_s);
+    let clocks_base = base.world.ecology_clocks();
+    let clocks_half = half_k.world.ecology_clocks();
+    let burn_base = fg_base.core.maintenance_per_s * clocks_base.day_s * clocks_base.eff_day_frac(fg_base.sleep_upkeep);
+    let burn_half = fg_half.core.maintenance_per_s * clocks_half.day_s * clocks_half.eff_day_frac(fg_half.sleep_upkeep);
+    assert!((burn_half / burn_base - 0.5).abs() <= 1e-12);
+
+    // Doubling p_world doubles photosynthetic plant assimilation. The doubled value is
+    // taken from the default at run time, so the test does not pin the tuned default.
+    let p_double = 2.0 * base.world.ecology.p_world;
+    let p_double_set = format!("world.ecology.p_world={p_double}");
+    let double_p = Params::resolve(&Layers {
+        sets: vec![p_double_set.clone()],
+        ..Layers::default()
+    })
+    .expect("p_world doubled");
+    assert_eq!(double_p.world.ecology.p_world, p_double);
+    assert!((double_p.flora.springturf.assimilation / base.flora.springturf.assimilation - 2.0).abs() <= 1e-12);
+    assert!((double_p.flora.bloomcrown.assimilation / base.flora.bloomcrown.assimilation - 2.0).abs() <= 1e-12);
+
+    // A 24-minute day preset halves per-second animal upkeep; explicit TOML and `--set` win.
+    let day24 = Params::resolve(&Layers {
+        file: Some(doc(
+            "[world.day]\nlength_min = 24\n\
+             [flora.bloomcrown]\nassimilation = 0.009\n",
+        )),
+        sets: vec![
+            p_double_set,
+            "fauna.founders.frondgrazer.core.maintenance_per_s=0.001".into(),
+        ],
+        ..Layers::default()
+    })
+    .expect("24-min preset with overrides");
+    let fg_24 = day24.fauna.founder(Founder::Browser);
+    assert_eq!(fg_24.core.maintenance_per_s, 0.001, "explicit set= wins");
+    assert!(
+        (fg_24.motor_respiration_per_s / fg_base.motor_respiration_per_s - 0.5).abs() <= 1e-12,
+        "other derived animal rates halve with 24-min day"
+    );
+    assert_eq!(day24.flora.bloomcrown.assimilation, 0.009, "explicit [flora] wins");
+    assert!(
+        (day24.flora.springturf.assimilation - base.flora.springturf.assimilation).abs() <= 1e-12,
+        "24-min day (0.5x) * doubled p_world (2x) = 1x for untouched plant assimilation"
+    );
+
+    // Non-positive scaling inputs are refused by the registry range.
+    assert!(
+        Params::resolve(&Layers { sets: vec!["world.ecology.k_metab_over_day=0".into()], ..Layers::default() })
+            .is_err()
+    );
+    assert!(
+        Params::resolve(&Layers { sets: vec!["world.ecology.p_world=-1".into()], ..Layers::default() })
+            .is_err()
+    );
+}
+
+/// CLOCK-KNOBS: a saved world keeps its saved rates (both derived and explicit overrides)
+/// and its two `[world.ecology]` inputs across save/load and `Params::over_loaded`.
+#[test]
+fn saved_world_keeps_its_saved_rates_and_ecology_inputs() {
+    let resolved = Params::resolve(&Layers {
+        file: Some(doc(
+            "[world]\nwidth = 4\nheight = 4\ndepth = 4\nvoxel_m = 0.25\n\
+             [world.day]\nlength_min = 24\n\
+             [world.ecology]\nk_metab_over_day = 0.75\np_world = 12.0\n",
+        )),
+        sets: vec![
+            "flora.springturf.assimilation=0.005".into(),
+            "fauna.founders.frondgrazer.core.maintenance_per_s=0.001".into(),
+        ],
+        ..Layers::default()
+    })
+    .expect("custom clocks and overrides resolve");
+
+    let world = cubarium_voxel::World::empty(resolved.world.clone());
+    let flora = cubarium_voxel_flora::Flora::new(resolved.flora_for_world());
+    let fauna = cubarium_voxel_fauna::Fauna::new(resolved.fauna.clone());
+
+    let loaded_world = cubarium_voxel::World::load(&world.save()).expect("world loads");
+    let loaded_flora =
+        cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &loaded_world)
+            .expect("flora loads");
+    let loaded_fauna =
+        cubarium_voxel_fauna::Fauna::load_in_world(&fauna.save(), &loaded_world).expect("fauna loads");
+
+    assert_eq!(loaded_world.config().day.length_min, 24.0);
+    assert_eq!(loaded_world.config().ecology.k_metab_over_day, 0.75);
+    assert_eq!(loaded_world.config().ecology.p_world, 12.0);
+    assert_eq!(loaded_flora.config(), flora.config());
+    assert_eq!(loaded_fauna.config(), fauna.config());
+
+    // `over_loaded` applies fauna.* sets without clobbering saved rates or overrides.
+    let over = Params::over_loaded(
+        loaded_world.config().clone(),
+        loaded_flora.config(),
+        loaded_fauna.config().clone(),
+        &["fauna.founding.arrival_stomach=0.5".into()],
+    )
+    .expect("over_loaded");
+    assert_eq!(over.params.world.ecology.k_metab_over_day, 0.75);
+    assert_eq!(over.params.world.ecology.p_world, 12.0);
+    assert_eq!(over.params.flora.springturf.assimilation, 0.005);
+    assert_eq!(over.params.fauna.founder(Founder::Browser).core.maintenance_per_s, 0.001);
+    assert_eq!(over.params.fauna.founding.arrival_stomach, 0.5);
+    assert!(
+        Params::over_loaded(
+            loaded_world.config().clone(),
+            loaded_flora.config(),
+            loaded_fauna.config().clone(),
+            &["world.ecology.p_world=3".into()],
+        )
+        .is_err(),
+        "world.ecology.* is refused beside load="
+    );
 }

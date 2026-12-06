@@ -98,7 +98,7 @@ impl LiveScene {
     /// leaves the picture over the foliage fade on the frame clock, which a paused world holds
     /// still: paused, the plant stays drawn whole and a pick naming it is right.
     fn pick_running(&mut self, host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl Fn(&FreePick) -> bool) -> FreePick {
-        let deadline = Instant::now() + within;
+        let mut deadline = Deadline::after(within);
         let mut next_tick = Instant::now();
         loop {
             if let Some(e) = host.error() {
@@ -113,12 +113,12 @@ impl LiveScene {
             if let Some(p) = pick.filter(|p| p.at == at && ok(p)) {
                 return p;
             }
-            if Instant::now() >= deadline {
+            if deadline.passed() {
                 // What the picture holds there (the render core's surface output: kind 2 a
                 // plant, 1 terrain, 3 a figure, 0 sky), so a failure says which side is wrong.
                 let (w, h) = SIZE;
                 let drawn = (at.0 < w && at.1 < h).then(|| kind_of(surface(host)[(at.1 * w + at.0) as usize]));
-                panic!("not within {within:?}: {what}; the picture's surface kind there {drawn:?}; the pick published is {pick:?}");
+                panic!("not within {within:?} (the core's compile not counted): {what}; the picture's surface kind there {drawn:?}; the pick published is {pick:?}");
             }
             std::thread::sleep(Duration::from_millis(2));
         }

@@ -699,9 +699,9 @@ fn arrived(cfg: &FaunaConfig, stores: StartingStores) -> Body {
 /// reserve follow the sim's tick by tick, and it lays the full clutch when the sim does.
 #[test]
 fn the_brood_and_the_full_clutch_wait_follow_the_sim_fed() {
-    // A few thousandths short: the fed body's reserve reaches the full clutch's price well
-    // inside the wait.
-    let (cfg, stores) = laying_config(1800.0, Some(0.003));
+    // A few tenths of a percent of body_max short: the fed body's reserve reaches the full
+    // clutch's price well inside the wait.
+    let (cfg, stores) = laying_config(1800.0, Some(0.0005));
     let ticks = 20_000;
     let sim = sim_laying(&cfg, stores, 1.0, ticks);
     let m = model_laying(&cfg, arrived(&cfg, stores), 1.0, ticks);
@@ -899,8 +899,12 @@ fn config_flow_lifespan_scales_survival_in_time() {
         m.census(f).n
     };
     let mut short = base.clone();
+    short.founders[f.index()].core.reproduction.surplus_hold_s = 1e9;
+    short.founders[f.index()].core.reproduction.birth_interval_s = 1e9;
     short.founders[f.index()].core.lifespan_median_s = 400.0;
     let mut long = base.clone();
+    long.founders[f.index()].core.reproduction.surplus_hold_s = 1e9;
+    long.founders[f.index()].core.reproduction.birth_interval_s = 1e9;
     long.founders[f.index()].core.lifespan_median_s = 800.0;
     let (a, b) = (alive(&short, 400), alive(&long, 800));
     assert!(a < 10.0 && a > 0.0, "fixture: some aged out ({a})");

@@ -12,9 +12,8 @@ use crate::{Animal, HuntMode, MobilityMode, State, Steer, VigilMode};
 /// (the patrol's `Wait` with its lure lit), roosts (a glider's rest hour), is retracted
 /// or freezes under a threat (its lineage's `Freeze` ground response), is a pack pup
 /// held at the den and provisioned there, or is a pack adult its pack tactic holds (the
-/// Veilhound's: a breeder carrying a litter at its den, until its own hunger or a hunt it
-/// senses releases it, VH-HOLD; the old tactic's: at the den until the pack's hunt quorum;
-/// an emergency starts a hunt, so an emergency member is not excused), or, STILL-REST-2, a
+/// Veilhound's: a carrier with a litter at its den, until its own hunger or a hunt it
+/// senses releases it, VH-HOLD; an emergency starts a hunt, so an emergency member is not excused), or, STILL-REST-2, a
 /// Veilhound lying up wounded by HOUND-WOUND's rule ([`crate::Fauna::lying_up`]: until it
 /// heals, or until VH-MEND's hunger gets it up; a starving hound not lying up has no excuse).
 pub fn still_reason(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<&'static str> {
@@ -22,12 +21,13 @@ pub fn still_reason(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> O
     let freezes = a
         .founder
         .is_some_and(|f| fauna.config().founder(f).vigilance.mode == VigilMode::Freeze);
-    still_reason_of(a, fauna.steer_of(a.id), freezes, fauna.lying_up(a.id))
+    still_reason_of(fauna.config(), a, fauna.steer_of(a.id), freezes, fauna.lying_up(a.id))
 }
 
 /// [`still_reason`] given the body's steer source, whether its lineage freezes, and whether
-/// it is lying up wounded ([`crate::Fauna::lying_up`]).
-pub fn still_reason_of(a: &Animal, steer: Option<Steer>, freezes: bool, lying_up: bool) -> Option<&'static str> {
+/// it is lying up wounded ([`crate::Fauna::lying_up`]). BONDS stage 1: `config` tells a pack
+/// lineage's dependent young ([`crate::social::dependent`]) from its grown.
+pub fn still_reason_of(config: &crate::FaunaConfig, a: &Animal, steer: Option<Steer>, freezes: bool, lying_up: bool) -> Option<&'static str> {
     if a.rest.is_some() || a.state == State::Asleep {
         Some("asleep")
     } else if a.attached.is_some() {
@@ -44,11 +44,11 @@ pub fn still_reason_of(a: &Animal, steer: Option<Steer>, freezes: bool, lying_up
         Some("roost")
     } else if a.mobility.retract_ticks > 0 || (freezes && steer == Some(Steer::Flee)) {
         Some("threat")
-    } else if a.pack.is_some_and(|p| p.pup) {
+    } else if crate::pack::hound(config, a) && crate::social::dependent(config, a) {
         Some("pup")
-    } else if a.pack.is_some() && steer == Some(Steer::Pack) && !a.emergency {
+    } else if crate::pack::hound(config, a) && steer == Some(Steer::Pack) && !a.emergency {
         Some("pack")
-    } else if lying_up && a.pack.is_some() && steer == Some(Steer::Pack) {
+    } else if lying_up && crate::pack::hound(config, a) && steer == Some(Steer::Pack) {
         Some("lying up")
     } else {
         None

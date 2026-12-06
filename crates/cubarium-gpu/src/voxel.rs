@@ -1169,6 +1169,9 @@ pub struct VoxelParams {
     pub star_bloom: f32,
     /// The day sky and its clouds by day, times this (`[light] day_sky_brightness`).
     pub day_sky_brightness: f32,
+    /// The night's light from the sky (`[light] night_direct`, `night_direct_colour`,
+    /// `night_ambient`; [`crate::weather::NightLight`]): today's night by default.
+    pub night: crate::weather::NightLight,
     /// How the ground fog moves (`[light] fog_motion`, a trial).
     pub fog_motion: crate::weather::FogMotion,
     /// **Plants as models** (`[figures] plants = "models"`, [`crate::plants`]): the walk
@@ -1470,15 +1473,12 @@ impl VoxelParams {
                 },
                 self.ao_strength,
             ],
-            // A lightning flash is fill light: added to the ambient, it lifts every lit texel.
+            // The sky's ambient alone: a lightning flash (`flash_c`) is fill light the walk
+            // adds to it (`ladderLight`), so the directional term, the ambient colour times
+            // `day_k`'s share over the level, never carries the flash over the level.
             ambient: {
                 let a = look.ambient.map(|c| c * look.ambient_level);
-                [
-                    a[0] + look.flash_colour[0],
-                    a[1] + look.flash_colour[1],
-                    a[2] + look.flash_colour[2],
-                    0.0,
-                ]
+                [a[0], a[1], a[2], 0.0]
             },
             sun: [look.sun[0], look.sun[1], look.sun[2], look.sun_tint],
             water_l: [
@@ -1501,11 +1501,14 @@ impl VoxelParams {
             ],
             vol: self.effects.uniform(1.0),
             // The sun's share of a rung over the ambient level (1 and the smooth share at a
-            // clear noon: exactly the walk's old constants).
+            // clear noon: exactly the walk's old constants). Only ever times `ambient` (the
+            // colour times the level), so the product is the light's own strength in the
+            // ambient's hue at any level; the emitters' share of the term takes the strength
+            // itself (`day_l.y`), never this share.
             day_k: [
-                look.sun_strength / look.ambient_level.max(1e-3),
-                SMOOTH_SUN * look.sun_strength / look.ambient_level.max(1e-3),
-                look.ambient_level.max(1e-3),
+                look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
+                SMOOTH_SUN * look.sun_strength / look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
+                look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 look.band,
             ],
             day_l: [look.unlit, look.sun_strength, 0.0, 0.0],
@@ -2787,6 +2790,7 @@ pub(crate) mod tests {
             day_sky: crate::weather::DaySky::Warm,
             star_bloom: 0.0,
             day_sky_brightness: 1.0,
+            night: crate::weather::NightLight::default(),
             fog_motion: crate::weather::FogMotion::default(),
             plants: None,
             drape_cords: crate::cord::DrapeCords::OFF,

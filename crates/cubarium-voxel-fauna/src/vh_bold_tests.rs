@@ -43,7 +43,6 @@ fn config() -> FaunaConfig {
     c.hunt.patrol = true;
     let pk = c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table");
     pk.pack_size = 1;
-    pk.tactics.enabled = true;
     c
 }
 
@@ -62,7 +61,7 @@ fn scene_with(stores: StartingStores, edit: impl FnOnce(&mut FaunaConfig)) -> (W
     fauna.set_births_enabled(false);
     let den = Site { x: 8, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores, heading_rad: EAST }));
-    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).expect("the adult").id;
+    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).expect("the adult").id;
     fauna.controllers.set(id, Box::new(Wait));
     place(&mut fauna, id, 2.0, LANE_Z, EAST);
     (world, fauna, Flora::new(FloraConfig::default()), id)
@@ -197,7 +196,7 @@ fn vh_bold_a_starving_hound_takes_prey_it_can_strike() {
     place(&mut fauna, prey, 3.5, LANE_Z, WEST);
     drive(&mut fauna, prey, 0.0, false);
     let took = step_until(&mut fauna, &world, &mut flora, 30 * crate::TICK_HZ, |f| {
-        f.packs()[0].target == Some(prey) || f.view().animal(prey).is_none_or(|p| p.wound > 0.0)
+        f.side().hounds.values().any(|h| h.target == Some(prey)) || f.view().animal(prey).is_none_or(|p| p.wound > 0.0)
     });
     assert!(animal(&fauna, id).emergency, "fixture: starving");
     assert!(took.is_some(), "the starving hound takes the grazer it can strike");

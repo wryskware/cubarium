@@ -875,6 +875,64 @@ static func video_memory_warns(state: int) -> bool:
 	return state == VIDEO_MEMORY_NOTICES.size() - 1
 
 
+## LOAD-FAIL: what the player reads when the world's graphics (the renderer's shader
+## pipelines) could not be prepared, or are slow to be: on the loading screen's line while it
+## is up, else held in the notices until the world is drawn. Plain words, the renderer's
+## reason in one line, and where the log is. A slow build is said from GRAPHICS_SLOW_S on.
+const GRAPHICS_SLOW_S := 10.0
+var _graphics_said := ""
+
+
+## The world view renderer's `graphics_state()` ({state, waited_s, reason}), or {} from a
+## renderer without it.
+func _graphics_state() -> Dictionary:
+	var r = world_view.get("renderer") if world_view != null else null
+	if r == null or not (r is Object) or not r.has_method("graphics_state"):
+		return {}
+	var g = r.graphics_state()
+	return g if g is Dictionary else {}
+
+
+## What to say of graphics state `g`, "" for nothing. `log_path`: where the log file is.
+static func graphics_text(g: Dictionary, log_path: String) -> String:
+	match str(g.get("state", "")):
+		"failed":
+			var why := str(g.get("reason", "")).strip_edges()
+			return "The graphics could not be prepared, so the world can't be shown.\nThe renderer said: %s\nThe log is at %s" \
+				% [why if why != "" else "no reason given", log_path]
+		"building":
+			var waited := float(g.get("waited_s", 0.0))
+			if waited >= GRAPHICS_SLOW_S:
+				return "Still preparing the graphics… (%d s so far)" % int(waited)
+	return ""
+
+
+## Whether state `g` is shown as a warning (a failure); a slow build is a plain notice.
+static func graphics_warns(g: Dictionary) -> bool:
+	return str(g.get("state", "")) == "failed"
+
+
+## The app's log file, as a full path.
+static func log_file_path() -> String:
+	var path := str(ProjectSettings.get_setting("debug/file_logging/log_path", "user://logs/godot.log"))
+	return ProjectSettings.globalize_path(path)
+
+
+## Once the loading screen is gone: the graphics' state held in the notices (or released).
+func _show_graphics() -> void:
+	if notices == null or loading == null:
+		return
+	var g := _graphics_state() if not loading.visible else {}
+	var text := graphics_text(g, log_file_path())
+	if text == _graphics_said:
+		return
+	_graphics_said = text
+	if text == "":
+		notices.release("graphics")
+	else:
+		notices.hold("graphics", text, graphics_warns(g))
+
+
 func close_all() -> void:
 	dialog.cancel()
 	picker.leave()
@@ -891,6 +949,7 @@ func _process(delta: float) -> void:
 	for n in session.take_notices():
 		_on_notice(n)
 	_show_video_memory()
+	_show_graphics()
 	for n in session.take_save_notices():
 		_on_autosave_notice(n)
 	for r in saves.files.take():
@@ -1479,6 +1538,10 @@ func _drive_load_bar() -> void:
 					line = "Preparing the view… (%s)" % warm["phase"]
 			else:
 				load_bar.timed(now)
+			# LOAD-FAIL: graphics that failed, or are slow, are said instead.
+			var graphics := graphics_text(_graphics_state(), log_file_path())
+			if graphics != "":
+				line = graphics
 		"done":
 			return
 	loading.show_progress(load_bar.value, line)
@@ -1521,7 +1584,8 @@ func _follow_loading() -> void:
 			seconds.erase("view")
 		record_load_s(_loading.get("key", ""), seconds)
 		_close_loading(false)
-	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false):
+	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false) \
+			and str(_graphics_state().get("state", "")) != "failed":
 		_loading["noted"] = true
 		loading.open(loading.said() + "\nPreparing the view for the first time on this build can take a minute.", false)
 

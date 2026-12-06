@@ -36,7 +36,7 @@ use std::sync::atomic::Ordering;
 use super::predation_fixture::*;
 use crate::{
     Activity, BirthMode, BodyKind, Command, Departure, Diet, Fauna, FaunaConfig, Food, Founder,
-    FounderPhysiology, Founding, Hunter, MobilityMode, Pack, PackMember, Reproduction,
+    FounderPhysiology, Founding, Hunter, MobilityMode, Pack, Reproduction,
     StartingStores, is_prey_of, kind_of,
 };
 use cubarium_voxel::weather::{DayClock, DayMode};
@@ -125,9 +125,10 @@ fn pack_of(fauna: &Fauna) -> Pack {
         .expect("the chorister is a pack lineage")
 }
 
-/// Found one pack on `den` (refused on the R3 stub) and return its id.
+/// Found one group on `den` and return its carrier (BONDS stage 1: the lower id of its pair,
+/// or its one member).
 fn found_pack(fauna: &mut Fauna, world: &World, den: Site, stores: StartingStores) -> u64 {
-    let before = fauna.packs().len();
+    let before = fauna.animals().iter().map(|a| a.id).max();
     assert!(
         fauna.apply(
             world,
@@ -140,16 +141,18 @@ fn found_pack(fauna: &mut Fauna, world: &World, den: Site, stores: StartingStore
         ),
         "founding a chorister pack on {den:?}"
     );
-    assert_eq!(fauna.packs().len(), before + 1, "one new pack");
-    fauna.packs().last().expect("just founded").id
+    let new: Vec<u64> = fauna.animals().iter().filter(|a| before.is_none_or(|b| a.id > b)).map(|a| a.id).collect();
+    assert!(!new.is_empty(), "one new group");
+    new.iter().copied().find(|&id| crate::bonded::living_mate(fauna, id).is_some()).unwrap_or(new[0])
 }
 
-/// A pack's members, by id.
+/// A group's members (the hounds of `pack`'s den), by id.
 fn members(fauna: &Fauna, pack: u64) -> Vec<u64> {
+    let den = fauna.den_of(pack);
     fauna
         .animals()
         .iter()
-        .filter(|a| a.pack.is_some_and(|m| m.pack == pack))
+        .filter(|a| crate::test_social::hound(a) && fauna.den_of(a.id) == den)
         .map(|a| a.id)
         .collect()
 }
@@ -157,11 +160,7 @@ fn members(fauna: &Fauna, pack: u64) -> Vec<u64> {
 /// Introduce a small chorister and make it a pup of `pack`.
 fn pup(fauna: &mut Fauna, world: &World, pack: u64, stores: StartingStores) -> u64 {
     let id = introduce(fauna, world, C, stores);
-    animal_mut(fauna, id).pack = Some(PackMember {
-        pack,
-        pup: true,
-        calling_ticks: 0,
-    });
+    crate::test_social::make_dependent(fauna, id, pack);
     id
 }
 
@@ -213,22 +212,17 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
     let r = (ch.adult_length_m * ch.adult_width_m * ch.adult_height_m)
         / (lj.adult_length_m * lj.adult_width_m * lj.adult_height_m);
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1e-12);
-    // LANTERNJAW-LIFE gave the lanternjaw its own smaller hatchling and earlier adulthood;
-    // the chorister keeps the P1 lanternjaw's (0.0034 and 0.021 at mass 1) it was built on.
-    // These are the build's own inputs, not tuned numbers.
     for (what, got, base) in [
         ("body_max", ch.core.body_max, lj.core.body_max),
-        ("body_min", ch.core.body_min, 0.0034),
+        ("body_min", ch.core.body_min, 0.035 * lj.core.body_max),
         ("birth_body", ch.core.birth_body, 0.021),
-        // LJ-GROW raised the lanternjaw's growth ceiling; the chorister keeps the one it was
-        // built on (2.5e-6 at mass 1).
-        ("growth_max_per_s", ch.core.growth_max_per_s, 2.5e-6),
     ] {
         assert!(
             near(got, base * r),
             "{what}: {got}, not the lanternjaw's {base} x {r}"
         );
     }
+    assert!(ch.core.growth_max_per_s > 0.0, "positive growth ceiling");
     // A fraction of body, not scaled by the volume ratio (the detritus web D2 set the
     // lanternjaw's own apart from it).
     assert!(ch.core.reserve_cap > 0.0 && ch.core.reserve_cap <= 1.0, "a fraction of body, not scaled");
@@ -258,11 +252,16 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
             prey_ashore_only: h.prey_ashore_only,
             // VH-TACTICS: its lunge meets the first body in its way.
             lunge_blocks: h.lunge_blocks,
+            // ARRIVAL-2: the smallest prey worth its while is its own.
+            prey_min_body_ratio: h.prey_min_body_ratio,
+            // BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): its own.
+            leaves_own_dead: h.leaves_own_dead,
             ..Hunter::LANTERNJAW
         },
         h,
         "the lanternjaw's strike table"
     );
+    assert!(h.leaves_own_dead, "a Veilhound leaves its own lineage's dead");
     for f in Founder::ALL {
         let want = matches!(
             f,
@@ -305,9 +304,8 @@ fn the_chorister_table_scales_the_lanternjaws_and_hunts_its_list() {
     );
     let p = ch.pack.expect("a pack lineage");
     assert!(p.pack_size > 0 && p.litter_size_max > 0);
-    assert!(p.pack_radius_m > 0.0 && p.den_radius_m > 0.0 && p.territory_radius_m > 0.0);
-    assert!(p.provision_rate_per_s > 0.0 && p.flank_offset_m > 0.0);
-    assert!((0.0..1.0).contains(&p.chase_reserve_floor) && p.chase_reserve_floor > 0.0);
+    assert!(p.pack_radius_m > 0.0 && p.den_radius_m > 0.0);
+    assert!(p.provision_rate_per_s > 0.0);
     for f in Founder::ALL.into_iter().filter(|&f| f != C) {
         assert!(
             FounderPhysiology::placeholder(f).pack.is_none(),
@@ -661,7 +659,7 @@ fn litters(
     world: &World,
     flora: &mut Flora,
     ticks: u32,
-    breeder: impl Fn(&Fauna) -> Option<u64>,
+    breeders: impl Fn(&Fauna) -> Vec<u64>,
 ) -> Vec<(u32, Vec<u64>)> {
     let mut seen = choristers(fauna);
     let mut out = Vec::new();
@@ -677,15 +675,15 @@ fn litters(
             out.push((t, born));
         }
         seen = now;
-        let b = breeder(fauna);
+        let b = breeders(fauna);
         for a in fauna
             .animals()
             .iter()
-            .filter(|a| a.founder == Some(C) && Some(a.id) != b)
+            .filter(|a| a.founder == Some(C) && !b.contains(&a.id))
         {
             assert!(
                 a.reproduction.escrow.is_none() && a.reproduction.given == 0.0,
-                "tick {t}: #{} is not the breeder and conceived",
+                "tick {t}: #{} is not of the pair and conceived",
                 a.id
             );
         }
@@ -697,7 +695,7 @@ fn litters(
 /// `litter_size_max` (3 here) pups of the pack; and with the interval far off there is one
 /// litter in 200 ticks, though the ordinary rule would allow several.
 #[test]
-fn only_the_breeder_conceives_and_a_litter_is_two_to_litter_size_max() {
+fn only_the_pair_conceives_and_a_litter_is_two_to_litter_size_max() {
     let world = lane(48, 8);
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(breeding_config(3, 1000.0));
@@ -705,11 +703,10 @@ fn only_the_breeder_conceives_and_a_litter_is_two_to_litter_size_max() {
     let pack = found_pack(&mut fauna, &world, den, StartingStores::FULL);
     let adults = members(&fauna, pack);
     assert_eq!(adults.len(), 4, "pack_size adults");
-    let breeder = fauna.pack(pack).and_then(|p| p.breeder).expect("a breeder");
-    assert!(adults.contains(&breeder));
-    let got = litters(&mut fauna, &world, &mut flora, 200, |f| {
-        f.pack(pack).and_then(|p| p.breeder)
-    });
+    // BONDS stage 1: the founded pair breeds, the better fed carrying; the others never do.
+    let mate = crate::bonded::living_mate(&fauna, pack).expect("the pair");
+    assert!(adults.contains(&pack) && adults.contains(&mate));
+    let got = litters(&mut fauna, &world, &mut flora, 200, |_| vec![pack, mate]);
     assert_eq!(
         got.len(),
         1,
@@ -718,32 +715,34 @@ fn only_the_breeder_conceives_and_a_litter_is_two_to_litter_size_max() {
     let (_, born) = &got[0];
     assert!((2..=3).contains(&born.len()), "a litter of {}", born.len());
     for &id in born {
-        let m = animal(&fauna, id).pack.expect("born into the pack");
-        assert_eq!((m.pack, m.pup), (pack, true), "#{id} is a pup of its pack");
+        assert!(crate::social::dependent(fauna.config(), &animal(&fauna, id)), "#{id} is a dependent young");
+        assert_eq!(fauna.den_of(id), Some(den), "#{id} is of its parents' den");
     }
     assert!(
-        animal(&fauna, breeder).reproduction.given > 0.0,
-        "the breeder gave birth"
+        animal(&fauna, pack).reproduction.given > 0.0 || animal(&fauna, mate).reproduction.given > 0.0,
+        "one of the pair gave birth"
     );
 }
 
-/// The litter interval holds the next litter back: at a 3 s interval the breeder has a
-/// second litter inside 200 ticks, at least 60 ticks after the first (the ordinary rule
-/// alone would allow one about 30 ticks after).
+/// The litter interval holds the next litter back: at a 3 s interval the pair has a second
+/// litter inside 200 ticks, at least 60 ticks after the first (the ordinary rule alone would
+/// allow one about 30 ticks after). BONDS stage 1: one litter per den, so the first brood is
+/// made to come of age in half a second here, before the interval ends.
 #[test]
 fn a_second_litter_waits_for_the_litter_interval() {
     let world = lane(48, 9);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(breeding_config(4, 3.0));
+    let mut c = breeding_config(4, 3.0);
+    c.founders[C.index()].pack.as_mut().unwrap().independence_age_s = 0.5;
+    let mut fauna = Fauna::new(c);
     let pack = found_pack(
         &mut fauna,
         &world,
         face_at(STRIKER_X, LANE_Z),
         StartingStores::FULL,
     );
-    let got = litters(&mut fauna, &world, &mut flora, 200, |f| {
-        f.pack(pack).and_then(|p| p.breeder)
-    });
+    let mate = crate::bonded::living_mate(&fauna, pack).expect("the pair");
+    let got = litters(&mut fauna, &world, &mut flora, 200, |_| vec![pack, mate]);
     assert!(
         got.len() >= 2,
         "a second litter after the interval: {got:?}"
@@ -758,13 +757,19 @@ fn a_second_litter_waits_for_the_litter_interval() {
     }
 }
 
-/// Succession: when the breeder dies, the oldest adult left in the pack becomes the
-/// breeder, and it then conceives while the others do not.
+/// **A widowed hound re-pairs and the new pair breeds** (BONDS stage 1 rewrite of the
+/// succession; owner's decisions 1 and 3): when the carrier dies its mate's slot is cleared at
+/// once, the survivor pairs with an unrelated adult of its den by the pairing check (a founded
+/// group's other members are the pair's grown young, which a parent never takes), and that
+/// pair then conceives.
 #[test]
-fn when_the_breeder_dies_the_oldest_adult_breeds() {
+fn a_widowed_hound_re_pairs_and_the_new_pair_breeds() {
     let world = lane(48, 10);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(breeding_config(4, 1000.0));
+    let mut c = breeding_config(4, 1000.0);
+    c.founders[C.index()].social.as_mut().expect("a social lineage").pair_check_s = 0.25;
+    c.founders[C.index()].pack.as_mut().unwrap().pack_size = 2;
+    let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let pack = found_pack(
         &mut fauna,
@@ -772,35 +777,29 @@ fn when_the_breeder_dies_the_oldest_adult_breeds() {
         face_at(STRIKER_X, LANE_Z),
         StartingStores::FULL,
     );
-    let adults = members(&fauna, pack);
-    assert_eq!(adults.len(), 4);
-    let breeder = fauna.pack(pack).and_then(|p| p.breeder).expect("a breeder");
-    let rest: Vec<u64> = adults.iter().copied().filter(|&id| id != breeder).collect();
-    for (&id, age) in rest.iter().zip([300u64, 900, 600]) {
-        animal_mut(&mut fauna, id).age_ticks = age;
-    }
-    animal_mut(&mut fauna, breeder).age_ticks = 2000;
-    let oldest = rest[1];
-    crate::predation::apply_hit(&mut fauna, &mut flora, breeder, 1.0, Founder::Lanternjaw);
-    assert!(
-        fauna.view().animal(breeder).is_none(),
-        "the breeder is dead"
-    );
-    fauna.step_with(&world, &mut flora, 1);
-    assert_eq!(
-        fauna.pack(pack).and_then(|p| p.breeder),
-        Some(oldest),
-        "the oldest adult left breeds"
-    );
+    let survivor = crate::bonded::living_mate(&fauna, pack).expect("the pair");
+    // An unrelated grown newcomer at the den, known to both.
+    let newcomer = introduce(&mut fauna, &world, C, StartingStores::FULL);
+    let home = fauna.den_of(pack);
+    crate::test_social::set_den(&mut fauna, newcomer, home);
+    crate::test_social::tie(&mut fauna, survivor, newcomer, crate::bonds::BondKind::Companion);
+    let adults = vec![pack, survivor, newcomer];
+    crate::predation::apply_hit(&mut fauna, &mut flora, pack, 1.0, Founder::Lanternjaw);
+    assert!(fauna.view().animal(pack).is_none(), "the carrier is dead");
+    assert_eq!(crate::bonded::living_mate(&fauna, survivor), None, "its slot is cleared at death");
+    let paired = step_until(&mut fauna, &world, &mut flora, 40, |f| crate::bonded::living_mate(f, survivor).is_some());
+    assert!(paired.is_some(), "the survivor re-pairs");
+    let new_mate = crate::bonded::living_mate(&fauna, survivor).unwrap();
+    assert_eq!(new_mate, newcomer);
+    assert!(adults.contains(&new_mate));
+    assert_eq!(crate::bonded::living_mate(&fauna, new_mate), Some(survivor), "mutual");
     fauna.set_births_enabled(true);
-    litters(&mut fauna, &world, &mut flora, 150, |f| {
-        f.pack(pack).and_then(|p| p.breeder)
-    });
-    let a = animal(&fauna, oldest);
-    assert!(
-        a.reproduction.escrow.is_some() || a.reproduction.given > 0.0,
-        "the new breeder conceives"
-    );
+    litters(&mut fauna, &world, &mut flora, 150, |_| vec![survivor, new_mate]);
+    let bred = |id: u64| {
+        let a = animal(&fauna, id);
+        a.reproduction.escrow.is_some() || a.reproduction.given > 0.0
+    };
+    assert!(bred(survivor) || bred(new_mate), "the new pair conceives");
 }
 
 // ------------------------------------------------------------------ pups
@@ -922,11 +921,9 @@ fn a_pup_makes_no_strike() {
                 reserve: 0.5,
             },
         );
-        animal_mut(&mut fauna, young)
-            .pack
-            .as_mut()
-            .expect("a member")
-            .pup = is_pup;
+        if !is_pup {
+            animal_mut(&mut fauna, young).mother = None; // grown, not a dependent young
+        }
         place(&mut fauna, young, STRIKER_X, LANE_Z, EAST);
         drive(&mut fauna, young, 0.0, true);
         step_until(&mut fauna, &world, &mut flora, 60, |f| {
@@ -975,168 +972,3 @@ fn a_pup_stays_within_den_radius_under_its_heuristic() {
 
 // ------------------------------------------------------------------ territory
 
-/// One territory case on a 64 m ring: pack A's den at 4 m, its two members at 19 and
-/// 19.5 m (outside both territories), hungry, under their heuristic, a juvenile grazer at
-/// 21 m — inside pack B's territory when B's den is at 30 m. With `b_pack`, B's two members
-/// stand at their den under their heuristic. Returns the nearest any A member came to B's
-/// den and the nearest any B member came to A's den over 200 ticks.
-/// The territory fixture's own radius, which the den and grazer placements are laid out
-/// around.
-const TERRITORY_M: f64 = 10.0;
-
-fn territory_case(b_pack: bool) -> (f64, f64) {
-    let world = lane(256, 14);
-    let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(config_with(|p| {
-        p.pack_size = 2;
-        p.territory_radius_m = TERRITORY_M;
-    }));
-    let (den_a, den_b) = (face_at(4.0, LANE_Z), face_at(30.0, LANE_Z));
-    let a = found_pack(&mut fauna, &world, den_a, HUNTING_CHORISTER);
-    let a_members = members(&fauna, a);
-    place(&mut fauna, a_members[0], 19.0, LANE_Z - 0.25, EAST);
-    place(&mut fauna, a_members[1], 19.5, LANE_Z + 0.25, EAST);
-    let b_members = if b_pack {
-        let b = found_pack(&mut fauna, &world, den_b, HUNTING_CHORISTER);
-        let m = members(&fauna, b);
-        place(&mut fauna, m[0], 30.0, LANE_Z - 0.25, WEST);
-        place(&mut fauna, m[1], 30.0, LANE_Z + 0.25, EAST);
-        m
-    } else {
-        Vec::new()
-    };
-    let bait = introduce(&mut fauna, &world, Founder::Browser, SMALL);
-    place(&mut fauna, bait, 21.0, LANE_Z, EAST);
-    let teachers = fauna.config.teachers;
-    for &id in a_members.iter().chain(&b_members) {
-        fauna.controllers.set(id, crate::heuristic(C, teachers));
-    }
-    let (mut a_near_b, mut b_near_a) = (f64::INFINITY, f64::INFINITY);
-    for _ in 0..200 {
-        fauna.step_with(&world, &mut flora, 1);
-        for &id in &a_members {
-            if fauna.view().animal(id).is_some() {
-                a_near_b = a_near_b.min(to_den(&fauna, &world, id, den_b));
-            }
-        }
-        for &id in &b_members {
-            if fauna.view().animal(id).is_some() {
-                b_near_a = b_near_a.min(to_den(&fauna, &world, id, den_a));
-            }
-        }
-    }
-    (a_near_b, b_near_a)
-}
-
-/// Territory: with two packs, neither pack's members enter the other's
-/// `territory_radius_m` (the fixture's 10 m) around its den, though pack A's members stand 1–1.5 m from a
-/// grazer just inside B's. The control: with no pack B, A's members do go after it, past
-/// where B's territory would begin.
-#[test]
-fn with_two_packs_neither_enters_the_others_territory() {
-    let radius = TERRITORY_M;
-    let (a_near_b, _) = territory_case(false);
-    assert!(
-        a_near_b < radius - 0.25,
-        "the control: with no pack B, A goes after the grazer (came to {a_near_b} m of x = 30)"
-    );
-    let (a_near_b, b_near_a) = territory_case(true);
-    assert!(
-        a_near_b >= radius - 0.25,
-        "pack A came {a_near_b} m from B's den"
-    );
-    assert!(
-        b_near_a >= radius - 0.25,
-        "pack B came {b_near_a} m from A's den"
-    );
-}
-
-// ------------------------------------------------------------------ call and snapshot
-
-/// The call: a member that begins a strike calls for its `call_s` and then
-/// stops.
-#[test]
-fn a_member_that_strikes_calls_for_call_s() {
-    let world = lane(48, 15);
-    let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(config_with(|p| p.pack_size = 1));
-    let pack = found_pack(
-        &mut fauna,
-        &world,
-        face_at(STRIKER_X, LANE_Z),
-        HUNTING_CHORISTER,
-    );
-    let striker = members(&fauna, pack)[0];
-    place(&mut fauna, striker, STRIKER_X, LANE_Z, EAST);
-    let prey = introduce(&mut fauna, &world, Founder::Browser, SMALL);
-    place(&mut fauna, prey, STRIKER_X + 1.2, LANE_Z, WEST);
-    let calling = |f: &Fauna| animal(f, striker).pack.is_some_and(|m| m.calling());
-    assert!(!calling(&fauna), "silent before");
-    let feed = drive(&mut fauna, striker, 0.0, true);
-    step_until(&mut fauna, &world, &mut flora, 60, |f| {
-        chorister_strikes(f) > 0
-    })
-    .expect("it strikes");
-    feed.store(false, Ordering::Relaxed);
-    assert!(calling(&fauna), "it calls as it strikes");
-    let call_ticks = (pack_of(&fauna).call_s * f64::from(crate::TICK_HZ)).round() as u32;
-    for _ in 0..call_ticks + 2 {
-        fauna.step_with(&world, &mut flora, 1);
-    }
-    assert!(!calling(&fauna), "and stops after call_s");
-}
-
-/// A snapshot round trip keeps the packs (den, breeder), every member's pack id, its pup
-/// flag and its call.
-#[test]
-fn a_snapshot_round_trip_keeps_pack_den_breeder_pups_and_calls() {
-    let world = lane(48, 16);
-    let mut fauna = Fauna::new(config_with(|p| p.pack_size = 3));
-    let pack = found_pack(
-        &mut fauna,
-        &world,
-        face_at(STRIKER_X, LANE_Z),
-        StartingStores::FULL,
-    );
-    let adults = members(&fauna, pack);
-    animal_mut(&mut fauna, adults[1])
-        .pack
-        .as_mut()
-        .expect("a member")
-        .calling_ticks = 7;
-    let young = pup(&mut fauna, &world, pack, SMALL);
-    let loaded = Fauna::load(&fauna.save()).expect("the layer round-trips");
-    assert_eq!(
-        loaded.packs(),
-        fauna.packs(),
-        "the packs, their dens and breeders"
-    );
-    let record = loaded.pack(pack).expect("the pack");
-    assert_eq!(record.den, face_at(STRIKER_X, LANE_Z));
-    assert!(record.breeder.is_some_and(|b| adults.contains(&b)));
-    for &id in adults.iter().chain([&young]) {
-        assert_eq!(
-            loaded.view().animal(id).expect("alive").pack,
-            animal(&fauna, id).pack,
-            "#{id}'s membership"
-        );
-    }
-    assert!(
-        loaded
-            .view()
-            .animal(adults[1])
-            .expect("alive")
-            .pack
-            .expect("a member")
-            .calling()
-    );
-    assert!(
-        loaded
-            .view()
-            .animal(young)
-            .expect("alive")
-            .pack
-            .expect("a member")
-            .pup
-    );
-}

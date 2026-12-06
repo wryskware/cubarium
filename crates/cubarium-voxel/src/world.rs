@@ -321,6 +321,12 @@ impl<'a> VoxelView<'a> {
         self.config.climate.year(&self.config.day, self.tick)
     }
 
+    /// The Core's dry-season clock state at this view's tick
+    /// ([`crate::weather::Climate::dry_season_clock`]).
+    pub fn dry_season_clock(&self) -> crate::weather::DrySeasonClock {
+        self.config.climate.dry_season_clock(&self.config.day, self.tick)
+    }
+
     /// **DOOR-ROUTE: this view as a lineage that passes doors reads it** (the colonist's):
     /// every solidity query — [`VoxelView::is_solid`], [`VoxelView::is_support`], the column
     /// queries, the wet-over-solid masks — answers by [`Material::blocks`]`(true)`, so a door

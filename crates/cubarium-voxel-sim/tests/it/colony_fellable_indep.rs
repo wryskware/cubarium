@@ -99,7 +99,13 @@ fn a_tree_in_turf_is_the_target_and_felling_it_leaves_the_turf() {
     for way in [Way::CrownOverTurf, Way::TreeBeneathTurf] {
         let world = flat_world(32, 12);
         let site = Site { x: 12, y: SUPPORT_Y, z: 6 };
-        let (flora, tree, turf) = tree_in_turf(&world, FloraConfig::default(), site, way);
+        let mut fc = FloraConfig::default();
+        // Hand fixture: make the young tree smaller than the turf on TreeBeneathTurf so the
+        // store's room lies cleanly between the two stands in either arrangement.
+        if way == Way::TreeBeneathTurf {
+            fc.springturf.wood_max = 4.0 * fc.vaulttree.alive_min;
+        }
+        let (flora, tree, turf) = tree_in_turf(&world, fc, site, way);
         assert!(jobs::fell::target(&flora, tree, site), "{way:?}: the tree is a fell target");
         assert!(!jobs::fell::target(&flora, turf, site), "{way:?}: the turf is not");
         let fraction = flora.config().fell_wood_fraction;
@@ -146,7 +152,13 @@ fn the_fell_store_gate_reads_the_named_trees_wood() {
     for way in [Way::TreeBeneathTurf, Way::CrownOverTurf] {
         let world = flat_world(32, 12);
         let site = Site { x: 12, y: SUPPORT_Y, z: 6 };
-        let (flora, tree, turf) = tree_in_turf(&world, FloraConfig::default(), site, way);
+        let mut fc = FloraConfig::default();
+        // Hand fixture: make the young tree smaller than the turf on TreeBeneathTurf so the
+        // store's room lies cleanly between the two stands in either arrangement.
+        if way == Way::TreeBeneathTurf {
+            fc.springturf.wood_max = 4.0 * fc.vaulttree.alive_min;
+        }
+        let (flora, tree, turf) = tree_in_turf(&world, fc, site, way);
         let wood = |id| flora.view().stands.iter().find(|s| s.id == id).unwrap().wood;
         let (tw, gw) = (wood(tree), wood(turf));
         let room = (tw * gw).sqrt();

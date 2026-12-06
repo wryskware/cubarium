@@ -416,6 +416,12 @@ fn flush_config() -> FaunaConfig {
     fl.flush_burst_s = 0.3;
     fl.flush_s = 3.0;
     c.light.loom_tau_s = 1.0;
+    // A mechanism fixture: the Veilhound's smallest prey worth its while off, so it still
+    // strikes a bellwing (ARRIVAL-2's shipped 0.05 leaves bellwings off its list; that rule
+    // has its own test, `prey_size_tests`).
+    if let Some(h) = c.founders[VH.index()].hunter.as_mut() {
+        h.prey_min_body_ratio = 0.0;
+    }
     c
 }
 
@@ -727,6 +733,11 @@ fn circadian_with_its_bail_lane_is_the_same_at_one_thread_and_four() {
     assert!(hounds.len() >= 2, "fixture: pack adults");
     for (n, &id) in hounds.iter().enumerate() {
         place(&mut f, id, 18.0 + 0.7 * n as f64, 0.5 + 0.4 * (n % 5) as f64, EAST);
+        // BONDS-PATROL: fed (a hound with an empty stomach is hungry and stays up).
+        let gut = f.config.founder(VH).gut;
+        let mut a = animal_mut(&mut f, id);
+        let full = gut.full_tolerance * gut.capacity(a.body);
+        a.stomach.pools[crate::Food::Carrion.index()].organic = full;
     }
     for n in 0..6 {
         let id = introduce(&mut f, &world, SP, StartingStores::FULL);

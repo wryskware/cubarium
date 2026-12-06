@@ -403,7 +403,7 @@ fn donors_fund_and_send_packages_alike_on_either_clock() {
     let mut c = FloraConfig::default();
     {
         let sc = c.species_mut(Species::Bloomcrown);
-        sc.propagule_rate = 0.01;
+        sc.propagule_rate = 0.01 * (sc.wood_max / 0.6);
         sc.seed_mass = 1;
         sc.donor_reserve_floor = 0.0;
     }

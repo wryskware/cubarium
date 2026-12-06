@@ -84,8 +84,7 @@ impl Default for Herding {
 }
 
 /// **Each lineage's group pull** (HERD-PULL), placeholders at the terrarium's scale, untuned:
-/// - the frondgrazer: comfortable within 3 m of a herd-mate (four of its 0.75 m lengths; the
-///   pack's `select_kin_m`, so a herd-mate inside it already lowers a pack's prospect on it),
+/// - the frondgrazer: comfortable within 3 m of a herd-mate (four of its 0.75 m lengths),
 ///   inside the 5 m it sees a still body at; half its turn leans back beyond it; a herd of more
 ///   than four known draws it less; it remembers where it last saw one for a minute;
 /// - the loftstrider: every age (LS-DEFEND, §3.1; a calf only before), within 6 m of its

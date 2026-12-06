@@ -243,13 +243,12 @@ pub struct Census {
     pub reserve: f64,
 }
 
-/// **One pack** of a pack lineage (`PackRecord`, the sim's `pack.rs`): when its breeder last
-/// littered. The pack's adults are the lineage's; a pack is dropped when the lineage has
-/// fewer adults than packs (the sim drops a pack with no adult left).
+/// One group in the food-web approximation. Its adults are counted with the lineage,
+/// and the model drops groups once there are fewer adults than groups.
 #[derive(Clone, Copy, Debug)]
 pub struct PackState {
     pub last_litter_s: f64,
-    /// Its breeding season's count (LIFE-HISTORY, `PackRecord::season`).
+    /// The group's count for the current breeding season.
     pub season: cubarium_voxel_fauna::Season,
 }
 
@@ -460,6 +459,12 @@ impl FaunaModel {
     pub fn year(&self) -> Option<cubarium_voxel::weather::Year> {
         let tick = (self.t_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round().max(0.0) as u64;
         self.climate.year(&self.day, tick)
+    }
+
+    /// The Core's dry-season clock state now ([`cubarium_voxel::weather::Climate::dry_season_clock`]).
+    pub fn dry_season_clock(&self) -> cubarium_voxel::weather::DrySeasonClock {
+        let tick = (self.t_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round().max(0.0) as u64;
+        self.climate.dry_season_clock(&self.day, tick)
     }
 
     pub fn phys(&self, f: Founder) -> &FounderPhysiology {
@@ -1271,13 +1276,42 @@ impl FaunaModel {
                 let total: f64 = hosts.iter().map(|(_, n)| n).sum();
                 if hatch > 0.0 && total > 0.0 {
                     e.n -= hatch;
-                    for (g, n) in hosts {
-                        let mut c = Cohort::new(hatch * n / total, sc.body_min, (e.organic - sc.body_min).max(0.0));
-                        c.native = true;
-                        c.host = Some(g);
-                        self.ledger[e.lineage.index()].riders_attached += c.n;
-                        self.ledger[e.lineage.index()].hatched += c.n;
-                        hatchlings.push((e.lineage, c));
+                    let reserve = (e.organic - sc.body_min).max(0.0);
+                    if self.draws.is_twin() {
+                        let count = hatch.round() as u64;
+                        let mut per_host = vec![0u64; hosts.len()];
+                        for _ in 0..count {
+                            let mut pick = self.draws.unit() * total;
+                            let mut chosen = hosts.len() - 1;
+                            for (idx, &(_, n)) in hosts.iter().enumerate() {
+                                pick -= n;
+                                if pick <= 0.0 {
+                                    chosen = idx;
+                                    break;
+                                }
+                            }
+                            per_host[chosen] += 1;
+                        }
+                        for ((g, _), k) in hosts.into_iter().zip(per_host) {
+                            if k == 0 {
+                                continue;
+                            }
+                            let mut c = Cohort::new(k as f64, sc.body_min, reserve);
+                            c.native = true;
+                            c.host = Some(g);
+                            self.ledger[e.lineage.index()].riders_attached += c.n;
+                            self.ledger[e.lineage.index()].hatched += c.n;
+                            hatchlings.push((e.lineage, c));
+                        }
+                    } else {
+                        for (g, n) in hosts {
+                            let mut c = Cohort::new(hatch * n / total, sc.body_min, reserve);
+                            c.native = true;
+                            c.host = Some(g);
+                            self.ledger[e.lineage.index()].riders_attached += c.n;
+                            self.ledger[e.lineage.index()].hatched += c.n;
+                            hatchlings.push((e.lineage, c));
+                        }
                     }
                 }
             }
@@ -1529,10 +1563,11 @@ impl FaunaModel {
         let hi = t.litter_size_max.max(1);
         let lo = if t.litter_by_condition { 1 } else { hi.min(2) };
         let year = self.year();
+        let dry = self.dry_season_clock();
         let floor = t.breed_reserve_fraction.clamp(0.0, 1.0);
         for k in 0..self.packs[f.index()].len() {
             // LIFE-HISTORY: the pack's breeding season.
-            if !rule.season_allows(year, self.packs[f.index()][k].season) {
+            if !rule.season_allows_in(year, dry, self.packs[f.index()][k].season) {
                 continue;
             }
             if self.pops[f.index()].iter().any(|c| c.breeder_of == Some(k)) {

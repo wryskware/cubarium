@@ -58,7 +58,7 @@ pub(crate) fn listing(root: &Path) -> Value {
 /// ticket for [`take`] at once.
 pub(crate) fn send(root: PathBuf, read: fn(&Path) -> Value) -> u64 {
     let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
-    forget_old(&mut lists, Instant::now());
+    forget_old(&mut lists, Instant::now(), None);
     lists.next += 1;
     let ticket = lists.next;
     let for_thread = root.clone();
@@ -94,16 +94,19 @@ fn take_at(ticket: u64, now: Instant) -> Taken {
             Listing::Reading(t) => Taken::Ready(t.join().unwrap_or(Value::Array(Vec::new()))),
         },
     };
-    forget_old(&mut lists, now);
+    // Never the ticket just asked for: its reading may end between the look above and here,
+    // and its asker is still waiting for it.
+    forget_old(&mut lists, now, Some(ticket));
     taken
 }
 
-/// Forget the listings read and asked for more than [`KEEP`] ago (joining their threads).
-fn forget_old(lists: &mut Lists, now: Instant) {
+/// Forget the listings read and asked for more than [`KEEP`] ago (joining their threads),
+/// except `waited`'s.
+fn forget_old(lists: &mut Lists, now: Instant, waited: Option<u64>) {
     let mut kept = Vec::with_capacity(lists.asked.len());
     for a in lists.asked.drain(..) {
         let done = !matches!(&a.listing, Listing::Reading(t) if !t.is_finished());
-        if done && now.duration_since(a.since) >= KEEP {
+        if done && Some(a.ticket) != waited && now.duration_since(a.since) >= KEEP {
             if let Listing::Reading(t) = a.listing {
                 let _ = t.join();
             }

@@ -57,6 +57,23 @@ pub(super) fn small_world() -> (World, Flora, Fauna) {
 // --- Queries ----------------------------------------------------------------------------
 
 #[test]
+fn inspector_reads_the_founded_pair_and_every_bond() {
+    use cubarium_voxel_fauna::{bonds::BondKind, StartingStores};
+    let (world, flora, mut fauna) = small_world();
+    let den = Site { x: 4, y: 2, z: 4 };
+    let ids = fauna.found_group(&world, den, Founder::Chorister, StartingStores::FULL, 0.0, 3);
+    let row = query::animal(&fauna, ids[0]).unwrap();
+    assert_eq!(row.row.pack, Some(ids[0]));
+    assert_eq!(row.mate, Some(ids[1]));
+    assert_eq!(row.den, Some([den.x, den.y, den.z]));
+    assert_eq!(row.bonds.iter().map(|b| (b.peer, b.kind, b.strength)).collect::<Vec<_>>(),
+        [(ids[1], BondKind::Mate, 1.0), (ids[2], BondKind::Young, 1.0)]);
+    let social = query::populations(&flora, &fauna).social;
+    assert_eq!((social.packs, social.pairs, social.loners), (1, 1, 0));
+    assert_eq!(social.dependants_by_group, [(ids[0], 0)]);
+}
+
+#[test]
 fn populations_count_each_body_in_the_stage_its_config_puts_it() {
     let (world, mut flora, mut fauna) = small_world();
     let lj = fauna.config().founder(Founder::Lanternjaw).core.reproduction;
@@ -274,7 +291,6 @@ fn body(id: u64, founder: Founder) -> BodyState {
         striking: None,
         escrow: false,
         given: 0.0,
-        pack: None,
         riding: None,
         native: false,
         submerged: false,
@@ -552,11 +568,9 @@ fn wounds_strikes_maturing_and_dens_are_recorded_as_they_change() {
     let mut r = LifeRecorder::new();
     let mut young = body(1, Founder::Chorister);
     young.stage = LifeStage::Pup;
-    young.pack = Some(9);
     let mut hunter = body(2, Founder::Chorister);
-    hunter.pack = Some(9);
     let mut c = census(10, vec![young, hunter]);
-    c.dens.push((9, Site { x: 0, y: 2, z: 0 }));
+    c.dens.extend([1, 2].map(|id| (id, Site { x: 0, y: 2, z: 0 })));
     r.observe_census(&mut c);
     r.take_events();
 
@@ -564,7 +578,7 @@ fn wounds_strikes_maturing_and_dens_are_recorded_as_they_change() {
     young.wound = 0.3;
     hunter.striking = Some(1);
     let mut c = census(11, vec![young, hunter]);
-    c.dens.push((9, Site { x: 3, y: 2, z: 0 }));
+    c.dens.extend([1, 2].map(|id| (id, Site { x: 3, y: 2, z: 0 })));
     r.observe_census(&mut c);
     let ev = r.take_events();
     let k = kinds(&ev, 1);

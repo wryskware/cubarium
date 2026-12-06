@@ -1920,11 +1920,37 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.plant_drawn()
     }
 
+    /// DEV-ROWS: a torus's distance haze and horizon from `light` (`[light] torus_haze_*`,
+    /// `horizon*`), in the renderer's numbers and the render core's haze, from the next
+    /// picture.
+    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.torus_haze_enabled = light.torus_haze_enabled;
+        params.torus_haze_start_worlds = light.torus_haze_start_worlds;
+        params.torus_haze_ramp_worlds = light.torus_haze_ramp_worlds;
+        params.torus_haze_curve = light.torus_haze_curve;
+        params.horizon = horizon_of(light);
+        self.renderer.set_params(params)?;
+        if let Some((core, _)) = &mut self.core {
+            core.set_torus_haze(light.torus_haze_enabled, light.torus_haze_start_worlds,
+                light.torus_haze_ramp_worlds, light.torus_haze_curve);
+        }
+        Ok(())
+    }
+
     /// Capture-only: draw the lit tier's derived water flow field over the water instead
     /// of the water (`VoxelParams::debug_flow`). Never set by the live display.
     pub fn set_debug_flow(&mut self, on: bool) -> Result<()> {
         let mut params = self.renderer.params();
         params.debug_flow = on;
+        self.renderer.set_params(params)
+    }
+
+    /// Capture-only (NIGHT-LIGHT): draw the nights with this sky light instead of the
+    /// config's `[light] night_*`. Never set by the live display.
+    pub fn set_night_light(&mut self, night: cubarium_gpu::weather::NightLight) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.night = night;
         self.renderer.set_params(params)
     }
 
@@ -5367,6 +5393,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         },
         star_bloom: cfg.light.star_bloom.max(0.0),
         day_sky_brightness: cfg.light.day_sky_brightness.clamp(0.0, 2.0),
+        night: night_light(&cfg.light),
         fog_motion: cubarium_gpu::weather::FogMotion {
             mode: match cfg.light.fog_motion {
                 crate::voxel::FogMotionKind::Fixed => cubarium_gpu::weather::FogMode::Fixed,
@@ -5382,6 +5409,18 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         drape_cords: cfg.drape.renderer(),
         film: cfg.water.depth_film(cfg.sim.world.voxel_m),
         built: cfg.built.look(),
+    }
+}
+
+/// `[light] night_direct`, `night_direct_colour` and `night_ambient` as the renderer takes
+/// them: strengths at 0 or more, the colour in linear light.
+pub fn night_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::NightLight {
+    cubarium_gpu::weather::NightLight {
+        direct: light.night_direct.max(0.0),
+        colour: light.night_direct_colour.map(|[r, g, b]| {
+            cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b]))
+        }),
+        ambient: light.night_ambient.max(0.0),
     }
 }
 

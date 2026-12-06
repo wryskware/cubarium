@@ -176,11 +176,13 @@ fn close(got: f64, want: f64, tol: f64) -> bool {
 #[test]
 fn crowns_are_the_same_physical_size_on_both_grids() {
     for species in Species::ALL {
-        let sc = FloraConfig::default().species(species).clone();
+        let coarse_sc = FloraConfig::for_voxel_size(0.25).species(species).clone();
+        let fine_sc = FloraConfig::for_voxel_size(0.125).species(species).clone();
         for wf in [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.75, 1.0] {
-            let wood = (wf * sc.wood_max).max(sc.alive_min);
-            let fine = crown(0.125, species, wood);
-            let coarse = crown(0.25, species, wood);
+            let fine_wood = (wf * fine_sc.wood_max).max(fine_sc.alive_min);
+            let coarse_wood = (wf * coarse_sc.wood_max).max(coarse_sc.alive_min);
+            let fine = crown(0.125, species, fine_wood);
+            let coarse = crown(0.25, species, coarse_wood);
             assert!(
                 close(fine.height_m, coarse.height_m, 1e-9)
                     && close(fine.radius_m, coarse.radius_m, 1e-9),
@@ -196,8 +198,9 @@ fn crowns_are_the_same_physical_size_on_both_grids() {
 #[test]
 fn crowns_are_at_the_ladder_in_metres_on_both_grids() {
     for (species, h, r) in LADDER {
-        let wmax = wood_max(species);
         for voxel_m in GRIDS {
+            let sc = FloraConfig::for_voxel_size(voxel_m).species(species).clone();
+            let wmax = sc.wood_max;
             let full = crown(voxel_m, species, wmax);
             assert!(
                 close(full.height_m, h[1], 1e-9) && close(full.radius_m, r[1], 1e-9),
@@ -208,9 +211,9 @@ fn crowns_are_at_the_ladder_in_metres_on_both_grids() {
             if capped_seedling(species).is_some() {
                 continue;
             }
-            let alive = FloraConfig::default().species(species).alive_min;
+            let alive = sc.alive_min;
             for wf in [alive / wmax, 0.5] {
-                let c = crown(voxel_m, species, wf * wmax);
+                let c = crown(voxel_m, species, (wf * wmax).max(alive));
                 let want_h = h[0] + wf * (h[1] - h[0]);
                 let want_r = r[0] + wf * (r[1] - r[0]);
                 assert!(

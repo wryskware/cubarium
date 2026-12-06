@@ -1075,8 +1075,8 @@ fn dump_exposed(
             format!("{stomach_fill:.3}"),
             format!("{:.3}", row.fullness),
             format!("{:?}", a.mobility.mode),
-            a.pack.map_or_else(String::new, |p| p.pack.to_string()),
-            a.pack.is_some_and(|p| p.pup).to_string(),
+            row.pack.map_or_else(String::new, |id| id.to_string()),
+            (row.stage == query::LifeStage::Pup).to_string(),
             a.homing_ticks.to_string(),
             a.yielding.to_string(),
             a.strike.is_some().to_string(),
@@ -1427,7 +1427,7 @@ pub fn life_header() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cubarium_voxel_fauna::{HuntMemory, PackMember};
+    use cubarium_voxel_fauna::HuntMemory;
 
     /// The small test world's ring: 12 cells of 0.25 m.
     const RING_M: f64 = 3.0;
@@ -1479,7 +1479,6 @@ mod tests {
         for adult in [true, true, false, false] {
             let mut body = fauna.view().animals[0].clone();
             body.attached = None;
-            body.pack = None;
             body.body = if adult { core.birth_body } else { core.birth_body / 2.0 };
             body.reserve = if adult { core.reserve_of(body.body) } else { 0.0 };
             r.record_condition(&query::animal_row(&fauna, &body), options.starving_fullness);
@@ -1601,9 +1600,8 @@ mod tests {
         hungry.attached = None;
         hungry.mobility.mode = MobilityMode::Ground;
         hungry.mobility.retract_ticks = 0;
-        hungry.pack = None;
         hungry.hunt.mode = HuntMode::Idle;
-        let reason = |a: &Animal, steer: Option<Steer>, freezes: bool| still_reason_of(a, steer, freezes, false);
+        let reason = |a: &Animal, steer: Option<Steer>, freezes: bool| still_reason_of(fauna.config(), a, steer, freezes, false);
         // A hungry blocked body, Walking or Resting, driven by its heuristic or fleeing
         // (a lineage that runs, not freezes): exposed.
         for state in [State::Walking, State::Resting, State::Cropping] {
@@ -1631,14 +1629,10 @@ mod tests {
         assert_eq!(reason(&retracted, Some(Steer::Heuristic), false), Some("threat"));
         assert_eq!(reason(&hungry, Some(Steer::Flee), true), Some("threat"));
         assert_eq!(reason(&hungry, Some(Steer::Heuristic), true), None);
-        // A pack pup held at its den; an adult pack member is not excused for belonging.
-        let member = |pup| PackMember { pack: 1, pup, calling_ticks: 0 };
-        assert_eq!(reason(&Animal { pack: Some(member(true)), ..hungry }, None, false), Some("pup"));
-        let adult = Animal { pack: Some(member(false)), ..hungry };
+        let hound = Animal { founder: Some(Founder::Chorister), mother: Some(hungry.id + 1), age_ticks: 0, ..hungry };
+        assert_eq!(query::stage_of(fauna.config(), &hound), query::LifeStage::Pup);
+        let adult = Animal { mother: None, ..hound };
         assert_eq!(reason(&adult, Some(Steer::Heuristic), false), None);
-        // Held by its pack's tactic (waiting at the den for the hunt quorum), unless in an
-        // emergency, which starts the pack's hunt.
-        assert_eq!(reason(&adult, Some(Steer::Pack), false), Some("pack"));
         assert_eq!(reason(&Animal { emergency: true, ..adult }, Some(Steer::Pack), false), None);
         // Asleep, hunkered and perched stay excused whatever the latches.
         assert_eq!(reason(&Animal { state: State::Asleep, ..hungry }, None, false), Some("asleep"));

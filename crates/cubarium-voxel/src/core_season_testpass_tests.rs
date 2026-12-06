@@ -19,6 +19,8 @@ fn frozen() -> Climate {
     c.drift_sd_c = 0.0;
     c.fronts_per_day = 0.0;
     c.dry_season = false;
+    c.dry_season_len_step_days = 0.0;
+    c.dry_season_wet_step_days = 0.0;
     c.dry_season_warm_c = 0.0;
     c.rh_max = 1e9;
     for m in [&mut c.drizzle, &mut c.shower, &mut c.downpour] {

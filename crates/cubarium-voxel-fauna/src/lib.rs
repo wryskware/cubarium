@@ -30,14 +30,22 @@ mod mass_rescale_tests;
 #[cfg(test)]
 mod size_not_mass_tests;
 #[cfg(test)]
+mod prey_size_tests;
+#[cfg(test)]
+mod prey_min_indep_tests;
+#[cfg(test)]
 mod taste_units_tests;
 
 mod body;
+/// ECO-C4a: derivation of animal per-second metabolic, life-history, larval, nursing, pack,
+/// and tree-guard colony rates from `EcologyClocks`.
+pub mod derive;
 mod controller;
 mod memory;
 mod encounter;
 #[cfg(test)] mod colonist_step_indep_tests;
 mod knobs;
+pub mod arrival;
 mod hunt;
 mod manifest;
 pub(crate) mod observe_v3;
@@ -139,7 +147,7 @@ pub use pack::den_reach_census;
 pub use pack::den_reach_components;
 pub use pack::den_reach_map;
 pub use pack::den_reach_member_components;
-pub use pack::tactics::{Assess, Hound, HoundTeach, Tactics, TestPhase};
+pub use pack::tactics::{Assess, Hound, HoundTeach, MeetPhase, Meeting, Tactics, TestPhase};
 mod registry;
 pub use registry::registry;
 mod senses;
@@ -196,6 +204,10 @@ pub use still::{still_reason, still_reason_of};
 pub(crate) use step::places;
 #[cfg(test)]
 mod testpass3_support;
+#[cfg(test)]
+mod bonds_founders_tests;
+#[cfg(test)]
+mod bonds_founders_indep_tests;
 #[cfg(test)]
 mod testpass3_state_tests;
 pub use step::shore_egg_site;
@@ -295,6 +307,23 @@ pub use body::{
 };
 mod den;
 pub use den::{DenQuality, den_quality};
+pub mod bonds;
+pub mod kin;
+pub mod marks;
+pub mod odour;
+pub(crate) mod bonded;
+#[cfg(test)]
+pub(crate) mod test_social;
+pub mod social;
+#[cfg(test)]
+mod bonds_core_tests;
+// BONDS-T1: independent tests of stage 1's social core.
+#[cfg(test)]
+mod bonds_indep_tests;
+#[cfg(test)]
+mod bonds_layer_indep_tests;
+#[cfg(test)]
+mod bonds_int_tests;
 mod edit;
 pub use edit::{ArrivalAge, BodySpec, BodyStage, Group, Lifted, Placed, Spot};
 
@@ -325,7 +354,7 @@ pub use manifest::{
     BLIND_INPUTS, BLIND_OUTPUTS, BROWSER_INPUTS, BROWSER_OUTPUTS, SCENT_REFERENCE, TREMOR_REFERENCE,
     HEIGHT_REFERENCE_M,
 };
-pub use knobs::{CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, TeacherConfig};
+pub use knobs::{ArrivalConfig, ArrivalMode, CueConfig, FoundingConfig, HuntConfig, LifeConfig, LightConfig, PerceptionConfig, PredationConfig, ScentConfig, Social, TeacherConfig};
 pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, attack_preference, encounter_share, profitability, FRUITLESS_SLOTS};
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
@@ -339,9 +368,9 @@ pub use snapshot::{SCHEMA, read_trailer, trailer};
 /// [`Animal::mother`] for a body (nursing, the mother pull, the census) treats it as no mother.
 pub const FOUNDING_MOTHER_BIT: u64 = 1 << 63;
 
-/// A pack's founding group: this bit over its pack id (a family's group is its first
-/// founder's id, which never reaches it).
-pub const FOUNDING_PACK_TAG: u64 = 1 << 40;
+/// A bonded group's founding group ([`Fauna::found_group`]): this bit over its label, the
+/// founding pair's lower id.
+pub const FOUNDING_GROUP_TAG: u64 = 1 << 41;
 
 /// The founding mother id of founding group `group` ([`FOUNDING_MOTHER_BIT`]).
 pub const fn founding_mother(group: u64) -> u64 {
@@ -1367,11 +1396,6 @@ pub struct Animal {
     /// stored totals and laid with the corpse at death. Empty for every other lineage.
     #[serde(default)]
     pub gut_seeds: GutSeedLots,
-    /// **Pack membership** (roster R3, a lineage with [`FounderPhysiology::pack`]): the
-    /// pack it belongs to ([`PackRecord`]), whether it is a pup, and its call. `None` for
-    /// every body outside a pack.
-    #[serde(default)]
-    pub pack: Option<PackMember>,
     /// **Walking home to rest** (roster R3, a pack adult driven by its pack heuristic):
     /// ticks it has wanted a rest (satiated, or out of its activity phase) while away from
     /// its den. Rest begins at [`Pack::rest_radius_m`], or in the field if the route is
@@ -1583,28 +1607,6 @@ pub struct Bout {
     pub kind: BoutKind,
 }
 
-/// A body's place in a pack (roster R3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackMember {
-    /// The pack's id ([`PackRecord::id`]).
-    pub pack: u64,
-    /// **A pup**: born into the pack and younger than its lineage's
-    /// [`Pack::independence_age_s`]. It cannot strike and stays within
-    /// [`Pack::den_radius_m`] of the den; at its independence age this clears and it joins
-    /// the pack's hunts. A founded adult is never a pup.
-    pub pup: bool,
-    /// Ticks its **call** has left: set to [`Pack::call_s`] when the pack target changes or
-    /// it strikes, counted down each tick. Saved, and read by the presenter.
-    pub calling_ticks: u32,
-}
-
-impl PackMember {
-    /// Whether it is calling now.
-    pub fn calling(&self) -> bool {
-        self.calling_ticks > 0
-    }
-}
-
 /// The shelter of a pack's den, chosen at founding or after it becomes unusable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DenChoice {
@@ -1615,85 +1617,6 @@ pub enum DenChoice {
     MostOverhead,
     /// Open ground: no reachable dry roofed site in the search range.
     FoundingPoint,
-}
-
-/// An unbounded distance (a serde default).
-fn far() -> f64 {
-    f64::INFINITY
-}
-
-/// A pack (roster R3): its den, its breeder, and the scripted pack tactic's state (its
-/// target, its chase clock, its carcass). Saved with the layer.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PackRecord {
-    /// Its id, never reused.
-    pub id: u64,
-    /// The lineage whose pack this is.
-    pub lineage: Founder,
-    /// The den's dry reachable support face, chosen at founding and replaced when
-    /// flooded or disconnected. Dark roofed sites are preferred to open ground.
-    pub den: Site,
-    /// The one member that conceives; `None` only while no adult is left. When it dies the
-    /// oldest adult in the pack takes its place.
-    pub breeder: Option<u64>,
-    /// How the den was chosen; `None` for a pack founded on a given face
-    /// ([`Command::FoundPack`] directly).
-    #[serde(default)]
-    pub den_choice: Option<DenChoice>,
-    /// The tick its last litter was born: the next is conceived no sooner than
-    /// [`Pack::litter_interval_s`] after it.
-    #[serde(default)]
-    pub last_litter_tick: Option<u64>,
-    /// **The pack target**: the prey every adult member is driving or flanking now.
-    #[serde(default)]
-    pub target: Option<u64>,
-    /// The tick the chase on `target` began.
-    #[serde(default)]
-    pub chase_since_tick: u64,
-    /// **CHURN, the chase's progress** ([`Pack::chase_give_up_s`]): the last tick the pack
-    /// made progress on `target`, its nearest member's distance to it so far, and the work
-    /// done on it (its wound plus its pry, plus 1 while it is turned over) last read.
-    #[serde(default)]
-    pub chase_progress_tick: u64,
-    #[serde(default = "far")]
-    pub chase_best_m: f64,
-    #[serde(default)]
-    pub chase_work: f64,
-    /// **The pack's carcass**: the kill it is eating, by remains id ([`Remains::id`], the dead
-    /// body's own id; REMAINS), until the dead body is gone (eaten, or its record ended at
-    /// `fauna.remains.spent_fraction`). Pups eat at it too when it lies within
-    /// [`Pack::den_radius_m`] of the den. Saved under a new name: an older save's feast face is
-    /// a field removed, ignored.
-    #[serde(default, rename = "feast_id")]
-    pub feast: Option<u64>,
-    /// Carrion the pack's members have eaten at its current feast, organic (the minimal
-    /// gut's repair 3 measure): reset when the feast changes.
-    #[serde(default)]
-    pub feast_eaten: f64,
-    /// The last target the pack gave up on (late, spent, or into another territory): not
-    /// taken again until the pack has taken another.
-    #[serde(default)]
-    pub abandoned: Option<u64>,
-    /// **Shunned targets** (PACK-TUNE): bodies the pack dropped alive (broken off, late, lost,
-    /// spent, trespassing), each with the tick until which it is not taken again
-    /// (`Pack::shun_s`); `(0, 0)` is an empty slot. The oldest slot is reused.
-    #[serde(default)]
-    pub shunned: [(u64, u64); 4],
-    /// **The draw** (VEILHOUND-SEARCH, the lineage's [`SenseTable`]): the prey the
-    /// pack's leader is walking to by route — sensed by the pack, on its route component,
-    /// not yet its target. Remade at each of the leader's samples; cleared when the pack
-    /// takes a target.
-    #[serde(default)]
-    pub drawn: Option<u64>,
-    /// **The scent draw** (SENSES-CORE): the leader is walking up its prey's scent, with no
-    /// prey sensed on its component. Set and cleared at each of the leader's samples, as
-    /// [`PackRecord::drawn`] is.
-    #[serde(default)]
-    pub drawn_scent: bool,
-    /// **The pack's breeding season** (LIFE-HISTORY): the year of its last litter's
-    /// conception and the conceptions in it ([`Reproduction::litters_per_year`] per pack).
-    #[serde(default)]
-    pub season: Season,
 }
 
 /// Where a gut seed came from (F3): a stand's fruit (its species, e.g. lanternberry) or a
@@ -1955,10 +1878,16 @@ pub struct ReproductionState {
     #[serde(default)]
     pub brood: f64,
     /// **This body's breeding season** (LIFE-HISTORY, [`Reproduction::litters_per_year`]):
-    /// the year of its last conception and how many it has had in it. A pack lineage counts
-    /// on its [`PackRecord::season`] instead.
+    /// the year of its last conception and how many it has had in it. BONDS stage 1: a
+    /// pair's conception counts on both partners' seasons, so a new mate brings no second
+    /// litter that year.
     #[serde(default)]
     pub season: Season,
+    /// **Its last litter's birth tick** (BONDS stage 1, a lineage with a pack table; it was the
+    /// pack's): a carrier and its mate conceive no sooner than [`Pack::litter_interval_s`]
+    /// after either's last litter. By name; a save without it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_litter_tick: Option<u64>,
 }
 
 /// **A breeding season's count** (LIFE-HISTORY): the Cubarium year of the last conception and
@@ -2006,6 +1935,11 @@ pub struct Escrow {
     /// The young it carries (roster R3, a pack breeder's litter); 0 reads as one.
     #[serde(default)]
     pub young: u32,
+    /// **The sire** (BONDS stage 1): the carrier's mate at conception and its pedigree then,
+    /// so the young's pedigree holds even if the sire dies before the birth. `None` for a
+    /// lineage with no social table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sire: Option<(u64, kin::Kin)>,
 }
 
 /// A clutch of eggs: a **stationary paid package in the world**, on the support face
@@ -2207,23 +2141,34 @@ pub struct Reproduction {
     /// brood also does not sate: hunger counts only the reserve above it. 0 turns it off.
     #[serde(default)]
     pub brood_share: f64,
-    /// **Breeding seasons** (LIFE-HISTORY, Wrysk 2026-10-06): at most this many conceptions —
-    /// a gestation opened, or a clutch laid — per Cubarium year
-    /// ([`cubarium_voxel::weather::Climate::year`], the dry-season cycle), each inside the
-    /// window [`Reproduction::breeding_phase`] + [`Reproduction::breeding_window`]. A pack
-    /// lineage counts them per pack (the pack breeds, whoever its breeder is). **0: no season**
-    /// — the lineage breeds exactly as without these knobs; so does a seasonal lineage in a
-    /// world with no year (no season period).
+    /// **Breeding seasons** (LIFE-HISTORY, Wrysk 2026-10-06 & 2026-12-02): at most this many
+    /// conceptions — a gestation opened, or a clutch laid — per biological year
+    /// ([`cubarium_voxel::weather::Climate::year`]), each inside either the post-dry-season
+    /// window ([`Reproduction::breeding_after_dry_days`], when `> 0` and dry seasons are on)
+    /// or the biological-year window [`Reproduction::breeding_phase`] +
+    /// [`Reproduction::breeding_window`]. A pack lineage counts them per pack (the pack breeds,
+    /// whoever its breeder is). **0: no season** — the lineage breeds without season gating;
+    /// so does a seasonal lineage in a world with no biological year.
     #[serde(default)]
     pub litters_per_year: u32,
-    /// The year phase, `[0, 1)`, at which the breeding window opens (phase 0 is a dry
-    /// season's start).
+    /// The biological-year phase, `[0, 1)`, at which the calendar breeding window opens
+    /// (also the fallback window when `breeding_after_dry_days > 0` in a world with dry
+    /// seasons disabled).
     #[serde(default)]
     pub breeding_phase: f64,
-    /// The breeding window's width, a share of the year (wrapping past its end; 1 or more is
-    /// the whole year).
+    /// The calendar breeding window's width, a share of the biological year (wrapping past its
+    /// end; 1 or more is the whole year).
     #[serde(default)]
     pub breeding_window: f64,
+    /// **Post-dry-season breeding window** (ECO-C4a, Wrysk 2026-12-02: "one litter a pack a
+    /// year at most, conceived after a dry season ends"), in world days (`DayClock::day_s`).
+    /// When `> 0` and the world's Core dry season is active, conception opens for this many
+    /// world days immediately after each dry season ends (staying closed before the first dry
+    /// season and during drought), still capped at [`Reproduction::litters_per_year`] per
+    /// biological year. **0: off** (use the biological-year calendar window). When dry seasons
+    /// are disabled on the world, falls back to `breeding_phase` + `breeding_window`.
+    #[serde(default)]
+    pub breeding_after_dry_days: f64,
     /// **Pregnancy upkeep**: a gestating body's basal upkeep is multiplied by this while its
     /// escrow is open. 1 is no raise.
     #[serde(default = "default_gestation_upkeep_factor")]
@@ -2375,7 +2320,7 @@ impl Reproduction {
     /// founders is at most doubled by the hour.
     pub const LIVE_BIRTH_PLACEHOLDER: Reproduction = Reproduction {
         mode: BirthMode::Gestation,
-        surplus_floor: 0.005,
+        surplus_floor: 0.10 * 0.25 * 0.05,
         surplus_hold_s: 900.0,
         gestation_s: 180.0,
         young_per_birth: 1,
@@ -2401,6 +2346,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2448,6 +2394,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2485,6 +2432,7 @@ impl Reproduction {
         litters_per_year: 0,
         breeding_phase: 0.0,
         breeding_window: 0.0,
+        breeding_after_dry_days: 0.0,
         gestation_upkeep_factor: 1.0,
         breeds: true,
     };
@@ -2608,14 +2556,40 @@ impl Reproduction {
     /// `year` with `season` counted so far — always, for a lineage with no season
     /// (`litters_per_year` 0) or in a world with no year; else only inside the window and
     /// while the year's conceptions are under `litters_per_year`.
-    pub fn season_allows(&self, year: Option<cubarium_voxel::weather::Year>, season: Season) -> bool {
+    /// Whether this lineage's breeding season allows a conception at `(year, dry)` given its
+    /// `season` counter.
+    pub fn season_allows_in(
+        &self,
+        year: Option<cubarium_voxel::weather::Year>,
+        dry: cubarium_voxel::weather::DrySeasonClock,
+        season: Season,
+    ) -> bool {
         if self.litters_per_year == 0 {
             return true;
         }
         let Some(y) = year else {
             return true;
         };
-        y.in_window(self.breeding_phase, self.breeding_window) && season.used_in(y.number) < self.litters_per_year
+        if season.used_in(y.number) >= self.litters_per_year {
+            return false;
+        }
+        if self.breeding_after_dry_days > 0.0 {
+            match dry {
+                cubarium_voxel::weather::DrySeasonClock::Off => {
+                    y.in_window(self.breeding_phase, self.breeding_window)
+                }
+                cubarium_voxel::weather::DrySeasonClock::BeforeFirst => false,
+                cubarium_voxel::weather::DrySeasonClock::Cycle(c) => {
+                    !c.in_dry && (c.offset_days - c.dry_days) < self.breeding_after_dry_days
+                }
+            }
+        } else {
+            y.in_window(self.breeding_phase, self.breeding_window)
+        }
+    }
+
+    pub fn season_allows(&self, year: Option<cubarium_voxel::weather::Year>, season: Season) -> bool {
+        self.season_allows_in(year, cubarium_voxel::weather::DrySeasonClock::Off, season)
     }
 }
 
@@ -2826,24 +2800,24 @@ impl SpeciesConfig {
             // ~90 % of a bite and only one stripped to within crumbs of its refuge gives
             // half. Measured on the default preset, seed 2: 4 of 8 founders alive at
             // 60 min at K = 0.02, 6 at 0.005, with offtake under 10 % either way.
-            bite_half_stock: 0.005,
-            n_tissue: 0.05,
+            bite_half_stock: 0.0004,
+            n_tissue: 0.035,
             body_max: 0.05,
-            // From body_min to birth_body (0.025) in ≥ 2,632 s, so that with the 900 s hold
-            // and 180 s gestation a newborn's first birth is ≥ 3,712 s — the brief's "no
-            // sooner than ~1 h after being born".
-            growth_max_per_s: 9.5e-6,
+            growth_max_per_s: (0.05 - 0.005) / (0.25 * 3.0 * 28_800.0),
             growth_reserve_floor: default_growth_reserve_floor(),
             body_min: 0.005,
             birth_body: 0.03,
-            birth_cost: 0.01,
-            reserve_cap: 0.5,
-            fuel_cap: default_fuel_cap(),
+            birth_cost: 1.8 * 0.005,
+            reserve_cap: 0.25,
+            fuel_cap: 0.10,
             n_pool_half_life_s: default_n_pool_half_life_s(),
             n_pool_cap: default_n_pool_cap(),
             drown_depth_m: 0.2,
             energy_density: 2.0,
-            reproduction: Reproduction::LIVE_BIRTH_PLACEHOLDER,
+            reproduction: Reproduction {
+                surplus_floor: 0.10 * 0.25 * 0.05,
+                ..Reproduction::LIVE_BIRTH_PLACEHOLDER
+            },
             lifespan_median_s: LIFESPAN_MEDIAN_S,
         }
     }
@@ -3024,35 +2998,36 @@ fn default_lineage_body_ceiling() -> u32 {
 /// desk terrarium has carried (the bellwing's ~250, 2026-10-05).
 pub const LINEAGE_BODY_CEILING: u32 = 2500;
 
-/// **The common org-unit mass scale** (Wrysk, 2026-09-29; audit
-/// `design/7_Research/ecology-parameter-audit-2026-09-28.md` §1.4): every lineage was
-/// built this many times heavier against the plants than the placeholder tables
-/// ([`SpeciesConfig::scale_mass`]: the seven absolute quantities, nothing per unit), so one
-/// plant no longer feeds a parked animal for ever. GUT-MASS then made each lineage heavier
-/// again by its own factor ([`gut_mass_factor`]); the shipped scale is
-/// [`shipped_mass_scale`]. Not a measured optimum.
-pub const COMMON_MASS_SCALE: f64 = 30.0;
+/// **The common org-unit mass scale** (ECO-C1: `1 org = 1 kg dry`, replacing the old
+/// arbitrary 30× pre-GUT-MASS factor): `shipped_mass_scale(founder)` maps each lineage's
+/// x1 placeholder `body_max` directly into physical adult dry body mass in kilograms, while
+/// `FounderPhysiology::size` (`body / mass_scale`) keeps cross-animal size windows and neural
+/// self-state normalization invariant.
+pub const COMMON_MASS_SCALE: f64 = 1.0;
 
-/// **GUT-MASS** (Wrysk 2026-10-09, training plan Q10; shipped 2026-10-10 as preset lines,
-/// moved to the code by MASS-DEFAULT 2026-10-15): each lineage is this many times heavier
-/// than [`COMMON_MASS_SCALE`] against the plants. The Veilhound x150, the loftstrider and
-/// the frondgrazer x300, every small lineage x2. Not a measured optimum.
+/// **Physical dry-mass scale per founder** (ECO-C1, `1 org = 1 kg dry`): maps each lineage's
+/// x1 placeholder `body_max` to its adult dry body mass in kg (~30% of wet hull mass):
+/// - Browser (frondgrazer): 5.5 kg dry (0.05 × 110)
+/// - Colonist: 3.575 kg dry (`COLONIST_MASS_RATIO` = 13/20 of frondgrazer, same 110×)
+/// - Loftstrider: 36.0 kg dry
+/// - Veilhound (`Chorister`): 7.5 kg dry
+/// - Seedporter: 0.45 kg dry
+/// - Lanternjaw: 0.42 kg dry (~1.4 kg wet spindly insectoid; preserves parasite host eligibility)
+/// - Capgnawer: 0.204 kg dry (exact volume ratio of littershredder at 9.6×)
+/// - Littershredder (`Blind`): 0.12 kg dry (0.0125 × 9.6)
+/// - Ripple-snail: 0.0466 kg dry (exact volume ratio of littershredder at 9.6×)
+/// - Bellwing: 0.003 kg dry (3 g dry)
+/// - Colony: 1.0 (placeholder already built in kg dry from `colony.worker_organic`)
 pub fn gut_mass_factor(founder: Founder) -> f64 {
     match founder {
-        Founder::Chorister => 150.0,
-        Founder::Browser | Founder::Loftstrider => 300.0,
-        Founder::Blind
-        | Founder::Lanternjaw
-        | Founder::Capgnawer
-        | Founder::RippleSnail
-        | Founder::Bellwing
-        | Founder::Seedporter => 2.0,
-        // COLONY C1: the colony's placeholder table is written at its live mass (a worker's
-        // organic, `fauna.colony.worker_organic`), so its shipped scale is 1.
-        Founder::Colony => 1.0 / COMMON_MASS_SCALE,
-        // COLONIST-BODY: the frondgrazer's, so a colonist (built from the grazer by mass,
-        // [`crate::COLONIST_MASS_RATIO`]) holds the grazer's org-units per kilogram.
-        Founder::Colonist => 300.0,
+        Founder::Browser | Founder::Colonist => 5.5 / 0.05,
+        Founder::Loftstrider => 36.0 / (0.05 * crate::body::LOFTSTRIDER_VOLUME_RATIO),
+        Founder::Chorister => 7.5 / (0.035 * crate::body::CHORISTER_VOLUME_RATIO),
+        Founder::Seedporter => 0.45 / (0.05 * crate::body::SEEDPORTER_VOLUME_RATIO),
+        Founder::Lanternjaw => 0.42 / 0.035,
+        Founder::Blind | Founder::Capgnawer | Founder::RippleSnail => 0.12 / 0.0125,
+        Founder::Bellwing => 0.003 / 0.001,
+        Founder::Colony => 1.0,
     }
 }
 
@@ -3065,19 +3040,33 @@ pub fn shipped_mass_scale(founder: Founder) -> f64 {
 
 impl Default for FaunaConfig {
     fn default() -> FaunaConfig {
+        FaunaConfig::derived(cubarium_voxel::weather::EcologyClocks::DEFAULT)
+    }
+}
+
+impl FaunaConfig {
+    /// Derive the full animal-layer configuration from `clocks` (ECO-C4a): metabolic upkeep,
+    /// sleep upkeep, motor respiration, gut digestion/bite rates, lifespans, growth caps,
+    /// reproduction/larva/nursing/pack/colony/predation clocks, and colonist day clocks.
+    pub fn derived(clocks: cubarium_voxel::weather::EcologyClocks) -> FaunaConfig {
         // The placeholder species is the frondgrazer's body: it follows the frondgrazer's mass.
         let mut frondgrazer = SpeciesConfig::frondgrazer();
         frondgrazer.scale_mass(COMMON_MASS_SCALE);
         frondgrazer.scale_mass(gut_mass_factor(Founder::Browser));
+        let mut settlement = SettlementConfig::default();
+        settlement.latrine.urgent_after_s = clocks.day_s / 12.0;
+        settlement.latrine.hold_s = clocks.day_s / 24.0;
+        let mut life = LifeConfig::default();
+        life.ecological_day_s = clocks.day_s;
         FaunaConfig {
             frondgrazer,
-            founders: Founder::ALL.map(FounderPhysiology::frozen),
+            founders: Founder::ALL.map(|f| FounderPhysiology::frozen_for(f, clocks)),
             hatch_chance_per_dusk: 2.0 / 3.0,
             parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
-            parasite_take_body_per_day: 1.0,
+            parasite_take_body_per_day: 0.15,
             parasite_tissue_yield: 0.6,
-            parasite_host_bear_per_day: 0.35,
+            parasite_host_bear_per_day: 0.06,
             parasite_detach_body_fraction: 0.09,
             hatchling_carcass_range_fraction: 0.15,
             hatchling_carrion_throughput_fraction: 0.25,
@@ -3087,10 +3076,10 @@ impl Default for FaunaConfig {
             parasite_switch_give_up_s: 120.0,
             // LJ-QUEST (Wrysk 2026-10-27): a hostless hatchling looks for a host, then lives free.
             hatch_quest: true,
-            predation: PredationConfig::default(),
-            colony: colony::ColonyTable::default(),
-            settlement: SettlementConfig::default(),
-            life: LifeConfig::default(),
+            predation: derive::predation_derived(clocks),
+            colony: derive::colony_derived(clocks),
+            settlement,
+            life,
             cue: CueConfig::default(),
             teachers: TeacherConfig::default(),
             founding: FoundingConfig::default(),
@@ -3106,9 +3095,7 @@ impl Default for FaunaConfig {
             route_line_clearance_m: 0.03,
         }
     }
-}
 
-impl FaunaConfig {
     /// Interpolate first-instar performance by structure up to breeding size.
     fn lanternjaw_juvenile_factor(&self, founder: Founder, body: f64, at_hatch: f64) -> f64 {
         if founder != Founder::Lanternjaw {
@@ -3365,7 +3352,8 @@ pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 ///   (the body's `age_ticks` starts at 0).
 ///
 /// A **young adult** arrival (a summon's **Young adults**, SUMMON-AGES) is drawn by
-/// [`draw_young_lifespan_ticks`] instead.
+/// [`draw_young_lifespan_ticks`] instead, and a grown founder of a lineage with a founder
+/// age band (the Veilhound's [`Pack::founder_age_band_s`]) by [`draw_banded_lifespan_ticks`].
 ///
 /// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
@@ -3415,6 +3403,27 @@ pub fn draw_young_lifespan_ticks(life: &LifeConfig, median_s: f64, id: u64, salt
     let m = life.arriving_age_min.max(0.0);
     let l = lifespan_multiple(life, lifespan_unit(id, salt, 1));
     cubarium_voxel::ticks_at_least_one(median_s * (l - m).max(0.0))
+}
+
+/// **A founder's remaining lifespan, its age drawn in a band** (BONDS-FOUNDERS, Wrysk
+/// 2026-12-05: Veilhound founders arrive as "young adults like a dispersing pair"). Its whole
+/// lifespan `L` is the newborn draw ([`lifespan_multiple`] at the quantile
+/// [`draw_lifespan_ticks`] gives a newborn of this `(id, salt)`), its age `a` uniform on
+/// `[age_lo_s, age_hi_s]` seconds (bounds taken in either order, negatives as 0), and the
+/// return is the remaining span `L · median − a`, at least one tick (the body's `age_ticks`
+/// starts at 0, as every arrival's does).
+///
+/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
+pub fn draw_banded_lifespan_ticks(life: &LifeConfig, median_s: f64, age_lo_s: f64, age_hi_s: f64, id: u64, salt: u64) -> u64 {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return 0;
+    }
+    let lo = if age_lo_s.is_finite() { age_lo_s.max(0.0) } else { 0.0 };
+    let hi = if age_hi_s.is_finite() { age_hi_s.max(0.0) } else { lo };
+    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    let whole_s = median_s * lifespan_multiple(life, lifespan_unit(id, salt, 1));
+    let age_s = lo + (hi - lo) * lifespan_unit(id, salt, 2);
+    cubarium_voxel::ticks_at_least_one((whole_s - age_s).max(0.0))
 }
 
 /// The lifespan draws' `k`th uniform for body `id` under `salt`, in `[0, 1)`.
@@ -4180,27 +4189,6 @@ pub struct FaunaLedger {
     pub hound_substitutions: u64,
     #[serde(default)]
     pub lunges_blocked: u64,
-    /// **VH-DRAG readouts** (read by no rule). Veilhound kills judged when the pack first
-    /// knows them: already within `Pack::drag_home_m` of the den; due a drag; or too big for
-    /// every grown packmate at it (`Pack::drag_max_body_ratio`) and left where they fell — the
-    /// last two with their carrion then, org-units. Then the drags that brought a kill home,
-    /// the metres carcasses were dragged (every drag) and the ticks from kill to home.
-    #[serde(default)]
-    pub hound_kills_home: u64,
-    #[serde(default)]
-    pub hound_kills_drag: u64,
-    #[serde(default)]
-    pub hound_kills_drag_organic: f64,
-    #[serde(default)]
-    pub hound_kills_left: u64,
-    #[serde(default)]
-    pub hound_kills_left_organic: f64,
-    #[serde(default)]
-    pub hound_drags_home: u64,
-    #[serde(default)]
-    pub hound_drag_m: f64,
-    #[serde(default)]
-    pub hound_drag_ticks: u64,
     /// **LS-DEFEND** readouts: controller samples that held a defence intent (by the
     /// loftstrider menu's index, [`intent::LOFTSTRIDER`]), kicks landed on a body by the
     /// kicker's lineage, and kick-backs a landed bite drew.
@@ -4302,6 +4290,43 @@ pub struct FaunaLedger {
     /// pack (LIFE-HISTORY).
     #[serde(default)]
     pub pups_independent: u64,
+    /// BONDS stage 1: identified scent marks laid ([`marks::MarkField::lay`]).
+    #[serde(default)]
+    pub marks_laid: u64,
+    /// BONDS stage 1: pairings made (two mate slots written by the pairing claim).
+    #[serde(default)]
+    pub pairings: u64,
+    /// BONDS stage 1: dens a body adopted, chose or settled (its own den set or moved).
+    #[serde(default)]
+    pub dens_taken: u64,
+    /// BONDS stage 1: dens forgotten (not slept at for `social.den_forget_days`).
+    #[serde(default)]
+    pub dens_forgotten: u64,
+    /// BONDS P4: meetings begun ([`pack::tactics::Meeting`]: a hound facing a grown non-packmate
+    /// within `meet_m`), yields, chases begun and fights begun (in touch after the display),
+    /// each counted by the hound that took the step.
+    #[serde(default)]
+    pub meetings: u64,
+    #[serde(default)]
+    pub meeting_yields: u64,
+    #[serde(default)]
+    pub meeting_chases: u64,
+    #[serde(default)]
+    pub meeting_fights: u64,
+    /// BONDS-RIVAL-MEAT3: meetings that ended in a draw (both sides yielded; booked once, by
+    /// the second to yield, [`pack::tactics::Meeting::keep_off`]).
+    #[serde(default)]
+    pub meeting_draws: u64,
+    /// BONDS-CARRIER ([`pack::provision`], `pack.tactics.feed_carrier`): transfers into a grown
+    /// packmate carrying a litter at the den, one per giver, carrier and tick it was fed, by
+    /// either path (regurgitation or the reserve fallback); and the organic matter the carriers
+    /// received by them (after the fallback's efficiency). A carrier lying up with its wound
+    /// counts here too, and (BONDS-STAY) a nursing mother fed by the same rule
+    /// ([`pack::nursing`]).
+    #[serde(default)]
+    pub carrier_feeds: u64,
+    #[serde(default)]
+    pub carrier_fed_organic: f64,
     /// Conceptions a breeding season refused (outside the window, or the year's litters
     /// used), counted once per refused tick a ready body waited (LIFE-HISTORY).
     #[serde(default)]
@@ -4842,13 +4867,13 @@ pub enum Command {
         founder: Founder,
         stores: StartingStores,
     },
-    /// **Found a pack** (roster R3) of a lineage with a [`FounderPhysiology::pack`] table:
-    /// a new [`PackRecord`] with its den on the support face `den`, and its `pack_size`
-    /// adults introduced on that face (as [`Command::IntroduceFounderOnFace`] with
-    /// `stores` and `heading_rad`), each a member of it and none a pup; the first is the
-    /// breeder. Refused off a support face, for a lineage with no pack table, and when the
-    /// stores are refused. The caller (the habitat seeder, `--introduce chorister:N`)
-    /// picks the covered den.
+    /// **Found a pack** (roster R3; BONDS stage 1: a bonded group, [`Fauna::found_group`]) of
+    /// a lineage with a [`FounderPhysiology::pack`] and a social table: its `pack_size` adults
+    /// introduced on the support face `den` (as [`Command::IntroduceFounderOnFace`] with
+    /// `stores` and `heading_rad`), the first two a mated pair and the rest their grown young,
+    /// each with `den` as its own den. No pack record is made. Refused off a support face, for
+    /// a lineage with no pack or social table, and when the stores are refused. The caller
+    /// (the habitat seeder, `--introduce chorister:N`) picks the covered den.
     FoundPack {
         den: Site,
         founder: Founder,
@@ -5711,6 +5736,10 @@ pub struct FaunaCore {
     /// saved (the graph is rebuilt from the loaded terrain); a save from before has none.
     #[serde(default)]
     pub(crate) scent: scent::ScentField,
+    /// **The identified scent marks** (BONDS stage 1, [`marks::MarkField`]): who marked each
+    /// column cell and when. Saved by name with its cell size; a save from before has none.
+    #[serde(default, skip_serializing_if = "marks::MarkField::is_empty")]
+    pub(crate) marks: marks::MarkField,
     /// **The static beacons** (S3, [`light::Beacons`]): flowers and glowcaps, rebuilt on the
     /// plant clock. Not saved.
     #[serde(skip)]
@@ -5807,13 +5836,11 @@ pub struct FaunaCore {
     #[serde(skip)]
     pup_den_paths: FxHashMap<u64, PupPath>,
 
-    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
-    /// The packs standing in the world (roster R3), by id.
+    // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches.
+    /// **The pending roster** (arrival by capacity, [`arrival::Arrivals`]): which lineages
+    /// wait for the level below to carry them, which have arrived and when.
     #[serde(default)]
-    packs: Vec<PackRecord>,
-    /// The next pack's id: ids are never reused.
-    #[serde(default)]
-    next_pack: u64,
+    arrivals: arrival::Arrivals,
 }
 
 /// **LJ-HOSTSWITCH's readout** ([`Fauna::host_switches`]), since construction or load: what
@@ -6547,6 +6574,7 @@ impl PupWater {
 }
 
 /// One pack hunt or feast event (the minimal gut's repair 3 measure); not world state.
+/// BONDS stage 1: each names the hound (`hound`) whose bookkeeping logged it, not a pack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PackEvent {
     /// A pack took a target, with this many participants (the taker and its
@@ -6554,12 +6582,12 @@ pub enum PackEvent {
     /// `taker` is the member that chose `target` and `score` its choice score; `prev` is the
     /// pack's last target dropped alive with the score the taker gave it now (`None` when it
     /// does not sense it), the re-target's comparison (CHURN's readout).
-    ChaseStart { tick: u64, pack: u64, participants: u32, taker: u64, target: u64, score: f64, prev: Option<u64>, prev_score: Option<f64> },
+    ChaseStart { tick: u64, hound: u64, participants: u32, taker: u64, target: u64, score: f64, prev: Option<u64>, prev_score: Option<f64> },
     /// A pack's target was dropped, and why; `by` is the member whose sampling dropped it.
-    ChaseEnd { tick: u64, pack: u64, why: ChaseEnd, target: u64, by: u64 },
+    ChaseEnd { tick: u64, hound: u64, why: ChaseEnd, target: u64, by: u64 },
     /// A pack's feast, dead body `remains`, ended, with the carrion its members ate there, and
     /// why.
-    FeastEnd { tick: u64, pack: u64, remains: u64, eaten: f64, why: FeastEnd },
+    FeastEnd { tick: u64, hound: u64, remains: u64, eaten: f64, why: FeastEnd },
 }
 
 /// Why a chase ended ([`PackEvent::ChaseEnd`]).
@@ -7503,11 +7531,11 @@ impl FaunaCore {
             pup_den_paths: FxHashMap::default(),
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
+            marks: marks::MarkField::default(),
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
-            packs: Vec::new(),
-            next_pack: 0,
+            arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
             calls: Vec::new(),
@@ -7775,35 +7803,20 @@ impl FaunaCore {
         self.tick
     }
 
-    /// The packs standing in the world (roster R3), by id.
-    pub fn packs(&self) -> &[PackRecord] {
-        &self.packs
+    /// **The pending roster** (arrival by capacity): read by the census and the arrival rule.
+    pub fn arrivals(&self) -> &arrival::Arrivals {
+        &self.arrivals
     }
 
-    /// One pack, by id.
-    pub fn pack(&self, id: u64) -> Option<&PackRecord> {
-        self.packs.iter().find(|p| p.id == id)
-    }
-
-    pub(crate) fn pack_mut(&mut self, id: u64) -> Option<&mut PackRecord> {
-        self.packs.iter_mut().find(|p| p.id == id)
-    }
-
-    pub(crate) fn packs_mut(&mut self) -> &mut Vec<PackRecord> {
-        &mut self.packs
+    /// The pending roster, to write: the founding opens it and the arrival rule
+    /// (`cubarium_voxel_sim::arrival`) advances it, between ticks.
+    pub fn arrivals_mut(&mut self) -> &mut arrival::Arrivals {
+        &mut self.arrivals
     }
 
 
 
-    /// The breeder's den pick (the habitat seeder's founding search): the pack's den, and
-    /// how it was chosen. The pack may have been founded on a face beside it (a covered
-    /// pocket its adults cannot stand in); it lives within `den_radius_m` of it.
-    pub fn set_den(&mut self, pack: u64, den: Site, choice: DenChoice) {
-        if let Some(p) = self.pack_mut(pack) {
-            p.den = den;
-            p.den_choice = Some(choice);
-        }
-    }
+
 
 
 
@@ -7885,6 +7898,11 @@ impl live::Cx<'_> {
         let Some(animal) = self.apply().arrival(world, site, species, founder, body, reserve, heading_rad) else {
             return false;
         };
+        // BONDS-ODOUR2: every Veilhound always carries an odour; one introduced alone, a pack
+        // of its own (founding and a group's seat then give it the group's).
+        if crate::bonds::Rules::of_body(&self.config, &animal).is_some() {
+            self.side.odour.insert(animal.id, crate::odour::arrival_odour(animal.id));
+        }
         self.insert(animal);
         true
     }
@@ -7935,15 +7953,12 @@ mod starting_stores_tests {
                 .expect("hungry is valid");
             assert_eq!(body, 0.5 * sc.body_max);
             assert_eq!(reserve, 0.0, "hungry means no reserve at all");
-            // The headroom that buys: a whole body_max of organic matter to eat into (at
-            // the grazing lineages' reserve cap of 0.5; the lanternjaw's is 1.0).
+            // The headroom that buys: 0.5 * body_max + reserve_cap * body_max.
             let full = sc.body_max + sc.reserve_of(sc.body_max);
+            let want_headroom = (0.5 + sc.reserve_cap) * sc.body_max;
             assert!(
-                // The chorister (roster R3) keeps the lanternjaw's reserve cap; the bellwing
-                // (BELLWING) carries an egg load.
-                matches!(founder, Founder::Lanternjaw | Founder::Chorister | Founder::Bellwing) ||
-                ((full - body) - sc.body_max).abs() < 1e-15,
-                "{founder:?}: headroom {} is not one body_max",
+                ((full - body) - want_headroom).abs() <= 1e-12 * want_headroom.max(1e-12),
+                "{founder:?}: headroom {} is not {want_headroom}",
                 full - body
             );
 
@@ -8291,21 +8306,6 @@ impl Fauna {
         true
     }
 
-    /// [`Command::FoundPack`]: a new pack on `den`, its `pack_size` adults introduced on
-    /// that face, the first the breeder. The new pack's id, or `None` (nothing changed)
-    /// for a lineage with no pack table, a face that is not one, or refused stores.
-    fn found_pack(
-        &mut self,
-        world: &World,
-        den: Site,
-        founder: Founder,
-        stores: StartingStores,
-        heading_rad: f64,
-    ) -> Option<u64> {
-        let size = self.config.founder(founder).pack?.pack_size;
-        self.found_pack_sized(world, den, founder, stores, heading_rad, size)
-    }
-
     /// **Put one colony on `host`** (COLONY C1, colony plan §2): a native-false, motherless
     /// colony body anchored to `host` — at a vaulttree's column centre, mid-crown; at a vine's
     /// root — its body `start.workers × worker_organic`, its tissue at the colony's
@@ -8370,7 +8370,6 @@ impl Fauna {
             attached: None,
             last_bloom: None,
             gut_seeds: GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: sleep::Doze::default(),
@@ -8428,6 +8427,27 @@ impl Fauna {
     /// senses now, `(prey id, assessment)` (§4.3). Bookkeeping: no rule reads it.
     pub fn hound_values(&self, id: u64) -> Vec<(u64, Assess)> {
         crate::pack::tactics::values(self, id)
+    }
+
+    /// BONDS-FEED's readout (the per-hound trace): the label Veilhound `id`'s tactic gave its
+    /// last decision (its held intent's name), `None` when that decision set none (a meeting,
+    /// a chase step). Bookkeeping: no rule reads it.
+    pub fn hound_held(&self, id: u64) -> Option<&'static str> {
+        self.side().hound_teach.get(&id).map(|t| t.held)
+    }
+
+    /// BONDS-FEED's readout: the prey Veilhound `id` would choose now if it chose
+    /// ([`crate::pack::tactics::choose`], before the route check), with its assessment; and
+    /// its grown packmates (by odour). Bookkeeping: no rule reads it.
+    pub fn hound_choice(&self, id: u64) -> (Option<(u64, Assess)>, usize) {
+        crate::pack::tactics::choice(self, id)
+    }
+
+    /// BONDS-FEED's readout: why Veilhound `id` passes over each prey it senses, `(prey id,
+    /// lineage index, estimated size, its window, the first gate that refuses it or "ok")`.
+    /// Bookkeeping: no rule reads it.
+    pub fn hound_refusals(&self, id: u64) -> Vec<(u64, u8, f64, f64, &'static str)> {
+        crate::pack::tactics::refusals(self, id)
     }
 
     /// EDGE's readout: which layer set the founder `id`'s held actions on its last
@@ -8644,16 +8664,16 @@ impl Fauna {
         })
     }
 
-    /// **A litter born now** (PUP, a scenario control): pack `pack`'s breeder pays the
-    /// lineage's package for `young` pups out of its reserve, exactly as a gestation would
-    /// have paid it, and they are born at the den, each with an even share; the litter counts
-    /// against the breeder's interval and the year's season as a born litter would. Refused
-    /// (`Err`) for a pack with no breeder, or a breeder whose reserve cannot pay. Returns the
-    /// pups' ids.
-    pub fn whelp(&mut self, view: &VoxelView<'_>, pack: u64, young: u32) -> Result<Vec<u64>, String> {
+    /// **A litter born now** (PUP, a scenario control): body `carrier` pays the lineage's
+    /// package for `young` pups out of its reserve, exactly as a gestation would have paid it,
+    /// and they are born at its den, each with an even share, sired by its living mate if any
+    /// (BONDS stage 1: keyed by the carrier); the litter counts against both partners'
+    /// interval and season as a born litter would. Refused (`Err`) for a carrier with no den,
+    /// or whose reserve cannot pay. Returns the pups' ids.
+    pub fn whelp(&mut self, view: &VoxelView<'_>, carrier: u64, young: u32) -> Result<Vec<u64>, String> {
         // ECS-S8a: between ticks, an out-of-tick lane (crate::live).
         self.lane(|cx| {
-            step::whelp(cx, view, pack, young)
+            step::whelp(cx, view, carrier, young)
         })
     }
 
@@ -8690,77 +8710,6 @@ impl Fauna {
         })
     }
 
-    /// [`Command::FoundPack`] with `size` adults instead of the table's `pack_size`: a
-    /// constructed start's pack sized to the prey present
-    /// (`design/handoffs/assembly-step1-2026-10-03.md`). Booked as every introduced adult
-    /// is; `None` (nothing changed) as [`Command::FoundPack`] refuses, or for size 0.
-    pub fn found_pack_sized(
-        &mut self,
-        world: &World,
-        den: Site,
-        founder: Founder,
-        stores: StartingStores,
-        heading_rad: f64,
-        size: usize,
-    ) -> Option<u64> {
-        self.config.founder(founder).pack?;
-        let id = self.next_pack;
-        let mut members = Vec::new();
-        for _ in 0..size {
-            if !self.apply(
-                world,
-                Command::IntroduceFounderOnFace {
-                    site: den,
-                    founder,
-                    stores,
-                    heading_rad,
-                },
-            ) {
-                break;
-            }
-            members.push(self.ledger.births - 1);
-        }
-        if members.is_empty() {
-            return None;
-        }
-        // ECS-S8a: between ticks, an out-of-tick lane.
-        self.lane(|cx| {
-            for &m in &members {
-                if let Ok(i) = cx.animals.binary_search_by_key(&m, |a| a.id) {
-                    cx.animals[i].pack = Some(PackMember {
-                        pack: id,
-                        pup: false,
-                        calling_ticks: 0,
-                    });
-                }
-            }
-        });
-        // CONTRACTS (§11.6): one pack's founders are littermates of a founding mother.
-        self.record_founding_family(&members, FOUNDING_PACK_TAG | id);
-        self.next_pack += 1;
-        self.packs.push(PackRecord {
-            id,
-            lineage: founder,
-            den,
-            breeder: members.first().copied(),
-            den_choice: None,
-            last_litter_tick: None,
-            target: None,
-            chase_since_tick: 0,
-            chase_progress_tick: 0,
-            chase_best_m: f64::INFINITY,
-            chase_work: 0.0,
-            feast: None,
-            feast_eaten: 0.0,
-            abandoned: None,
-            shunned: [(0, 0); 4],
-            drawn: None,
-            drawn_scent: false,
-            season: Season::default(),
-        });
-        Some(id)
-    }
-
     /// **Record founders as one family** (CONTRACTS, behaviour-AI §11.6): `ids` share the
     /// founding mother id of `group` ([`founding_mother`]), so they are sisters (a family) or
     /// littermates (a pack) from the first generation; nothing reads it as a living mother.
@@ -8777,6 +8726,103 @@ impl Fauna {
                 }
             }
         })
+    }
+
+    /// **Body `id`'s den** (BONDS stage 1): the face its place memory calls home, if any. Its
+    /// own, not a pack's.
+    pub fn den_of(&self, id: u64) -> Option<Site> {
+        self.side().place_memory.get(&id).and_then(|m| m.den)
+    }
+
+    /// **Body `id`'s pedigree** (BONDS stage 1, [`kin::Kin`]): its two parents and four
+    /// grandparents by id, written at its birth or founding and never changed. `None` for a
+    /// body of a lineage with no social table, or no such body. A read for the inspector and
+    /// the search crate's kinship; no rule reads it through here.
+    pub fn kin_of(&self, id: u64) -> Option<kin::Kin> {
+        self.side().kin.get(&id).copied()
+    }
+
+    /// **The relatedness of bodies `a` and `b`** from their pedigrees ([`kin::relatedness`]):
+    /// 0.5 parent and young or full siblings, down to 0 for no shared ancestor. `None` when
+    /// either has no pedigree ([`Fauna::kin_of`]).
+    pub fn relatedness(&self, a: u64, b: u64) -> Option<f64> {
+        Some(kin::relatedness(a, &self.kin_of(a)?, b, &self.kin_of(b)?))
+    }
+
+    /// **The pack keys whose fresh marks lie on face `s`** now (BONDS stage 1, [`marks`]): the
+    /// heaviest key of each mark's odour in `s`'s mark cell whose fade is above `founder`'s `mark_fresh`,
+    /// at its `mark_cell_m` and `mark_half_life_days`. Empty for a lineage with no social
+    /// table. Founding and arrival read it to place a new den off freshly marked ground; a
+    /// newly founded group knows no one, so every fresh mark is a stranger's to it.
+    pub fn fresh_markers_at(&self, founder: Founder, s: Site, view: &VoxelView<'_>) -> Vec<u64> {
+        let Some(r) = bonds::Rules::of(self.config(), founder) else { return Vec::new() };
+        pack::fresh_markers(&self.core().marks, &r, self.tick, s, view).filter_map(|o| o.key()).collect()
+    }
+
+    /// **A bonded group founded at `den`** (BONDS stage 1, the bond plan §2 "Founding"):
+    /// `size` grown adults of `founder` introduced on the den's face as
+    /// [`Command::IntroduceFounderOnFace`] introduces them (booked as every introduced adult
+    /// is). The first two are an unrelated mated pair, each with fresh synthetic parents and
+    /// grandparents ([`kin::Kin::founder`]); the rest are helpers, the pair's grown young
+    /// (their pedigree's parents are the pair). Every tie among them starts at full strength
+    /// (mates; parent and young; siblings as companions), every member's den is `den`, and
+    /// every member's odour is the one key `FOUNDING_GROUP_TAG | label` ([`odour`]).
+    /// [`Animal::mother`] keeps a synthetic founding mother shared by the group, so no founder
+    /// reads as dependent. Returns the members in id order: empty for a lineage with no social
+    /// table, or when none could be placed. No pack record is made.
+    pub fn found_group(
+        &mut self,
+        world: &World,
+        den: Site,
+        founder: Founder,
+        stores: StartingStores,
+        heading_rad: f64,
+        size: usize,
+    ) -> Vec<u64> {
+        let Some(rules) = bonds::Rules::of(self.config(), founder) else { return Vec::new() };
+        let mut members = Vec::new();
+        for _ in 0..size {
+            if !self.apply(world, Command::IntroduceFounderOnFace { site: den, founder, stores, heading_rad }) {
+                break;
+            }
+            members.push(self.ledger.births - 1);
+        }
+        let Some(&label) = members.first() else { return members };
+        self.record_founding_family(&members, FOUNDING_GROUP_TAG | label);
+        let now = self.tick;
+        let pair: Vec<u64> = members.iter().copied().take(2).collect();
+        let kin_of = |id: u64| -> kin::Kin {
+            if pair.contains(&id) {
+                kin::Kin::founder(id)
+            } else {
+                let (a, b) = (pair[0], pair[1]);
+                let (ka, kb) = (kin::Kin::founder(a), kin::Kin::founder(b));
+                kin::Kin { parents: [a, b], grandparents: [ka.parents[0], ka.parents[1], kb.parents[0], kb.parents[1]] }
+            }
+        };
+        let kind = |holder: u64, peer: u64| -> bonds::BondKind {
+            match (pair.contains(&holder), pair.contains(&peer)) {
+                (true, true) => bonds::BondKind::Mate,
+                (true, false) => bonds::BondKind::Young,
+                (false, true) => bonds::BondKind::Parent,
+                (false, false) => bonds::BondKind::Companion,
+            }
+        };
+        let smell = odour::Odour::of_key(FOUNDING_GROUP_TAG | label);
+        // ECS-S8a: between ticks, an out-of-tick lane.
+        self.lane(|cx| {
+            for &m in &members {
+                cx.side.kin.insert(m, kin_of(m));
+                cx.side.odour.insert(m, smell);
+                let mut t = bonds::Bonds::default();
+                for &p in members.iter().filter(|&&p| p != m) {
+                    t.note(p, kind(m, p), 1.0, now, &rules, 0);
+                }
+                cx.side.bonds.insert(m, t);
+                cx.side.place_memory.entry(m).or_default().set_den(Some(den), now);
+            }
+        });
+        members
     }
 
     pub fn view(&self) -> FaunaView<'_> {
@@ -8865,7 +8911,10 @@ impl Fauna {
                 founder,
                 stores,
                 heading_rad,
-            } => self.found_pack(world, den, founder, stores, heading_rad).is_some(),
+            } => {
+                let size = self.config.founder(founder).pack.map_or(0, |t| t.pack_size);
+                !self.found_group(world, den, founder, stores, heading_rad, size).is_empty()
+            }
             Command::IntroduceAloft {
                 pose,
                 founder,
@@ -9243,8 +9292,20 @@ impl live::Apply<'_> {
             heading_rad,
             ..Pose::at_site(site, view.config.voxel_m)
         };
+        // An introduced adult arrives at a steady population's age, so a founding cohort does
+        // not age out together; an introduced youngster (under its birth body: a placed calf or
+        // pup) draws a newborn's whole life. BONDS-FOUNDERS: a grown founder of a lineage with a
+        // founder age band (the Veilhound's pack table) arrives a young adult in that band.
+        let id = self.ledger.births;
+        let salt = lifespan_salt(site, self.tick);
+        let grown = body >= sc.birth_body;
+        let band = founder.and_then(|f| self.config.founder(f).pack).map(|p| p.founder_age_band_s());
+        let lifespan_ticks = match band {
+            Some((lo, hi)) if grown => draw_banded_lifespan_ticks(&self.config.life, sc.lifespan_median_s, lo, hi, id, salt),
+            _ => draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, salt, grown),
+        };
         let animal = Animal {
-            id: self.ledger.births,
+            id,
             species,
             site,
             pose,
@@ -9258,16 +9319,7 @@ impl live::Apply<'_> {
             mineral: sc.n_tissue * organic,
             energy: sc.energy_density * organic,
             age_ticks: 0,
-            // An introduced adult arrives at a steady population's age, so a founding
-            // cohort does not age out together; an introduced youngster (under its birth
-            // body: a placed calf or pup) draws a newborn's whole life.
-            lifespan_ticks: draw_lifespan_ticks(
-                &self.config.life,
-                sc.lifespan_median_s,
-                self.ledger.births,
-                lifespan_salt(site, self.tick),
-                body >= sc.birth_body,
-            ),
+            lifespan_ticks,
             gut: Taken::default(),
             n_pool: 0.0,
             bowel: Taken::default(),
@@ -9284,7 +9336,6 @@ impl live::Apply<'_> {
             attached: None,
             last_bloom: None,
             gut_seeds: GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: sleep::Doze::default(),
@@ -9349,10 +9400,10 @@ cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, packs, remains]
+    vectors [anchored_aside, seed_voids, pack_events, calls, remains]
     maps [last_call]
     fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
-        tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
+        tap, open_air, pack_routes, route_l0, route_water, place_queries, scent, marks,
         beacons, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });
 crate::memory::owner!(CensusReadout { vectors [predation] maps [] fields [] });

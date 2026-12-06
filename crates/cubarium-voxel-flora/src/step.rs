@@ -4250,9 +4250,10 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
         let f = monod(sc, n);
         let mu = moisture[i].moisture * (1.0 - d.aeration_stress).clamp(0.0, 1.0);
         let l = light[i];
+        let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
         // Established: past its seedling size ([`SpeciesConfig::seedling_below`]) and
         // paying its own upkeep at full daylight.
-        if d.wood >= sc.seedling_below * sc.alive_min && break_even_cover(sc, d.wood, d.foliage, l, mu, f) >= 1.0 {
+        if d.wood >= sc.seedling_below * sc.alive_min && prod * break_even_cover(sc, d.wood, d.foliage, l, mu, f) >= 1.0 {
             stands[i].support = None;
             ledger.runner_weaned[slot] += 1;
             continue;
@@ -4261,7 +4262,7 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
             let need = (sc.maintenance * upkeep * night * d.wood
                 + (1.0 + sc.build) * sc.senescence * d.foliage)
                 * dt;
-            let income = sc.assimilation * l * d.foliage * daylight * mu * f * dt;
+            let income = sc.assimilation * prod * l * d.foliage * daylight * mu * f * dt;
             let want = sc.runner_support_share.max(0.0) * (need - income).max(0.0);
             let p = stands[j];
             let psc = config.species(p.species);
@@ -4503,6 +4504,7 @@ fn grow(
         ledger.fruit_overhead += b.overhead;
         ledger.fruit_fell[s.species.index()] += b.fell;
         ledger.fruit_made[s.species.index()] += b.made;
+        ledger.nectar_made += b.nectar;
     }
     // BLOOMCROWN-FRUIT: a fallen crop's seed lands in its own site's bank (the site the
     // stand grew on, which its growth alone wrote), in stand order; a bank that was empty
@@ -4594,6 +4596,8 @@ pub(crate) struct Booked {
     /// ([`SpeciesConfig::fruit_fall_seed_share`], `FloraLedger::fruit_sown`).
     made: f64,
     sown: [f64; 2],
+    /// ARRIVAL: nectar made this tick (`FloraLedger::nectar_made`).
+    nectar: f64,
 }
 
 impl Booked {
@@ -4850,15 +4854,16 @@ pub(crate) fn grow_stand_cause(
     // still pays upkeep, and unspent income follows the ordinary respiration book.
     let growing = !(sc.trophic == Trophic::Saprotroph && sc.sun_mycelium_loss_per_s > 0.0
         && l_eff > sc.sun_shade_max && daylight > 0.0);
+    let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
     // GLOWCAP-3: a saprotroph's caps flush only on damp ground ([`SpeciesConfig::cap_flush_share`],
     // 1 for a plant and with the knob off), and its mycelium's room follows the food in its
     // box ([`SpeciesConfig::wood_capacity`], `wood_max` for a plant and with the knob off).
     let d_p = if growing {
-        (p_cap - p0).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * w0 * dt)
+        (p_cap - p0).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * prod * w0 * dt)
     } else {
         0.0
     };
-    let d_w = if growing { (sc.wood_capacity(substrate.held) - w0).max(0.0).min(sc.wood_rate * w0 * dt) } else { 0.0 };
+    let d_w = if growing { (sc.wood_capacity(substrate.held) - w0).max(0.0).min(sc.wood_rate * prod * w0 * dt) } else { 0.0 };
     let d_q = (q_max - q0).max(0.0);
     let (a, arrived_mineral) = match sc.trophic {
         Trophic::Photo => {
@@ -4871,7 +4876,7 @@ pub(crate) fn grow_stand_cause(
             // for, and by what the stand can spend: light not captured is never fixed,
             // so there is nothing to respire.
             let a = photosynthesis(
-                sc.assimilation,
+                sc.assimilation * prod,
                 l_eff * p0,
                 daylight,
                 mu,
@@ -4998,7 +5003,7 @@ pub(crate) fn grow_stand_cause(
         if sc.flower_s > 0.0 {
             stand.crop = Crop { phase: CropPhase::Flower, flower_left_s: sc.flower_s, visits: 0, to_make: 0.0 };
         } else {
-            set_crop(stand, sc, false, sc.fruit_cap.max(0.0), book);
+            set_crop(stand, sc, false, (sc.fruit_cap * prod).max(0.0), book);
         }
     }
 
@@ -5016,13 +5021,14 @@ pub(crate) fn grow_stand_cause(
     // `nectar_between_share` of the rate up to that share of the cap (0: none).
     let open = sc.flower_s <= 0.0 || stand.crop.phase == CropPhase::Flower;
     let nectar_share = if open { 1.0 } else { sc.nectar_between_share.clamp(0.0, 1.0) };
-    if nectar_share > 0.0 && sc.nectar_per_s > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
-        let room = (nectar_share * sc.nectar_cap - stand.nectar).max(0.0);
-        let rate = nectar_share * if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
+    if nectar_share > 0.0 && sc.nectar_per_s > 0.0 && prod > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
+        let room = (nectar_share * sc.nectar_cap * prod - stand.nectar).max(0.0);
+        let rate = nectar_share * prod * if night_left.is_some() { sc.nectar_per_s * sc.night_bloom_scale } else { sc.nectar_per_s };
         let make = (rate * dt).min(room).min(stand.reserve.max(0.0)).min(night_left.unwrap_or(f64::INFINITY));
         if make > 0.0 {
             stand.reserve -= make;
             stand.nectar += make;
+            book.nectar += make;
             if let Some(left) = night_left.as_mut() {
                 *left = (*left - make).max(0.0);
                 book.night[1] += make;
@@ -5039,7 +5045,7 @@ pub(crate) fn grow_stand_cause(
             stand.reserve += std::mem::replace(&mut stand.nectar, 0.0);
             let visits = stand.crop.visits;
             let share = pollinated_share(sc.pollination_floor, sc.pollination_visits, f64::from(visits));
-            set_crop(stand, sc, visits > 0, share * sc.fruit_cap.max(0.0), book);
+            set_crop(stand, sc, visits > 0, share * (sc.fruit_cap * prod).max(0.0), book);
         }
     }
 
@@ -5060,7 +5066,7 @@ pub(crate) fn grow_stand_cause(
     if stand.crop.phase == CropPhase::Fruit {
         let cost = sc.fruit_cost.max(1.0);
         if stand.crop.to_make > 0.0 && (daylight > 0.0 || night_left.is_some()) && stand.profile_stage >= 1 {
-            let rate = if night_left.is_some() { sc.fruit_per_s * sc.night_bloom_scale } else { sc.fruit_per_s };
+            let rate = prod * if night_left.is_some() { sc.fruit_per_s * sc.night_bloom_scale } else { sc.fruit_per_s };
             let make = (rate * dt)
                 .min(stand.crop.to_make)
                 .min(stand.reserve.max(0.0) / cost)
@@ -6050,7 +6056,7 @@ pub(crate) fn canopy_pays(
         Ok(gi) => ground[gi].mineral,
         Err(_) => config.initial_mineral,
     };
-    break_even_cover(sc, newborn.wood, newborn.foliage, l_eff, mu, monod(sc, n))
+    config.productivity_scale.max(0.0) * break_even_cover(sc, newborn.wood, newborn.foliage, l_eff, mu, monod(sc, n))
         >= sc.establish_light_margin
 }
 

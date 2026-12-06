@@ -571,7 +571,7 @@ impl Window {
             if sample {
                 let freezes = fauna.config().founder(f).vigilance.mode
                     == cubarium_voxel_fauna::VigilMode::Freeze;
-                self.read(f, a, fauna.steer_of(a.id), freezes, fauna.lying_up(a.id));
+                self.read(fauna.config(), f, a, fauna.steer_of(a.id), freezes, fauna.lying_up(a.id));
             }
             if a.state != State::Asleep {
                 self.awake[f.index()] = true;
@@ -599,8 +599,8 @@ impl Window {
     /// gets a steer source (`Steer::Rest`) when its turn comes, so it is sampled.
     ///
     /// VEILHOUND-IDLE: the check's own reason besides those, [`digesting`].
-    pub(crate) fn read(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool, lying_up: bool) {
-        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes, lying_up).or_else(|| digesting(a));
+    pub(crate) fn read(&mut self, config: &cubarium_voxel_fauna::FaunaConfig, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool, lying_up: bool) {
+        let reason = cubarium_voxel_fauna::still_reason_of(config, a, steer, freezes, lying_up).or_else(|| digesting(a));
         if steer.is_none() && reason.is_none() {
             return;
         }

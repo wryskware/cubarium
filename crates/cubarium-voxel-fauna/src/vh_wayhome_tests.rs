@@ -82,7 +82,7 @@ fn den() -> Site {
 fn scene(config: FaunaConfig, world: &World) -> (Fauna, u64) {
     let mut fauna = Fauna::new(config);
     fauna.set_births_enabled(false);
-    fauna.found_pack_sized(world, den(), VH, StartingStores::FULL, 0.0, 1).expect("a pack of one");
+    fauna.found_group(world, den(), VH, StartingStores::FULL, 0.0, 1).first().copied().expect("a pack of one");
     let id = fauna.animals().iter().find(|a| a.founder == Some(VH)).expect("the hound").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(id, crate::controller::heuristic(VH, teachers));

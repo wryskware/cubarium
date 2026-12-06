@@ -49,6 +49,7 @@ fn ring(seed: u64, preroll: WaterPreroll) -> Config {
 fn full_scale_layers(cfg: &Config) -> LayerConfig {
     let mut layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
     layers.fauna.founding.reference_land_m2 = 0.0;
+    layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     layers
 }
 

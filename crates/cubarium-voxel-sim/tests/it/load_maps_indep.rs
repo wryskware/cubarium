@@ -343,33 +343,25 @@ fn load_maps_a_plain_clone_save_copy_holds_the_capture_through_a_later_dig() {
     assert_eq!(steps_as_twin(&kept, at, &copy, &ids), None, "the loaded plain clone parts from the twin");
 }
 
-/// **An old save (written by main at 38f4c22db, before LOAD-MAPS: no water map, no
-/// `ambient_cues`) loads as it did before the package**: its senses are the founding's settle
-/// against the loaded layers (`Senses::with_cue` + `settle`, the construction `create::ready_sim`
-/// and `Sim::ambient` made before this package), and it steps 30 ticks without a panic.
-/// REMAINS (flora schema 47) refuses the old plants file; its plants are the same scene's at
-/// tick 60 written by this build (`load-equal-plants-48.bin`, rewritten at flora schema 48 when
-/// the plant clock began saving each stand's and vine's last visit), beside the old world and
-/// animals.
+/// **Pre-C1 saves (schema 46/47 flora, 98 fauna, pre-kg organic units) are refused cleanly with
+/// no dual-version loader code (Wrysk, 2026-12-02).** The plant clock's schema-48 plants file
+/// (`load-equal-plants-48.bin`, written by main before the kg units arrived here) is pre-kg too
+/// and refused the same way.
 #[test]
 fn load_maps_an_old_save_settles_its_fields_as_before_and_steps() {
     let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-voxel-fauna/src/testdata/");
     let read = |name: &str| unz(&std::fs::read(format!("{dir}{name}")).expect("the old save's file"));
-    let (w, f, a) = (read("load-equal-old-world.bin"), read("load-equal-plants-48.bin"), read("load-equal-old-animals.bin"));
-    let (world, flora, fauna) = saved::decode(&w, &f, &a, &[]).expect("the old save reads");
-    assert!(water_read_through(&fauna).is_none(), "fixture: an old save holds no water map");
-    let mut before = cubarium_voxel_fauna::Senses::with_cue(fauna.config().cue);
-    before.settle(&world.view(), &flora.view());
-    let mut sim = Sim::ambient(world, flora, fauna, SimConfig { threads: 1, overlap: true, water_every: 1 });
-    let settled = serde_json::to_value(before.snapshot()).unwrap();
-    let now = serde_json::to_value(sim.senses().expect("ambient senses").snapshot()).unwrap();
-    assert!(settled["detritus"]["levels"]["values"].as_array().is_some_and(|v| !v.is_empty()), "fixture: the old world's litter settles a field");
-    assert_eq!(now, settled, "an old save's fields are the initial settle");
-    for _ in 0..30 {
-        sim.step();
-    }
-    assert!(water_read_through(sim.fauna()).is_some(), "the loaded old world holds a water map once warmed");
+    let (w, f46, f47, f48, a) = (
+        read("load-equal-old-world.bin"),
+        read("load-equal-old-plants.bin"),
+        read("load-equal-plants-47.bin"),
+        read("load-equal-plants-48.bin"),
+        read("load-equal-old-animals.bin"),
+    );
+    assert!(saved::decode(&w, &f46, &a, &[]).is_err(), "pre-kg schema 46/98 save must be refused cleanly");
+    assert!(saved::decode(&w, &f47, &a, &[]).is_err(), "pre-kg schema 47/98 save must be refused cleanly");
+    assert!(saved::decode(&w, &f48, &a, &[]).is_err(), "pre-kg schema 48/98 save must be refused cleanly");
 }
 
 

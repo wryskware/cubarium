@@ -18,6 +18,8 @@ fn seeded(width: u32, counts: Option<[usize; Founder::COUNT]>, reference_land_m2
     let mut flora = Flora::new(Default::default());
     let mut fauna_cfg = FaunaConfig::placeholder();
     fauna_cfg.founding.reference_land_m2 = reference_land_m2;
+    // These fixtures watch founded bodies from minute 0: the founding places them (ARRIVAL).
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let mut fauna = Fauna::new(fauna_cfg);
     let s = match counts {
         Some(c) => habitat::seed_with_founder_counts(&mut world, &mut flora, &mut fauna, c),
@@ -585,11 +587,10 @@ fn a_hungry_still_awake_body_is_held_and_a_fed_or_moving_one_is_not() {
     a.mobility.mode = cubarium_voxel_fauna::MobilityMode::Ground;
     a.eating = true;
     a.emergency = false;
-    a.pack = None;
     a.mobility.retract_ticks = 0;
     a.still_ticks = u64::from(cubarium_voxel_fauna::TICK_HZ);
     let held = |a: &cubarium_voxel_fauna::Animal| {
-        super::hungry_held(a, cubarium_voxel_fauna::still_reason_of(a, None, false, false))
+        super::hungry_held(a, cubarium_voxel_fauna::still_reason_of(fauna.config(), a, None, false, false))
     };
     assert!(held(&a), "hungry, awake and still: held");
     let mut b = a;
@@ -707,7 +708,6 @@ fn hungry_rester(fauna: &Fauna, id: u64) -> cubarium_voxel_fauna::Animal {
     a.mobility.retract_ticks = 0;
     a.eating = true;
     a.emergency = false;
-    a.pack = None;
     a.still_ticks = 60 * u64::from(cubarium_voxel_fauna::TICK_HZ);
     a
 }
@@ -739,7 +739,7 @@ fn a_window_opened_after_a_load_counts_only_ticked_samples() {
     let (id, f) = bodies[0];
     let mut a = hungry_rester(sim.fauna(), id);
     a.mobility.mode = cubarium_voxel_fauna::MobilityMode::Perched;
-    let reason = cubarium_voxel_fauna::still_reason_of(&a, None, false, false);
+    let reason = cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, None, false, false);
     assert!(reason.is_some(), "fixture: perched is an excuse");
     let mut w = Window::open(&sim);
     for _ in 0..30 {
@@ -777,7 +777,7 @@ fn a_rain_grounded_perched_lineage_is_idle_by_choice() {
             } else {
                 a.eating = false;
             }
-            let reason = cubarium_voxel_fauna::still_reason_of(&a, None, false, false);
+            let reason = cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, None, false, false);
             w.sample(f, &a, reason);
         }
     }
@@ -797,8 +797,9 @@ fn a_pack_held_hungry_body_still_counts_in_fed_rest() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
-    a.pack = Some(cubarium_voxel_fauna::PackMember { pack: 1, pup: false, calling_ticks: 0 });
-    let reason = cubarium_voxel_fauna::still_reason_of(&a, Some(cubarium_voxel_fauna::Steer::Pack), false, false);
+    // BONDS stage 1: the pack-held body is a Veilhound's (no stored pack to hand another's).
+    a.founder = Some(f);
+    let reason = cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, Some(cubarium_voxel_fauna::Steer::Pack), false, false);
     assert_eq!(reason, None, "fixture: a starving pack-held body has no excuse");
     let mut w = Window::open(&sim);
     for _ in 0..12 {
@@ -822,12 +823,14 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
     let f = Founder::Chorister;
     let mut a = hungry_rester(sim.fauna(), id);
     a.emergency = true;
-    a.pack = Some(cubarium_voxel_fauna::PackMember { pack: 1, pup: false, calling_ticks: 0 });
+    // BONDS stage 1: a hound is a grown body of the pack lineage (there is no stored pack to
+    // hand a body of another lineage, as this fixture did), so the read body is a Veilhound's.
+    a.founder = Some(f);
     let stage = StageConfig { frozen_samples_min: 2, ..Default::default() };
 
     let mut w = Window::open(&sim);
     for _ in 0..30 {
-        w.read(f, &a, Some(Steer::Pack), false, true);
+        w.read(sim.fauna().config(), f, &a, Some(Steer::Pack), false, true);
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 0, 30)), "lying up: excused at every reading");
     assert_eq!(w.frozen_bodies(f, &stage), 0, "not frozen");
@@ -835,7 +838,7 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
 
     let mut w = Window::open(&sim);
     for _ in 0..30 {
-        w.read(f, &a, Some(Steer::Pack), false, false);
+        w.read(sim.fauna().config(), f, &a, Some(Steer::Pack), false, false);
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 30, 0)), "not lying up: hungry-held at every reading");
     assert_eq!(w.frozen_bodies(f, &stage), 1, "starving and held still all window: frozen");
@@ -850,7 +853,7 @@ fn a_hound_lying_up_is_excused_and_a_starving_one_not_lying_up_is_frozen() {
 /// the two are hungry and held still at every reading: the lineage is frozen and fails.
 #[test]
 fn a_pack_digesting_at_dusk_is_idle_and_one_held_hungry_is_frozen() {
-    use cubarium_voxel_fauna::{PackMember, State, Steer};
+    use cubarium_voxel_fauna::{State, Steer};
     let (sim, cfg, _) = verdict_fixture("vh-idle", 6);
     let bodies = founder_bodies(sim.fauna());
     let f = bodies[0].1;
@@ -861,14 +864,13 @@ fn a_pack_digesting_at_dusk_is_idle_and_one_held_hungry_is_frozen() {
         for _ in 0..180 {
             for (k, &(id, g)) in bodies.iter().enumerate() {
                 let mut a = hungry_rester(sim.fauna(), id);
-                a.pack = Some(PackMember { pack: 1, pup: false, calling_ticks: 0 });
                 if k < 4 {
                     a.state = State::Asleep;
                 } else {
                     a.emergency = true;
                     a.eating = eating;
                 }
-                w.read(g, &a, Some(Steer::Pack), false, false);
+                w.read(sim.fauna().config(), g, &a, Some(Steer::Pack), false, false);
             }
         }
         w
@@ -895,7 +897,7 @@ fn a_body_that_bit_between_samples_is_not_held() {
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(1));
     let (id, f) = founder_bodies(sim.fauna())[0];
     let a = hungry_rester(sim.fauna(), id);
-    let reason = cubarium_voxel_fauna::still_reason_of(&a, Some(cubarium_voxel_fauna::Steer::Heuristic), false, false);
+    let reason = cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, Some(cubarium_voxel_fauna::Steer::Heuristic), false, false);
     assert_eq!(reason, None, "fixture: a hungry rester has no excuse");
     let mut w = Window::open(&sim);
     for _ in 0..12 {
@@ -986,22 +988,22 @@ fn an_ambusher_unread_at_the_load_is_still_by_choice_and_an_exposed_one_is_froze
     let f = Founder::Lanternjaw;
     let mut a = hungry_rester(sim.fauna(), id);
     a.hunt.mode = HuntMode::Wait;
-    assert_eq!(cubarium_voxel_fauna::still_reason_of(&a, None, false, false), None, "fixture: no steer, no ambush excuse");
-    assert_eq!(cubarium_voxel_fauna::still_reason_of(&a, Some(Steer::Patrol), false, false), Some("ambush"), "fixture: on the patrol, in ambush");
+    assert_eq!(cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, None, false, false), None, "fixture: no steer, no ambush excuse");
+    assert_eq!(cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &a, Some(Steer::Patrol), false, false), Some("ambush"), "fixture: on the patrol, in ambush");
 
     let mut w = Window::open(&sim);
-    w.read(f, &a, None, false, false);
+    w.read(sim.fauna().config(), f, &a, None, false, false);
     for _ in 0..30 {
-        w.read(f, &a, Some(Steer::Patrol), false, false);
+        w.read(sim.fauna().config(), f, &a, Some(Steer::Patrol), false, false);
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 0, 30)), "the unread reading is not counted; every other is excused");
     assert!(w.chosen_still(f, sim.fauna()) >= 1, "still by choice");
     assert_eq!(w.frozen_bodies(f, &StageConfig { frozen_samples_min: 2, ..Default::default() }), 0, "not frozen");
 
     let mut w = Window::open(&sim);
-    w.read(f, &a, None, false, false);
+    w.read(sim.fauna().config(), f, &a, None, false, false);
     for _ in 0..30 {
-        w.read(f, &a, Some(Steer::Heuristic), false, false);
+        w.read(sim.fauna().config(), f, &a, Some(Steer::Heuristic), false, false);
     }
     assert_eq!(w.held.get(&id).copied(), Some((f, 30, 30, 0)), "exposed at every read sample");
     assert_eq!(w.chosen_still(f, sim.fauna()), 0, "not still by choice");

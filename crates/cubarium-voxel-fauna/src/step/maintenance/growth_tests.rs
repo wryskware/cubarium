@@ -19,6 +19,8 @@ fn fixture_born(floor: f64, reserve: f64, brood: f64, rate: f64, max: f64, birth
     p.core.body_min = 0.1;
     p.core.body_max = max;
     p.core.birth_body = birth;
+    p.core.birth_cost = 0.2;
+    p.core.reproduction.egg_organic = 0.2;
     p.core.reserve_cap = 0.5;
     p.core.growth_max_per_s = rate;
     p.core.growth_reserve_floor = floor;

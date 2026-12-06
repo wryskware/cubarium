@@ -144,9 +144,13 @@ fn a_starving_body_has_b_below_one_and_finite_days_to_empty() {
     assert!(books.upkeep > 0.0 && books.upkeep == ledger.respired_maintenance_out, "{books:?}");
     assert_eq!(m.energy_balance, 0.0);
     let d = m.days_to_empty.expect("B < 1");
-    // At f 0.03 of a full body with reserve cap 0.5, awake (0.5 / 0.03 days) or asleep at
-    // 0.3 of that (0.5 / 0.009): between the two.
-    assert!(d.is_finite() && d > 0.99 * 0.5 / 0.03 && d < 1.01 * 0.5 / 0.009, "{d}");
+    // At f = DAILY_SHREDDER with reserve_cap, awake (reserve_cap / f days) or asleep at
+    // sleep_upkeep * f: between the two.
+    let p = FaunaConfig::default().founder(Founder::Blind).clone();
+    let f_day = p.core.maintenance_per_s * FaunaConfig::default().life.ecological_day_s;
+    let lo = p.core.reserve_cap / f_day;
+    let hi = p.core.reserve_cap / (f_day * p.sleep_upkeep);
+    assert!(d.is_finite() && d > 0.99 * lo && d < 1.01 * hi, "{d} outside [{lo}, {hi}]");
     assert!(m.surplus_per_adult_day < 0.0 && m.r_hat < 0.0, "{m:?}");
 }
 
@@ -156,10 +160,13 @@ fn a_starving_body_has_b_below_one_and_finite_days_to_empty() {
 #[test]
 fn a_fed_body_has_b_at_least_one() {
     let mut config = FaunaConfig::default();
-    // The placeholder's quicker gut, so a meal from empty is digesting past upkeep within
-    // the 200 ticks (MASS-DEFAULT: the shipped GUT-MASS gut digests over minutes).
-    config.founders[Founder::Blind.index()].gut = cubarium_voxel_fauna::FounderPhysiology::placeholder(Founder::Blind).gut;
-    config.founders[Founder::Blind.index()].gut.s0 = 0.0;
+    // A quicker gut, so a meal from empty is digesting past upkeep within the 200 ticks.
+    let g = &mut config.founders[Founder::Blind.index()].gut;
+    for t in g.digestion_s.iter_mut() {
+        *t = 10.0;
+    }
+    g.bite_per_body_s = 2.0 * g.stomach_k / 10.0;
+    g.s0 = 0.0;
     let stores = StartingStores { body: 1.0, reserve: 0.5 };
     let (books, m, _) = shredder(config, stores, 0.5, 1.0);
     assert!(books.assimilated > 0.0 && books.wanting_ticks > 0 && books.eating_ticks > 0, "{books:?}");

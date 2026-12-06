@@ -120,7 +120,6 @@ pub struct BodyState {
     pub escrow: bool,
     /// Organic matter passed on to offspring, cumulative.
     pub given: f64,
-    pub pack: Option<u64>,
     pub riding: Option<u64>,
     /// Born in the world rather than founded or introduced.
     pub native: bool,
@@ -153,7 +152,6 @@ impl BodyState {
             striking: a.strike.map(|s| s.prey),
             escrow: a.reproduction.escrow.is_some(),
             given: a.reproduction.given,
-            pack: a.pack.map(|p| p.pack),
             riding: a.attached.map(|h| h.host),
             native: a.reproduction.native,
             submerged: a.mobility.submerged_ticks > 0,
@@ -187,7 +185,7 @@ pub struct Census {
     /// Sorted by id.
     pub bodies: Vec<BodyState>,
     pub clutches: Vec<ClutchState>,
-    /// Each pack's id and den face.
+    /// Each den remembered by a body, keyed by body id.
     pub dens: Vec<(u64, Site)>,
     /// Per lineage ([`Founder::index`]), the ledger's departures by cause
     /// ([`Departure::index`]), cumulative.
@@ -210,7 +208,7 @@ impl Census {
             eggs: c.count,
         }));
         self.dens.clear();
-        self.dens.extend(fauna.packs().iter().map(|p| (p.id, p.den)));
+        self.dens.extend(view.animals.iter().filter_map(|a| fauna.den_of(a.id).map(|den| (a.id, den))));
         self.departed.clear();
         // Includes dispersal from the ledger's separate closed-world leaver tally.
         self.departed.extend(
@@ -520,13 +518,11 @@ impl LifeRecorder {
         self.departed = departed_now;
 
         // Dens.
-        for &(pack, den) in &dens_now {
-            if let Some(&(_, was)) = self.dens.iter().find(|(p, _)| *p == pack)
-                && was != den
-            {
-                let members: Vec<u64> = next.iter().filter(|s| s.pack == Some(pack)).map(|s| s.id).collect();
-                for m in members {
-                    self.emit(tick, m, What::DenMoved { from: site3(was), to: site3(den) });
+        for &(id, den) in &dens_now {
+            if let Ok(k) = self.dens.binary_search_by_key(&id, |&(body, _)| body) {
+                let was = self.dens[k].1;
+                if was != den {
+                    self.emit(tick, id, What::DenMoved { from: site3(was), to: site3(den) });
                 }
             }
         }
