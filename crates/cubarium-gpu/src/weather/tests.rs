@@ -403,7 +403,12 @@ fn the_distance_season_sizes_the_disc_and_scales_the_light() {
     let d = mid.sun_disc;
     let dot = d[0] * mid.sun[0] + d[1] * mid.sun[1] + d[2] * mid.sun[2];
     assert!(dot > 0.999, "{dot}");
-    // It sets on the horizon: none once wholly below it, and none at night.
-    assert!(look(&season(0.84, 70.0, 1.0, 1.0), &p).sun_disc[3] > 0.0);
+    // It sets on the horizon: still drawn while its centre is under the horizon but its top edge
+    // is not, none once wholly below it, and none at night. By hand: at phase 0.837 the clock's
+    // sun is 70° x sin(pi x 0.002 / 0.33) = 1.33° under, drawn at 1.33° x 54.7/70 = 1.04° under,
+    // inside the 2° radius; at 0.84 it is 3.33° under, drawn 2.60° under: wholly below.
+    let setting = look(&season(0.837, 70.0, 1.0, 1.0), &p).sun_disc;
+    assert!(setting[3] > 0.0 && setting[1] < 0.0 && setting[1] > -setting[3].sin(), "{setting:?}");
+    assert_eq!(look(&season(0.84, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
     assert_eq!(look(&season(0.0, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
 }
