@@ -3086,6 +3086,9 @@ mod water_config_indep_tests;
 /// NIGHT-LIGHT: `[light] night_*` reach the renderer.
 #[cfg(test)]
 mod night_light_config_tests;
+/// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
+#[cfg(test)]
+mod night_light_config_independent;
 
 #[cfg(test)]
 mod tests {
