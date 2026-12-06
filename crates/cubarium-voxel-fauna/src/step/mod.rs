@@ -549,6 +549,10 @@ mod bonds_p4_tests;
 #[cfg(test)]
 #[path = "../bonds_resolve_tests.rs"]
 mod bonds_resolve_tests;
+// BONDS-CHASE: the chase starts the moment the loser breaks off, at a knob's pace.
+#[cfg(test)]
+#[path = "../bonds_chase_tests.rs"]
+mod bonds_chase_tests;
 // BONDS-DENS: the mate rule and the litter rule for dens.
 #[cfg(test)]
 #[path = "../bonds_dens_tests.rs"]
