@@ -1570,8 +1570,8 @@ pub struct FineRig {
     /// VEILHOUND-FINE: a second rig folder (the same skeleton) old individuals draw from,
     /// relative to the checkout's root as `dir`. Empty: not used (every body draws `dir`).
     pub old_dir: std::path::PathBuf,
-    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) past which a
-    /// body draws from `old_dir`.
+    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
+    /// body draws from `old_dir` (at the share it is old, a tick before young).
     pub old_at: f64,
 }
 

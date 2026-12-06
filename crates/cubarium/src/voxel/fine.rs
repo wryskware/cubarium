@@ -360,8 +360,23 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
-    let tints = match cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))? {
-        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, &doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
+    let doc = cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))?;
+    // VEILHOUND-FIX: the old chain carries the young one's tints (its own `tints.json`, or the
+    // young rig's), laid out with the same stride, so a body's palette offset picks the same
+    // row in either chain and an old body keeps its individual's colour.
+    let (old, old_error) = if entry.old_dir.as_os_str().is_empty() {
+        (None, None)
+    } else {
+        match load_old(name, entry, &rig, world_voxel_m).and_then(|mut old| match &doc {
+            Some(doc) => tint_old(name, entry, doc, &mut model, &mut old).map(|()| old),
+            None => Ok(old),
+        }) {
+            Ok(m) => (Some((m, entry.old_at)), None),
+            Err(e) => (None, Some(e)),
+        }
+    };
+    let tints = match &doc {
+        Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
         None => None,
     };
     let clips = cubarium_gpu::fine_pose::PoseClips {
@@ -377,14 +392,6 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         asleep: entry.asleep_clip.clone(),
         upright: entry.upright_clip.clone(),
     };
-    let (old, old_error) = if entry.old_dir.as_os_str().is_empty() {
-        (None, None)
-    } else {
-        match load_old(name, entry, &rig, world_voxel_m) {
-            Ok(m) => (Some((m, entry.old_at)), None),
-            Err(e) => (None, Some(e)),
-        }
-    };
     Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
 }
 
@@ -398,6 +405,31 @@ fn load_old(name: &str, entry: &super::FineRig, young: &cubarium_gpu::frig::Rig,
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (old, skinned)"), &rig, world_voxel_m as f32, entry.per_world, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
     Ok(model)
+}
+
+/// VEILHOUND-FIX: tint `old` (an entry's old chain, not yet tinted) to match `young` (not
+/// yet tinted either, `young_doc` its `tints.json`): the old rig's own `tints.json` if its folder
+/// has one, else the young's, with the same rows; both base palettes padded to one length (the
+/// padding never drawn) so one stride serves both chains.
+fn tint_old(name: &str, entry: &super::FineRig, young_doc: &cubarium_gpu::fine_tint::TintDoc, young: &mut Model, old: &mut Model) -> Result<()> {
+    let own = cubarium_gpu::fine_tint::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir"))?;
+    let doc = own.as_ref().unwrap_or(young_doc);
+    ensure!(
+        doc.rows() == young_doc.rows() && doc.pigments == young_doc.pigments,
+        "render.fine.rigs.{name}.old_dir: its tints.json has {} rows of {:?}, the young rig's {} of {:?}",
+        doc.rows(),
+        doc.pigments,
+        young_doc.rows(),
+        young_doc.pigments
+    );
+    let stride = young.palette.len().max(old.palette.len());
+    for m in [&mut *young, &mut *old] {
+        if let Some(&last) = m.palette.last() {
+            m.palette.resize(stride, last);
+        }
+    }
+    cubarium_gpu::fine_tint::apply(old, doc).with_context(|| format!("render.fine.rigs.{name}.old_dir: tints"))?;
+    Ok(())
 }
 
 /// Every rig in force ([`super::FineConfig::rig_entries`]), each loaded or why not, by

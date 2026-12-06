@@ -10,7 +10,7 @@
 //!   upright through `fine_animals` and `pose_fine_animals`; an intent off the list does not;
 //!   the list is the entry's (`load_rig` of two entries).
 //! - Age: the old chain from the entry's share of the lifespan, a tick either side of it.
-//! - The old chain and the individual tints (ignored: a finding).
+//! - The old chain and the individual tints (a finding, fixed by VEILHOUND-FIX).
 //!
 //! Rigs are tiny synthetic ones written to a scratch folder (`TMPDIR`), removed on drop.
 use super::{FineAnimal, FineRigged, fine_animals, fine_tints, pose_fine_animals};
@@ -239,7 +239,6 @@ fn each_alert_sign_alone_stands_a_still_veilhound_upright_and_the_intent_list_is
 /// takes 0.6 itself as old, and so does this one). Lifespan 1000 ticks: 599 ticks is before
 /// the share (young), 600 at it, 601 and 999 past it (old); no lifespan (0) is young.
 #[test]
-#[ignore = "FINDING (VEILHOUND-FINE): age_share rounds the lifespan share to 1/255 before pose_fine_animals compares it with old_at, so a body up to half a step (0.2 % of its lifespan) before old_at draws old: 599 of 1000 ticks rounds to 153 = 0.6 x 255"]
 fn a_veilhound_draws_the_old_chain_from_its_share_of_lifespan_and_a_tick_before_draws_young() {
     let cases: [(u64, u64, usize); 5] = [(599, 1000, 0), (600, 1000, 1), (601, 1000, 1), (999, 1000, 1), (5000, 0, 0)];
     let (fauna, ids, lib) = hounds(cases.len());
@@ -281,7 +280,6 @@ fn a_veilhound_draws_the_old_chain_from_its_share_of_lifespan_and_a_tick_before_
 /// old chain, as the same body young does from the young chain. Its palette offset is the one
 /// `fine_tints` gives it, the only one the app sends with its instance.
 #[test]
-#[ignore = "FINDING (VEILHOUND-FINE): the old chain is built without tints (fine.rs load_old never reads tints.json), so an old body's palette offset falls past the old palette, the pass draws row 0 and the body loses its individual's tint"]
 fn an_old_body_keeps_its_individuals_tint() {
     let scratch = Scratch::new("tint");
     let young = frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);

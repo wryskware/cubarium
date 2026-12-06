@@ -3237,8 +3237,12 @@ pub struct FineAnimal {
     /// `upright_intents` may read as alert too.
     pub intent: &'static str,
     /// VEILHOUND-FINE: the share of its drawn lifespan lived (`age_ticks / lifespan_ticks`),
-    /// 0..255 for 0..1 (0 with no lifespan): a rig's `old_at` picks its old chain by it.
+    /// 0..255 for 0..1 (0 with no lifespan), rounded: a rig's `old_at` reads it only when
+    /// `lived` is unknown (fixtures).
     pub age: u8,
+    /// VEILHOUND-FIX: its age and lifespan in ticks, unrounded (`[0, 0]`: unknown, `age`
+    /// decides): a rig's `old_at` picks its old chain by their share ([`FineAnimal::is_old`]).
+    pub lived: [u64; 2],
     /// BELLWING-LOOK: in powered flight (`MobilityMode::Fly`): a rig plays its walk clip (its
     /// wing beat) whether the body moves or not.
     pub airborne: bool,
@@ -3250,7 +3254,18 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0 }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0, lived: [0; 2] }
+    }
+
+    /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
+    /// lifespan (at the share it is old; a tick before, young; no lifespan, young). From its
+    /// ticks when known (unrounded: `age` is rounded to 1/255), else from `age`.
+    pub fn is_old(&self, old_at: f64) -> bool {
+        match self.lived {
+            [0, 0] => f64::from(self.age) / 255.0 >= old_at,
+            [_, 0] => false,
+            [age, life] => age as f64 / life as f64 >= old_at,
+        }
     }
 }
 
@@ -3279,6 +3294,7 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
+                    lived: [a.age_ticks, a.lifespan_ticks],
                 })
         }));
 }
@@ -3322,7 +3338,7 @@ fn pose_fine_animals(
         };
         r.driver.step_states(now, &mine, &states, look);
         if let Some((model, at)) = r.old {
-            old_model.extend(of().filter(|a| f64::from(a.age) >= at * 255.0).map(|a| (a.id, model)));
+            old_model.extend(of().filter(|a| a.is_old(at)).map(|a| (a.id, model)));
         }
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
