@@ -605,12 +605,99 @@ pub(crate) fn core_builds() -> usize {
     CORE_BUILDS.load(Ordering::SeqCst)
 }
 
-/// Whether this process has a render core build claimed and not yet published ([`claim_core`]
-/// to the end of [`build_core`]'s compile): the hosted tests' first-frame waits stop their
-/// clock while it is true.
+/// Whether this process is compiling render core pipelines now: a render core build claimed
+/// and not yet published ([`claim_core`] to the end of [`build_core`]'s compile), a LIVE
+/// build ([`live_for`] to the end of [`build_live`]), or a free camera's core compiled on its
+/// own thread ([`compiling`]). The renderer tests' waits stop their clock while it is true
+/// ([`Deadline`]).
 #[cfg(test)]
 pub(crate) fn core_building() -> bool {
     !CORE.lock().unwrap_or_else(|e| e.into_inner()).building.is_empty()
+        || !LIVE.lock().unwrap_or_else(|e| e.into_inner()).building.is_empty()
+        || COMPILING_INLINE.load(Ordering::SeqCst) > 0
+}
+
+/// Compiles of render core pipelines running on their caller's thread ([`compiling`]).
+#[cfg(test)]
+static COMPILING_INLINE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The wall time of every render core, LIVE and inline core compile this process has
+/// finished, in nanoseconds: a wait whose own thread ran a compile between two looks at
+/// [`core_building`] (a synchronous sink's first frame) still sees it ([`Deadline`]).
+#[cfg(test)]
+static COMPILED_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn compiled_for(at: Instant) {
+    COMPILED_NANOS.fetch_add(u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::SeqCst);
+}
+
+/// [`COMPILED_NANOS`] as a duration.
+#[cfg(test)]
+fn compiled_total() -> Duration {
+    Duration::from_nanos(COMPILED_NANOS.load(Ordering::SeqCst))
+}
+
+/// `make`, a free camera's render core compiled on the calling thread (no warm pipelines for
+/// its world): in tests it counts as a compile for [`core_building`] and [`Deadline`].
+pub(crate) fn compiling<T>(make: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    {
+        struct Inline(Instant);
+        impl Drop for Inline {
+            fn drop(&mut self) {
+                compiled_for(self.0);
+                COMPILING_INLINE.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        COMPILING_INLINE.fetch_add(1, Ordering::SeqCst);
+        let _inline = Inline(Instant::now());
+        make()
+    }
+    #[cfg(not(test))]
+    make()
+}
+
+/// The most a wait adds to its own bound for render core compiles. With a cold driver cache
+/// that compile alone took 42 s on an idle RTX 5090 and 93-134 s inside the full render
+/// suite (RTX 5090 and 3080 Ti, 2026-12-04/05), against 3 s warm.
+#[cfg(test)]
+pub(crate) const CORE_COMPILE_ALLOWANCE: Duration = Duration::from_secs(300);
+
+/// **A renderer test's wait deadline whose clock stops while this process compiles render
+/// core pipelines**: a wait bounds the renderer's own delivery, and the driver's compile,
+/// which a cold cache under load stretches past any fixed first-frame bound, gets at most
+/// [`CORE_COMPILE_ALLOWANCE`] on top. A compile is seen two ways: in progress at a look
+/// ([`core_building`]: the whole gap since the last look is stopped), or finished between
+/// two looks (its time, at most that gap), as on a synchronous sink whose frame call
+/// compiled its core on the waiting thread.
+#[cfg(test)]
+pub(crate) struct Deadline {
+    at: Instant,
+    cap: Instant,
+    last: Instant,
+    seen: Duration,
+}
+
+#[cfg(test)]
+impl Deadline {
+    pub(crate) fn after(within: Duration) -> Self {
+        let now = Instant::now();
+        Deadline { at: now + within, cap: now + within + CORE_COMPILE_ALLOWANCE, last: now, seen: compiled_total() }
+    }
+
+    /// Whether the deadline has passed, the compile time since the last look not counted.
+    pub(crate) fn passed(&mut self) -> bool {
+        let building = core_building();
+        let now = Instant::now();
+        let total = compiled_total();
+        let gap = now - self.last;
+        let stopped = if building { gap } else { total.saturating_sub(self.seen).min(gap) };
+        self.at = (self.at + stopped).min(self.cap);
+        self.seen = total;
+        self.last = now;
+        now >= self.at
+    }
 }
 
 /// The warm-up's cores ([`live_core_params`], each claimed by the caller) in turn, then their
@@ -768,6 +855,8 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     let nice = "?";
     note(format!("render core build for {label} started on {thread} (nice {nice})"));
     let made = CorePipelines::build_base(gpu, layout, params);
+    #[cfg(test)]
+    compiled_for(at);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = CORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1014,6 +1103,8 @@ fn build_live(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, k
     let mut unwound = Unwound(Some(key.clone()));
     let at = Instant::now();
     let made = LivePipelines::build(gpu, layout, params);
+    #[cfg(test)]
+    compiled_for(at);
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = LIVE.lock().unwrap_or_else(|e| e.into_inner());
