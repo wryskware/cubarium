@@ -2345,6 +2345,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(())
     }
 
+    /// RESOLVE-LEVELS: each fine instance's pick on the free core's last frame (diagnostics).
+    pub fn free_fine_picks(&self) -> Vec<cubarium_gpu::wgpu_backend::render_core::FinePick> {
+        self.core.as_ref().map(|(c, _)| c.fine_picks().to_vec()).unwrap_or_default()
+    }
+
     /// Whether the last free mesh frame traced its sun in hardware (RTX-APP), and the slicer
     /// sky fan's last rebuild: cells cast, and partial rebuilds so far (DIG-PATH).
     pub fn free_core_state(&self) -> Option<(bool, (u64, u64))> {
