@@ -28,15 +28,19 @@ Signals:
 
 Watchdog (`GpuGuard.tick`, every daemon step): the local kernel log (`journalctl -k -f -n 0`, else
 `/dev/kmsg`; `[lab] gpu_watch` = auto | journal | kmsg | off, env LABD_GPU_WATCH overrides) for
-`NVRM: Xid`, and every running local GPU task's stdout, stderr and top-level `{out}/*.log` for
-device-loss lines. Faults stop tasks on the affected named device and hold that lane until
-`lab gpu resume HOST-DEVICE`. Unidentified kernel faults close all host lanes. CPU tasks keep
-running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
-5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
-free-VRAM watchdog that kills its unit below 1.5 GiB. A remote lane (an ssh host's own card,
+`NVRM: Xid`, every up ssh host's own card's kernel journal, and every running local GPU task's stdout,
+stderr and top-level `{out}/*.log` for device-loss lines. A fault is RECORDED, nothing more (Wrysk,
+2026-12-06: "we need to ignore these faults. not once has any of these faults amounted to something we
+care about"; the 2026-12-05 ComfyUI MMU fault held the 5090 lane for two hours with nothing of ours on
+it): a `gpu-fault` event, a log line and a note in `lab status` / `lab gpu status` (kv `gpu-faults`,
+the newest FAULT_NOTES). No task is stopped, delayed or refused for it; a task that itself fails fails
+on its own exit code. Holds from older labd versions (kv `gpu-hold`) are cleared when labd starts, and
+`lab gpu resume` stays a harmless no-op. The display 5080 has admission probes (Godot app absent,
+declared VRAM plus 3 GiB free); every shared or 5080 lane has a 2 s free-VRAM watchdog that kills its
+units below 1.5 GiB. A remote lane (an ssh host's own card,
 core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti, eidolon's RX 5600 XT) admits shared tasks against
-that host's free VRAM over ssh and only while its kernel journal is read (`remote_tick`); a fault there holds
-that lane. Both probes follow the card's vendor (core.gpu_vendor): nvidia-smi and NVRM Xid for NVIDIA,
+that host's free VRAM over ssh and only while its kernel journal is read (`remote_tick`). Both probes
+follow the card's vendor (core.gpu_vendor): nvidia-smi and NVRM Xid for NVIDIA,
 amdgpu's sysfs VRAM files (`amd_free_vram`) and amdgpu kernel faults (`AMDGPU_FAULT`) for AMD.
 
 5080 fallback (`GpuGuard.fallback`, Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
@@ -643,7 +647,10 @@ class KernelWatch:
 
 # ----------------------------------------------------------------------------- the guard
 
-HOLD_KEY = "gpu-hold"
+HOLD_KEY = "gpu-hold"       # lane holds of older labd versions: cleared at start, never set again
+FAULTS_KEY = "gpu-faults"   # the newest recorded faults (notes only)
+FAULT_NOTES = 20            # how many are kept
+FAULT_NOTE_H = 24           # `lab status` shows those of the last day
 SAMPLE_MISS_S = 120  # how long a remote card may stay unreadable before its tasks are stopped
 WATCH_KEY = "gpu-watch"
 SCAN_KEY = "gpu-logscan"
@@ -770,6 +777,17 @@ class GpuGuard:
         self.idle_samples = {}
         self.last_idle = None
         self.vram_short = {}   # (host, lane) -> GiB the last VRAM refusal there lacked
+        self.clear_holds()
+
+    def clear_holds(self):
+        """A fault no longer holds a lane: a hold an older labd left in the store is dropped at start."""
+        holds = self.d.store.kv_get(HOLD_KEY, {})
+        if not holds:
+            return
+        for name, hold in holds.items():
+            self.d.events.emit("gpu-resumed", host=name, held_s=round(self.d.clock() - hold.get("at", self.d.clock()), 1),
+                               reason=hold.get("line"), why="faults no longer hold a lane (cleared at start)")
+        self.d.store.kv_set(HOLD_KEY, {})
 
     def idle_reason(self, task, host):
         return idle_exclusive_reason(self.d.store, host.name, gpu_lane(task.gpu), self.d.clock())
@@ -910,11 +928,9 @@ class GpuGuard:
     def held(self, host_name):
         return self.holds().get(host_name)
 
-    def reason(self, host_name):
-        hold = self.held(host_name)
-        if not hold:
-            return None
-        return f"GPU lane held on {host_name} since a GPU fault ({hold['source']}: {hold['line'][:120]}); lab gpu resume"
+    def noted_lanes(self):
+        """The lane keys GPU faults were recorded on (notes only; nothing is held)."""
+        return {fault["lane"] for fault in self.d.store.kv_get(FAULTS_KEY, [])}
 
     @staticmethod
     def lane_key(host_name, lane):
@@ -973,9 +989,6 @@ class GpuGuard:
     def admission(self, task, host, usage=None):
         if not task.gpu:
             return None
-        key = self.task_key(host.name, task)
-        if self.held(key):
-            return self.reason(key)
         lane = gpu_lane(task.gpu)
         if lane != "5080" and not task.gpu_share:
             return None
@@ -1168,27 +1181,22 @@ class GpuGuard:
 
     # ---- the fault
     def trip(self, host_name, source, line, job=None, task=None):
+        """A GPU fault on lane key `host_name`: recorded, nothing stopped or held (module docstring)."""
         now = self.d.clock()
-        holds = self.holds()
         line = line.strip()[:500]
-        if host_name in holds:
-            hold = holds[host_name]
-            hold.update(repeats=hold.get("repeats", 0) + 1, last_line=line, last_at=now)
-            self.d.store.kv_set(HOLD_KEY, holds)
-            stopped = self.stop_gpu_tasks(host_name, hold)   # nothing should be running; make sure
-            if stopped:
-                self.d.events.emit("gpu-fault-stopped", host=host_name, tasks=stopped)
+        faults = self.d.store.kv_get(FAULTS_KEY, [])
+        last = faults[-1] if faults else None
+        if last and last["lane"] == host_name and last["source"] == source \
+                and now - last.get("last_at", last["at"]) < 60:
+            # The same fault repeating every few seconds (Xid 109 floods): counted, not a new note.
+            last.update(repeats=last.get("repeats", 0) + 1, last_at=now, last_line=line)
+            self.d.store.kv_set(FAULTS_KEY, faults)
             return
-        hold = dict(at=now, source=source, line=line, job=job, task=task, repeats=0)
-        holds[host_name] = hold
-        self.d.store.kv_set(HOLD_KEY, holds)
-        stopped = self.stop_gpu_tasks(host_name, hold)
-        hold["stopped"] = stopped
-        self.d.store.kv_set(HOLD_KEY, holds)
+        faults.append(dict(at=now, lane=host_name, source=source, line=line, job=job, task=task))
+        self.d.store.kv_set(FAULTS_KEY, faults[-FAULT_NOTES:])
         self.d.events.emit("gpu-fault", host=host_name, source=source, line=line, job=job, task=task,
-                           stopped=stopped)
-        self.d.log(f"GPU fault on {host_name} ({source}): {line}; stopped {stopped}; GPU lane held "
-                   "until `lab gpu resume`")
+                           held=False)
+        self.d.log(f"GPU fault on {host_name} ({source}): {line}; recorded only (faults hold nothing)")
 
     def stop_gpu_tasks(self, host_name, hold, reason=None):
         from .preempt import frozen_info
@@ -1236,14 +1244,12 @@ class GpuGuard:
         return stopped
 
     def resume(self, host_name=None):
-        """`lab gpu resume [HOST]`: reopen the GPU lane (every held host when none is named)."""
+        """`lab gpu resume [HOST]`: faults hold nothing now; drops any hold an older labd left (a no-op
+        when there is none, never an error)."""
         if host_name and host_name.endswith("-5090"):
             host_name = host_name.removesuffix("-5090")
         holds = self.holds()
-        names = [host_name] if host_name else list(holds)
-        if host_name and host_name not in holds:
-            raise ValueError(f"the GPU lane on {host_name} is not held")
-        for name in names:
+        for name in [n for n in ([host_name] if host_name else list(holds)) if n in holds]:
             hold = holds.pop(name)
             self.d.events.emit("gpu-resumed", host=name, held_s=round(self.d.clock() - hold["at"], 1),
                                reason=hold.get("line"))

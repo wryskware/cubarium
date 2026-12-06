@@ -21,7 +21,7 @@ from . import budget, history, hostos, learn, toolchain
 from .core import Context, SpecError, Task, load_kinds, gpu_lane, remote_lane, validate_gpu
 from .top import cmd_top
 from .ec2 import fill_label
-from .gpuguard import HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
+from .gpuguard import FAULT_NOTE_H, FAULTS_KEY, HOLD_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason
 from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
 from .preempt import frozen_info, frozen_seconds, operator_end, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
@@ -29,7 +29,7 @@ from .stops import rule_labels, validate_rules
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 WAKE = set(TERMINAL) | {"approval-needed", "approval-refused", "ec2-auth-expired", "ec2-down-failed", "ec2-limit",
-                        "preempt-expired", "gpu-fault"}
+                        "preempt-expired"}   # a GPU fault is a note now, never a wake (labkit/gpuguard.py)
 
 
 def read_spec(path):
@@ -399,19 +399,18 @@ def fmt_clock(at):
 
 
 def cmd_gpu(args, paths):
-    """`lab gpu status`: the GPU fault watch and any held GPU lane. `lab gpu resume [HOST]`: reopen it."""
+    """`lab gpu status`: the GPU fault watch, the lanes and recent fault notes. `lab gpu resume [HOST]`:
+    a no-op kept for old habits (GPU faults hold nothing since 2026-12-06); it drops a hold an older labd
+    left, if any."""
     store = Store(paths, readonly=True)
     holds = store.kv_get(HOLD_KEY, {})
     if args.action == "resume":
         if args.host and args.host.endswith("-5090"):
             args.host = args.host.removesuffix("-5090")
-        if args.host and args.host not in holds:
-            raise SpecError(f"the GPU lane on {args.host} is not held")
-        if not holds:
-            raise SpecError("no GPU lane is held")
-        spool(paths, "control", dict(op="gpu-resume", host=args.host), f"{time.time():.6f}-gpu-resume")
-        print(f"gpu resume queued for {args.host or ', '.join(holds)} (labd reopens the GPU lane on its next tick; "
-              "`lab gpu status` shows it)")
+        if holds:
+            spool(paths, "control", dict(op="gpu-resume", host=args.host), f"{time.time():.6f}-gpu-resume")
+        print("gpu resume: nothing to do; GPU faults no longer hold a lane (they are notes in `lab status`)"
+              + (f"; an old hold on {', '.join(holds)} is dropped on labd's next tick" if holds else ""))
         return
     watch = store.kv_get(WATCH_KEY)
     if watch is None:
@@ -422,7 +421,21 @@ def cmd_gpu(args, paths):
     else:
         print(f"gpu watch: kernel log {watch.get('state')}" + (f" ({watch['error']})" if watch.get("error") else "")
               + "; GPU task logs are still watched for device loss")
+    print("gpu faults are recorded as notes only: none stops, delays or refuses a task")
     print_gpu_lanes(store, paths)
+
+
+def fault_notes(store, now):
+    """One line per GPU fault of the last FAULT_NOTE_H hours: a note, it holds nothing."""
+    notes = []
+    for fault in store.kv_get(FAULTS_KEY, []):
+        if now - fault.get("last_at", fault["at"]) > FAULT_NOTE_H * 3600:
+            continue
+        label = fault["lane"] if "-" in fault["lane"] else f"{fault['lane']}-5090"
+        more = f" (+{fault['repeats']} more until {fmt_clock(fault['last_at'])})" if fault.get("repeats") else ""
+        notes.append(f"note: GPU fault {fmt_clock(fault['at'])} on {label} ({fault['source']}){more}, "
+                     f"nothing held: {fault['line'][:200]}")
+    return notes
 
 
 def print_gpu_lanes(store, paths):
@@ -440,6 +453,8 @@ def print_gpu_lanes(store, paths):
         pass
     running = [r for r in store.q("SELECT job, name, host, spec FROM tasks WHERE state='running'")
                if json.loads(r["spec"]).get("gpu")]
+    for note in fault_notes(store, time.time()):
+        print(note)
     for key in dict.fromkeys(list(names) + list(holds)):
         host_name, lane_name, label = names.get(key, (key, "5090", key))
         hold = holds.get(key)
@@ -1057,7 +1072,7 @@ def main(argv=None):
                        "charged again even if that oversubscribes the host)")
     p.add_argument("target")
     p = sub.add_parser("gpu", help="lab gpu status: the GPU fault watch and any held GPU lane; "
-                       "lab gpu resume [HOST]: reopen a GPU lane a GPU fault closed (every held host by default)")
+                       "lab gpu resume [HOST]: a no-op (GPU faults are notes and hold nothing since 2026-12-06)")
     p.add_argument("action", nargs="?", choices=["status", "resume"], default="status")
     p.add_argument("host", nargs="?")
     p = sub.add_parser("approve", help="lab approve ec2 ID --max-hours H --max-usd D [--type T]")

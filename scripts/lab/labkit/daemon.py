@@ -213,7 +213,7 @@ class Daemon:
         budget.migrate(self.store, paths.events)  # past ec2 spend from the event log, once
         self.ec2 = Ec2Pool(self)
         self.preempt = Preemption(self)
-        self.gpu = GpuGuard(self)   # GPU faults: stop GPU work, hold the lane (labkit/gpuguard.py)
+        self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
         self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())

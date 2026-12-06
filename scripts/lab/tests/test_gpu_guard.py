@@ -1,5 +1,5 @@
 """GPU guard (labkit/gpuguard.py): every GPU job is flagged, one GPU task at a time, and a GPU fault
-stops GPU work and holds the GPU lane until `lab gpu resume`.
+is recorded as a note and holds nothing (Wrysk, 2026-12-06: "we need to ignore these faults").
 
 The 2026-10-21 freeze: three GPU jobs ran unflagged (the specs below are those jobs' real specs from
 labd's store, with their scripts' GPU lines copied into temp files), a submission hung the RTX 5080,
@@ -18,6 +18,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_preempt as base  # noqa: E402  (module import: its test classes are not collected twice)
 from labkit import cli  # noqa: E402
 from labkit.core import Context, Task  # noqa: E402
-from labkit.gpuguard import (HOLD_KEY, JournalSource, KernelWatch, apply_spec, spec_signals,  # noqa: E402
+from labkit.gpuguard import (FAULTS_KEY, HOLD_KEY, JournalSource, KernelWatch, apply_spec, spec_signals,  # noqa: E402
                              task_signals)
 from labkit.hosts import Inventory  # noqa: E402
 
@@ -275,91 +276,80 @@ class GuardTests(GuardCase):
         self.d.add_tasks(self.d.job("opt"), [Task(name="t", argv=["nvidia-smi", "-L"])])
         self.assertFalse(json.loads(self.row("opt", "t")["spec"])["gpu"])
 
-    def test_an_xid_line_stops_gpu_tasks_and_holds_the_lane_while_cpu_runs_on(self):
+    def test_an_xid_line_is_a_note_and_stops_holds_or_delays_nothing(self):
         self.running("gjob", "render", 2, gpu=True)
         self.running("pjob", "paused", 1, gpu=True)
         self.d.pause_control("pause", "pjob/paused")
         self.running("cjob", "sim", 2)
-        self.pending("next-gpu", "t", 1, preempt=False, l3=False, gpu=True)
         self.pending("next-cpu", "t", 1, preempt=False, l3=False)
-        self.d.gpu.tick()
-        self.assertEqual(self.kills(), [])                      # no fault yet
         self.kernel.lines = ["kernel: usb 10-2.3: USB disconnect", XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(self.kills(), [("kill", ["u-gjob-render", "u-pjob-paused"], 10.0)])
-        self.assertEqual((self.state("gjob", "render"), self.state("pjob", "paused")), ("failed", "failed"))
-        self.assertIn("GPU fault", self.row("gjob", "render")["reason"])
-        self.assertEqual(self.state("cjob", "sim"), "running")  # CPU work is untouched
+        self.assertEqual(self.kills(), [])
+        self.assertEqual((self.state("gjob", "render"), self.state("pjob", "paused"), self.state("cjob", "sim")),
+                         ("running", "running", "running"))
+        self.assertEqual(self.d.gpu.holds(), {})
         fault = self.events("gpu-fault")
         self.assertEqual(len(fault), 1)
-        self.assertEqual((fault[0]["host"], fault[0]["source"]), ("desktop", "kernel"))
-        self.assertEqual(sorted(fault[0]["stopped"]), ["gjob/render", "pjob/paused"])
+        self.assertEqual((fault[0]["host"], fault[0]["source"], fault[0]["held"]), ("desktop", "kernel", False))
+        # The running GPU task ends; the next GPU task starts at once, fault or no fault.
+        for job, name in (("gjob", "render"), ("pjob", "paused")):
+            self.d.store.update("tasks", dict(job=job, name=name), state="done")
+        self.pending("next-gpu", "t", 1, preempt=False, l3=False, gpu=True)
         self.d.schedule()
-        self.assertEqual([j for j, *_ in self.launched], ["next-cpu"])
-        self.assertIn("lab gpu resume", self.row("next-gpu", "t")["reason"])
-        # More Xid lines while held: no second fault, the hold counts them.
+        self.assertEqual(sorted(j for j, *_ in self.launched), ["next-cpu", "next-gpu"])
+        # A flood of the same fault is counted on one note, not a note per line.
         self.kernel.lines = [XID_LINE, XID_LINE]
         self.d.gpu.tick()
         self.assertEqual(len(self.events("gpu-fault")), 1)
-        self.assertEqual(self.d.store.kv_get(HOLD_KEY)["desktop"]["repeats"], 2)
+        notes = self.d.store.kv_get(FAULTS_KEY)
+        self.assertEqual((len(notes), notes[0]["repeats"]), (1, 2))
 
-    def test_a_device_lost_line_in_a_gpu_tasks_log_trips_the_guard(self):
+    def test_a_device_lost_line_in_a_gpu_tasks_log_is_a_note_and_the_task_runs_on(self):
         self.running("gjob", "render", 2, gpu=True)
-        self.running("cjob", "sim", 2)
         out = self.paths.runs / "gjob" / "render"
         lab = self.paths.runs / "gjob" / ".lab" / "render"
         out.mkdir(parents=True)
         lab.mkdir(parents=True)
         launch = dict(stdout=str(out / "stdout.log"), stderr=str(out / "stderr.log"))
         (lab / "launch.json").write_text(json.dumps(launch))
-        # An earlier attempt's loss is already in the (appended) log when this attempt starts.
-        (out / "stderr.log").write_text(f"attempt 1: {LOST_LINE}\n")
         self.d.gpu.launched("gjob", "render", launch, out)
-        self.d.gpu.tick()
-        self.assertEqual(self.state("gjob", "render"), "running")
-        # A log the task writes itself (cargo nextest > "$OUT/gpu.log"), then the loss.
-        with open(out / "gpu.log", "a") as log:
-            log.write("    PASS [  20.1s] cubarium-gpu sky::bake\nwaiting for the sky bake: The requested Wait "
-                      "timed out\n")
-        self.d.gpu.tick()
-        self.assertEqual(self.state("gjob", "render"), "running")
         with open(out / "gpu.log", "a") as log:
             log.write("Error in Queue::submit: Validation Error\n  Caused by: Device is lost\n")
         self.d.gpu.tick()
-        self.assertEqual(self.state("gjob", "render"), "failed")
-        self.assertEqual(self.state("cjob", "sim"), "running")
+        self.assertEqual(self.state("gjob", "render"), "running")   # it fails on its own exit code, if at all
+        self.assertEqual(self.kills(), [])
         fault = self.events("gpu-fault")[0]
         self.assertEqual((fault["job"], fault["task"]), ("gjob", "render"))
         self.assertIn("gpu.log", fault["source"])
-        self.assertIn("desktop", self.d.gpu.holds())
+        self.assertEqual(self.d.gpu.holds(), {})
 
-    def test_lab_gpu_resume_reopens_the_lane_and_the_hold_survives_a_restart(self):
-        self.running("gjob", "render", 2, gpu=True)
-        self.kernel.lines = [XID_LINE]
-        self.d.gpu.tick()
+    def test_an_old_hold_is_cleared_at_start_and_lab_gpu_resume_is_a_harmless_no_op(self):
+        # A hold an older labd left in the store (the 2026-12-05 ComfyUI fault).
+        self.d.store.kv_set(HOLD_KEY, {"desktop": dict(at=self.d.clock(), source="kernel", line=XID_LINE,
+                                                       job=None, task=None, repeats=0)})
         self.pending("next-gpu", "t", 1, preempt=False, l3=False, gpu=True)
-        # labd restarts: the hold is in the store.
         self.d.store.db.close()
         self.d = self.make_daemon()
+        self.assertEqual(self.d.gpu.holds(), {})
+        self.assertEqual(len(self.events("gpu-resumed")), 1)
         self.d.schedule()
-        self.assertEqual(self.launched, [])
-        self.assertIn("lab gpu resume", self.row("next-gpu", "t")["reason"])
+        self.assertEqual([j for j, *_ in self.launched], ["next-gpu"])
+        self.now[0] = time.time()   # `lab gpu status` notes the faults of the last day by the wall clock
+        self.kernel.lines = [XID_LINE]
+        self.d.gpu.tick()
         out = io.StringIO()
         argv = ["--state", str(self.paths.state), "--cache", str(self.paths.cache), "--runs", str(self.paths.runs),
                 "--hosts", str(self.paths.hosts), "gpu"]
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main([*argv, "status"]), 0)
-        self.assertIn("desktop-5090: HELD", out.getvalue())
+        self.assertNotIn("HELD", out.getvalue())
+        self.assertIn("note: GPU fault", out.getvalue())
         self.assertIn("NVRM: Xid", out.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main([*argv, "resume"]), 0)
+        for host in ([], ["desktop"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main([*argv, "resume", *host]), 0)
         self.d.controls()
         self.assertEqual(self.d.gpu.holds(), {})
-        self.assertEqual(len(self.events("gpu-resumed")), 1)
-        self.d.schedule()
-        self.assertEqual([j for j, *_ in self.launched], ["next-gpu"])
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.main([*argv, "resume"]), 1)   # nothing held any more
 
 
 class KernelSourceTests(unittest.TestCase):

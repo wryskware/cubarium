@@ -273,13 +273,6 @@ class FallbackTests(guard.GuardCase):
         self.passes()
         self.assert_stays("waits")
 
-    def test_a_held_5080_lane_blocks_the_move(self):
-        self.comfy.running = 1
-        self.d.store.kv_set(guard.HOLD_KEY, {"desktop-5080": dict(source="kernel", line="NVRM: Xid", at=1)})
-        self.shared("waits")
-        self.passes()
-        self.assert_stays("waits")
-
     def test_never_moved_exclusive_timing_and_opted_out_tasks(self):
         self.comfy.running = 1
         cases = {

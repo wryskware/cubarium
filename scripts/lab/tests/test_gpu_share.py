@@ -160,17 +160,18 @@ class SharedGpuTests(guard.GuardCase):
         self.assertEqual(self.state("first", "t"), "failed")
         self.assertIn("5090 VRAM watchdog", self.row("first", "t")["reason"])
 
-    def test_xid_stops_shared_tasks_and_holds_the_compute_lane(self):
+    def test_xid_is_noted_on_the_compute_lane_and_shared_tasks_run_on(self):
         self.running("first", "t", 1, gpu=True, gpu_share=True, vram_gb=2)
         self.running("second", "t", 1, gpu=True, gpu_share=True, vram_gb=2)
         self.kernel.lines = [guard.XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(self.state("first", "t"), "failed")
-        self.assertEqual(self.state("second", "t"), "failed")
+        self.assertEqual(self.state("first", "t"), "running")
+        self.assertEqual(self.state("second", "t"), "running")
+        self.assertEqual(self.d.gpu.noted_lanes(), {"desktop"})
         self.d.gpu = GpuGuard(self.d, kernel=self.kernel)
         self.queued("next")
         self.d.schedule()
-        self.assertIn("lab gpu resume", self.row("next", "t")["reason"])
+        self.assertNotIn("lab gpu resume", self.row("next", "t")["reason"] or "")
 
     def test_status_labels_each_shared_task_and_held_vram_budget(self):
         self.running("first", "t", 1, gpu=True, gpu_share=True, vram_gb=4)

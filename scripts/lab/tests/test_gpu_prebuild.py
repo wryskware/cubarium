@@ -61,18 +61,16 @@ class GpuPrebuildTests(guard.GuardCase):
         self.assertIsNone(launch["gpu_watch_unit"])
         self.assertNotIn("MESA_VK_DEVICE_SELECT", launch["env"])
 
-    def test_gpu_fault_leaves_cpu_build_running_but_holds_its_gpu_phase(self):
-        self.running("busy", "t", 1, gpu=True)
+    def test_gpu_fault_is_a_note_and_the_gpu_phase_starts_after_its_build(self):
         self.phased()
         self.d.schedule()
         self.assertEqual(self.state("build", "run-prebuild"), "running")
         self.kernel.lines = [guard.XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(self.state("busy", "t"), "failed")
         self.assertEqual(self.state("build", "run-prebuild"), "running")
         self.finish_build()
         self.d.schedule()
-        self.assertIn("GPU phase: GPU lane held", self.row("build", "run")["reason"])
+        self.assertEqual(self.state("build", "run"), "running")
 
     def test_build_chooses_gpu_capable_host_and_run_stays_on_build_host(self):
         desktop = self.d.host("desktop")
@@ -242,7 +240,7 @@ class GpuPrebuildTests(guard.GuardCase):
         self.assertEqual(launch["gpu_watch_lane"], "5090")
         self.kernel.lines = [guard.XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(self.state("build", "run"), "failed")
+        self.assertEqual(self.state("build", "run"), "running")   # a fault is a note only
 
     def test_prebuild_validation(self):
         command = self.d.kinds["command"]
