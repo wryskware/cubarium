@@ -171,6 +171,10 @@ pub struct Status {
     /// (LOAD-PROGRESS, [`crate::load_meter`]).
     #[serde(default)]
     pub load: LoadProgress,
+    /// LOAD-HOLD: the app holds the world still while its view loads
+    /// ([`Session::set_view_hold`]); the player's `paused` and `speed` are untouched by it.
+    #[serde(default)]
+    pub view_held: bool,
 }
 
 /// What a candidate is doing. A candidate is a **bare terrain**: nothing on it is founded
@@ -416,6 +420,9 @@ struct Shared {
     stepped: AtomicU64,
     generation: AtomicU64,
     loading: AtomicBool,
+    /// LOAD-HOLD: set and cleared by the app's thread ([`Session::set_view_hold`]), read by
+    /// the loop at every period and before every tick.
+    view_hold: AtomicBool,
     /// The load under way, part by part ([`Status::load`]).
     load: LoadMeter,
     saving: AtomicBool,
@@ -476,6 +483,7 @@ impl Shared {
             vitals_ms: self.vitals_ns.load(Ordering::Relaxed) as f64 / steps as f64 / 1e6,
             vitals_peak_ms: self.vitals_peak_ns.load(Ordering::Relaxed) as f64 / 1e6,
             load: self.load.progress(),
+            view_held: self.view_hold.load(Ordering::SeqCst),
         }
     }
 
@@ -677,6 +685,7 @@ impl Session {
             stepped: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             loading: AtomicBool::new(false),
+            view_hold: AtomicBool::new(false),
             load: LoadMeter::default(),
             saving: AtomicBool::new(false),
             step_ns: AtomicU64::new(0),
@@ -1326,6 +1335,28 @@ impl Session {
     /// The run as it stands.
     pub fn status(&self) -> Status {
         self.shared.status()
+    }
+
+    /// **LOAD-HOLD: hold the world still while the app's view loads** (Wrysk, 2026-12-05:
+    /// "can we pause the sim until the world finishes loading?"). While held, the loop steps
+    /// no tick of a living world (installed now or later), so the graphics load has the CPU;
+    /// everything else goes on as for a paused world: commands, edits and saves at every
+    /// command point, the loop hook's install and its period calls (a renderer's first
+    /// version is posted at the next period, paused or not), the feed and publications. The
+    /// hook's clock reads paused while held, so a renderer's frame clock and wind stand still.
+    ///
+    /// Separate from the player's pause: `paused`, `speed` and pending single steps are
+    /// neither read nor changed, and on release the world goes on as they say. Nothing sets
+    /// the hold but this call (a session never asked steps as it always did), and only
+    /// `set_view_hold(false)` clears it: the app owns every release. A map editor's world is
+    /// never held (its water runs on its own switch).
+    pub fn set_view_hold(&self, on: bool) {
+        self.shared.view_hold.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether [`Session::set_view_hold`] holds the world now.
+    pub fn view_held(&self) -> bool {
+        self.shared.view_hold.load(Ordering::SeqCst)
     }
 
     /// **The loop's time by stage** (WRAP-APP-4), over the session, read without waiting on
@@ -2014,14 +2045,19 @@ impl Loop {
                 r.console.pending_steps = 0;
             }
         }
-        r.pacer.begin(&mut r.console);
+        // LOAD-HOLD: no tick is owed while the app's view loads, and no speed debt builds
+        // up to be paid in a burst on release.
+        if !Self::held_run(&self.shared, r) {
+            r.pacer.begin(&mut r.console);
+        }
         let mut stepped = 0u64;
         loop {
             if !self.commands(rx, None) {
                 return false;
             }
             let Some(r) = self.run.as_mut() else { break };
-            if !r.pacer.take_tick() {
+            // Asked again before every tick: a hold set in the middle of a batch stops it.
+            if Self::held_run(&self.shared, r) || !r.pacer.take_tick() {
                 break;
             }
             let at = Instant::now();
@@ -2088,6 +2124,11 @@ impl Loop {
         true
     }
 
+    /// LOAD-HOLD: whether the app's view hold stops `r` stepping ([`Session::set_view_hold`]).
+    fn held_run(shared: &Shared, r: &Run) -> bool {
+        !r.editor && shared.view_hold.load(Ordering::SeqCst)
+    }
+
     /// The hook's period call, with the world borrowed.
     fn call_hook(&mut self, stepped: u64) {
         let (Some(hook), Some(r)) = (self.hook.as_mut(), self.run.as_ref()) else { return };
@@ -2095,7 +2136,8 @@ impl Loop {
             tick: r.sim.world().tick(),
             stepped,
             speed: r.console.speed,
-            paused: r.console.paused,
+            // LOAD-HOLD: a held world is still to its hook (a renderer's clock and wind).
+            paused: r.console.paused || Self::held_run(&self.shared, r),
         };
         let (world, flora, fauna) = r.sim.layers();
         hook.period(world, flora, fauna, std::mem::take(&mut self.hook_moved), clock);
@@ -2104,7 +2146,8 @@ impl Loop {
     /// Tell the hook about the world now running.
     fn hook_installed(&mut self) {
         let (Some(hook), Some(r)) = (self.hook.as_mut(), self.run.as_ref()) else { return };
-        let clock = HookClock { tick: r.sim.world().tick(), stepped: 0, speed: r.console.speed, paused: r.console.paused };
+        let paused = r.console.paused || Self::held_run(&self.shared, r);
+        let clock = HookClock { tick: r.sim.world().tick(), stepped: 0, speed: r.console.speed, paused };
         let (world, flora, fauna) = r.sim.layers();
         hook.installed(world, flora, fauna, clock);
         self.hook_moved = false;
@@ -4209,3 +4252,7 @@ mod review_sim_fix_indep_tests;
 #[cfg(test)]
 #[path = "load_maps_indep_tests.rs"]
 mod load_maps_indep_tests;
+
+#[cfg(test)]
+#[path = "load_hold_tests.rs"]
+mod load_hold_tests;

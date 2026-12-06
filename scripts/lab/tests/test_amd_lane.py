@@ -132,39 +132,34 @@ class EidolonLaneTests(AmdLaneCase):
         self.assertEqual(self.state("g", "t"), "pending")
         self.assertIn("not the 5600xt lane's 1002:731f", self.row("g", "t")["reason"])
 
-    def test_an_amdgpu_fault_on_its_bus_holds_only_eidolons_lane(self):
+    def test_an_amdgpu_fault_on_its_bus_is_noted_only_on_eidolons_lane(self):
         self.on("e", "eidolon", "5600xt")
         self.on("v", "vesper", "3080ti")
         self.running("cpu", "t", 1)
         self.eidolon.lines = [RESET_03]
         self.d.gpu.tick()
-        self.assertEqual(set(self.d.gpu.holds()), {"eidolon-5600xt"})
-        self.assertEqual(self.state("e", "t"), "failed")
-        self.assertEqual((self.state("v", "t"), self.state("cpu", "t")), ("running", "running"))
-        self.queued("e2", "5600xt", 1)
-        self.d.schedule()
-        self.assertIn("lab gpu resume", self.row("e2", "t")["reason"])
-        self.d.gpu.resume("eidolon-5600xt")
-        self.d.schedule()
-        self.assertEqual(self.state("e2", "t"), "running")
+        self.assertEqual(self.d.gpu.noted_lanes(), {"eidolon-5600xt"})
+        self.assertEqual((self.state("e", "t"), self.state("v", "t"), self.state("cpu", "t")),
+                         ("running", "running", "running"))
+        self.assertEqual(self.d.gpu.holds(), {})
 
-    def test_a_ring_timeout_naming_no_device_holds_the_lane(self):
+    def test_a_ring_timeout_naming_no_device_is_noted_on_the_lane(self):
         self.eidolon.lines = [RING_TIMEOUT_NO_DEVICE]
         self.d.gpu.tick()
-        self.assertEqual(set(self.d.gpu.holds()), {"eidolon-5600xt"})
+        self.assertEqual(self.d.gpu.noted_lanes(), {"eidolon-5600xt"})
 
     def test_the_integrated_gpus_faults_and_benign_lines_hold_nothing(self):
         self.eidolon.lines = [IGPU_FAULT, BENIGN, "amdgpu 0000:03:00.0: enabling device (0006 -> 0007)",
                               guard.XID_LINE]   # an NVRM Xid is no fault of an AMD card
         self.d.gpu.tick()
-        self.assertEqual(self.d.gpu.holds(), {})
+        self.assertEqual(self.d.gpu.noted_lanes(), set())
 
-    def test_an_xid_on_vesper_still_holds_only_vespers_lane(self):
+    def test_an_xid_on_vesper_is_still_noted_only_on_vespers_lane(self):
         from test_remote_lanes import VESPER_XID
         self.remotes["vesper"].lines = [VESPER_XID]
         self.eidolon.lines = [BENIGN]
         self.d.gpu.tick()
-        self.assertEqual(set(self.d.gpu.holds()), {"vesper-3080ti"})
+        self.assertEqual(self.d.gpu.noted_lanes(), {"vesper-3080ti"})
 
 
 class TimingRefusalTests(AmdLaneCase):

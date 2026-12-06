@@ -594,6 +594,20 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+    /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
+    /// default (ROCK-BLEND, Wrysk's pick: a toned-down pale cap with grain on bare rock tops,
+    /// its amounts in `[render.rock]`); "today" is the picture before ROCK-LOOK; the other
+    /// options "lift", "lift-more", "pale-cap", "slate", "rose", "grain", "strata" (see
+    /// [`cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook`]).
+    pub rock_look: cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook,
+    /// ROCK-BLEND: fine strata on rock's sides with any look: `rock_strata = "none"`, the
+    /// default, or "seams", "bands", "veins"
+    /// ([`cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata`]).
+    pub rock_strata: cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata,
+    /// ROCK-BLEND: bare rock's amounts (`[render.rock]`,
+    /// [`cubarium_voxel::registry::rock_look`]): cap-grain's cap, grain and fleck share, and
+    /// the strata's strength.
+    pub rock: cubarium_voxel::registry::RockLookConfig,
 }
 
 impl RenderConfig {
@@ -610,6 +624,21 @@ impl RenderConfig {
     }
 }
 
+impl RenderConfig {
+    /// ROCK-BLEND: how the free camera draws bare rock (`rock_look`, `rock_strata` and the
+    /// `[render.rock]` amounts, checked against their registry rows).
+    pub fn rock_draw(&self) -> Result<cubarium_gpu::wgpu_backend::render_core::rock_look::RockDraw> {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::{RockAmounts, RockDraw};
+        let k = self.rock;
+        cubarium_voxel::registry::rock_look().check(&std::collections::BTreeMap::from([("rock", k)])).map_err(anyhow::Error::msg)?;
+        Ok(RockDraw {
+            look: self.rock_look,
+            strata: self.rock_strata,
+            amounts: RockAmounts { cap: k.cap, grain: k.grain, flecks: k.flecks, strata: k.strata },
+        })
+    }
+}
+
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
         RenderConfig {
@@ -619,6 +648,9 @@ impl Default for RenderConfig {
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
             meadow: Default::default(),
+            rock_look: Default::default(),
+            rock_strata: Default::default(),
+            rock: Default::default(),
         }
     }
 }

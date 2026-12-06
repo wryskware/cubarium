@@ -180,17 +180,36 @@ func _on_subpixel(on: bool) -> void:
 
 ## Show it with the settings in force.
 func open(p_movement: String, p_subpixel: bool) -> void:
-	if shell != null:
-		particle_level = _particle_level_of(shell)
-		_fine.set_pressed_no_signal(shell.current_fine_enabled())
-		fine_detail = _fine_detail_of(shell)
-		fine_draw = _fine_draw_of(shell)
-		fixed_camera = _fixed_camera_of(shell)
+	_read_shell()
 	set_values(p_movement, p_subpixel)
 	visible = true
 	# It opens at the top, whatever was scrolled when it last closed.
 	scroll.scroll_vertical = 0
 	focus_first()
+
+
+## DEV-PANEL: show the settings in force as they are now, without moving the focus or the
+## scroll (the dev panel changes them while this page may be open).
+func sync_from_shell() -> void:
+	if shell == null:
+		return
+	_read_shell()
+	var m: Dictionary = shell.current_motion()
+	set_values(m["movement"], m["subpixel"])
+
+
+## The shell's stored choices, where the page keeps its own copy of them.
+func _read_shell() -> void:
+	if shell == null:
+		return
+	if shell.has_method("current_scope_enabled"):
+		scope_enabled = shell.current_scope_enabled()
+	particle_level = _particle_level_of(shell)
+	_fine.set_pressed_no_signal(shell.current_fine_enabled())
+	_fine.queue_redraw()
+	fine_detail = _fine_detail_of(shell)
+	fine_draw = _fine_draw_of(shell)
+	fixed_camera = _fixed_camera_of(shell)
 
 
 ## Show these settings without reporting a change.

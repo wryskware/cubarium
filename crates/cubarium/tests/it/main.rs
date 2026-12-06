@@ -36,6 +36,7 @@ mod raycast_inversion;
 mod ring_care;
 mod ring_present;
 mod ring_sinks;
+mod rock_look_config_indep;
 mod run_events;
 mod run_fields;
 mod run_headless;

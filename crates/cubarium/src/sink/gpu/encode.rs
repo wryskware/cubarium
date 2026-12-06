@@ -1420,7 +1420,12 @@ impl Encoder {
         out.flora = tag;
         if !self.tiles {
             let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
-            self.vine_detail.update(view, flora, same, out.material.whole, &out.material.cells);
+            // PACK-MARKS: only the slots the picture lists as moved since the one read last
+            // (a few hundred of World 5's 224,000); else the cover's records compared on the
+            // feed pool (the walk was 40 ms of a 65 ms version). The same source either way.
+            let drawn = if same { None } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            let pool = if cubarium_voxel_flora::cover_whole_switch() { None } else { self.pool.as_deref() };
+            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, drawn.as_deref());
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
         self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);

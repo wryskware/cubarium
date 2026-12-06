@@ -993,6 +993,138 @@ fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32
     return result;
 }
 
+// ROCK-LOOK (`render_core/rock_look.rs`): bare rock's look, scene words 36..50. Word 36 zero
+// (today's look, no strata) leaves rock as it is. `sky`: a rock top with no solid cell over
+// it; `side`: a side face. `q`: the face texel's centre in wrapped world coordinates; `pc`:
+// the same in the camera's (for the strata's fade). Every pattern is a function of world
+// position at the texel's centre, so it is anchored to the world and cannot crawl. One exit.
+fn rcRockLook(base: vec3<f32>, x: i32, y: i32, z: i32, sky: bool, side: bool, q: vec3<f32>,
+              pc: vec3<f32>) -> vec3<f32> {
+    let mode = rcExtra[36];
+    var out = base;
+    let strata = (mode & 4u) != 0u;
+    let beds = (mode >> 8u) & 7u;
+    if ((mode & 1u) != 0u && (sky || strata || (side && beds != 0u))) {
+        let cap = vec3(rxF(37u), rxF(38u), rxF(39u));
+        let second = vec3(rxF(41u), rxF(42u), rxF(43u));
+        let amp = rxF(44u);
+        var rock = base;
+        if (strata) {
+            // Bands by world height: a band is three voxels thick, its floor stepped by one
+            // voxel in blocks of 8 x 8 columns (faulted beds), and each band one of three
+            // tones between rock and the light bands' colour.
+            let shift = i32(cellHash(x >> 3, 0, z >> 3, 7) & 1u);
+            let bed = (y + shift) / 3;
+            let tone = f32(cellHash(0, bed, 0, 11) % 3u) * 0.5;
+            rock = mix(base, second, tone * amp);
+        }
+        if (sky) {
+            rock = mix(rock, cap, rxF(40u));
+            if ((mode & 2u) != 0u) {
+                // Grain: each voxel its own tone within +-amp, and a share (word 45) a pale
+                // fleck. The fleck draw takes the hash's byte with its low three bits on top,
+                // so a share of 1/8 flecks exactly the voxels the grain look always did.
+                let h = cellHash(x, y, z, 5);
+                let t = f32(h & 255u) / 255.0 * 2.0 - 1.0;
+                let k = (h >> 8u) & 255u;
+                let draw = ((k & 7u) << 5u) | (k >> 3u);
+                rock = select(rock * (1.0 + amp * t), second, f32(draw) < rxF(45u) * 256.0);
+            }
+        }
+        if (side && beds != 0u) {
+            rock = rcRockBeds(rock, beds, q, pc);
+        }
+        out = rock;
+    }
+    return out;
+}
+
+// ROCK-BLEND: a hash as a number in [-1, 1].
+fn rcUnit(h: u32) -> f32 {
+    return f32(h & 65535u) / 32767.5 - 1.0;
+}
+
+// ROCK-BLEND: smooth value noise in [-1, 1] over the ground plane, a lattice about `cell`
+// voxels apart. Seamless on any map: along an axis that wraps, the lattice is a whole number
+// of steps round the world (the step nearest `cell` that divides the lap, at least one step a
+// lap), and a corner is keyed on its step round the lap. Where `cell` divides the lap the step
+// is `cell` and a corner's key its wrapped cell, as before.
+fn rcBedNoise(x: f32, z: f32, cell: i32, salt: i32) -> f32 {
+    let nx = max(1, i32(round(f32(W) / f32(cell))));
+    let sx = f32(W) / f32(nx);
+    let nz = max(1, i32(round(f32(D) / f32(cell))));
+    let sz = select(f32(cell), f32(D) / f32(nz), WRAP_Z);
+    let gx = floor(x / sx);
+    let gz = floor(z / sz);
+    let fx = x / sx - gx;
+    let fz = z / sz - gz;
+    let x0 = wrapMod(i32(gx), nx) * cell;
+    let x1 = wrapMod(i32(gx) + 1, nx) * cell;
+    let z0 = select(i32(gz), wrapMod(i32(gz), nz), WRAP_Z) * cell;
+    let z1 = select(i32(gz) + 1, wrapMod(i32(gz) + 1, nz), WRAP_Z) * cell;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let a = mix(rcUnit(cellHash(x0, 0, z0, salt)), rcUnit(cellHash(x1, 0, z0, salt)), ux);
+    let b = mix(rcUnit(cellHash(x0, 0, z1, salt)), rcUnit(cellHash(x1, 0, z1, salt)), ux);
+    return mix(a, b, uz);
+}
+
+// ROCK-BLEND: where bed `k`'s floor lies on the wandered height axis, beds `t` voxels apart
+// on average: within 0.35 t of k t, so the floors stay in order and beds run 0.3 t to 1.7 t.
+fn rcBedFloor(k: i32, t: f32, salt: i32) -> f32 {
+    return (f32(k) + 0.35 * rcUnit(cellHash(0, k, 0, salt))) * t;
+}
+
+// ROCK-BLEND: fine strata on a rock side (`RockStrata`; `beds` 1 seams, 2 bands, 3 veins),
+// one face texel thick, at the texel centre `q` (wrapped world coordinates). The beds lie on
+// a height axis that wanders up to about 2.4 voxels across the map, so no line runs ruler
+// straight; a seam or vein is the texel row its bed's floor falls in; some floors draw none,
+// and a drawn one pinches out along its length. Faded out by `pc`'s distance where a texel,
+// as a side is seen, is under two pixels tall, so it never flickers below a pixel. One exit.
+fn rcRockBeds(rock: vec3<f32>, beds: u32, q: vec3<f32>, pc: vec3<f32>) -> vec3<f32> {
+    let depth = max(dot(pc - rcEye(), cam.fwd.xyz), 0.0);
+    let foot = length(cam.originY.xyz)
+        + length(cam.dirY.xyz) * depth / max(abs(dot(cam.dir.xyz, cam.fwd.xyz)), 1e-6);
+    let tall = sqrt(max(1.0 - cam.fwd.y * cam.fwd.y, 0.0)) / f32(S);
+    let fade = smoothstep(1.0, 2.0, tall / max(foot, 1e-6));
+    let strength = rxF(46u) * fade;
+    var out = rock;
+    if (strength > 0.0) {
+        let yb = q.y + 2.0 * rcBedNoise(q.x, q.z, 64, 31) + 0.45 * rcBedNoise(q.x, q.z, 16, 32);
+        let halfTexel = 0.5 / f32(S);
+        let colour = vec3(rxF(47u), rxF(48u), rxF(49u));
+        if (beds == 2u) {
+            // Bands: beds about 0.9 voxels thick, each its own tone, drifting along it; one in
+            // four a bed of rock's own tone.
+            let t = 0.9;
+            let k = i32(floor(yb / t));
+            let bed = select(k, k - 1, yb < rcBedFloor(k, t, 33));
+            let id = select(bed, bed + 1, yb >= rcBedFloor(k + 1, t, 33));
+            let h = cellHash(0, id, 0, 34);
+            let drift = 0.6 * rcBedNoise(q.x, q.z, 32, 35 + (id & 7));
+            let tone = select(clamp(rcUnit(h) + drift, -1.0, 1.0), 0.0, (h >> 16u) % 4u == 0u);
+            out = rock * (1.0 + 0.4 * strength * tone);
+        } else {
+            // Seams (dark, a floor every 2.6 voxels, half drawn) or veins (pale, every 3.6,
+            // 4 in 10): the texel row a drawn floor falls in, where the floor's own noise
+            // along it is above zero (about half its length).
+            let vein = beds == 3u;
+            let t = select(2.6, 3.6, vein);
+            let share = select(0.5, 0.4, vein);
+            let k = i32(floor(yb / t));
+            let lo = rcBedFloor(k, t, 36);
+            let hi = rcBedFloor(k + 1, t, 36);
+            let id = select(k + 1, k, abs(yb - lo) <= abs(yb - hi));
+            let floorY = select(hi, lo, id == k);
+            let drawn = rcUnit(cellHash(0, id, 0, 37)) * 0.5 + 0.5 < share;
+            let on = drawn && abs(yb - floorY) < halfTexel
+                && rcBedNoise(q.x, q.z, 16, 38 + (id & 7)) > 0.0;
+            out = select(rock, mix(rock, colour, strength), on);
+        }
+    }
+    return out;
+}
+
 fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: bool) -> vec3<f32> {
     let xw = wrapX(c.x);
     let zw = wrapZ(c.z);
@@ -1006,7 +1138,12 @@ fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: b
     } else {
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
-    var body = blockBody(v, faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv));
+    var base = faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv);
+    if (m == 2 && builtOf(v) == 0) {
+        let q = vec3(f32(xw), f32(c.y), f32(zw)) + (f.pc - vec3<f32>(c));
+        base = rcRockLook(base, xw, c.y, zw, n.y > 0 && openUp, side, q, f.pc);
+    }
+    var body = blockBody(v, base);
     if (n.y > 0 && rcExtra[26] != 0u) { body = rcMeadowGround(body, c, f.pc.xz); }
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {

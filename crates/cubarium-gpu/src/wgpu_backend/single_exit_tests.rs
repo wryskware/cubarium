@@ -58,6 +58,7 @@ fn sources() -> Vec<(String, String)> {
         ("mesh terrain raster".to_owned(), terrain_raster_source()),
         ("mesh glyph raster".to_owned(), glyph_raster_source(&core)),
         ("water raster".to_owned(), water::RASTER.to_owned()),
+        ("vine patches".to_owned(), super::mesh_core::VINE_PATCH_SHADER.to_owned()),
         ("mesh shade (1 sample)".to_owned(), shade[0].clone()),
         ("mesh shade".to_owned(), shade[1].clone()),
         ("water direct (1 sample)".to_owned(), one_sample(&direct)),
@@ -134,6 +135,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),
     ("wgpu_backend/mesh_core/water.rs", 2, "water raster, water rtx"),
     ("wgpu_backend/mesh_core/rtx.rs", 1, "mesh rtx"),
+    ("wgpu_backend/mesh_core/vines.rs", 1, "vine patches"),
 ];
 
 /// WGSL whose modules only the `rtx` feature builds (and [`sources`] lists).

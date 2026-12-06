@@ -376,6 +376,12 @@ impl Params {
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }
+        let table = registry::rock_look();
+        let dump = table.dump(&std::collections::BTreeMap::from([("rock", registry::RockLookConfig::default())]))?;
+        md.push_str("\n**`render.rock.*`** (bare rock's cap-grain amounts and strata strength, free camera)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         Ok(md)
     }
 

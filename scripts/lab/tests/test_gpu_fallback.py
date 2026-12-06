@@ -1,6 +1,8 @@
-"""The 5080 fallback (LABD-5080, Wrysk 2026-12-04): a shared 5090 task moves to the 5080 by itself while
-ComfyUI holds the 5090, as long as the Godot app is closed. Expectations come from the brief
-(/build/scratch/SIM-3X/briefs/labd-5080-fallback.md), not from the code's output.
+"""The 5080 fallback (LABD-5080, Wrysk 2026-12-04): a shared 5090 task moves to the 5080 by itself when
+the 5090 lacks its VRAM (LAB-UNBLOCK 2026-12-06: whoever holds it; it was "while ComfyUI holds the
+5090"), as long as the Godot app is closed and the allow-5080 marker exists. Expectations come from the
+briefs (/build/scratch/SIM-3X/briefs/labd-5080-fallback.md, LAB-UNBLOCK), not from the code's output.
+The other lanes of the fallback: tests/test_gpu_fallback_lanes.py.
 
 Fakes at the boundaries only: nvidia-smi free memory per card and pgrep for the app
 (labkit.gpuguard's subprocess.run), a loopback ComfyUI (/queue, /system_stats, /free), and the
@@ -91,6 +93,10 @@ class FallbackTests(guard.GuardCase):
         # The cards as nvidia-smi reports them (GiB free) and whether the Godot app runs.
         self.free = {"5090": 2.0, "5080": 12.0}
         self.game = False
+        # The 5080 is open to agents (the allow marker cargo-slot.sh checks exists).
+        self.allow = self.paths.state / "allow-5080"
+        self.allow.touch()
+        self.d.inv.lab["gpu_5080_allow_file"] = str(self.allow)
         probe = patch("labkit.gpuguard.subprocess.run", side_effect=self.probe)
         probe.start()
         self.addCleanup(probe.stop)
@@ -155,20 +161,27 @@ class FallbackTests(guard.GuardCase):
         spec = self.spec("mc-render")
         self.assertEqual((spec["gpu"], spec["gpu_share"]), ("5080", False))
         reason = self.row("mc-render", "t")["reason"]
-        self.assertIn("5080", reason)
-        self.assertIn("comfyui is busy (1 running, 3 pending)", reason)
+        self.assertIn("moved from the 5090 to the 5080", reason)
         moved, = self.events("gpu-moved")
         self.assertEqual((moved["job"], moved["lane"]), ("mc-render", "5080"))
-        self.assertIn("comfyui is busy", moved["why"])
+        self.assertIn("5090", moved["why"])
 
-    def test_idle_comfyui_holding_the_missing_memory_counts_as_the_holder(self):
-        # 2 GiB free; 4 GiB + 3 GiB reserve needed: 5 GiB short. ComfyUI keeps 20 GiB and does not let go.
-        self.comfy.held_gb = 20
-        self.shared("godot")
-        self.passes(3)
-        self.assertEqual(self.state("godot", "t"), "running")
-        self.assertEqual(self.spec("godot")["gpu"], "5080")
-        self.assertIn("comfyui holds 20.0 GiB", self.row("godot", "t")["reason"])
+    def test_a_5090_short_of_vram_moves_the_task_whoever_holds_the_memory(self):
+        # LAB-UNBLOCK (2026-12-06): the 5090 lacking the VRAM is the trigger; who holds it is only the note.
+        # 2 GiB free; 4 GiB + 3 GiB reserve needed.
+        for holder in ("comfyui-idle-holding", "nothing-known", "no-comfyui"):
+            with self.subTest(holder=holder):
+                self.comfy.held_gb = 20 if holder == "comfyui-idle-holding" else 0
+                if holder == "no-comfyui":
+                    self.d.host("desktop").evict = ()
+                self.shared("godot")
+                self.passes(1)
+                self.assertEqual(self.state("godot", "t"), "running")
+                self.assertEqual(self.spec("godot")["gpu"], "5080")
+                self.assertIn("the 5090 lacks the VRAM", self.row("godot", "t")["reason"])
+                self.d.store.x("DELETE FROM tasks")
+                self.d.store.x("DELETE FROM jobs")
+                self.prepared.clear()
 
     def test_moved_task_opens_the_5080_and_keeps_the_5090_lanes_water(self):
         self.comfy.running = 1
@@ -230,20 +243,21 @@ class FallbackTests(guard.GuardCase):
             cli.print_gpu_lanes(self.d.store, self.paths)
         line = next(l for l in out.getvalue().splitlines() if l.startswith("desktop-5080"))
         self.assertIn("shown/t", line)
-        self.assertIn("moved from the 5090: comfyui is busy", line)
+        self.assertIn("moved from the 5090: the 5090 lacks the VRAM", line)
 
     # ------------------------------------------------------------------ no move
-    def test_comfyui_idle_and_holding_nothing_is_no_reason_to_move(self):
-        self.shared("waits")
-        self.passes(3)
-        self.assert_stays("waits")
-        self.assertIn("waiting for 5090 VRAM", self.row("waits", "t")["reason"])
-
-    def test_no_comfyui_configured_means_no_move(self):
-        self.d.host("desktop").evict = ()
+    def test_without_the_allow_marker_the_5080_is_never_used_and_the_reason_says_so(self):
+        self.allow.unlink()
+        self.comfy.running = 1
         self.shared("waits")
         self.passes()
         self.assert_stays("waits")
+        reason = self.row("waits", "t")["reason"]
+        self.assertIn("waiting for 5090 VRAM", reason)
+        self.assertIn("5080: closed to agents (no allow-5080 marker)", reason)
+        self.allow.touch()
+        self.passes(1)
+        self.assertEqual(self.spec("waits")["gpu"], "5080")
 
     def test_running_app_keeps_the_task_waiting_and_says_why(self):
         self.comfy.running, self.game = 1, True
@@ -269,13 +283,6 @@ class FallbackTests(guard.GuardCase):
     def test_a_busy_5080_lane_blocks_the_move(self):
         self.comfy.running = 1
         self.running("display", "t", 1, gpu="5080", vram_gb=2)
-        self.shared("waits")
-        self.passes()
-        self.assert_stays("waits")
-
-    def test_a_held_5080_lane_blocks_the_move(self):
-        self.comfy.running = 1
-        self.d.store.kv_set(guard.HOLD_KEY, {"desktop-5080": dict(source="kernel", line="NVRM: Xid", at=1)})
         self.shared("waits")
         self.passes()
         self.assert_stays("waits")

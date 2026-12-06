@@ -1051,8 +1051,19 @@ pub struct FreeFrame {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeCpu {
     pub uploads_ms: f64,
+    /// PIC-SHAPES: within `uploads_ms`, the walk renderer's upload-only record, and the GPU
+    /// world's frame (its own submission included).
+    pub upload_record_ms: f64,
+    pub feed_ms: f64,
     pub prepare_fine_ms: f64,
+    /// PIC-FINE: the fine models' share of `prepare_fine_ms` (instances, poses, cover puts),
+    /// the vines' being the rest.
+    pub fine_models_ms: f64,
     pub record_ms: f64,
+    /// TRACED-PACE: within `record_ms`, the mesh inputs (remeshes queued, hidden cells) before
+    /// the core records, and the core's hardware sun step (its structures' sync) inside it.
+    pub inputs_ms: f64,
+    pub sun_ms: f64,
     pub submit_ms: f64,
     pub total_ms: f64,
     pub fine: Option<cubarium_gpu::wgpu_backend::render_core::FineCpu>,
@@ -1701,6 +1712,9 @@ pub struct FreeSubmit {
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
     pub cpu: FreeCpu,
+    /// PIC-SHAPES: the world tick of the version a submitted picture shows (under the GPU
+    /// world; `None` without one).
+    pub world_tick: Option<u64>,
 }
 
 /// The render core's tiles under the walk's 8³ bricks `bricks` (the walk's numbering: x
@@ -1987,7 +2001,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_upload_only(true);
             self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
+            let record_at = Instant::now();
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            out.cpu.upload_record_ms = record_at.elapsed().as_secs_f64() * 1e3;
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             if let Err(e) = recorded {
@@ -2019,7 +2035,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
+        let feed_at = Instant::now();
         let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
         if let Some(fault) = upload_scope.end() {
             return Ok(self.free_core_fault(flight, size, fault, at));
@@ -2118,6 +2136,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             return Ok(self.free_fault(flight, size, fault, at));
         }
+        out.cpu.fine_models_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
         // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
         // next frame) and charges the fit like the fine models'.
@@ -2189,11 +2208,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // MODELS-WORLD/MODELS-SHADOW: the cells the drawn building models stand in for leave
         // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
         let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
+        out.cpu.inputs_ms = record_at.elapsed().as_secs_f64() * 1e3;
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
         });
         out.cpu.record_ms = record_at.elapsed().as_secs_f64() * 1e3;
+        #[cfg(feature = "rtx")]
+        { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
         let submit_at = Instant::now();
         // Its timing slot is taken once recorded whole (given back if it is not submitted).
@@ -2249,6 +2271,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
         out.tag = tag;
+        out.world_tick = self.feed_world.as_ref().map(|f| f.shown_tick);
         flight.next += 1;
         let mesh = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
         flight.flight.push_back((tag, at, mesh, meta));

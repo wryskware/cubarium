@@ -9,18 +9,26 @@ its GPU tasks: a task on one of the host's own GPU lanes, or the CPU prebuild of
 runs where its prebuild built). Every other task is a CPU task here.
 
 - A CPU task that can also run elsewhere (its candidate hosts, after every pin, need and binding,
-  include another up host that could ever take it) tries the other hosts first when the reserve
-  host is busy: a GPU task of its lanes is waiting or running there, or placing the task there would
-  dip into the reserve. It falls back to the reserve host only when no other host takes it now.
-- While a GPU task waits for the host (its deps done, its GPU slot free, able to fit there), no CPU
-  task may start there unless the reserve still fits beside it, and none takes a reservation there:
-  it is held with that reason instead. When no GPU task waits, a CPU task may use the reserve.
-- Timing and same-host jobs keep today's order (their host is bound by the job), and so does every
-  task with only one candidate host: a task tied to the desktop is never sent away.
+  include another up host that could ever take it) tries the other hosts first: the reserve host is
+  the desktop, and CPU work belongs on idle machines (Wrysk, 2026-12-05: "spread them better around
+  the cluster"). It falls back to the reserve host only when no other host takes it now. A quick
+  task keeps local-first order unless the reserve host is busy (a GPU task waits or runs there, or
+  it would dip into the reserve).
+- While a GPU task waits for the host (its deps done, its GPU slot free, able to fit there), no such
+  mobile CPU task may start there unless the reserve still fits beside it, and none takes a
+  reservation there: it is held with that reason instead. When no GPU task waits, it may use the
+  reserve.
+- A task that can run only on the reserve host (local_only, local files, a pin, a timing or same-host
+  binding, or no other host that could ever take it) is never held by the reserve: it competes by
+  priority under the ordinary reservation rules (EASY backfill), as a waiting GPU task does. So a
+  waiting GPU task that cannot start (no room in one L3 group, memory) never holds the desktop-only
+  queue, and a higher-priority desktop-only job goes first (2026-12-05: the app extension rebuild,
+  priority 20, waited 40 minutes behind a priority-10 Godot prebuild that could not start).
 
-The reserve is a floating, normal-lane probe (threads, memory), checked with `fits` against the
-host's usage with the CPU task added: build and quick pools above usable do not count toward it,
-outside load does. It is not L3-aware: an L3 GPU task may still wait for room in one group.
+The reserve is a normal-lane probe (threads, memory), checked with `fits` against the host's usage
+with the CPU task added: build and quick pools above usable do not count toward it, outside load
+does. When a waiting GPU task needs one L3 group, the probe needs one too, so the room kept is room
+that task can use, not threads spread over both groups.
 """
 
 from dataclasses import replace
@@ -50,13 +58,15 @@ def gpu_task_of(task, host, gpu_for=None):
     return any(lane is not None and lane in lanes for lane in (gpu_lane(task.gpu), gpu_lane(gpu_for)))
 
 
-def keeps_reserve(task, host, usage, group, live_mem=None):
-    """Would the host's reserve still fit beside `task` placed at `group`?"""
+def keeps_reserve(task, host, usage, group, live_mem=None, l3=False):
+    """Would the host's reserve still fit beside `task` placed at `group`? `l3`: a waiting GPU task
+    needs one L3 group, so the reserve must be whole inside one group."""
     reserve = reserve_of(host)
     if reserve is None:
         return True
     threads, mem = reserve
-    probe = Task(name="gpu-reserve", argv=["true"], threads=max(1, threads), mem_gb=mem)
+    probe = Task(name="gpu-reserve", argv=["true"], threads=max(1, threads), mem_gb=mem,
+                 l3=bool(l3 and host.groups))
     after = usage.copy()
     after.add(task, group)
     memory = None if live_mem is None else live_mem - task.mem_gb
@@ -68,16 +78,19 @@ def can_leave(task, host, candidates):
     return any(other.name != host.name and other.up and could_ever_fit(task, other) for other in candidates)
 
 
-def busy_reason(task, host, usage, live_mem, waiting, running):
-    """Why a mobile CPU task should try other hosts before the reserve host, or None."""
+def busy_reason(task, host, usage, live_mem, waiting, running, l3=False):
+    """Why a mobile CPU task tries other hosts before the reserve host: always, but for a quick task
+    on a desktop that is not busy (None)."""
     if waiting:
         return f"{host.name} kept for {len(waiting)} waiting GPU task{'s' if len(waiting) > 1 else ''}"
     if running:
         return f"{host.name} reserve ({reserve_label(host)}) kept for its running GPU jobs"
     group = fits(task, host, usage, live_mem)
-    if group is None or not keeps_reserve(task, host, usage, group, live_mem):
+    if group is None or not keeps_reserve(task, host, usage, group, live_mem, l3):
         return f"{host.name} reserve ({reserve_label(host)}) kept for GPU jobs"
-    return None
+    if task.quick:
+        return None   # a quick task keeps local-first order on an idle desktop (seconds-long, no upload)
+    return f"{host.name} kept for GPU and interactive work: CPU work tries idle hosts first"
 
 
 def hold_reason(host, owners):

@@ -414,3 +414,138 @@ fn rock_edits_and_moved_roots_invalidate_only_their_old_and_new_halos() {
     assert_eq!(old.bricks[&far], moved.bricks[&far]);
     assert_eq!(old.bake(far, 0), moved.bake(far, 0));
 }
+
+/// PACK-MARKS: the cover's records compared on a pool give the source a serial compare gives,
+/// whatever the pool's thread count, through additions and swap removals; and a source kept
+/// up version by version bakes what a fresh publisher bakes from the final cover.
+#[test]
+fn pooled_publisher_matches_serial_and_fresh_whatever_the_threads() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
+    let c = Config { width: 96, ..config() };
+    let mut world = World::empty(c.clone());
+    let mut flora = Flora::new(FloraConfig::default());
+    let root = |x| Site { x, y: 3, z: 4 };
+    let seed = |x| VineSeed { root: root(x), first: Face::new(x, 4, 5, FaceDir::NegZ), reserve: 1., lineage: None };
+    let xs: Vec<u32> = (0..24).map(|k| 2 + 4 * k).collect();
+    for &x in &xs {
+        world.apply_batch(&[
+            CellEdit { x: x.into(), y: 3, z: 4, material: Material::Soil },
+            CellEdit { x: x.into(), y: 4, z: 5, material: Material::Rock },
+        ]);
+    }
+    let pools: Vec<rayon::ThreadPool> =
+        [1, 3].iter().map(|&n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()).collect();
+    let mut serial = live::Publisher::default();
+    let mut pooled: Vec<live::Publisher> = pools.iter().map(|_| live::Publisher::default()).collect();
+    let bakes = |s: &live::Source| -> Vec<(Cell, Vec<[u32; 2]>)> { s.bricks.keys().map(|&b| (b, s.bake(b, 0))).collect() };
+    let publish = |flora: &Flora, world: &World, serial: &mut live::Publisher, pooled: &mut [live::Publisher]| {
+        serial.update(&world.view(), flora.view(), false, false, &[]);
+        let want = serial.source.clone().unwrap();
+        for (p, pool) in pooled.iter_mut().zip(&pools) {
+            p.update_on(&world.view(), flora.view(), false, false, &[], Some(pool), None);
+            let got = p.source.clone().unwrap();
+            assert_eq!(got.bricks, want.bricks, "brick revisions");
+            assert_eq!(got.membership, want.membership, "membership revisions");
+            assert_eq!(bakes(&got), bakes(&want), "baked quads");
+        }
+    };
+    // Enough records for the pooled walk (more than the test's chunk threshold).
+    for &x in &xs[..16] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    assert!(flora.view().cover.face_count() >= 16);
+    publish(&flora, &world, &mut serial, &mut pooled);
+    // Removals swap the last records into the cleared slots; additions append.
+    for &x in &[xs[1], xs[6], xs[9]] {
+        assert_eq!(flora.clear_vines_at(root(x)), 1);
+    }
+    for &x in &xs[16..] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    publish(&flora, &world, &mut serial, &mut pooled);
+    for &x in &[xs[0], xs[20]] {
+        assert_eq!(flora.clear_vines_at(root(x)), 1);
+    }
+    publish(&flora, &world, &mut serial, &mut pooled);
+    // A publisher fresh on the final cover draws what the one kept up draws.
+    let mut fresh = live::Publisher::default();
+    fresh.update_on(&world.view(), flora.view(), false, true, &[], Some(&pools[1]), None);
+    let (fresh, kept) = (fresh.source.unwrap(), serial.source.unwrap());
+    assert_eq!(fresh.bricks.keys().collect::<Vec<_>>(), kept.bricks.keys().collect::<Vec<_>>());
+    assert_eq!(bakes(&fresh), bakes(&kept));
+}
+
+/// PACK-MARKS: a publisher fed render pictures reads only the slots each lists as moved since
+/// the one it read last, and its source bakes what a fresh publisher bakes from the same
+/// picture, through additions, swap removals and a leaf crop, on pools of one and three
+/// threads; a picture whose steps do not reach the publisher's last falls back to the compare.
+#[test]
+fn listed_slots_keep_the_source_a_fresh_build_whatever_the_threads() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, RenderCover, Site, VineSeed};
+    use std::sync::{Arc, Weak};
+    let c = Config { width: 96, ..config() };
+    let mut world = World::empty(c.clone());
+    let mut flora = Flora::new(FloraConfig::default());
+    let root = |x| Site { x, y: 3, z: 4 };
+    let seed = |x| VineSeed { root: root(x), first: Face::new(x, 4, 5, FaceDir::NegZ), reserve: 1., lineage: None };
+    let xs: Vec<u32> = (0..24).map(|k| 2 + 4 * k).collect();
+    for &x in &xs {
+        world.apply_batch(&[
+            CellEdit { x: x.into(), y: 3, z: 4, material: Material::Soil },
+            CellEdit { x: x.into(), y: 4, z: 5, material: Material::Rock },
+        ]);
+    }
+    let pools: Vec<rayon::ThreadPool> =
+        [1, 3].iter().map(|&n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()).collect();
+    let bakes = |s: &live::Source| -> Vec<(Cell, Vec<[u32; 2]>)> { s.bricks.keys().map(|&b| (b, s.bake(b, 0))).collect() };
+    let mut publication = RenderCover::default();
+    let mut kept: Vec<live::Publisher> = pools.iter().map(|_| live::Publisher::default()).collect();
+    let mut last: Weak<cubarium_voxel_flora::Cover> = Weak::new();
+    let mut listed_reads = 0;
+    let mut publish = |flora: &Flora, world: &World, kept: &mut [live::Publisher], last: &mut Weak<_>, listed_reads: &mut usize| {
+        let pic = publication.read(flora);
+        let view = cubarium_voxel_flora::FloraView { cover: &pic, ..flora.view() };
+        let drawn = pic.drawn_since(last);
+        *listed_reads += usize::from(drawn.is_some());
+        let mut fresh = live::Publisher::default();
+        fresh.update(&world.view(), view, false, true, &[]);
+        let want = fresh.source.unwrap();
+        for (p, pool) in kept.iter_mut().zip(&pools) {
+            p.update_on(&world.view(), view, false, false, &[], Some(pool), drawn.as_deref());
+            let got = p.source.clone().unwrap();
+            assert_eq!(got.bricks.keys().collect::<Vec<_>>(), want.bricks.keys().collect::<Vec<_>>(), "bricks");
+            assert_eq!(bakes(&got), bakes(&want), "baked quads");
+        }
+        *last = Arc::downgrade(&pic);
+        pic
+    };
+    for &x in &xs[..10] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    let mut held = vec![publish(&flora, &world, &mut kept, &mut last, &mut listed_reads)];
+    // Additions append; removals swap the last records into the cleared slots.
+    for &x in &xs[10..16] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    held.push(publish(&flora, &world, &mut kept, &mut last, &mut listed_reads));
+    for &x in &[xs[1], xs[6], xs[9]] {
+        assert_eq!(flora.clear_vines_at(root(x)), 1);
+    }
+    held.clear();
+    publish(&flora, &world, &mut kept, &mut last, &mut listed_reads);
+    for &x in &xs[16..] {
+        flora.seed_vine(&world, seed(x)).unwrap();
+    }
+    assert_eq!(flora.clear_vines_at(root(xs[0])), 1);
+    publish(&flora, &world, &mut kept, &mut last, &mut listed_reads);
+    let leafy = flora.view().cover.iter().find(|c| c.leafiness > 0.).map(|c| c.face).unwrap();
+    assert!(flora.crop(leafy, 1e-3).is_some());
+    publish(&flora, &world, &mut kept, &mut last, &mut listed_reads);
+    // A publisher whose last picture the steps do not reach reads every slot.
+    last = Weak::new();
+    assert_eq!(flora.clear_vines_at(root(xs[20])), 1);
+    publish(&flora, &world, &mut kept, &mut last, &mut listed_reads);
+    assert!(listed_reads >= 3, "the listed reads ran ({listed_reads})");
+}

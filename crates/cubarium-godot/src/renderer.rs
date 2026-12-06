@@ -1026,7 +1026,8 @@ impl WorldRenderer {
     }
 
     /// VRAM-FIT: the fit's log lines since the last call (an episode's first fault with what
-    /// failed, each step change, each recovery), for the app's log.
+    /// failed, each step change, each recovery), for the app's log. BLANK-START: with them
+    /// the render core's (a build begun, finished, failed or discarded; a long wait for it).
     #[func]
     fn take_video_memory_notes(&self) -> PackedStringArray {
         let mut out = PackedStringArray::new();

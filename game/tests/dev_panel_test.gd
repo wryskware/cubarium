@@ -1,0 +1,436 @@
+extends SceneTree
+## DEV-PANEL: the dev panel through the real shell, Settings tab and WorldView, with an
+## in-memory session and a renderer double (no graphics device):
+## - the apostrophe opens it and closes it again;
+## - open, it pauses nothing, is no overlay, adds no scrim (no new screen-sized control), is a
+##   narrow strip, takes no keyboard focus, and the pointer reaches the world outside it and
+##   not through it;
+## - a Settings row changed in the panel goes through the shell's own Settings handler (the
+##   renderer is asked, the shell's settings file stores it), and the Settings tab shows it
+##   (opened afterwards, or at once while open); a change on the Settings tab shows in the panel;
+## - a row that needs a restart is marked so.
+##   godot --headless --path game --script res://tests/dev_panel_test.gd -- DIR
+## DIR: an empty scratch directory.
+
+const Main := preload("res://main.tscn")
+var failures := 0
+var scratch := ""
+
+
+class SessionDouble:
+	extends RefCounted
+	var generation := 0
+	var loaded_home := ""
+	var pauses := 0
+	var notices: Array[Dictionary] = []
+	var save_notices: Array[Dictionary] = []
+
+	func status() -> Dictionary:
+		return {"running": generation > 0, "generation": generation}
+
+	func home() -> String:
+		return loaded_home
+
+	func load_with_home(_slot: String, next_home: String) -> void:
+		loaded_home = next_home
+		generation += 1
+		notices.append({"kind": "loaded"})
+
+	func autosave() -> String:
+		save_notices.append({"kind": "autosaved", "requested": true, "path": loaded_home})
+		return ""
+
+	func take_notices() -> Array:
+		var result := notices.duplicate()
+		notices.clear()
+		return result
+
+	func take_save_notices() -> Array:
+		var result := save_notices.duplicate()
+		save_notices.clear()
+		return result
+
+	func query(_kind: String, _args) -> Dictionary:
+		return {"animals": []}
+
+	func query_send(_kind: String, _args) -> int:
+		return 0
+
+	func take_reply(_ticket: int) -> Dictionary:
+		return {"state": "ready", "reply": {"ready": false}}
+
+	func pause() -> void:
+		pauses += 1
+
+	func resume() -> void:
+		pass
+
+
+## A running world's renderer: records what it is asked, answers what it was last told.
+class RendererDouble:
+	extends RefCounted
+	var live: SessionDouble
+	var generation_drawn := -1
+	var free := false
+	var locked := false
+	var calls: Array = []
+	var motion := {"movement": "smooth", "subpixel": true}
+	var sun := "map"
+	var aa := "smooth"
+	var scale := 100
+	var vines := true
+	var counted := 0
+
+	func attach(session: SessionDouble) -> void:
+		live = session
+
+	func detach() -> void:
+		live = null
+
+	func take_frame():
+		var generation := live.generation if live != null else 0
+		if generation == 0 or generation_drawn == generation:
+			return null
+		generation_drawn = generation
+		return {"width": 2, "height": 2, "rgba": PackedByteArray([0, 0, 0, 255,
+			0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]),
+			"view_x": 0, "generation": generation, "tick": 0, "free": free}
+
+	func set_still_lighting(_tier: String) -> String:
+		return ""
+
+	func set_core_only(_on: bool) -> void:
+		pass
+
+	func free_only() -> bool:
+		return false
+
+	func set_free(on: bool) -> void:
+		free = on
+
+	func free_set_locked(on: bool) -> void:
+		locked = on
+		calls.append(["free_set_locked", on])
+
+	func free_set_size(_size: Vector2i) -> void:
+		pass
+
+	func free_set_pointer(_at: Vector2, _radius: float) -> void:
+		pass
+
+	func free_set_stream(value: String) -> void:
+		calls.append(["free_set_stream", value])
+
+	func free_set_water(value: String) -> String:
+		calls.append(["free_set_water", value])
+		return ""
+
+	func free_camera() -> Dictionary:
+		return {"locked": locked, "side": 0, "top": false}
+
+	func free_follow(_id: int) -> void:
+		pass
+
+	func free_reset() -> void:
+		pass
+
+	func free_pan_begin(_at: Vector2) -> void:
+		pass
+
+	func free_pan_to(_at: Vector2) -> void:
+		pass
+
+	func free_pan_end() -> void:
+		pass
+
+	func free_orbit(_yaw: float, _pitch: float) -> void:
+		pass
+
+	func free_pan_views(_right: float, _forward: float) -> void:
+		pass
+
+	func free_pick() -> Dictionary:
+		return {"animal": -1}
+
+	func set_camera(_zoom: float, _center: Vector2, _size: Vector2i) -> void:
+		pass
+
+	func pick(_x: int, _y: int, _radius: float) -> int:
+		return -1
+
+	func set_animal_motion(movement: String, subpixel: bool, _startup := false) -> String:
+		motion = {"movement": movement, "subpixel": subpixel}
+		calls.append(["set_animal_motion", movement, subpixel])
+		return ""
+
+	func animal_motion() -> Dictionary:
+		return motion
+
+	func set_particle_level(level: String) -> String:
+		calls.append(["set_particle_level", level])
+		return ""
+
+	func particle_level() -> String:
+		return "off"
+
+	func set_fine_enabled(on: bool) -> void:
+		calls.append(["set_fine_enabled", on])
+
+	func fine_enabled() -> bool:
+		return false
+
+	func set_fine_detail(detail: String) -> void:
+		calls.append(["set_fine_detail", detail])
+
+	func fine_detail() -> String:
+		return "normal"
+
+	func set_fine_animal_draw(draw: String) -> void:
+		calls.append(["set_fine_animal_draw", draw])
+
+	func fine_animal_draw() -> String:
+		return "skin"
+
+	func set_sun_shadows(choice: String) -> void:
+		sun = choice
+		calls.append(["set_sun_shadows", choice])
+
+	func sun_shadows() -> String:
+		return sun
+
+	func set_antialiasing(choice: String) -> void:
+		aa = choice
+		calls.append(["set_antialiasing", choice])
+
+	func antialiasing() -> String:
+		return aa
+
+	func set_render_scale(percent: int) -> void:
+		scale = percent
+		calls.append(["set_render_scale", percent])
+
+	func render_scale() -> int:
+		return scale
+
+	func set_vine_fine(on: bool) -> void:
+		vines = on
+		calls.append(["set_vine_fine", on])
+
+	func vine_fine() -> bool:
+		return vines
+
+	func set_plan_view(_on: bool) -> void:
+		pass
+
+	func stats() -> Dictionary:
+		counted += 1
+		return {"free_frames": counted * 30, "frames": counted * 30, "gpu_ms": counted * 30 * 4.0}
+
+
+func _initialize() -> void:
+	run.call_deferred()
+
+
+func check(ok: bool, name: String) -> void:
+	print(("PASS " if ok else "FAIL ") + name)
+	if not ok:
+		failures += 1
+
+
+func frames(count: int) -> void:
+	for i in count:
+		await process_frame
+
+
+func tap(key: Key) -> void:
+	for down in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.physical_keycode = key
+		event.pressed = down
+		root.push_input(event, true)
+
+
+func click(at: Vector2) -> void:
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		event.position = at
+		event.global_position = at
+		root.push_input(event, true)
+
+
+func stored(key: String) -> Variant:
+	var f := ConfigFile.new()
+	if f.load(scratch.path_join("settings.cfg")) != OK or not f.has_section_key("view", key):
+		return null
+	return f.get_value("view", key)
+
+
+## Every visible control that covers at least half the screen: a scrim or a screen would.
+func big_controls(node: Node, out: Array) -> Array:
+	var screen := Vector2(root.size)
+	if node is Control and (node as Control).is_visible_in_tree():
+		var r := (node as Control).get_global_rect()
+		if r.size.x * r.size.y >= 0.5 * screen.x * screen.y:
+			out.append(node)
+	for child in node.get_children():
+		big_controls(child, out)
+	return out
+
+
+func all_controls(node: Node, out: Array) -> Array:
+	if node is Control:
+		out.append(node)
+	for child in node.get_children():
+		all_controls(child, out)
+	return out
+
+
+func run() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.is_empty():
+		printerr("Provide an empty scratch directory")
+		quit(1)
+		return
+	scratch = args[0]
+	if FileAccess.file_exists(scratch.path_join("settings.cfg")):
+		printerr("The test needs an unused scratch directory")
+		quit(1)
+		return
+	DirAccess.make_dir_recursive_absolute(scratch.path_join("saves").path_join("First (autosave)"))
+	root.size = Vector2i(1920, 1080)
+	var main = Main.instantiate()
+	main.autoload = false
+	main.settings_path = scratch.path_join("settings.cfg")
+	main.saves_root = scratch.path_join("saves")
+	root.add_child(main)
+	var session := SessionDouble.new()
+	main.session = session
+	var renderer := RendererDouble.new()
+	main.world_view.renderer = renderer
+	main.world_view.attach(session)
+	main.colony.setup(session, main.world_view)
+	await frames(2)
+	main.load_slot("First (autosave)")
+	await frames(4)
+	check(main.has_world() and not main.overlay_open(), "a world runs with nothing over it")
+	var panel = main.dev_panel
+
+	# --- The key, and what open does not do --------------------------------------------
+	var big_before := big_controls(main.ui, [])
+	var paused_before: bool = main.player_paused
+	var pauses_before := session.pauses
+	check(not panel.visible, "the panel starts closed")
+	tap(KEY_APOSTROPHE)
+	await frames(3)
+	check(panel.is_visible_in_tree(), "the apostrophe opens the panel")
+	check(main.player_paused == paused_before and session.pauses == pauses_before,
+		"opening it pauses nothing (paused %s, pause calls %d)" % [main.player_paused, session.pauses - pauses_before])
+	check(not main.overlay_open() and main.world_view.input_enabled,
+		"it is no overlay: the world keeps its input (overlay %s, input %s)" % [main.overlay_open(), main.world_view.input_enabled])
+	var big_after := big_controls(main.ui, [])
+	check(big_after == big_before, "no scrim or screen-sized control appears (%d before, %d after)" % [big_before.size(), big_after.size()])
+	var rect: Rect2 = panel.get_global_rect()
+	var screen := Rect2(Vector2.ZERO, Vector2(root.size))
+	check(rect.size.x > 0.0 and rect.size.x <= 0.25 * screen.size.x and screen.encloses(rect),
+		"a narrow strip inside the screen (%s)" % rect)
+	check(rect.end.x > screen.size.x - 40.0, "docked on the right edge (%s)" % rect)
+	var focusable := all_controls(panel, []).filter(func(c: Control): return c.focus_mode != Control.FOCUS_NONE)
+	check(focusable.is_empty(), "nothing in it takes the keyboard focus (%s)" % [focusable])
+
+	# The pointer reaches the world round the panel, and not through it.
+	var world_events := [0]
+	var count := func(e: InputEvent):
+		if e is InputEventMouseButton:
+			world_events[0] += 1
+	main.world_view.gui_input.connect(count)
+	click(Vector2(screen.size.x * 0.3, screen.size.y * 0.5))
+	await frames(2)
+	check(world_events[0] == 2, "a click beside the panel reaches the world (%d events)" % world_events[0])
+	world_events[0] = 0
+	click(rect.get_center())
+	await frames(2)
+	check(world_events[0] == 0, "a click on the panel does not (%d events)" % world_events[0])
+	main.world_view.gui_input.disconnect(count)
+
+	# --- One path with the Settings tab ------------------------------------------------
+	var handlers := {}
+	for s in main.settings_page.get_signal_list():
+		for c in main.settings_page.get_signal_connection_list(s["name"]):
+			var callable: Callable = c["callable"]
+			if callable.get_object() == main:
+				handlers[callable.get_method()] = s["name"]
+	var direct := 0
+	var strays := []
+	for row in panel.rows:
+		if row["section"] != "Settings":
+			continue
+		var set: Callable = row["set"]
+		if set.get_object() == main:
+			direct += 1
+			if not handlers.has(set.get_method()):
+				strays.append(row["name"])
+	check(direct >= 9 and strays.is_empty(),
+		"Settings rows call the handlers the Settings tab's signals reach (%d direct, strays %s)" % [direct, strays])
+	var names: Array = panel.rows.filter(func(r): return r["section"] == "Settings").map(func(r): return r["name"])
+	check(names == ["Movement", "Subpixel", "Zoom scope", "Particle effects", "Fine models", "Fine detail",
+		"Animal style", "Sun shadows", "Antialiasing", "Render scale", "Latticevine", "Fixed Camera"],
+		"every Settings tab row is mirrored, in its order (%s)" % [names])
+
+	renderer.calls.clear()
+	panel.choose("Sun shadows", "traced")
+	check(renderer.calls.has(["set_sun_shadows", "traced"]) and stored("sun_shadows") == "traced",
+		"Sun shadows from the panel: the renderer is asked and the choice stored (%s, %s)" % [renderer.calls, stored("sun_shadows")])
+	panel.choose("Zoom scope", false)
+	check(main.world_view.scope_enabled == false and stored("zoom_scope") == false,
+		"Zoom scope from the panel: off in the view and stored (%s)" % [stored("zoom_scope")])
+	panel.choose("Movement", "stepped")
+	check(renderer.motion["movement"] == "stepped" and panel.control_of("Subpixel").disabled,
+		"Movement from the panel: stepped drawn, Subpixel greyed (%s)" % [renderer.motion])
+
+	main.open_settings()
+	await frames(2)
+	var page = main.settings_page
+	check(page.get_node("%SunShadows").index == 1, "the Settings tab opened afterwards shows Traced")
+	check(not page.get_node("%ZoomScope").button_pressed, "and Zoom scope off")
+	check(page.movement == "stepped" and page.get_node("%Movement").index == 1, "and Movement Stepped")
+	check(panel.is_visible_in_tree(), "the panel stays open over the Settings tab")
+
+	panel.choose("Antialiasing", "four_samples")
+	check(page.get_node("%Antialiasing").index == 1 and page.get_node("%RenderScale").disabled,
+		"a panel change shows at once on the open Settings tab (4 samples, Render scale greyed)")
+	check(stored("antialiasing") == "four_samples", "and is stored (%s)" % [stored("antialiasing")])
+
+	page.get_node("%Particles").choose(2)
+	check(panel.shown("Particle effects") == "medium" and stored("particles") == "medium",
+		"a Settings tab change shows in the panel (%s)" % [panel.shown("Particle effects")])
+	page.get_node("%SunShadows").choose(0)
+	check(panel.shown("Sun shadows") == "map", "and back (%s)" % [panel.shown("Sun shadows")])
+	main.close_tabbed()
+	await frames(2)
+
+	# --- Dev rows ------------------------------------------------------------------------
+	check(panel.shown("Water look") == null, "a Dev row with no getter shows no choice until one is made")
+	panel.choose("Water look", "calm")
+	check(renderer.calls.has(["free_set_water", "calm"]) and panel.shown("Water look") == "calm",
+		"a Dev row applies live and then shows its choice")
+	check(stored("water") == null, "and stores nothing in the shell's settings file")
+	var mark := false
+	for child in panel.control_of("GPU frame handoff").get_parent().get_children():
+		if child is Label and child.text == "restart":
+			mark = true
+	check(mark, "a row that needs a restart is marked so")
+
+	# --- Closing -------------------------------------------------------------------------
+	tap(KEY_APOSTROPHE)
+	await frames(2)
+	check(not panel.visible, "the apostrophe closes it again")
+	check(main.player_paused == paused_before and not main.overlay_open(), "and nothing is left paused or over the world")
+
+	main.world_view.renderer = null
+	main.queue_free()
+	await frames(2)
+	print("dev_panel_test: %d failure(s)" % failures)
+	quit(1 if failures > 0 else 0)
