@@ -3,7 +3,7 @@
 use super::act::{founder_feed, kill_into};
 use super::deaths::depart;
 use super::predation_fixture::{SURFACE_Y, VOXEL_M, animal, clock_off, introduce};
-use crate::remains::{decay, drag_to, end_spent, find_mut};
+use crate::remains::{decay, end_spent};
 use crate::{Departure, Fauna, FaunaConfig, Founder, Pose, StartingStores};
 use cubarium_voxel::{Command, DT, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
@@ -89,8 +89,10 @@ fn books(fauna: &Fauna, flora: &Flora) {
 #[test]
 fn stepped_rot_lands_at_the_inclusive_spent_threshold() {
     // Each dt retains q = 1 - rate * dt of each stock. Here q = 1/2, so the
-    // second step's 1/4 exactly equals the spent fraction. This site is alone.
+    // second step's 1/4 exactly equals the spent fraction. This site is alone:
+    // scale Browser body_max so the dyadic 8.0-unit test carcass fits on CENTRE.
     let (world, mut flora, mut fauna) = plain(0.5, 1.0);
+    std::sync::Arc::make_mut(&mut fauna.config).founders[Founder::Browser.index()].core.body_max = 512.0;
     let id = fauna
         .lay_remains(CENTRE, Founder::Browser, 8.0, 0.25, VOXEL_M)
         .unwrap();
@@ -299,137 +301,6 @@ fn rot_sheds_only_to_faces_that_still_support_the_footprint() {
     }
 }
 
-fn move_body(fauna: &mut Fauna, world: &World, id: u64, site: Site, pose: Pose) {
-    fauna.lane(|cx| {
-        let config = cx.config.clone();
-        let r = find_mut(&mut cx.remains, id).unwrap();
-        drag_to(r, &world.view(), &config, (pose.x, pose.z), site);
-    });
-}
-
-#[test]
-fn a_drag_onto_a_step_beside_a_ledge_sheds_only_where_it_lies_now() {
-    let (mut world, mut flora, mut fauna) = plain(0.5, 1.0);
-    let id = introduce(&mut fauna, &world, Founder::Browser, ADULT);
-    kill(&mut fauna, &mut flora, &world, id, Departure::Aged);
-    rot(&mut fauna, &mut flora, 1.0);
-    let before = fauna.view().remains[0].clone();
-    let dest = Site { x: 16, ..CENTRE };
-    for z in dest.z - 1..=dest.z + 1 {
-        world.apply(Command::SetMaterial {
-            x: 15,
-            y: dest.y + 1,
-            z,
-            material: Material::Rock,
-        });
-        for y in 1..=dest.y {
-            world.apply(Command::SetMaterial {
-                x: 17,
-                y,
-                z,
-                material: Material::Air,
-            });
-        }
-    }
-    let pose = Pose::at_site(dest, VOXEL_M);
-    move_body(&mut fauna, &world, id, dest, pose);
-    let mut faces = vec![dest];
-    for z in dest.z - 1..=dest.z + 1 {
-        faces.push(Site {
-            x: 15,
-            y: dest.y + 1,
-            z,
-        });
-    }
-    faces.extend([
-        Site {
-            z: dest.z - 1,
-            ..dest
-        },
-        Site {
-            z: dest.z + 1,
-            ..dest
-        },
-    ]);
-    let record = &fauna.view().remains[0];
-    assert_eq!(
-        record,
-        &crate::Remains {
-            pose: Pose {
-                heading_rad: before.pose.heading_rad,
-                ..pose
-            },
-            site: dest,
-            faces: faces.clone(),
-            ..before.clone()
-        }
-    );
-    let old: Vec<_> = flora
-        .view()
-        .ground
-        .iter()
-        .map(|g| (g.site, g.mineral))
-        .collect();
-    rot(&mut fauna, &mut flora, 1.0);
-    assert!(fauna.view().remains.is_empty());
-    let view = flora.view();
-    for (site, mineral) in old {
-        let g = view.ground_at(site).unwrap();
-        assert_eq!((g.mineral, g.carrion), (mineral, 0.0));
-    }
-    for site in faces {
-        let g = view.ground_at(site).unwrap();
-        let shares = (g.carrion, g.mineral, g.carrion_mineral, g.carrion_energy);
-        let want = (
-            before.held.organic / 12.0,
-            before.held.mineral / 12.0,
-            before.held.mineral / 12.0,
-            before.held.energy / 12.0,
-        );
-        for (got, expected) in [shares.0, shares.1, shares.2, shares.3]
-            .into_iter()
-            .zip([want.0, want.1, want.2, want.3])
-        {
-            assert!(
-                (got - expected).abs() < 1e-14 * expected,
-                "share at {site:?}: {got} vs {expected}"
-            );
-        }
-    }
-    books(&fauna, &flora);
-}
-
-#[test]
-fn unsupportable_drag_destination_never_becomes_a_shedding_face() {
-    let (mut world, mut flora, mut fauna) = plain(0.5, 1.0);
-    let id = introduce(&mut fauna, &world, Founder::Browser, ADULT);
-    kill(&mut fauna, &mut flora, &world, id, Departure::Aged);
-    let dest = Site { x: 16, ..CENTRE };
-    for x in 15..=17 {
-        for z in dest.z - 1..=dest.z + 1 {
-            for y in 1..=dest.y {
-                world.apply(Command::SetMaterial {
-                    x,
-                    y,
-                    z,
-                    material: Material::Air,
-                });
-            }
-        }
-    }
-    move_body(&mut fauna, &world, id, dest, Pose::at_site(dest, VOXEL_M));
-    rot(&mut fauna, &mut flora, 1.0);
-    books(&fauna, &flora);
-    assert!(
-        flora.view().ground.iter().all(|g| world.view().is_support(
-            i64::from(g.site.x),
-            g.site.y,
-            g.site.z
-        )),
-        "a drag with no local support cannot deposit into air"
-    );
-}
-
 #[test]
 fn a_footprint_bite_requires_the_mouths_standing_row() {
     for (raised, expected_bite) in [(false, true), (true, false)] {
@@ -484,11 +355,10 @@ fn a_footprint_bite_requires_the_mouths_standing_row() {
 }
 
 #[test]
-fn both_torus_seams_recompute_faces_and_a_drag_checkpoint_keeps_the_result() {
+fn a_body_dead_on_either_torus_seam_wraps_its_faces_and_a_checkpoint_keeps_them() {
     use cubarium_voxel::{Config, Topology};
     use cubarium_voxel_flora::snapshot;
 
-    let (_, mut flora, mut fauna) = plain(0.5, 1.0);
     let (width, depth) = (20, 14);
     let mut world = World::empty(Config {
         width,
@@ -511,67 +381,38 @@ fn both_torus_seams_recompute_faces_and_a_drag_checkpoint_keeps_the_result() {
             }
         }
     }
-    let id = introduce(&mut fauna, &world, Founder::Browser, ADULT);
-    kill(&mut fauna, &mut flora, &world, id, Departure::Aged);
-    rot(&mut fauna, &mut flora, 1.0);
-    let mut arms = Vec::new();
-    for (from, to) in [
-        (
-            Site {
-                x: width - 1,
-                ..CENTRE
-            },
-            Site { x: 0, ..CENTRE },
-        ),
-        (
-            Site {
-                x: 0,
-                z: depth - 1,
-                ..CENTRE
-            },
-            Site {
-                x: 0,
-                z: 0,
-                ..CENTRE
-            },
-        ),
-    ] {
-        move_body(&mut fauna, &world, id, from, Pose::at_site(from, VOXEL_M));
-        if arms.is_empty() {
-            arms.push(Fauna::load_in_world(&fauna.save(), &world).unwrap());
-        } else {
-            move_body(&mut arms[0], &world, id, from, Pose::at_site(from, VOXEL_M));
+    // BONDS-EAT: no rule moves a dead body any more, so the body dies on the seam.
+    for to in [Site { x: 0, ..CENTRE }, Site { x: 0, z: 0, ..CENTRE }] {
+        let (_, mut flora, mut fauna) = plain(0.5, 1.0);
+        let id = introduce(&mut fauna, &world, Founder::Browser, ADULT);
+        {
+            let mut a = fauna.body_mut(id);
+            a.site = to;
+            a.pose = Pose::at_site(to, VOXEL_M);
         }
-        for arm in [&mut fauna, &mut arms[0]] {
-            move_body(arm, &world, id, to, Pose::at_site(to, VOXEL_M));
-            let mut want = Vec::new();
-            for dx in [-1, 0, 1] {
-                for dz in [-1, 0, 1] {
-                    want.push(Site {
-                        x: (to.x as i32 + dx).rem_euclid(width as i32) as u32,
-                        z: (to.z as i32 + dz).rem_euclid(depth as i32) as u32,
-                        y: to.y,
-                    });
-                }
+        kill(&mut fauna, &mut flora, &world, id, Departure::Aged);
+        let mut want = Vec::new();
+        for dx in [-1, 0, 1] {
+            for dz in [-1, 0, 1] {
+                want.push(Site {
+                    x: (to.x as i32 + dx).rem_euclid(width as i32) as u32,
+                    z: (to.z as i32 + dz).rem_euclid(depth as i32) as u32,
+                    y: to.y,
+                });
             }
-            want.sort();
-            let mut got = arm.view().remains[0].faces.clone();
-            got.sort();
-            assert_eq!(got, want);
         }
+        want.sort();
+        let mut got = fauna.view().remains[0].faces.clone();
+        got.sort();
+        assert_eq!(got, want, "{to:?}");
+        let mut arm = Fauna::load_in_world(&fauna.save(), &world).unwrap();
+        let mut restored_flora = snapshot::decode(&snapshot::encode(&flora)).unwrap();
+        rot(&mut fauna, &mut flora, 1.0);
+        rot(&mut arm, &mut restored_flora, 1.0);
+        assert!(fauna.save() == arm.save(), "fauna after a load on the seam {to:?}");
+        assert!(snapshot::encode(&flora) == snapshot::encode(&restored_flora), "flora after a load on the seam {to:?}");
+        books(&fauna, &flora);
     }
-    let mut restored_flora = snapshot::decode(&snapshot::encode(&flora)).unwrap();
-    rot(&mut fauna, &mut flora, 1.0);
-    rot(&mut arms[0], &mut restored_flora, 1.0);
-    assert!(
-        fauna.save() == arms[0].save(),
-        "fauna after crossing the seams"
-    );
-    assert!(
-        snapshot::encode(&flora) == snapshot::encode(&restored_flora),
-        "flora after crossing the seams"
-    );
-    books(&fauna, &flora);
 }
 
 #[test]
@@ -703,17 +544,6 @@ fn a_large_body_emits_once_and_leaves_no_source_when_emptied() {
         &fauna.config,
     );
     assert_eq!(level(&scent, CENTRE), want);
-    let dest = Site { x: 24, ..CENTRE };
-    move_body(&mut fauna, &world, id, dest, Pose::at_site(dest, VOXEL_M));
-    scent.update_with(
-        &world.view(),
-        &flora.view(),
-        &[],
-        fauna.view().remains,
-        &fauna.config,
-    );
-    assert_eq!(level(&scent, dest), want);
-    assert_eq!(level(&scent, CENTRE), want * 0.5);
     crate::ecs::colony_lane(fauna.ecs_mut(), |lane| lane.take_remains(id, f64::MAX));
     rot(&mut fauna, &mut flora, 0.0);
     scent.update_with(
@@ -723,125 +553,24 @@ fn a_large_body_emits_once_and_leaves_no_source_when_emptied() {
         fauna.view().remains,
         &fauna.config,
     );
-    assert_eq!(level(&scent, dest), want * 0.5, "only trail persistence");
-    assert_eq!(level(&scent, CENTRE), want * 0.25);
+    assert_eq!(level(&scent, CENTRE), want * 0.5, "only trail persistence");
     for site in faces.into_iter().filter(|&s| s != CENTRE) {
         assert_eq!(level(&scent, site), 0.0, "no source on footprint edges");
     }
 }
 
-#[test]
-fn scheduled_scent_emission_moves_with_the_body_between_ground_scans() {
-    let (world, flora, mut fauna, id) = scent_scene();
-    let mut scent = crate::scent::ScentField::default();
-    let level = |s: &crate::scent::ScentField, site: Site| {
-        s.level(
-            &world.view(),
-            crate::ScentChannel::Carrion,
-            i64::from(site.x),
-            site.y,
-            site.z,
-        )
-    };
-    scent.update_in(
-        &world.view(),
-        &flora.view(),
-        &[],
-        fauna.view().remains,
-        &fauna.config,
-        Some(1),
-    );
-    let start = level(&scent, CENTRE);
-    assert!(start > 0.0);
-    let dest = Site { x: 24, ..CENTRE };
-    move_body(&mut fauna, &world, id, dest, Pose::at_site(dest, VOXEL_M));
-    scent.update_in(
-        &world.view(),
-        &flora.view(),
-        &[],
-        fauna.view().remains,
-        &fauna.config,
-        Some(1),
-    );
-    assert_eq!(
-        (level(&scent, CENTRE), level(&scent, dest)),
-        (start * 0.5, start),
-        "the old trail fades as the record emits at its current site"
-    );
-}
-
 fn pack_member(fauna: &mut Fauna, world: &World) -> (u64, u64) {
     let den = Site { x: 3, ..CENTRE };
     let pack = fauna
-        .found_pack_sized(world, den, Founder::Chorister, ADULT, 0.0, 1)
+        .found_group(world, den, Founder::Chorister, ADULT, 0.0, 1).first().copied()
         .unwrap();
     let hound = fauna
         .animals()
         .iter()
-        .find(|a| a.pack.is_some_and(|m| m.pack == pack))
+        .find(|a| crate::test_social::hound(a))
         .unwrap()
         .id;
     (pack, hound)
-}
-
-#[test]
-fn a_checkpoint_between_drag_decisions_preserves_the_next_carry() {
-    use crate::Hound;
-    use crate::pack::tactics::drag_carcasses;
-
-    let (world, mut flora, mut fauna) = plain(0.0, 1.0);
-    let pk = std::sync::Arc::make_mut(&mut fauna.config).founders[Founder::Chorister.index()]
-        .pack
-        .as_mut()
-        .unwrap();
-    pk.drag_home_m = 0.25;
-    pk.drag_max_body_ratio = 10.0;
-    let (pack, hound) = pack_member(&mut fauna, &world);
-    let id = fauna
-        .lay_remains(CENTRE, Founder::Browser, 0.5, 0.25, VOXEL_M)
-        .unwrap();
-    let mut pose = Pose::at_site(CENTRE, VOXEL_M);
-    pose.x -= VOXEL_M / 8.0;
-    {
-        let mut a = fauna.body_mut(hound);
-        a.pose = pose;
-        a.site = CENTRE;
-    }
-    fauna.pack_mut(pack).unwrap().feast = Some(id);
-    fauna.side_mut(|s| {
-        s.hounds.insert(
-            hound,
-            Hound {
-                carcass: Some(id),
-                drag: Some(id),
-                dragging: true,
-                ..Hound::default()
-            },
-        );
-    });
-    fauna.lane(|cx| drag_carcasses(cx, &world.view()));
-    assert_eq!(
-        fauna.view().remains[0].pose.x,
-        pose.x,
-        "an active drag already moved the body"
-    );
-
-    let mut loaded = Fauna::load_in_world(&fauna.save(), &world).unwrap();
-    let mut loaded_flora = flora.clone();
-    // One more fixed walker displacement within the current controller interval.
-    for arm in [&mut fauna, &mut loaded] {
-        arm.body_mut(hound).pose.x -= VOXEL_M / 8.0;
-        arm.lane(|cx| drag_carcasses(cx, &world.view()));
-    }
-    books(&fauna, &flora);
-    books(&loaded, &loaded_flora);
-    rot(&mut fauna, &mut flora, 1.0);
-    rot(&mut loaded, &mut loaded_flora, 1.0);
-    assert_eq!(
-        fauna.view().remains,
-        loaded.view().remains,
-        "resuming the same act interval changes the drag"
-    );
 }
 
 #[test]
@@ -850,13 +579,7 @@ fn a_veilhound_recognizes_its_prey_by_id_when_two_bodies_overlap() {
     use crate::{Actions, Hound, Percept, Track};
 
     let (world, mut flora, mut fauna) = plain(0.0, 1.0);
-    let pk = std::sync::Arc::make_mut(&mut fauna.config).founders[Founder::Chorister.index()]
-        .pack
-        .as_mut()
-        .unwrap();
-    pk.drag_home_m = 0.25;
-    pk.drag_max_body_ratio = 1000.0;
-    let (pack, hound) = pack_member(&mut fauna, &world);
+    let (_pack, hound) = pack_member(&mut fauna, &world);
     let bystander = fauna
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.25, VOXEL_M)
         .unwrap();
@@ -924,7 +647,7 @@ fn a_veilhound_recognizes_its_prey_by_id_when_two_bodies_overlap() {
     });
     assert_ne!(bystander, victim);
     assert_eq!(
-        fauna.pack(pack).unwrap().feast,
+        fauna.side().hounds.get(&hound).and_then(|h| h.feast),
         Some(victim),
         "the bystander cannot count as the chased prey"
     );
@@ -933,15 +656,14 @@ fn a_veilhound_recognizes_its_prey_by_id_when_two_bodies_overlap() {
 
 #[test]
 fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
-    use crate::pack::tactics::{drag_carcasses, tactic};
+    use crate::pack::tactics::tactic;
     use crate::{Actions, Hound};
 
     let (world, mut flora, mut fauna) = plain(0.0, 1.0);
-    let (pack, hound) = pack_member(&mut fauna, &world);
+    let (_pack, hound) = pack_member(&mut fauna, &world);
     let old = fauna
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.25, VOXEL_M)
         .unwrap();
-    fauna.pack_mut(pack).unwrap().feast = Some(old);
     let now = fauna.tick();
     // The high bit distinguishes a remains shun from a shun of the animal while alive.
     let carcass_tag = 1_u64 << 63;
@@ -950,9 +672,8 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
         s.hounds.insert(
             hound,
             Hound {
+                feast: Some(old),
                 carcass: Some(old),
-                drag: Some(old),
-                dragging: true,
                 shunned: [old_shun, (0, 0), (0, 0), (0, 0)],
                 ..Hound::default()
             },
@@ -963,10 +684,10 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
     let mut loaded = Fauna::load_in_world(&fauna.save(), &world).unwrap();
     let memo = loaded.hound(hound).unwrap();
     assert_eq!(
-        (memo.carcass, memo.drag, memo.shunned[0]),
-        (Some(old), Some(old), old_shun)
+        (memo.carcass, memo.shunned[0]),
+        (Some(old), old_shun)
     );
-    assert_eq!(loaded.pack(pack).unwrap().feast, Some(old));
+    assert_eq!(loaded.side().hounds.get(&hound).and_then(|h| h.feast), Some(old));
     let replacement = loaded
         .lay_remains(CENTRE, Founder::Browser, 1.0, 0.75, VOXEL_M)
         .unwrap();
@@ -984,10 +705,8 @@ fn saved_carcass_memories_do_not_retarget_a_new_body_at_the_same_site() {
             Actions::REST,
             None,
         );
-        drag_carcasses(cx, &world.view());
     });
-    assert_eq!(loaded.hound(hound).unwrap().drag, None);
-    assert_ne!(loaded.pack(pack).unwrap().feast, Some(replacement));
+    assert_ne!(loaded.side().hounds.get(&hound).and_then(|h| h.feast), Some(replacement));
     assert_ne!(
         loaded.hound(hound).unwrap().shunned[0].0,
         replacement | carcass_tag

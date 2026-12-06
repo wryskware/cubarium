@@ -69,22 +69,10 @@ pub const GROUND_Y: u32 = 4;
 
 /// Fraction of a void cell a prepared pond cell is filled to.
 const POND_FILL: f64 = 0.8;
-/// Organic matter in one Stage-A litter tile.
-const LITTER_PER_TILE: f64 = 0.2;
-/// Organic matter in Stage B's successor litter patch.
-///
-/// Stage B only means anything if the first patch actually runs out inside the horizon.
-/// The blind founder bit 0.0005 organic per second at full effort (the placeholder mouth
-/// before the minimal gut, which these patches are still sized in), so
-/// 0.015 is thirty seconds of uninterrupted feeding. The initial patch is half this
-/// size so acquisition and depletion leave enough of the 120-second horizon for the
-/// successor leg; the successor remains the larger confirmation patch.
-///
-/// The cue pays for it: emission is `min(litter / 0.05, 1)` cue units per second, so a
-/// patch this size emits at 0.30 rather than the saturated 1.0 of a Stage-A tile. The
-/// gradient is weaker, not absent, and it is the honest consequence of a patch a founder
-/// can finish.
-pub const REACQUISITION_LITTER_PER_PATCH: f64 = 0.015;
+/// Organic matter in one Stage-A litter tile (kg dry, ECO-C1).
+pub const LITTER_PER_TILE: f64 = 0.02;
+/// Organic matter in Stage B's successor litter patch (kg dry, ECO-C1: 0.30 of `emit_reference = 0.005`).
+pub const REACQUISITION_LITTER_PER_PATCH: f64 = 0.0015;
 /// Stage B's initial patch is half the successor stock (P3-A).
 pub const REACQUISITION_INITIAL_PATCH_FRACTION: f64 = 0.5;
 /// Litter mineral fraction (a plant tissue's order of magnitude).
@@ -94,14 +82,8 @@ const LITTER_ENERGY_DENSITY: f64 = 2.0;
 /// How many resource tiles a default layout lays.
 const RESOURCE_TILES: usize = 6;
 
-/// Foliage on one browser stand, whatever species and wood carry its crown.
-///
-/// Exactly what a half-grown springturf held before crown heights varied
-/// (`alpha · W = 2.0 · 0.03`), so the browser's edible stock, its depletion timing and
-/// the taste cue that reads the amount are all unchanged: the only thing the crown-height
-/// mix moves is **where the crown is**. A taller stand is seeded with the wood its height
-/// needs and then trimmed back to this.
-pub const BROWSER_FOLIAGE_PER_STAND: f64 = 0.06;
+/// Foliage on one browser stand, kg dry (ECO-C1: fits both a Bloomcrown seedling and basal rosette).
+pub const BROWSER_FOLIAGE_PER_STAND: f64 = 0.004;
 
 /// The grid an arena is laid on (P5-B, decision D11's "0.125 m variant"). Both are the
 /// **same physical arena** — 8 m around, 3 m deep, the ground's surface 1.25 m up — and
@@ -1470,12 +1452,11 @@ mod tests {
     fn the_stage_b_initial_patch_is_half_the_successor() {
         for founder in ARENA_FOUNDERS {
             let stage = reacquisition(founder, 6);
-            // The patches are sized in the placeholder body's bites (mass 1): the mouths
-            // before the minimal gut (the shredder's 0.0005 /s, the browser's 0.002 /s),
-            // kept here as the sizing unit now that `bite_per_s` is gone.
+            // ECO-C1 (1 org = 1 kg dry): Stage B's initial patch is half the successor, scaled
+            // to kg dry alongside `REACQUISITION_LITTER_PER_PATCH` and `BROWSER_FOLIAGE_PER_STAND`.
             let bite_per_s = match founder {
-                Founder::Blind => 0.0005,
-                _ => 0.002,
+                Founder::Blind => 0.00005,
+                _ => 0.00013333333333333334,
             };
             let initial = stage.arena.patch_stock(stage.initial_patch);
             let successor = stage.arena.patch_stock(stage.successor_patch);

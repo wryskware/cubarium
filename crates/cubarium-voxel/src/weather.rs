@@ -193,8 +193,8 @@ pub struct DayClock {
     /// the biological one (~3,000×), where one night is months of a plant's upkeep
     /// (`design/7_Research/ecology-parameter-audit-2026-09-28.md` §2). The applied rate is
     /// `rate × (d + (1 − d) · plant_night_factor)` with `d` = `World::life_daylight`, so
-    /// twilight is continuous. Default 0.05 (Wrysk, 2026-09-29, from the round-4 arms:
-    /// no plant dies in the dark; stands 72–88 % of the pre-night reference); 1 is no rule.
+    /// twilight is continuous. Default 0.11 (`K_day / K_year` = 120 / 1,095 on the 12-min
+    /// day / 8-h bio-year; updated from 0.05 in ECO-C2); 1 is no rule.
     /// Saprotrophs do not read it.
     pub plant_night_factor: f64,
     /// The sun's elevation at noon, degrees above the horizon. By day the elevation is
@@ -217,13 +217,13 @@ impl Default for DayClock {
     fn default() -> DayClock {
         DayClock {
             mode: DayMode::Cycle,
-            length_min: 120.0,
+            length_min: 12.0,
             daylight: 0.67,
             start_hour: 8.0,
             latitude: None,
             longitude: None,
             look: Look::Day,
-            plant_night_factor: 0.05,
+            plant_night_factor: 0.11,
             noon_elevation_deg: 70.0,
             twilight_deg: 6.0,
             temperature_peak_fraction: 2.0 / 3.0,
@@ -628,12 +628,140 @@ impl ClimatePreset {
     }
 }
 
-/// **A moment of the Cubarium year** ([`Climate::year`]): which year since the first dry
-/// season (−1 before it) and where in it, `[0, 1)`, phase 0 being a season's start.
+/// **A moment of the Cubarium biological year** ([`Climate::year`]): which biological year
+/// since tick 0 (`0, 1, 2, ...`) and where in it, `[0, 1)`. Decoupled from the Core's
+/// progressive dry-season cycle (ECO-C2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Year {
     pub number: i64,
     pub phase: f64,
+}
+
+/// **State of the Core's progressive wet/dry maintenance cycle** ([`Climate::dry_season_cycle`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrySeasonCycle {
+    /// Zero-based cycle index (`0` = first dry season after `dry_season_phase_days`).
+    pub cycle: u64,
+    /// Whether this moment is inside the cycle's dry season.
+    pub in_dry: bool,
+    /// Dry-season length of this cycle, world days.
+    pub dry_days: f64,
+    /// Wet-season length following this cycle's dry spell, world days.
+    pub wet_days: f64,
+    /// Elapsed world days within this cycle (`[0, dry_days + wet_days)`).
+    pub offset_days: f64,
+}
+
+/// **Dry-season clock state** for biological rules timed against the Core's dry cycle
+/// (e.g. breeding conceived after a dry season ends, [`Climate::dry_season_clock`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DrySeasonClock {
+    /// Dry seasons are disabled (`!dry_season`, zero period, or zero length).
+    Off,
+    /// Dry seasons are enabled, before the first dry season starts (`days < dry_season_phase_days`).
+    BeforeFirst,
+    /// Inside cycle `c`: drought while `c.in_dry`, post-dry wet spell for `c.offset_days - c.dry_days`.
+    Cycle(DrySeasonCycle),
+}
+
+/// **Master ecological clocks & primary-production inputs** (ECO-C4a derivation layer):
+/// plant and animal per-second rates are derived from these few inputs so changing a clock
+/// or `p_world` recomputes every derived rate coherently without hand-editing hundreds of
+/// constants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EcologyClocks {
+    /// World day length, seconds (`DayClock::day_s()`, default `720.0` = 12 min, `K_day = 120×`).
+    pub day_s: f64,
+    /// Daylight fraction of the world day (`DayClock::daylight`, default `0.67`).
+    pub daylight: f64,
+    /// Plant night upkeep/senescence multiplier (`DayClock::plant_night_factor`, default `0.11`).
+    pub plant_night_factor: f64,
+    /// Biological year length, seconds (`Climate::bio_year_days * day_s`, default `28,800.0` = 8 h).
+    pub bio_year_s: f64,
+    /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
+    pub k_metab_over_day: f64,
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `18.0`).
+    pub p_world: f64,
+}
+
+impl EcologyClocks {
+    /// Shipped Stage C4a `P4` defaults: 12-min world day, 8-h biological year (`40` world days),
+    /// `180×` metabolic clock (`k_metab_over_day = 1.5`), `plant_night_factor = 0.11`, `p_world = 18.0`.
+    pub const DEFAULT: Self = Self {
+        day_s: 12.0 * 60.0,
+        daylight: 0.67,
+        plant_night_factor: 0.11,
+        bio_year_s: 40.0 * 12.0 * 60.0,
+        k_metab_over_day: 1.5,
+        p_world: 18.0,
+    };
+
+    /// Build clocks from a world's [`DayClock`] and [`Climate`], keeping the caller's metabolic
+    /// ratio and `p_world` (falling back to [`Self::DEFAULT`] for disabled/zero clocks).
+    pub fn from_world(
+        day: &DayClock,
+        climate: &Climate,
+        k_metab_over_day: f64,
+        p_world: f64,
+    ) -> Self {
+        let day_s = if day.day_s() > 0.0 { day.day_s() } else { Self::DEFAULT.day_s };
+        let bio_year_s = if climate.bio_year_days > 0.0 {
+            climate.bio_year_days * day_s
+        } else {
+            Self::DEFAULT.bio_year_s
+        };
+        Self {
+            day_s,
+            daylight: day.daylight.clamp(0.01, 1.0),
+            plant_night_factor: day.plant_night_factor.clamp(0.0, 1.0),
+            bio_year_s,
+            k_metab_over_day,
+            p_world,
+        }
+    }
+
+    /// Sunlit seconds per biological year (`bio_year_s * daylight`).
+    pub const fn photo_year_s(self) -> f64 {
+        self.bio_year_s * self.daylight
+    }
+
+    /// Effective plant upkeep/senescence seconds per biological year
+    /// (`bio_year_s * (daylight + plant_night_factor * (1 - daylight))`).
+    pub const fn active_year_s(self) -> f64 {
+        self.bio_year_s * (self.daylight + self.plant_night_factor * (1.0 - self.daylight))
+    }
+
+    /// Effective animal awake-equivalent fraction of a world day at `sleep_upkeep`.
+    pub const fn eff_day_frac(self, sleep_upkeep: f64) -> f64 {
+        self.daylight + (1.0 - self.daylight) * sleep_upkeep
+    }
+}
+
+impl Default for EcologyClocks {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// **Ecological clock and primary-production scaling inputs** (`[world.ecology]`, ECO-C4a /
+/// CLOCK-KNOBS): the two cross-layer scaling knobs that sit beside `[world.day]` and
+/// `[world.climate]` to form [`EcologyClocks`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EcologyScale {
+    /// Animal metabolic clock ratio over the world day (`K_metab / K_day`, default `1.5` = `180× / 120×`).
+    pub k_metab_over_day: f64,
+    /// World primary-production multiplier over Earth tropical/subtropical NPP (`P_world`, default `18.0`).
+    pub p_world: f64,
+}
+
+impl Default for EcologyScale {
+    fn default() -> Self {
+        Self {
+            k_metab_over_day: EcologyClocks::DEFAULT.k_metab_over_day,
+            p_world: EcologyClocks::DEFAULT.p_world,
+        }
+    }
 }
 
 impl Year {
@@ -686,28 +814,43 @@ pub struct Climate {
     /// of simulated time. `0 / 0` turns the gap off.
     pub dry_gap_min_s: f64,
     pub dry_gap_max_s: f64,
-    /// **The dry season** (package DRY-SEASON, Wrysk 2026-10-06; `design/webmodel/meadow.md`
-    /// §11.5-11.6): a periodic stretch of world days in which the natural rain hazards are
-    /// multiplied by `dry_season_rain`, so drained ground dries down and the turf cures
-    /// while woody seedlings starve back. Off: the weather is exactly the season-less one.
+    /// **The biological year** (ECO-C2, Wrysk 2026-12-02: "i think 8h is fine", decoupled from
+    /// the Core's wet/dry maintenance cycle): world days (`DayClock::day_s`) per biological
+    /// year. Default `40.0` world days (`40 × 12 min = 8.0 h = 28,800 s`, `K_year = 1,095×`
+    /// nature). Drives [`Climate::year`] and annual breeding (`litters_per_year`). `0` turns
+    /// the year clock off (`Climate::year` returns `None`).
+    pub bio_year_days: f64,
+    /// **The Core's progressive dry-season cycle** (DRY-SEASON → CORE-SEASON → ECO-C2, Wrysk
+    /// 2026-12-02: first dry season 5–10 days in, "dry seasons should get longer and wet
+    /// seasons shorter as we progress"): the Core shuts down its pump (`Config::core`), the
+    /// air warms by `dry_season_warm_c`, and drained ground dries down. Off: seasonless.
     ///
-    /// The clock counts **world days** ([`DayClock::day_s`], the day the plants' clock
-    /// counts too), from the world's tick 0: none before `dry_season_phase_days`, then one
-    /// of `dry_season_len_days` every `dry_season_every_days`. It is not scaled by the
-    /// weather speed.
-    ///
-    /// **Since CORE-SEASON** (Wrysk 2026-10-19) the season is the Core's maintenance: its pump
-    /// stops (`Config::core`), so the spring stops and the season's seep draws the water table
-    /// and the lake down; the air runs `dry_season_warm_c` warmer, so the skies clear; and the
-    /// rain runs by the ordinary weather and cloud stage, fading because less water is about.
-    /// DRY-SEASON's levers (`dry_season_rain`, `dry_season_hold_valve`) stay for comparison.
+    /// Counts **world days** ([`DayClock::day_s`]) from tick 0: an initial wet stretch of
+    /// `dry_season_phase_days`, then cycle `k = 0, 1, 2, …` each having a dry spell
+    /// `min(dry_season_len_days + k · dry_season_len_step_days, dry_season_len_max_days)`
+    /// followed by a wet spell
+    /// `max(wet_0 − (k + 1) · dry_season_wet_step_days, dry_season_wet_min_days)` where
+    /// `wet_0 = max(dry_season_every_days − dry_season_len_days, 0)`. Setting both step
+    /// knobs to `0` recovers a constant period of `dry_season_every_days`. Not scaled by
+    /// weather speed and independent of [`Climate::bio_year_days`].
     pub dry_season: bool,
-    /// World days from one season's start to the next.
+    /// Base wet+dry reference period, world days (`wet_0 = max(dry_season_every_days -
+    /// dry_season_len_days, 0)`; with `dry_season_wet_step_days > 0`, wet spell `k` is
+    /// `max(wet_0 - (k + 1) * wet_step, wet_min)`, so cycle 0 runs `dry_0 + (wet_0 - wet_step)`).
+    /// `0` disables dry seasons.
     pub dry_season_every_days: f64,
-    /// World days a season lasts.
+    /// Cycle-0 dry-season length, world days (0: no dry season).
     pub dry_season_len_days: f64,
-    /// World days from the world's founding to the first season's start.
+    /// World days from founding (tick 0) to the first dry season's start.
     pub dry_season_phase_days: f64,
+    /// Additional world days added to each subsequent dry season (`0`: constant dry length).
+    pub dry_season_len_step_days: f64,
+    /// Upper cap on a progressive dry season's length, world days.
+    pub dry_season_len_max_days: f64,
+    /// World days subtracted from each subsequent wet spell (`0`: constant wet length).
+    pub dry_season_wet_step_days: f64,
+    /// Lower floor on a progressive wet spell's length, world days.
+    pub dry_season_wet_min_days: f64,
     /// The natural rain hazards' multiplier inside a season (0: no natural rain). **1 since
     /// CORE-SEASON**: the season dries the world through the Core's pump (`Config::core`) and
     /// its warmth (`dry_season_warm_c`), and the rain fades because less water is about; the
@@ -877,9 +1020,14 @@ climate_keys!(
     cooling_cap_c_per_h,
     dry_gap_min_s,
     dry_gap_max_s,
+    bio_year_days,
     dry_season_every_days,
     dry_season_len_days,
     dry_season_phase_days,
+    dry_season_len_step_days,
+    dry_season_len_max_days,
+    dry_season_wet_step_days,
+    dry_season_wet_min_days,
     dry_season_rain,
     dry_season_warm_c,
     dry_season_warm_min,
@@ -974,22 +1122,30 @@ impl Climate {
             capacity_share: 0.03,
             afternoon_width: 0.08,
             cooling_cap_c_per_h: 3.0,
-            dry_gap_min_s: 300.0,
-            dry_gap_max_s: 900.0,
-            // The model's winner (meadow.md §11.6, `ew+run+d5:1:0.5`): every 5 world days a
-            // 1-day season from day 5. Off in the preset; the display presets turn it on.
+            dry_gap_min_s: 60.0,
+            dry_gap_max_s: 180.0,
+            // ECO-C2 (Wrysk 2026-12-02): 8 h biological year (40 × 12-min world days, K_year = 1095x),
+            // cleanly decoupled from the progressive Core wet/dry maintenance cycle.
+            bio_year_days: 40.0,
+            // ECO-C2 progressive Core cycle: first dry season 7.0 days in (84 min at 1x / 28 min at 3x),
+            // starting at 2.5 d dry / 7.0 d wet and escalating (+0.5 d dry up to 6.0 d, -0.5 d wet down
+            // to 3.0 d). Off in the base preset; the desktop display presets turn it on.
             dry_season: false,
-            dry_season_every_days: 5.0,
-            dry_season_len_days: 1.0,
-            dry_season_phase_days: 5.0,
+            dry_season_every_days: 9.5,
+            dry_season_len_days: 2.5,
+            dry_season_phase_days: 7.0,
+            dry_season_len_step_days: 0.5,
+            dry_season_len_max_days: 6.0,
+            dry_season_wet_step_days: 0.5,
+            dry_season_wet_min_days: 3.0,
             // CORE-SEASON: the season dries through the Core and its warmth, not by holding
             // the rain back.
             dry_season_rain: 1.0,
             // A tropical dry season's afternoons run 2-4 degC over the wet season's; 4 lifts
             // what the air holds by e^0.28 = 1.32, so a saturated wet-season sky reads RH 0.76
-            // and its cloud burns off.
+            // and its cloud burns off. 6 min ramp = 20% of a 30-min Cycle-1 dry season.
             dry_season_warm_c: 4.0,
-            dry_season_warm_min: 30.0,
+            dry_season_warm_min: 6.0,
             dry_season_hold_valve: false,
             fog_form_rh: 0.9,
             fog_clear_rh: 0.85,
@@ -1099,33 +1255,143 @@ impl Climate {
         c
     }
 
-    /// Whether the dry season holds at `tick` on `day`'s clock: the switch on, a period and
-    /// a length above zero, and `tick` at or past the phase and within `len` of a period's
-    /// start. World days count [`DayClock::day_s`] from tick 0.
-    pub fn in_dry_season(&self, day: &DayClock, tick: u64) -> bool {
-        if !self.dry_season || !(self.dry_season_every_days > 0.0) || !(self.dry_season_len_days > 0.0) {
-            return false;
-        }
-        let days = tick as f64 * DT / day.day_s();
-        let since = days - self.dry_season_phase_days;
-        since >= 0.0 && since.rem_euclid(self.dry_season_every_days) < self.dry_season_len_days
+    /// `(dry_days, wet_days)` for zero-based Core dry-season cycle `cycle`: dry starts at
+    /// `dry_season_len_days` and grows by `dry_season_len_step_days` up to
+    /// `dry_season_len_max_days`; wet starts from `wet_0 = (dry_season_every_days -
+    /// dry_season_len_days).max(0)` and shrinks by `dry_season_wet_step_days` per cycle
+    /// (starting on the wet spell after cycle 0) down to `dry_season_wet_min_days`.
+    pub fn dry_season_cycle_lengths(&self, cycle: u64) -> (f64, f64) {
+        let d0 = self.dry_season_len_days.max(0.0);
+        let w0 = (self.dry_season_every_days - d0).max(0.0);
+        let ds = self.dry_season_len_step_days.max(0.0);
+        let d_cap = self.dry_season_len_max_days.max(d0);
+        let ws = self.dry_season_wet_step_days.max(0.0);
+        let w_floor = self.dry_season_wet_min_days.clamp(0.0, w0);
+        let dry = if ds > 0.0 {
+            (d0 + cycle as f64 * ds).min(d_cap)
+        } else {
+            d0
+        };
+        let wet = if ws > 0.0 {
+            (w0 - (cycle + 1) as f64 * ws).max(w_floor)
+        } else {
+            w0
+        };
+        (dry, wet)
     }
 
-    /// **The Cubarium year** (LIFE-HISTORY, Wrysk 2026-10-06: the dry season "makes a natural
-    /// marker for what a 'year' means"): one year is the season cycle,
-    /// `dry_season_every_days` world days ([`DayClock::day_s`]), and phase 0 is a season's
-    /// start (`dry_season_phase_days` from tick 0, then every period), so the season holds
-    /// over phases `[0, dry_season_len_days / dry_season_every_days)`. The year runs whether
-    /// or not the season is on: [`Climate::dry_season`] turns off the dryness, not the year.
-    /// Before the first season the clock reads year −1 (and earlier, for a phase longer than a
-    /// period). `None` only with no period (`dry_season_every_days` 0) or no day.
-    pub fn year(&self, day: &DayClock, tick: u64) -> Option<Year> {
+    /// Cumulative world days spanned by cycles `0..n` (each cycle = dry spell + following
+    /// wet spell), in O(1) closed form.
+    fn dry_season_cum_days(&self, n: u64) -> f64 {
+        if n == 0 {
+            return 0.0;
+        }
+        let d0 = self.dry_season_len_days.max(0.0);
+        let w0 = (self.dry_season_every_days - d0).max(0.0);
+        let ds = self.dry_season_len_step_days.max(0.0);
+        let d_cap = self.dry_season_len_max_days.max(d0);
+        let ws = self.dry_season_wet_step_days.max(0.0);
+        let w_floor = self.dry_season_wet_min_days.clamp(0.0, w0);
+        sum_ramp_up(n, d0, ds, d_cap) + sum_ramp_down_shifted(n, w0, ws, w_floor)
+    }
+
+    /// The active Core dry-season cycle at `tick` on `day`'s clock, or `None` before the
+    /// first dry season (`days < dry_season_phase_days`) or when disabled / zero-length.
+    pub fn dry_season_cycle(&self, day: &DayClock, tick: u64) -> Option<DrySeasonCycle> {
         let day_s = day.day_s();
-        if !(self.dry_season_every_days > 0.0) || !(day_s > 0.0) {
+        if !self.dry_season
+            || !(self.dry_season_every_days > 0.0)
+            || !(self.dry_season_len_days > 0.0)
+            || !(day_s > 0.0)
+        {
             return None;
         }
         let days = tick as f64 * DT / day_s;
-        let y = (days - self.dry_season_phase_days) / self.dry_season_every_days;
+        let since = days - self.dry_season_phase_days;
+        if since < 0.0 {
+            return None;
+        }
+        let ds = self.dry_season_len_step_days.max(0.0);
+        let ws = self.dry_season_wet_step_days.max(0.0);
+        if !(ds > 0.0) && !(ws > 0.0) {
+            let cycle = (since / self.dry_season_every_days).floor().max(0.0) as u64;
+            let offset_days = since.rem_euclid(self.dry_season_every_days);
+            let dry_days = self.dry_season_len_days;
+            let wet_days = (self.dry_season_every_days - dry_days).max(0.0);
+            return Some(DrySeasonCycle {
+                cycle,
+                in_dry: offset_days < dry_days,
+                dry_days,
+                wet_days,
+                offset_days,
+            });
+        }
+        // Progressive schedule: `dry_season_cum_days(n)` is strictly increasing with step >= d0.
+        let d0 = self.dry_season_len_days;
+        let mut lo = 0u64;
+        let mut hi = (since / d0).ceil().clamp(0.0, (u64::MAX / 2) as f64) as u64 + 1;
+        while self.dry_season_cum_days(hi) <= since {
+            lo = hi;
+            hi = hi.saturating_mul(2);
+            if hi == u64::MAX {
+                break;
+            }
+        }
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.dry_season_cum_days(mid) <= since {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let cycle = lo;
+        let offset_days = (since - self.dry_season_cum_days(cycle)).max(0.0);
+        let (dry_days, wet_days) = self.dry_season_cycle_lengths(cycle);
+        Some(DrySeasonCycle {
+            cycle,
+            in_dry: offset_days < dry_days,
+            dry_days,
+            wet_days,
+            offset_days,
+        })
+    }
+
+    /// Dry-season clock state at `tick` on `day`'s clock, distinguishing disabled dry seasons
+    /// (`Off`) from the initial wet window before the first dry season (`BeforeFirst`).
+    pub fn dry_season_clock(&self, day: &DayClock, tick: u64) -> DrySeasonClock {
+        let day_s = day.day_s();
+        if !self.dry_season
+            || !(self.dry_season_every_days > 0.0)
+            || !(self.dry_season_len_days > 0.0)
+            || !(day_s > 0.0)
+        {
+            return DrySeasonClock::Off;
+        }
+        match self.dry_season_cycle(day, tick) {
+            Some(c) => DrySeasonClock::Cycle(c),
+            None => DrySeasonClock::BeforeFirst,
+        }
+    }
+
+    /// Whether the Core's dry season holds at `tick` on `day`'s clock. World days count
+    /// [`DayClock::day_s`] from tick 0.
+    pub fn in_dry_season(&self, day: &DayClock, tick: u64) -> bool {
+        self.dry_season_cycle(day, tick).is_some_and(|c| c.in_dry)
+    }
+
+    /// **The Cubarium biological year** (ECO-C2, Wrysk 2026-12-02: 8 h = 40 twelve-minute
+    /// world days, decoupled from the Core's progressive dry-season schedule): one year is
+    /// `bio_year_days` world days ([`DayClock::day_s`]), starting at year `0`, phase `0` at
+    /// tick 0. Runs independently of [`Climate::dry_season`] and the Core cycle knobs.
+    /// `None` only when `bio_year_days <= 0` or `day_s <= 0`.
+    pub fn year(&self, day: &DayClock, tick: u64) -> Option<Year> {
+        let day_s = day.day_s();
+        if !(self.bio_year_days > 0.0) || !(day_s > 0.0) {
+            return None;
+        }
+        let days = tick as f64 * DT / day_s;
+        let y = days / self.bio_year_days;
         let number = y.floor();
         Some(Year {
             number: number as i64,
@@ -1133,9 +1399,9 @@ impl Climate {
         })
     }
 
-    /// A year's length, seconds (`dry_season_every_days` world days); 0 with no year.
+    /// A biological year's length, seconds (`bio_year_days` world days); 0 with no year.
     pub fn year_s(&self, day: &DayClock) -> f64 {
-        (self.dry_season_every_days * day.day_s()).max(0.0)
+        (self.bio_year_days * day.day_s()).max(0.0)
     }
 
     /// The natural rain hazards' multiplier at `tick`: `dry_season_rain` inside a season,
@@ -1159,6 +1425,44 @@ impl Climate {
             RainMode::Downpour => Some(&self.downpour),
         }
     }
+}
+
+/// Sum of `min(start + k * step, cap)` for `k = 0..n` in O(1).
+fn sum_ramp_up(n: u64, start: f64, step: f64, cap: f64) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    if !(step > 0.0) || cap <= start {
+        return n as f64 * start;
+    }
+    let m_f = ((cap - start) / step).ceil();
+    let m = if m_f >= u64::MAX as f64 { u64::MAX } else { m_f.max(0.0) as u64 };
+    let r = n.min(m);
+    let rf = r as f64;
+    let ramp = rf * start + step * (rf * (rf - 1.0) * 0.5);
+    let tail = (n - r) as f64 * cap;
+    ramp + tail
+}
+
+/// Sum of `max(w0 - (k + 1) * step, floor)` for `k = 0..n` in O(1).
+fn sum_ramp_down_shifted(n: u64, w0: f64, step: f64, floor: f64) -> f64 {
+    if n == 0 {
+        return 0.0;
+    }
+    if !(step > 0.0) || w0 <= floor {
+        return n as f64 * w0;
+    }
+    let first = w0 - step;
+    if first <= floor {
+        return n as f64 * floor;
+    }
+    let m_f = ((first - floor) / step).ceil();
+    let m = if m_f >= u64::MAX as f64 { u64::MAX } else { m_f.max(0.0) as u64 };
+    let r = n.min(m);
+    let rf = r as f64;
+    let ramp = rf * first - step * (rf * (rf - 1.0) * 0.5);
+    let tail = (n - r) as f64 * floor;
+    ramp + tail
 }
 
 /// The multiplier on the configured evaporation rate: `max(0, 1 − RH) / 0.4` times what
@@ -1908,6 +2212,16 @@ impl World {
     /// Whether the climate's dry season holds now ([`Climate::in_dry_season`]).
     pub fn in_dry_season(&self) -> bool {
         self.config.climate.in_dry_season(&self.config.day, self.tick)
+    }
+
+    /// The Core's active progressive dry-season cycle now ([`Climate::dry_season_cycle`]).
+    pub fn dry_season_cycle(&self) -> Option<DrySeasonCycle> {
+        self.config.climate.dry_season_cycle(&self.config.day, self.tick)
+    }
+
+    /// The Core's dry-season clock state now ([`Climate::dry_season_clock`]).
+    pub fn dry_season_clock(&self) -> DrySeasonClock {
+        self.config.climate.dry_season_clock(&self.config.day, self.tick)
     }
 
     /// Relative humidity: the atmosphere store over what the air holds at its

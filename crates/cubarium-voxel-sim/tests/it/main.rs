@@ -1,6 +1,10 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
 mod app_shares_indep;
+mod arrival_capacity_indep;
+mod arrival_fill_indep;
+mod arrival_prey_indep;
+mod bonds_arrival_indep;
 mod arena_band;
 mod colonist_body;
 mod colonist_indep;
@@ -65,6 +69,8 @@ mod summon_ready_indep;
 mod summon_ready_born_indep;
 mod summon_ready_odds_indep;
 mod decay_glowcap_founding;
+mod eco_c1_units;
+mod eco_dials_indep;
 mod flood_tick_whole_indep;
 mod ecs_barrier;
 mod ecs_s8b_busy_world;

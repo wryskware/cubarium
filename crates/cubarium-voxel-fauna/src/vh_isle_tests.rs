@@ -83,7 +83,6 @@ fn config() -> FaunaConfig {
     c.hunt.patrol = true;
     let pk = c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table");
     pk.pack_size = 1;
-    pk.tactics.enabled = true;
     c
 }
 
@@ -106,7 +105,7 @@ fn hound(c: FaunaConfig, world: &World, stores: StartingStores) -> (Fauna, u64) 
     fauna.set_births_enabled(false);
     let den = Site { x: 17, y: TOPS[6][17], z: 6 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores, heading_rad: 0.0 }), "fixture: the pack");
-    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).expect("the adult").id;
+    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).expect("the adult").id;
     put(&mut fauna, id, POCKET, centre(POCKET), 0.5 * PI);
     (fauna, id)
 }
@@ -316,7 +315,7 @@ fn vh_isle_a_starving_hound_in_the_pocket_gets_back_on_and_goes_on() {
         fauna.step_with(&world, &mut flora, 1);
         let b = animal(&fauna, id);
         let (dx, dz) = ring.delta(from, (b.pose.x, b.pose.z));
-        if (dx * dx + dz * dz).sqrt() >= 1.0 || fauna.packs().first().is_some_and(|p| p.target == Some(prey)) {
+        if (dx * dx + dz * dz).sqrt() >= 1.0 || fauna.side().hounds.values().any(|h| h.target == Some(prey)) {
             went = true;
             break;
         }

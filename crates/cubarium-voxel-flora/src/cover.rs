@@ -1884,32 +1884,13 @@ pub struct VineConfig {
     pub seep_drinker: bool,
 }
 
-impl Default for VineConfig {
-    /// The reference defaults, on the 0.25 m voxel (a face of 0.0625 m²). Placeholders
-    /// (`design/backlog.md` §1), chosen for the dossier's pace — "slow to cover, like
-    /// stonecushion" — with the pace set by what a face earns, not by a timer:
-    ///
-    /// - **Earning back a face.** A new face costs `spread_cost` 0.05 (its runner 0.02, the
-    ///   rest construction) plus its leaf, 0.05 at full leaf: 0.1 in all. A lit side face
-    ///   (sky about 0.7) nets about `0.7 · 2.7e-4 − 1e-5 − 2e-6 ≈ 1.8e-4` a second at full
-    ///   leaf, so it pays for a new face in about ten minutes, and a colony that
-    ///   reinvests everything (a new face also regrows from 0.2 leaf at `regrow_rate`
-    ///   0.002/s, about seven minutes to full) doubles in roughly ten to fifteen minutes:
-    ///   about three times the first pace (9e-5, a doubling in half an hour), raised
-    ///   2026-10-01 because a live world's vines could not be seen
-    ///   (`design/handoffs/plants-glowcap-vine-2026-10-01.md` A3). Wrysk 2026-10-02 kept
-    ///   3× once the vine also holds back its flowering share (`spread_hold`). One
-    ///   founder covers a
-    ///   lit, watered wall of a few hundred faces in a few hours (`tests/latticevine.rs`
-    ///   t16–t17).
-    /// - **Water per leaf area like the ground plants.** Per square metre of leaf,
-    ///   springturf transpires about `1e-6 · 0.12 / 0.196 ≈ 6e-7` m³/s at full size and
-    ///   stonecushion about `1e-6 · 0.2 / 0.077 ≈ 2.6e-6`; the vine's 6e-8 m³/s per full
-    ///   face is `9.6e-7` per square metre, between the two. A colony of a hundred faces
-    ///   drinks 6e-6 m³/s, about half a litre an hour per ten faces, from one root box:
-    ///   a big cover on a dry foot runs its root out of water and goes dormant.
-    fn default() -> VineConfig {
-        VineConfig {
+impl VineConfig {
+    /// **Derive a [`VineConfig`] from master [`cubarium_voxel::weather::EcologyClocks`]**
+    /// (ECO-C4a derivation layer): recomputes face assimilation, leaf upkeep, regrowth,
+    /// nectar, and fruit rates from `clocks`, keeping wall-water transpiration and physical
+    /// face masses untouched.
+    pub fn derived(clocks: cubarium_voxel::weather::EcologyClocks) -> VineConfig {
+        let mut vc = VineConfig {
             rooting_depth: 2,
             rooting_radius: 1,
             transpiration_m3_per_s: 6e-8,
@@ -1920,20 +1901,20 @@ impl Default for VineConfig {
             dry_spell_s: 600.0,
             wet_spell_s: 300.0,
             leaf_fall_s: 60.0,
-            assimilation: 2.7e-4,
+            assimilation: 0.0,
             underside_light: 0.15,
-            leaf_mass: 0.05,
-            runner_mass: 0.02,
-            leaf_upkeep: 1e-5,
-            wood_upkeep: 2e-6,
-            regrow_rate: 0.002,
-            spread_cost: 0.05,
+            leaf_mass: 0.00625,
+            runner_mass: 0.0025,
+            leaf_upkeep: 0.0,
+            wood_upkeep: 2.5e-7,
+            regrow_rate: 0.0,
+            spread_cost: 0.00625,
             spread_check_s: 5.0,
-            sister_cost: 0.1,
+            sister_cost: 0.0125,
             sister_min_dist: 4,
             contest_threshold: 0.2,
             contest_check_s: 30.0,
-            spur_reserve_min: 0.005,
+            spur_reserve_min: 0.000625,
             spread_hold: 2.0,
             // A tenth of a colony's faces in flower or fruit at once (a third of them in
             // flower): with the phases below a face's mean cycle is an hour, so a face
@@ -1943,11 +1924,7 @@ impl Default for VineConfig {
             flower_s: 120.0,
             fruit_s: 240.0,
             spent_s: 60.0,
-            // Per reference face per second; over the hour's cycle a flower opens with
-            // 0.002 and a bunch sets with 0.005, the per-spur amounts the shower-timed
-            // cycle had. Per world day (7,200 s) a reference face offers 0.004 nectar and
-            // 0.01 fruit; a 0.125 m face a quarter of that.
-            nectar_per_face_s: 0.002 / 3600.0,
+            nectar_per_face_s: 0.0,
             // BELLWING-PIGMENT (Wrysk 2026-12-05): vine nectar carries no pigment.
             nectar_pigment: None,
             nectar_pigment_strength: 0.0,
@@ -1957,22 +1934,33 @@ impl Default for VineConfig {
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
-            fruit_per_face_s: 0.005 / 3600.0,
+            fruit_per_face_s: 0.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 1.0,
             energy_density: 1.0,
-            mineral_fraction: 0.01,
+            mineral_fraction: 0.025,
             founders: 6,
             founders_per_m2: 0.0625,
-            founder_reserve: 0.1,
+            founder_reserve: 0.0125,
             founder_spacing: 8,
             founder_spread_m: 3.0,
             seed_max_age_s: 28_800.0,
             seep_drinker: true,
-        }
+        };
+        crate::derive::apply_vine_rates(&mut vc, clocks);
+        vc
+    }
+}
+
+impl Default for VineConfig {
+    /// The reference defaults on the 0.25 m voxel (0.0625 m² face), with assimilation,
+    /// upkeep, regrowth, nectar, and fruit rates derived via [`VineConfig::derived`] from
+    /// [`cubarium_voxel::weather::EcologyClocks::DEFAULT`].
+    fn default() -> VineConfig {
+        VineConfig::derived(cubarium_voxel::weather::EcologyClocks::DEFAULT)
     }
 }
 
@@ -3013,12 +3001,13 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         } else {
             1.0
         };
+        let prod = config.productivity_scale.max(0.0);
         // A stand's income function, over the vine's lit leaves: `light_leaf` is
         // Σ light · leafiness, and the limit is the share of its water demand met.
         let income = if v.dormant {
             0.0
         } else {
-            step::photosynthesis(vc.assimilation, a.light_leaf, climate.daylight, a.mu, water, dt)
+            step::photosynthesis(vc.assimilation * prod, a.light_leaf, climate.daylight, a.mu, water, dt)
         };
         ledger.fixed_in += income;
         ledger.light_in += e * income;
@@ -3081,7 +3070,8 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     // POLLINATION: the faces of one bloom start together. The bloom's start is memoryless
     // at the rest's rate: this tick's chance, the same for every face of the bloom.
     let blooms_on = config.vine_bloom_shape().on();
-    let (nectar_amount, fruit_amount) = (vc.nectar_per_flower(), vc.fruit_per_bunch());
+    let prod = config.productivity_scale.max(0.0);
+    let (nectar_amount, fruit_amount) = (vc.nectar_per_flower() * prod, vc.fruit_per_bunch() * prod);
     let wheel = cubarium_voxel::ticks_at_least_one(vc.contest_check_s);
     let mut litter: Vec<(Site, f64)> = Vec::new();
     let world_seed = c.seed;
@@ -3103,6 +3093,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         wheel,
         thr,
         listing,
+        prod,
     };
     // PLANT-THREADS. A face's step writes its own record and its vine's reserve and reads
     // nothing another face's step writes (`face_step`), so the vines are stepped apart: the
@@ -3259,6 +3250,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 FaceEvent::Respired(organic) => sink.respired(organic),
                 FaceEvent::Litter(site, organic) => sink.litter(site, organic),
                 FaceEvent::FruitSet(overhead, visited, b) => sink.fruit_set(overhead, visited, b),
+                FaceEvent::Nectar(organic) => sink.nectar(organic),
             }
         }
         for (at, &s) in slots.iter().enumerate() {
@@ -3379,6 +3371,7 @@ struct FacePass<'a> {
     wheel: u64,
     thr: f64,
     listing: bool,
+    prod: f64,
 }
 
 /// What a face's step sends beyond its own record and its vine's reserve: the ledger's sums
@@ -3391,6 +3384,8 @@ trait FaceSink {
     fn litter(&mut self, site: Site, organic: f64);
     /// A flower set `b` of fruit, `overhead` respired for it.
     fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64);
+    /// A flower opened with `organic` of nectar (`FloraLedger::nectar_made`).
+    fn nectar(&mut self, organic: f64);
 }
 
 struct FacesDirect<'a> {
@@ -3414,6 +3409,9 @@ impl FaceSink for FacesDirect<'_> {
         self.ledger.crops_set[usize::from(visited)] += 1;
         self.ledger.fruit_set[usize::from(visited)] += b;
     }
+    fn nectar(&mut self, organic: f64) {
+        self.ledger.nectar_made += organic;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3421,6 +3419,7 @@ enum FaceEvent {
     Respired(f64),
     Litter(Site, f64),
     FruitSet(f64, bool, f64),
+    Nectar(f64),
 }
 
 struct FacesKept<'a> {
@@ -3437,6 +3436,9 @@ impl FaceSink for FacesKept<'_> {
     }
     fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64) {
         self.events.push((self.slot, FaceEvent::FruitSet(overhead, visited, b)));
+    }
+    fn nectar(&mut self, organic: f64) {
+        self.events.push((self.slot, FaceEvent::Nectar(organic)));
     }
 }
 
@@ -3485,7 +3487,7 @@ fn face_step(
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
-    let FacePass { vc, view, tick, bloom_tick, world_seed, rest_mean, flowering, blooms_on, nectar_amount, fruit_amount, wheel, thr, listing } = *p;
+    let FacePass { vc, view, tick, bloom_tick, world_seed, rest_mean, flowering, blooms_on, nectar_amount, fruit_amount, wheel, thr, listing, prod } = *p;
     let span = a.span;
     let dt = step::span_dt(span);
     let face = f.face;
@@ -3509,9 +3511,9 @@ fn face_step(
             };
             sink.litter(*litter_at.get_or_insert_with(|| litter_site(view, face, root)), lost * vc.leaf_mass);
         }
-    } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && *reserve > 0.0 {
+    } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && prod > 0.0 && *reserve > 0.0 {
         // Leaf out of the reserve at par: a vine's leaf has no construction cost.
-        let want = (vc.regrow_rate * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
+        let want = (vc.regrow_rate * prod * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
         f.leafiness += build_from(reserve, want, 1.0) / vc.leaf_mass;
         if 1.0 - f.leafiness < 1e-12 {
             f.leafiness = 1.0;
@@ -3586,6 +3588,7 @@ fn face_step(
                     let n = nectar_amount.min(*reserve).max(0.0);
                     *reserve -= n;
                     f.nectar = n;
+                    sink.nectar(n);
                     f.visits = 0;
                     f.spur = SpurPhase::Flower;
                     f.spur_timer_s += vc.flower_s;

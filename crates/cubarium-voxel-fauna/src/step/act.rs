@@ -181,8 +181,6 @@ pub(super) fn act(
                 colony_strike(fauna, i, view, prey);
             }
         }
-        // VH-DRAG: the carcasses hounds drag, moved in id order after every bite.
-        crate::pack::tactics::drag_carcasses(fauna, view);
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
@@ -539,7 +537,7 @@ impl Region {
     /// A bite's: the mouth's columns ([`bite_search`] reads the ground and the fungi on them,
     /// and the stands and field cells whose discs reach them), and the field when a cover
     /// the diet eats could be there.
-    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet, remains: &[crate::Remains], site_y: u32) -> Region {
+    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet, remains: &[crate::Remains], site_y: u32, left: Option<crate::Founder>) -> Region {
         let mut r = Region::none();
         let width = i64::from(view.config.width);
         for &(x, z) in cols {
@@ -549,7 +547,7 @@ impl Region {
             && cubarium_voxel_flora::Species::ALL
                 .iter()
                 .any(|&sp| fv.config.species(sp).ground_cover && diet.accepts(fv.config.species(sp).trophic));
-        r.remains = diet.eats(Food::Carrion) && body::mouth_remains(remains, view, cols, site_y).is_some();
+        r.remains = diet.eats(Food::Carrion) && body::mouth_remains(remains, view, cols, site_y, left).is_some();
         r.sorted()
     }
 
@@ -702,7 +700,9 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, pla
     };
     match tail {
         Tail::Feed { geometry, .. } if phys.active_hunter().is_some() => {
-            (me.strike.is_none() && !me.pack.is_some_and(|m| m.pup) && me.eating).then(|| prey(geometry))
+            // The pup gate is [`founder_tail`]'s (the stored pack is gone: a dependent hound).
+            let pup = crate::pack::hound(&o.config, &me) && crate::social::dependent(&o.config, &me);
+            (me.strike.is_none() && !pup && me.eating).then(|| prey(geometry))
         }
         Tail::Glider(_) => glider::catch_scan(view, &fv, &me, phys).then(|| prey(&phys.body_at(me.body))),
         Tail::Feed { manifest, geometry, feed, .. } if planning => {
@@ -719,7 +719,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, pla
                 Some(s) => Found::Bite(s),
                 None => Found::Nothing,
             };
-            let region = Region::mouth(&fv, view, &cols, phys.eating_diet(), &o.see().remains, site_y);
+            let region = Region::mouth(&fv, view, &cols, phys.eating_diet(), &o.see().remains, site_y, me.founder.and_then(|f| phys.dead_left(f)));
             // The meal's fragmenting is the costliest part of a shredder's take: its faces are
             // found here too, and marked at the take while the ground keeps its entries.
             let fragment = match &found {
@@ -985,8 +985,10 @@ pub(super) fn founder_tail(
             // §2.3), and a mouthful of carrion otherwise.
             // R3: a pup's strike is refused, whatever its controller asks; and a hunter strikes
             // only while it wants food (repair 2 item 7).
-            let pup = fauna.animals[i].pack.is_some_and(|m| m.pup);
-            let wants = fauna.animals[i].eating;
+            let pup = crate::pack::hound(&fauna.config, &fauna.animals[i]) && crate::social::dependent(&fauna.config, &fauna.animals[i]);
+            // BONDS P4: a hound at a meeting's fight strikes its rival hungry or not.
+            let rival = crate::pack::tactics::contest_rival(fauna, i);
+            let wants = fauna.animals[i].eating || rival.is_some();
             let target = match phys.active_hunter() {
                 Some(h) if fauna.animals[i].strike.is_none() && !pup && wants => {
                     prey.unwrap_or_else(|| prey_in_capsule(fauna, i, view, &geometry, &h))
@@ -994,11 +996,13 @@ pub(super) fn founder_tail(
                 _ => None,
             };
             // HUNTER-MEAL: a hunter whose mouth is over a usable carcass eats it; it does not
-            // strike while that meal lies there.
+            // strike while that meal lies there. BONDS-RESOLVE: a meeting's fight is not a
+            // hunt: food underfoot does not hold back its strike at the rival.
             let target = match target {
-                Some(_)
-                    if fauna.config.hunt.meal_first
-                        && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry) =>
+                Some(prey)
+                    if rival != Some(prey)
+                        && fauna.config.hunt.meal_first
+                        && crate::hunt::mouth_on_carcass(&fauna.remains, view, &fauna.animals[i], &geometry, fauna.animals[i].founder.and_then(|f| phys.dead_left(f))) =>
                 {
                     fauna.ledger_mut().hunt_strikes_withheld += 1;
                     None
@@ -1006,10 +1010,16 @@ pub(super) fn founder_tail(
                 t => t,
             };
             if let Some(prey) = target {
-                if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey)) {
+                if crate::pack::tactics::strike_rule(fauna, i).is_some_and(|r| r.target != Some(prey) && r.rival != Some(prey)) {
                     fauna.ledger_mut().hound_substitutions += 1;
                 }
                 start_strike(fauna, i, prey);
+                return;
+            }
+            // BONDS-RIVAL-MEAT2: a hound at a meeting's display or fight takes no mouthful (the
+            // meeting goes on until one side yields); its fight's feed was a strike request.
+            if crate::pack::tactics::meeting_holds_mouth(fauna, i) {
+                fauna.animals[i].state = if walked { State::Walking } else { State::Resting };
                 return;
             }
             let fed = founder_feed(fauna, i, view, flora, &manifest, &geometry, &phys, feed);
@@ -1802,6 +1812,43 @@ pub(super) fn meets_capsule(
     in_strike_band(view, striker, geometry, h, prey, &pg) || lunge_start_band(config, view, striker, geometry, h, prey, &pg)
 }
 
+/// **Two lunges that cross** (BONDS-CARCASS): whether the jaw's sweep `jaw_from` → `jaw_to`
+/// met `prey` while the prey was itself lunging. [`meets_capsule`] tests the sweep against
+/// where the prey is at the lunge's end; a prey lunging the other way at the same time moves
+/// up to its own reach past the jaw meanwhile, so two Veilhounds lunging at each other from
+/// under about a body length apart each ended behind the other's jaw and both missed, every
+/// exchange. Here the sweep is taken relative to the prey's own lunge (its start
+/// `from_x`/`from_z`, its motion since): the jaw meets it if that relative sweep comes within
+/// reach of where its lunge began. Only a prey in its lunge, or whose lunge ended this tick or
+/// the last (the bodies act in id order), is read; any other prey: false.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lunge_meets_lunger(
+    config: &crate::FaunaConfig,
+    view: &VoxelView<'_>,
+    striker: &Animal,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+    jaw_from: (f64, f64),
+    jaw_to: (f64, f64),
+    prey: &Animal,
+) -> bool {
+    let Some(ps) = prey.strike else { return false };
+    let Some(ph) = prey.founder.and_then(|f| crate::settlement::strike_hunter(config, f)) else {
+        return false;
+    };
+    let lunging = match ps.phase {
+        StrikePhase::Lunge => true,
+        StrikePhase::Recovery => ps.ticks_left.saturating_add(1) >= crate::Hunter::ticks(ph.recovery_s),
+        StrikePhase::Windup => false,
+    };
+    if !lunging {
+        return false;
+    }
+    let (dx, dz) = view.config.wrap_m().delta((ps.from_x, ps.from_z), (prey.pose.x, prey.pose.z));
+    let began = Animal { pose: crate::Pose { x: ps.from_x, z: ps.from_z, ..prey.pose }, ..*prey };
+    meets_capsule(config, view, striker, geometry, h, jaw_from, (jaw_to.0 - dx, jaw_to.1 - dz), &began)
+}
+
 /// **The lunge sweeps its band** (LJ-HUNT, [`crate::HuntConfig::lunge_sweeps_band`]): a
 /// lanternjaw's lunge that stepped up or down a ledge on the way also meets a prey in the band
 /// over the face it began on — the support face of its start column nearest the one it stands
@@ -1939,15 +1986,18 @@ pub(super) fn prey_in_capsule_as(
     let widest = Founder::ALL.iter().map(|&f| fauna.config.founder(f).adult_width_m).fold(0.0_f64, |m, w| if w.is_nan() { f64::INFINITY } else { m.max(w) });
     let far = geometry.footprint_radius() + widest / 2.0;
     for o in &fauna.animals {
+        // BONDS P4: a meeting's rival (a grown hound, [`crate::pack::tactics::contest_rival`])
+        // is struck whatever the prey list and window say.
+        let rival = rule.as_ref().is_some_and(|r| r.rival == Some(o.id));
         let far_off = segment_distance(jaw, tip, (o.pose.x, o.pose.z), ring) > far;
         #[cfg(test)]
         assert!(!far_off || !meets_capsule(&fauna.config, view, a, geometry, h, jaw, tip, o), "ACT-LANE: a body past the scan's bound meets the capsule");
         if o.id == a.id
             || far_off
             || o.mobility.climb.is_some()
-            || !crate::predation::is_prey_in_window(&fauna.config, a, o, window)
+            || !(rival || crate::predation::is_prey_in_window(&fauna.config, a, o, window))
             || !meets_capsule(&fauna.config, view, a, geometry, h, jaw, tip, o)
-            || (choosy && fauna.config.hunt.strike_chosen_only && !crate::hunt::accepts(&fauna.config, a, o, fauna.tick))
+            || (!rival && choosy && fauna.config.hunt.strike_chosen_only && !crate::hunt::accepts(&fauna.config, a, o, fauna.tick))
             || rule.as_ref().is_some_and(|r| !r.allows(o.id))
         {
             continue;
@@ -1969,7 +2019,7 @@ pub(super) fn prey_in_capsule_as(
         }
         let (dx, dz) = ring.delta((jaw.0, jaw.1), (o.pose.x, o.pose.z));
         let d = dx * dx + dz * dz;
-        if rule.as_ref().is_some_and(|r| r.target == Some(o.id)) {
+        if rule.as_ref().is_some_and(|r| r.target == Some(o.id) || r.rival == Some(o.id)) {
             chosen = Some((d, o.id));
         }
         if best.is_none_or(|(b, _)| d < b) {
@@ -2203,7 +2253,8 @@ pub(super) fn strike_tick(
     };
     if let Some(p) = prey {
         let contact = !blocked
-            && meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p)
+            && (meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p)
+                || lunge_meets_lunger(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p))
             && (founder != crate::Founder::Seedporter || crate::is_prey_of(&fauna.config, &a, &p));
         if sp_miss_tap(&a, &p) {
             let pg = crate::body_of(&fauna.config, &p).unwrap();
@@ -2419,7 +2470,7 @@ pub(super) fn kill(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize,
 pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
-    if fauna.animals[j].pack.is_some_and(|m| m.pup) {
+    if crate::pack::hound(&fauna.config, &fauna.animals[j]) && crate::social::dependent(&fauna.config, &fauna.animals[j]) {
         fauna.ledger_mut().pups_lost_other += 1;
     }
     // S3: a kill of a prey drawn to a lure.
@@ -2441,6 +2492,8 @@ pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
     }
     sp_miss_depart(fauna, &fauna.animals[j], cause);
     let a = fauna.animals.remove(j);
+    // BONDS stage 1: the survivors forget the dead (a widowed mate may pair again).
+    crate::bonded::forget_dead(fauna, &[a.id]);
     fauna.controllers.take(a.id);
     fauna.side.trapped.remove(&a.id);
     fauna.side.drop_plans.remove(&a.id);
@@ -2486,7 +2539,7 @@ pub(crate) fn corpse_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, a:
 }
 
 /// [`corpse_faces`] for a body of lineage `founder` and size `body` lying at `pose` on `site`
-/// (a remains record, wherever a drag left it).
+/// (a remains record, where it lies).
 pub(crate) fn body_faces(view: &VoxelView<'_>, config: &crate::FaunaConfig, founder: Option<Founder>, body: f64, pose: crate::Pose, site: Site) -> Vec<Site> {
     let mut faces = vec![site];
     let Some(f) = founder else { return faces };
@@ -3064,7 +3117,7 @@ pub(super) fn bite_search(
     // ([`body::mouth_meal_worth`]). Its class is the source's own: a pool names it, and a
     // stand's is its species' income rule.
     let diet = phys.eating_diet();
-    let (meal, stock, _) = body::mouth_meal_worth(fv, &fauna.see().remains, view, cols, site_y, geometry, diet, &phys.mouth_weigh())?;
+    let (meal, stock, _) = body::mouth_meal_worth(fv, &fauna.see().remains, view, cols, site_y, geometry, diet, &phys.mouth_weigh(), phys.dead_left(founder))?;
     let food = meal.food();
     // LS-BROWSE: how far the stand's reachable foliage is stripped from its own full, and how
     // slowly this mouth picks leaves (both 1 for a lineage without the knobs).
@@ -3300,10 +3353,12 @@ pub(super) fn bite_take(
             let id = fauna.animals[i].id;
             crate::perception::eaten(fauna, id, founder, prey, site);
         }
-        // A pack member eating at its pack's feast, that dead body (repair 3's measure).
-        if let (body::Meal::Remains { id: c }, Some(m)) = (meal, fauna.animals[i].pack) {
-            if let Some(p) = fauna.pack_mut(m.pack).filter(|p| p.feast == Some(c)) {
-                p.feast_eaten += taken.organic;
+        // A hound eating at its own feast, that dead body (repair 3's measure; BONDS stage 1:
+        // the hound's own bookkeeping, not a pack's).
+        if let body::Meal::Remains { id: c } = meal {
+            let id = fauna.animals[i].id;
+            if let Some(h) = fauna.side.hounds.get_mut(&id).filter(|h| h.feast == Some(c)) {
+                h.feast_eaten += taken.organic;
             }
         }
     }
@@ -3585,8 +3640,6 @@ pub(crate) fn start_strike(fauna: &mut crate::live::Cx<'_>, i: usize, prey: u64)
             eprintln!("SPMISS start tick={} hunter={} prey={} lure={} ax={} az={} ay={} px={} pz={} py={} mode={:?} hbody={} pbody={}", fauna.tick, a.id, p.id, lure, a.pose.x, a.pose.z, a.pose.y_m, p.pose.x, p.pose.z, p.pose.y_m, p.mobility.mode, a.body, p.body);
         }
     }
-    // R3: a pack member calls as it strikes.
-    crate::pack::call(fauna, i);
 }
 
 pub(super) fn sp_miss_tap(a: &Animal, p: &Animal) -> bool {

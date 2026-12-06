@@ -95,12 +95,9 @@ fn main() -> Result<(), String> {
         if get("den=").is_some() && n == seconds * hz {
             // den=1: DEN-REACH's readouts at the end (the route graph is built by then).
             let fauna = sim.fauna();
-            for c in cubarium_voxel_fauna::den_reach_census(fauna, &sim.world().view()) {
-                eprintln!("DENCENSUS {c:?}");
-            }
-            for line in cubarium_voxel_fauna::den_reach_components(fauna, &sim.world().view()) {
-                eprintln!("DENCOMP {line}");
-            }
+            for a in fauna.animals().iter().filter(|a| a.founder == Some(Founder::Chorister)) {
+                    eprintln!("hound {} den {:?} at {:?}", a.id, fauna.den_of(a.id), a.site);
+                }
         }
         if n % (every * hz) != 0 && n > 3 {
             continue;
@@ -112,7 +109,7 @@ fn main() -> Result<(), String> {
                     "t {:.2} ctl {} pack {:?} age {} id {} state {:?} steer {:?} intent {} subj {:?} eat {} emerg {} still {} speed {:.3} mob {:?} reason {} rest {} bout {:?} hunk {} yield {} pose ({:.2},{:.2},{:.2}) hdg {:.3} held {:?} fb_att {:.4} fb_del {:.4}",
                     n as f64 / hz as f64,
                     fauna.has_controller(a.id),
-                    a.pack,
+                    cubarium_voxel_fauna::social::group_of(fauna, a.id),
                     a.age_ticks,
                     a.id,
                     a.state,

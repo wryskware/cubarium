@@ -37,6 +37,12 @@ fn config(flush: bool) -> FaunaConfig {
     fl.flush_burst_s = 0.3;
     fl.flush_s = 3.0;
     c.light.loom_tau_s = 1.0;
+    // A mechanism fixture: the Veilhound's smallest prey worth its while off, so it still
+    // strikes a bellwing (ARRIVAL-2's shipped 0.05 leaves bellwings off its list; that rule
+    // has its own test, `prey_size_tests`).
+    if let Some(h) = c.founders[VH.index()].hunter.as_mut() {
+        h.prey_min_body_ratio = 0.0;
+    }
     c
 }
 

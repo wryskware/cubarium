@@ -68,12 +68,13 @@ fn flat_world(voxel_m: f64, support: u32, height: u32) -> World {
 /// wood on each preset and this searches for it rather than hard-coding one.
 fn wood_for_crown_voxels(config: &FloraConfig, voxels: u32) -> f64 {
     let sc: &PlantCfg = config.species(Plant::Bloomcrown);
-    let mut wood = 0.02;
-    while wood < sc.wood_max {
-        if sc.crown_voxels(wood, config.voxel_m) == voxels {
-            return wood;
+    let step = (sc.wood_max / 200.0).max(1e-9);
+    let mut wood = sc.alive_min.max(step);
+    while wood <= sc.wood_max + 1e-12 {
+        if sc.crown_voxels(wood.min(sc.wood_max), config.voxel_m) == voxels {
+            return wood.min(sc.wood_max);
         }
-        wood += 0.005;
+        wood += step;
     }
     panic!("no bloomcrown wood puts the crown {voxels} cells up on this grid");
 }

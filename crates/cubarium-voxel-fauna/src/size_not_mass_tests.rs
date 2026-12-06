@@ -127,14 +127,10 @@ fn grown_lanternjaw_window_factor_ignores_demand_scales() {
 #[test]
 fn pack_window_sums_physical_sizes_after_demand_rescaling() {
     let (world, mut fauna, hid, pid) = scene(Founder::Chorister, Founder::Browser);
-    let pack = 37;
+    // BONDS stage 1: the two are packmates by the striker's bonds.
+    crate::test_social::tie(&mut fauna, hid, pid, crate::bonds::BondKind::Companion);
     for id in [hid, pid] {
         let mut a = animal_mut(&mut fauna, id);
-        a.pack = Some(crate::PackMember {
-            pack,
-            pup: false,
-            calling_ticks: 0,
-        });
         a.eating = true;
         a.state = crate::State::Resting;
         drop(a);

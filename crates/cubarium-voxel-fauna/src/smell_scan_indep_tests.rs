@@ -408,13 +408,18 @@ fn two_fungal_stands_on_one_face_hold_their_summed_emission() {
     c.species_mut(Species::Springturf).trophic = Trophic::Saprotroph;
     c.glowcap.mycelium_graze_fraction = 0.0;
     flora.set_config_rebinned(c);
-    let cue = crate::CueConfig::default();
+    let mut cue = crate::CueConfig::default();
     let all = i64::MIN..=i64::MAX;
     let edible = |flora: &Flora, place: FaceLayer| {
         let fv = flora.view();
         let st = fv.stands.iter().find(|st| st.site == site && st.place == place).expect("the stand");
         fv.edible_foliage(st) + fv.edible_mycelium(st)
     };
+    // Size the reference from the smaller stand's edible stock so both crop to 0.25× and sum
+    // under 1× regardless of unit scale (ECO-C1 kg-dry glowcap caps are ~0.0008 kg).
+    let min_edible = edible(&flora, FaceLayer::Fungus).min(edible(&flora, FaceLayer::Plant));
+    assert!(min_edible > 0.0, "setup: both stands hold edible food");
+    cue.emit_reference = (2.0 * min_edible).min(cue.emit_reference);
     // Crop each to a quarter of the emission reference, so the sum does not saturate.
     for place in [FaceLayer::Fungus, FaceLayer::Plant] {
         let have = edible(&flora, place);

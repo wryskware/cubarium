@@ -349,9 +349,9 @@ fn eating_the_tile_underfoot_lowers_both_the_taste_and_the_field_reading() {
         stand_on,
         Deposit {
             kind: DepositKind::Litter,
-            organic: 0.004,
-            mineral: 0.00008,
-            energy: 0.008,
+            organic: 0.0005,
+            mineral: 0.00001,
+            energy: 0.001,
         },
     ));
     let start_stock = arena

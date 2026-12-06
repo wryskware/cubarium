@@ -123,13 +123,9 @@ impl Default for WallKnobs {
     }
 }
 
-/// **A grown vaulttree's wood per m³ of its woody parts**, organic units: what the world's own
-/// trees hold, so a timber cell costs what that much of a tree is. The flora's `vaulttree()`
-/// at `wood_max` 5.0: crown 6.5 m tall and 1.85 m in radius; a solid trunk of 0.15 × 1.85 m
-/// radius over 0.45 of the height (π · 0.2775² · 2.925 = 0.708 m³) and limbs of 0.6 × 1.85 m
-/// radius over the next 0.10, porosity 0.85 (π · 1.11² · 0.65 · 0.15 = 0.377 m³): 1.085 m³ of
-/// wood holding 5.0 units, **4.61 units/m³**. A 0.125 m cell (1.95e-3 m³) is 0.0090 units.
-pub const VAULTTREE_WOOD_PER_M3: f64 = 5.0
+/// **A grown vaulttree's wood per m³ of its woody parts**, kg dry (ECO-C1): matches
+/// `vaulttree()` at `wood_max = 2.1 kg dry` over 1.085 m³ of trunk + limbs (**1.935 kg/m³**).
+pub const VAULTTREE_WOOD_PER_M3: f64 = 2.1
     / (std::f64::consts::PI * (0.15 * 1.85) * (0.15 * 1.85) * 0.45 * 6.5
         + std::f64::consts::PI * (0.6 * 1.85) * (0.6 * 1.85) * 0.10 * 6.5 * 0.15);
 
@@ -279,7 +275,7 @@ impl Default for DigBuildConfig {
             dump_s: 1.0,
             build_s: 4.0,
             load_cells: 2,
-            load_wood: 2.0,
+            load_wood: 0.84,
             crews: 3,
             refusals_max: 3,
             walls: WallTable::default(),

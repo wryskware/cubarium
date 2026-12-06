@@ -10,7 +10,10 @@ fn small_sim(f: Founder, n: usize) -> Sim {
     let cfg = cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..Default::default() };
     let mut world = cubarium_voxel_sim::scene::authored(cfg);
     let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
-    let mut fauna = cubarium_voxel_fauna::Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+    // Founders standing from tick 0: the at-founding mode, by name (ARRIVAL-2).
+    let mut fauna_cfg = cubarium_voxel_fauna::FaunaConfig::placeholder();
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(fauna_cfg);
     let mut counts = [0; Founder::COUNT];
     counts[f.index()] = n;
     cubarium_voxel_sim::habitat::seed_with_founder_counts(&mut world, &mut flora, &mut fauna, counts);

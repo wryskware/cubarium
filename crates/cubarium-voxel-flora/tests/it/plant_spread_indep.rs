@@ -596,9 +596,10 @@ fn a_spread_clocks_plant_mass_and_litter_lie_between_the_whole_steps_bracketing_
             let mut c = FloraConfig { step_every: E, plant_slices: s, plant_slice_tile: tile, decomposition: 0.0, ..FloraConfig::default() };
             c.species_mut(Species::Bloomcrown).propagule_rate = 0.0;
             let mut f = Flora::new(c);
+            let half_bc = 0.5 * f.config().species(Species::Bloomcrown).wood_max;
             for x in (1..40).step_by(4) {
                 for z in [1u32, 5] {
-                    assert!(f.apply(&world, Command::Seed { x, z, species: Species::Bloomcrown, wood: 0.3 }));
+                    assert!(f.apply(&world, Command::Seed { x, z, species: Species::Bloomcrown, wood: half_bc }));
                 }
             }
             (world, f)
@@ -647,7 +648,9 @@ fn a_slice_on_the_clocks_own_tick_steps_its_stands_exactly_as_the_whole_step() {
             c.species_mut(s).propagule_rate = 0.0;
         }
         let mut f = Flora::new(c);
-        for (x, z, species, wood) in [(3, 1, Species::Bloomcrown, 0.3), (6, 5, Species::Bloomcrown, 0.5), (4, 3, Species::Springturf, 0.02), (5, 6, Species::Springturf, 0.03)] {
+        let bc_max = f.config().species(Species::Bloomcrown).wood_max;
+        let st_max = f.config().species(Species::Springturf).wood_max;
+        for (x, z, species, wood) in [(3, 1, Species::Bloomcrown, 0.5 * bc_max), (6, 5, Species::Bloomcrown, 0.8 * bc_max), (4, 3, Species::Springturf, 0.33 * st_max), (5, 6, Species::Springturf, 0.5 * st_max)] {
             assert!(f.apply(&world, Command::Seed { x, z, species, wood }), "seed at {x}, {z}");
         }
         (world, f)

@@ -98,12 +98,13 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         bodies.lane(fauna, |fauna| {
             disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);
             drop_off_grown(fauna, &view);
-            // R3: calls, pups' independence, succession and provisioning.
-            let pups: Vec<u64> = fauna
+            // R3 (BONDS stage 1): mate choice, the dens and provisioning; the young that come of
+            // age this tick disperse where their lineage disperses then.
+            let independent: Vec<u64> = fauna
                 .animals
                 .iter()
                 .filter(|a| {
-                    a.pack.is_some_and(|m| m.pup)
+                    crate::pack::came_of_age(&fauna.config, a)
                         && a.founder.is_some_and(|f| {
                             let d = fauna.config.founder(f).dispersal;
                             d.enabled && d.at == crate::DispersalAt::Independent
@@ -112,15 +113,6 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
                 .map(|a| a.id)
                 .collect();
             crate::pack::upkeep(fauna, &view);
-            let independent: Vec<u64> = pups
-                .into_iter()
-                .filter(|id| {
-                    fauna
-                        .animals
-                        .iter()
-                        .any(|a| a.id == *id && a.pack.is_some_and(|m| !m.pup))
-                })
-                .collect();
             disperse(
                 fauna,
                 &view,

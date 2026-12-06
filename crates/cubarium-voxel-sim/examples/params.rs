@@ -76,7 +76,17 @@ fn main() {
     // binary's `--params` decodes it over them. A search file's `[base]` is not read here:
     // `--config` is the base.
     let genome = genome_text.map(|(path, text)| {
-        let base = Params::resolve(&Layers { file: layers.file.clone(), ..Layers::default() })
+        let world_sets: Vec<String> = layers
+            .sets
+            .iter()
+            .filter(|s| s.trim_start().starts_with("world."))
+            .cloned()
+            .collect();
+        let base = Params::resolve(&Layers {
+            file: layers.file.clone(),
+            sets: world_sets,
+            ..Layers::default()
+        })
             .unwrap_or_else(|e| {
                 eprintln!("params: --config: {e}");
                 std::process::exit(2)

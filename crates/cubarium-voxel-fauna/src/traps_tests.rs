@@ -174,7 +174,7 @@ fn at_a_carcass(mode: MobilityMode) -> (Fauna, u64, Option<Actions>) {
         let site = Site { x: x.rem_euclid(i64::from(world.view().config.width)) as u32, y: a.site.y, z };
         fauna.lay_remains(site, Founder::Bellwing, 0.1, EAST, world.config().voxel_m);
     }
-    assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g), "fixture: its mouth is over the carcass");
+    assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g, None), "fixture: its mouth is over the carcass");
     let mut a = animal_mut(&mut fauna, id);
     a.eating = true;
     a.mobility.mode = mode;

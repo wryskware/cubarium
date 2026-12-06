@@ -73,11 +73,11 @@ fn edit_tac(f: &mut Fauna, edit: impl FnOnce(&mut Tactics)) {
 /// A Veilhound pack of `n` founded on the arena, its den at the west end, every member under
 /// its heuristic and hungry. The hounds' ids, lowest first.
 fn pack_of(f: &mut Fauna, w: &World, n: usize) -> Vec<u64> {
-    f.found_pack_sized(w, den(), CH, fixture::HUNTING, 0.0, n).expect("a Veilhound pack");
+    f.found_group(w, den(), CH, fixture::HUNTING, 0.0, n).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).collect();
+    let mut ids: Vec<u64> = f.animals().iter().filter(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).map(|a| a.id).collect();
     ids.sort_unstable();
     for &id in &ids {
         f.controllers.set(id, crate::controller::heuristic(CH, teachers));
@@ -222,8 +222,8 @@ fn den_scene(adults: usize, young: u32) -> (World, Fauna, Vec<u64>, Vec<u64>) {
     let mut f = Fauna::new(c);
     f.set_births_enabled(false);
     assert!(f.apply(&w, crate::Command::FoundPack { den: den(), founder: CH, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let pack = f.packs().last().unwrap().id;
-    let mut adults: Vec<u64> = f.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack)).map(|a| a.id).collect();
+    let pack = crate::test_social::carrier(&f).expect("a carrier");
+    let mut adults: Vec<u64> = f.animals().iter().filter(|a| crate::test_social::hound(a)).map(|a| a.id).collect();
     adults.sort_unstable();
     let pups = if young > 0 { f.whelp(&w.view(), pack, young).expect("fixture: the breeder pays") } else { Vec::new() };
     let (cx, cz) = crate::pack::centre(den(), VOXEL_M);

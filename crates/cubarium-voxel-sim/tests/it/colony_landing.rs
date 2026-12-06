@@ -119,14 +119,14 @@ fn a_landing_stores_its_partys_provisions_booked_landed_in() {
     books_close(&sim);
 }
 
-/// **Provisions never overfill the store**: a store with room for 10 organic units holds 10.
+/// **Provisions never overfill the store**: a store with room for 0.5 kg holds 0.5 kg.
 #[test]
 fn provisions_stop_at_the_stores_room() {
     let mut sim = sim_with(config(1.5, 1.0));
-    let store = colony::place_store(sim.fauna_mut(), ground(6, 6), V, 10.0).unwrap();
+    let store = colony::place_store(sim.fauna_mut(), ground(6, 6), V, 0.5).unwrap();
     let got = sim.provision_landing(store, 3).unwrap();
-    assert!((got.organic - 10.0).abs() < 1e-9, "{got:?}");
-    assert!((meat(&sim, store) - 10.0).abs() < 1e-9);
+    assert!((got.organic - 0.5).abs() < 1e-9, "{got:?}");
+    assert!((meat(&sim, store) - 0.5).abs() < 1e-9);
     books_close(&sim);
 }
 

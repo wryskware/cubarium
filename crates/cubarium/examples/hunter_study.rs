@@ -88,9 +88,10 @@
 //!   by source (own bites, regurgitation from givers above and below
 //!   `provision_reserve_fraction`, the reserve fallback), their upkeep, and ticks a giver kept
 //!   its meal. `run ... litter=N [keep_grazers=K] [pack_reserve=F]` is PUP's scenario: on the
-//!   loaded save, every frondgrazer but K is taken off, every pack's breeder whelps N pups at
-//!   its den, and the pack adults' reserves are cut to at most F of their caps (a lean year),
-//!   before the run.
+//!   loaded save, every frondgrazer but K is taken off, each mated pair's carrier (the better
+//!   fed, the lower id on a tie: BONDS stage 1) whelps N pups at its den (`Fauna::whelp`, keyed
+//!   by the carrier), and the grown Veilhounds' reserves are cut to at most F of their caps (a
+//!   lean year), before the run.
 //! - At the end, `sum,` lines over the whole run.
 
 use std::path::Path;
@@ -316,37 +317,21 @@ fn pack_probe(args: &[String]) {
             l.strikes_by_founder[ch.index()] - l0.strikes_by_founder[ch.index()],
             l.strikes_on_by_founder[Founder::Browser.index()] - l0.strikes_on_by_founder[Founder::Browser.index()],
         );
-        for r in fa.packs() {
-            let drawn_d = r.drawn.and_then(|d| view.animal(d)).zip(r.breeder.and_then(|b| view.animal(b))).map(|(o, b)| {
-                let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
-                (dx * dx + dz * dz).sqrt()
-            });
-            let target = r.target.and_then(|t| view.animal(t)).map(|o| {
-                let b = r.breeder.and_then(|b| view.animal(b));
-                let d = b.map_or(f64::NAN, |b| {
-                    let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
-                    (dx * dx + dz * dz).sqrt()
-                });
-                format!("{}@({},{},{})d={d:.1}", o.founder.map_or("?", |f| f.name()), o.site.x, o.site.y, o.site.z)
-            });
-            let drawn = r.drawn.and_then(|t| view.animal(t)).map(|o| format!("{}@({},{},{})", o.founder.map_or("?", |f| f.name()), o.site.x, o.site.y, o.site.z));
-            println!("P,{sec},pack={},den=({},{},{}),breeder={:?},target={:?},target_is={:?},feast={:?},abandoned={:?},drawn={:?},drawn_is={:?},breeder_to_drawn_m={:?}", r.id, r.den.x, r.den.y, r.den.z, r.breeder, r.target, target, r.feast, r.abandoned, r.drawn, drawn, drawn_d.map(|d| (d * 10.0).round() / 10.0));
+        let groups = cubarium_voxel_fauna::social::groups(fa);
+        for g in &groups.groups {
+            println!("P,{sec},pack={},pairs={:?},den={:?},grown={},dependants={}",
+                g.label, g.pairs, fa.den_of(g.label), g.grown.len(), g.dependants.len());
         }
         for a in view.animals.iter().filter(|a| a.founder == Some(ch)) {
             let cap = p.core.reserve_of(a.body).max(1e-300);
             let k = p.gut.capacity(a.body).max(1e-300);
-            let (dden, pk, pup) = match a.pack {
-                Some(m) => {
-                    let den = fa.pack(m.pack).map(|r| r.den);
-                    let d = den.map_or(f64::NAN, |d| {
-                        let (cx, cz) = ((f64::from(d.x) + 0.5) * v, (f64::from(d.z) + 0.5) * v);
-                        let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring);
-                        (dx * dx + dz * dz).sqrt()
-                    });
-                    (d, m.pack as i64, m.pup)
-                }
-                None => (f64::NAN, -1, false),
-            };
+            let dden = fa.den_of(a.id).map_or(f64::NAN, |den| {
+                let (cx, cz) = cubarium_voxel_fauna::pack_centre(den, v);
+                let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring);
+                dx.hypot(dz)
+            });
+            let pk = groups.group_of(a.id).map_or(-1, |id| id as i64);
+            let pup = cubarium_voxel_fauna::social::dependent(fa.config(), a);
             let (fx, fz) = (a.pose.heading_rad.sin(), a.pose.heading_rad.cos());
             let mut near = f64::INFINITY;
             let mut near_ahead = f64::INFINITY;
@@ -358,9 +343,37 @@ fn pack_probe(args: &[String]) {
                     near_ahead = near_ahead.min(d);
                 }
             }
+            // BONDS-FEED: what its tactic did and why it does not hunt (its label, memory,
+            // meeting, the prey it would choose and the packmates it holds), and a carrier's
+            // escrow against the instalment its reserve must pay each tick.
+            let mem = fa.hound(a.id).copied().unwrap_or_default();
+            let (pick, mates) = fa.hound_choice(a.id);
+            let pick = pick.map_or("-".to_string(), |(t, s)| {
+                format!("{t}:v={:.2}/meat={:.2}/use={:.2}/pk={:.2}/grp={}/n={}/risk={:.2}/cost={:.2}", s.value, s.meat, s.usable, s.p_kill, s.in_group, s.hounds, s.risk, s.chase_cost)
+            });
+            let gave_up_s = if mem.gave_up_tick > 0 { (view.tick.saturating_sub(mem.gave_up_tick)) as f64 / f64::from(TICK_HZ) } else { f64::NAN };
+            let sc = cubarium_voxel_fauna::effective_config(&params.fauna, a);
+            let rule = sc.reproduction;
+            let instal = rule.package_cost(&sc) / rule.gestation_ticks().max(1) as f64;
+            let escrow = a.reproduction.escrow.map_or("-".to_string(), |e| {
+                format!("{}/{}:young={}:paid={:.3}:instal={:.6}", e.ticks, rule.gestation_ticks(), e.young, e.organic, instal * f64::from(e.young.max(1)))
+            });
             println!(
-                "A,{sec},id={},pack={pk},pup={pup},body={:.3},state={:?},rest={:?},eating={},emerg={},fullness={:.3},stomach/K={:.3},d_den={:.1},homing={},speed={:.2},site=({},{},{}),near_browser={:.1},ahead={:.1},hunt={:?},strike={}",
-                a.id, a.body, a.state, a.rest, a.eating, a.emergency, a.reserve / cap, a.stomach.organic() / k, dden, a.homing_ticks, a.speed_m_s, a.site.x, a.site.y, a.site.z, near, near_ahead, a.hunt.mode, a.strike.is_some(),
+                "A,{sec},id={},pack={pk},pup={pup},body={:.3},state={:?},rest={:?},eating={},emerg={},fullness={:.3},reserve={:.4},stomach/K={:.3},d_den={:.1},homing={},speed={:.2},site=({},{},{}),near_browser={:.1},ahead={:.1},hunt={:?},strike={},held={},still={},steer={:?},target={:?},committed={},meet={:?},gave_up_s={:.0},carcass={:?},mates={mates},choice={pick},escrow={escrow},sensed={}",
+                a.id, a.body, a.state, a.rest, a.eating, a.emergency, a.reserve / cap, a.reserve, a.stomach.organic() / k, dden, a.homing_ticks, a.speed_m_s, a.site.x, a.site.y, a.site.z, near, near_ahead, a.hunt.mode, a.strike.is_some(),
+                fa.hound_held(a.id).unwrap_or("-"),
+                cubarium_voxel_fauna::still_reason(fa, a).unwrap_or("-"),
+                fa.steer_of(a.id),
+                mem.target,
+                mem.committed,
+                mem.meet.phase,
+                gave_up_s,
+                mem.carcass,
+                fa.hound_refusals(a.id)
+                    .iter()
+                    .map(|(t, l, s, w, why)| format!("{t}/{}/{s:.2}/{w:.2}/{why}", Founder::ALL.get(usize::from(*l)).map_or("?", |f| f.name())))
+                    .collect::<Vec<_>>()
+                    .join(";"),
             );
         }
     }
@@ -544,8 +557,8 @@ fn pup_line(sim: &Sim, params: &Params, a: &FaunaLedger, b: &FaunaLedger) -> Str
     let p = params.fauna.founder(ch);
     let v = sim.fauna().view();
     let frac = |x: &cubarium_voxel_fauna::Animal| x.reserve / p.core.reserve_of(x.body).max(1e-300);
-    let pups: Vec<_> = v.animals.iter().filter(|x| x.founder == Some(ch) && x.pack.is_some_and(|m| m.pup)).collect();
-    let adults: Vec<_> = v.animals.iter().filter(|x| x.founder == Some(ch) && !x.pack.is_some_and(|m| m.pup)).collect();
+    let pups: Vec<_> = v.animals.iter().filter(|x| x.founder == Some(ch) && cubarium_voxel_fauna::social::dependent(v.config, x)).collect();
+    let adults: Vec<_> = v.animals.iter().filter(|x| x.founder == Some(ch) && !cubarium_voxel_fauna::social::dependent(v.config, x)).collect();
     let mean = |xs: &[f64]| if xs.is_empty() { f64::NAN } else { xs.iter().sum::<f64>() / xs.len() as f64 };
     let pb: Vec<f64> = pups.iter().map(|x| x.body).collect();
     let pr: Vec<f64> = pups.iter().map(|x| frac(x)).collect();
@@ -579,8 +592,8 @@ fn vh_line(sim: &Sim, params: &Params, a: &FaunaLedger, b: &FaunaLedger, w: &Vh)
     let v = sim.fauna().view();
     let p = params.fauna.founder(VH);
     let bodies: Vec<_> = v.animals.iter().filter(|x| x.founder == Some(VH)).collect();
-    let pups = bodies.iter().filter(|x| x.pack.is_some_and(|m| m.pup)).count();
-    let adults: Vec<_> = bodies.iter().filter(|x| !x.pack.is_some_and(|m| m.pup)).collect();
+    let pups = bodies.iter().filter(|x| cubarium_voxel_fauna::social::dependent(v.config, x)).count();
+    let adults: Vec<_> = bodies.iter().filter(|x| !cubarium_voxel_fauna::social::dependent(v.config, x)).collect();
     let fullness = if adults.is_empty() {
         f64::NAN
     } else {
@@ -1163,8 +1176,8 @@ fn run(args: &[String]) {
     eprintln!("{arm}: loaded {} at minute {minute0}: {}", dir.display(), counts(&fauna));
     // PUP's scenario, on the loaded save before the run (dropped on a resume: the checkpoint
     // carries it): `keep_grazers=N` takes every frondgrazer but the first N off the world
-    // (`Command::Remove` at its column: a lean world), and `litter=N` has every pack's breeder
-    // whelp N pups at its den now (`Fauna::whelp`).
+    // (`Command::Remove` at its column: a lean world), and `litter=N` has each mated pair's
+    // carrier whelp N pups at its den now (`Fauna::whelp`, keyed by the carrier).
     if let Some(keep) = arg(args, "keep_grazers=").and_then(|n| n.parse::<usize>().ok()) {
         let cols: Vec<(i64, u32)> = fauna.view().animals.iter().filter(|a| a.founder == Some(GRAZER)).skip(keep).map(|a| (i64::from(a.site.x), a.site.z)).collect();
         for (x, z) in cols {
@@ -1173,18 +1186,25 @@ fn run(args: &[String]) {
         eprintln!("{arm}: kept {keep} frondgrazers: {}", counts(&fauna));
     }
     if let Some(n) = arg(args, "litter=").and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0) {
-        let packs: Vec<u64> = fauna.packs().iter().map(|p| p.id).collect();
-        for pack in packs {
-            match fauna.whelp(&world.view(), pack, n) {
-                Ok(ids) => eprintln!("{arm}: pack {pack}: a litter of {} whelped at minute {minute0}: {ids:?}", ids.len()),
-                Err(e) => eprintln!("{arm}: pack {pack}: no litter: {e}"),
+        let groups = cubarium_voxel_fauna::social::groups(&fauna);
+        for (a, b) in groups.groups.iter().flat_map(|g| g.pairs.iter().copied()) {
+            let fullness = |a: &cubarium_voxel_fauna::Animal| {
+                let core = cubarium_voxel_fauna::effective_config(fauna.config(), a);
+                a.reserve / core.reserve_of(a.body).max(f64::MIN_POSITIVE)
+            };
+            let Some(carrier) = [a, b].into_iter().filter_map(|id| fauna.view().animal(id))
+                .max_by(|a, b| fullness(a).total_cmp(&fullness(b)).then(b.id.cmp(&a.id)))
+                .map(|a| a.id) else { continue };
+            match fauna.whelp(&world.view(), carrier, n) {
+                Ok(ids) => eprintln!("{arm}: carrier {carrier}: litter of {} whelped at minute {minute0}: {ids:?}", ids.len()),
+                Err(e) => eprintln!("{arm}: carrier {carrier}: no litter: {e}"),
             }
         }
     }
     if let Some(f) = arg(args, "pack_reserve=").and_then(|n| n.parse::<f64>().ok()) {
         // Cuts only: a breeder already thinner from whelping stays so.
         let p = params.fauna.founder(Founder::Chorister).core;
-        let ids: Vec<(u64, f64)> = fauna.view().animals.iter().filter(|a| a.pack.is_some_and(|m| !m.pup)).map(|a| (a.id, a.reserve / p.reserve_of(a.body).max(1e-300))).collect();
+        let ids: Vec<(u64, f64)> = fauna.view().animals.iter().filter(|a| a.founder == Some(VH) && !cubarium_voxel_fauna::social::dependent(fauna.config(), a)).map(|a| (a.id, a.reserve / p.reserve_of(a.body).max(1e-300))).collect();
         for (id, now) in ids {
             fauna.set_reserve_fraction(id, f.min(now));
         }
@@ -1872,33 +1892,34 @@ impl Hunts {
             self.close(c, t, alive, false);
             self.last_end.get_mut(&p).unwrap().2 = true; // closed
         }
-        for rec in fa.packs().iter().filter(|r| r.lineage == VH) {
-            let cur = self.cur.get(&rec.id).copied();
+        for a in v.animals.iter().filter(|a| a.founder == Some(VH)) {
+            let target = fa.hound(a.id).filter(|h| h.committed).and_then(|h| h.target);
+            let cur = self.cur.get(&a.id).copied();
             if let Some(c) = cur {
-                if rec.target != Some(c.target) {
+                if target != Some(c.target) {
                     let alive = v.animal(c.target).is_some();
-                    self.cur.remove(&rec.id);
+                    self.cur.remove(&a.id);
                     let killed = !alive && killed_now;
-                    self.end(rec.id, c, now, alive, killed, true);
+                    self.end(a.id, c, now, alive, killed, true);
                 } else {
                     let struck = v.animals.iter().any(|a| a.founder == Some(VH) && a.strike.is_some_and(|s| s.prey == c.target));
                     if struck {
-                        self.cur.get_mut(&rec.id).unwrap().struck = true;
+                        self.cur.get_mut(&a.id).unwrap().struck = true;
                     }
                     continue;
                 }
             }
-            let Some(t) = rec.target else { continue };
+            let Some(t) = target else { continue };
             let Some(o) = v.animal(t).copied() else { continue };
             self.win.chases += 1;
             self.all.chases += 1;
-            let last = self.last_end.get(&rec.id).copied();
+            let last = self.last_end.get(&a.id).copied();
             if let Some((lt, tick, closed, was_kill, lc)) = last {
                 if lt == t && !closed && now.saturating_sub(tick) <= merge {
                     self.win.resumes += 1;
                     self.all.resumes += 1;
-                    self.cur.insert(rec.id, HuntCur { chases: lc.chases + 1, ..lc });
-                    self.last_end.remove(&rec.id);
+                    self.cur.insert(a.id, HuntCur { chases: lc.chases + 1, ..lc });
+                    self.last_end.remove(&a.id);
                     continue;
                 }
                 if !closed {
@@ -1910,10 +1931,10 @@ impl Hunts {
                     self.win.retargets += 1;
                     self.all.retargets += 1;
                 }
-                self.last_end.remove(&rec.id);
+                self.last_end.remove(&a.id);
             }
             let f = o.founder.unwrap_or(Founder::Browser);
-            let members: Vec<u64> = v.animals.iter().filter(|a| a.pack.is_some_and(|m| m.pack == rec.id)).map(|a| a.id).collect();
+            let members: Vec<u64> = std::iter::once(a.id).chain(fa.bonds_of(a.id).into_iter().map(|b| b.peer)).collect();
             let juvenile = o.body < params.fauna.founder(f).core.birth_body;
             let aware = members.iter().any(|&m| cubarium_voxel_fauna::vigil::aware_of(&params.fauna, fa.percept(o.id), m, now));
             let kin = v.animals.iter().any(|k| {
@@ -1931,7 +1952,7 @@ impl Hunts {
                 aware,
                 !kin,
             ];
-            self.cur.insert(rec.id, HuntCur { target: t, prey: f.index(), since: now, struck: false, classes, chases: 1 });
+            self.cur.insert(a.id, HuntCur { target: t, prey: f.index(), since: now, struck: false, classes, chases: 1 });
         }
     }
 }
@@ -2165,13 +2186,13 @@ fn churn_probe(args: &[String]) {
     let mut ends: rustc_hash::FxHashMap<String, u64> = Default::default();
     let mut rt_by: rustc_hash::FxHashMap<String, u64> = Default::default();
     let (mut starts, mut rts, mut late_closing, mut late_engaged, mut late_n) = (0u64, 0u64, 0u64, 0u64, 0u64);
-    let (mut prev_unseen, mut new_worse, mut new_close, mut new_better, mut pingpong, mut same_member, mut breeder_taker) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut prev_unseen, mut new_worse, mut new_close, mut new_better, mut pingpong, mut same_member, mut gestating_taker) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let near = |sim: &Sim, pack: u64, tid: u64| -> f64 {
         let v = sim.fauna().view();
         let Some(o) = v.animal(tid) else { return f64::NAN };
         v.animals
             .iter()
-            .filter(|b| b.pack.is_some_and(|m| m.pack == pack && !m.pup) && b.state != cubarium_voxel_fauna::State::Asleep)
+            .filter(|b| b.id == pack && b.state != cubarium_voxel_fauna::State::Asleep)
             .map(|b| {
                 let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
                 (dx * dx + dz * dz).sqrt()
@@ -2185,7 +2206,8 @@ fn churn_probe(args: &[String]) {
         let events = sim.fauna_mut().take_pack_events();
         for e in events {
             match e {
-                PackEvent::ChaseEnd { pack, why, target, by, .. } => {
+                PackEvent::ChaseEnd { why, target, by, .. } => {
+                    let pack = by;
                     let Some(c) = cur.remove(&pack) else { continue };
                     let alive = sim.fauna().view().animal(target).is_some();
                     let d_end = c.hist.back().map_or(f64::NAN, |h| h.1);
@@ -2194,7 +2216,7 @@ fn churn_probe(args: &[String]) {
                     let o = sim.fauna().view().animal(target).copied();
                     let founder = o.and_then(|o| o.founder).map_or("-", |f| f.name());
                     let juv = o.and_then(|o| o.founder.map(|f| o.body < params.fauna.founder(f).core.birth_body));
-                    let at = sim.fauna().view().animals.iter().filter(|b| b.pack.is_some_and(|m| m.pack == pack && !m.pup)).filter(|b| {
+                    let at = sim.fauna().view().animals.iter().filter(|b| b.id == pack).filter(|b| {
                         o.is_some_and(|o| {
                             let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
                             (dx * dx + dz * dz).sqrt() <= 1.5
@@ -2223,7 +2245,8 @@ fn churn_probe(args: &[String]) {
                     }
                     last_end.insert(pack, End { tick: now, why, target, by, closing, engaged: c.engaged, alive });
                 }
-                PackEvent::ChaseStart { pack, taker, target, score, prev, prev_score, .. } => {
+                PackEvent::ChaseStart { taker, target, score, prev, prev_score, .. } => {
+                    let pack = taker;
                     starts += 1;
                     let d0 = near(&sim, pack, target);
                     let r = recent.entry(pack).or_default();
@@ -2244,10 +2267,10 @@ fn churn_probe(args: &[String]) {
                         }
                         pingpong += u64::from(pp);
                         same_member += u64::from(le.by == taker);
-                        let breeder = sim.fauna().pack(pack).and_then(|p| p.breeder) == Some(taker);
-                        breeder_taker += u64::from(breeder);
+                        let gestating = sim.fauna().view().animal(taker).is_some_and(|a| a.reproduction.escrow.is_some());
+                        gestating_taker += u64::from(gestating);
                         println!(
-                            "rt,{now},pack={pack},after_s={:.1},old={},{:?},closing={},engaged={},prev={prev:?},prev_is_old={},new={target},score={score:.4},prev_score={prev_score:?},ratio={ratio:?},taker={taker},dropper={},breeder_taker={breeder},pingpong={pp},d0={d0:.1}",
+                            "rt,{now},pack={pack},after_s={:.1},old={},{:?},closing={},engaged={},prev={prev:?},prev_is_old={},new={target},score={score:.4},prev_score={prev_score:?},ratio={ratio:?},taker={taker},dropper={},gestating_taker={gestating},pingpong={pp},d0={d0:.1}",
                             now.saturating_sub(le.tick) as f64 / hz as f64,
                             le.target,
                             le.why,
@@ -2291,14 +2314,14 @@ fn churn_probe(args: &[String]) {
     println!("sumchurn_rt_by_old_end,{rt_by:?}");
     println!("sumchurn_late,n={late_n},closing={:.2},engaged={:.2}", f(late_closing, late_n), f(late_engaged, late_n));
     println!(
-        "sumchurn_rt,prev_unseen={:.2},new_worse={:.2},new_within_25pct={:.2},new_better_25pct={:.2},pingpong={:.2},same_member_as_dropper={:.2},breeder_taker={:.2}",
+        "sumchurn_rt,prev_unseen={:.2},new_worse={:.2},new_within_25pct={:.2},new_better_25pct={:.2},pingpong={:.2},same_member_as_dropper={:.2},gestating_taker={:.2}",
         f(prev_unseen, rts),
         f(new_worse, rts),
         f(new_close, rts),
         f(new_better, rts),
         f(pingpong, rts),
         f(same_member, rts),
-        f(breeder_taker, rts)
+        f(gestating_taker, rts)
     );
 }
 
@@ -2370,7 +2393,8 @@ fn approach_probe(args: &[String]) {
         let now = sim.fauna().view().tick;
         for e in sim.fauna_mut().take_pack_events() {
             match e {
-                PackEvent::ChaseStart { pack, .. } => {
+                PackEvent::ChaseStart { taker, .. } => {
+                    let pack = taker;
                     starts += 1;
                     if let Some(&(t, alive)) = last_end.get(&pack) {
                         if alive && now.saturating_sub(t) <= 30 * hz {
@@ -2378,7 +2402,8 @@ fn approach_probe(args: &[String]) {
                         }
                     }
                 }
-                PackEvent::ChaseEnd { pack, why, target, .. } => {
+                PackEvent::ChaseEnd { by, why, target, .. } => {
+                    let pack = by;
                     let fv = sim.fauna().view();
                     let alive = fv.animal(target).is_some();
                     last_end.insert(pack, (now, alive));
@@ -2398,7 +2423,7 @@ fn approach_probe(args: &[String]) {
                     let Some(b) = fv
                         .animals
                         .iter()
-                        .filter(|b| b.pack.is_some_and(|m| m.pack == pack && !m.pup))
+                        .filter(|b| b.id == pack)
                         .min_by(|x, y| dist(x.pose.x, x.pose.z, o.pose.x, o.pose.z).total_cmp(&dist(y.pose.x, y.pose.z, o.pose.x, o.pose.z)))
                         .copied()
                     else {
@@ -2406,7 +2431,7 @@ fn approach_probe(args: &[String]) {
                     };
                     let fb = b.founder_state.feedback;
                     let motor = if fb.attempted_equivalent > 1e-12 { fb.delivered_equivalent / fb.attempted_equivalent } else { f64::NAN };
-                    let hungry = fv.animals.iter().filter(|x| x.pack.is_some_and(|m| m.pack == pack && !m.pup) && (x.eating || x.emergency) && x.state != State::Asleep).count();
+                    let hungry = fv.animals.iter().filter(|x| x.id == pack && (x.eating || x.emergency) && x.state != State::Asleep).count();
                     println!(
                         "stuck,{now},pack={pack},target={target},{},mode={:?},hunk={},d_end={d_end:.2},dy={:.2},prey_moved5={:.2},member_moved5={:.2},member_state={:?},member_hungry={},hungry={hungry},motor={motor:.2},member_strike={}",
                         o.founder.map_or("-", |f| f.name()),
@@ -2477,13 +2502,8 @@ fn approach_probe(args: &[String]) {
             }
         }
         // Histories: 5 s of positions for Veilhounds and targets, and each pack's nearest-member distance.
-        let targets: Vec<(u64, u64)> = fv
-            .animals
-            .iter()
-            .filter_map(|b| b.pack.filter(|m| !m.pup).map(|m| m.pack))
-            .collect::<std::collections::BTreeSet<u64>>()
-            .into_iter()
-            .filter_map(|p| fauna.pack(p).and_then(|r| r.target).map(|t| (p, t)))
+        let targets: Vec<(u64, u64)> = fv.animals.iter()
+            .filter_map(|a| fauna.hound(a.id).filter(|h| h.committed).and_then(|h| h.target).map(|t| (a.id, t)))
             .collect();
         for a in fv.animals.iter().filter(|a| a.founder == Some(VH) || targets.iter().any(|t| t.1 == a.id)) {
             let q = hist.entry(a.id).or_default();
@@ -2497,7 +2517,7 @@ fn approach_probe(args: &[String]) {
             let near = fv
                 .animals
                 .iter()
-                .filter(|b| b.pack.is_some_and(|m| m.pack == p && !m.pup) && b.state != State::Asleep)
+                .filter(|b| b.id == p && b.state != State::Asleep)
                 .map(|b| dist(b.pose.x, b.pose.z, o.pose.x, o.pose.z))
                 .fold(f64::INFINITY, f64::min);
             if near.is_finite() {
@@ -2510,7 +2530,7 @@ fn approach_probe(args: &[String]) {
             if near <= 1.0 && !o.hunkered {
                 contact_ticks += 1;
             }
-            let any_strike = fv.animals.iter().any(|b| b.pack.is_some_and(|m| m.pack == p) && b.strike.is_some_and(|s| s.prey == t && s.phase == StrikePhase::Windup));
+            let any_strike = fv.animals.iter().any(|b| b.id == p && b.strike.is_some_and(|s| s.prey == t && s.phase == StrikePhase::Windup));
             match episode.get_mut(&p) {
                 Some(e) if e.0 == t && near <= 2.5 => {
                     if any_strike && e.2.is_none() {
@@ -2531,7 +2551,7 @@ fn approach_probe(args: &[String]) {
                 }
             }
             // Strikes begun on the target.
-            for b in fv.animals.iter().filter(|b| b.pack.is_some_and(|m| m.pack == p && !m.pup)) {
+            for b in fv.animals.iter().filter(|b| b.id == p) {
                 let on = b.strike.is_some_and(|s| s.prey == t && s.phase == StrikePhase::Windup);
                 if on && striking.insert(b.id) {
                     strikes += 1;
@@ -2800,8 +2820,8 @@ impl Contact {
                 (f64::from(a.site.y) + 1.0) * v + a.wall_offset_m()
             }
         };
-        for p in fauna.packs() {
-            let Some(o) = p.target.and_then(|t| fv.animal(t)).copied() else { continue };
+        for a in fv.animals.iter().filter(|a| a.founder == Some(VH)) {
+            let Some(o) = fauna.hound(a.id).and_then(|h| h.target).and_then(|t| fv.animal(t)).copied() else { continue };
             let Some(of) = o.founder else { continue };
             let pf = params.fauna.founder(of);
             let pg = pf.body_at(o.body);
@@ -2811,7 +2831,7 @@ impl Contact {
             let mut near = f64::INFINITY;
             let mut ready = [false; 2];
             let (mut pry_n, mut near_out) = (0u64, 0u64);
-            for b in fv.animals.iter().filter(|b| b.pack.is_some_and(|m| m.pack == p.id && !m.pup)) {
+            for b in fv.animals.iter().filter(|b| b.id == a.id) {
                 let on = b.strike.is_some_and(|s| s.prey == o.id && s.phase == StrikePhase::Windup);
                 let began = on && striking.insert(b.id);
                 if began {
@@ -3028,7 +3048,7 @@ impl Wedge {
             let r = self.run.entry(b.id).or_default();
             *r = if refused { *r + 1 } else { 0 };
             let add = if *r == long { long } else if *r > long { 1 } else { 0 };
-            let k = if f == VH && b.pack.is_some_and(|m| m.pup) { 9 } else { f.index() };
+            let k = if f == VH && cubarium_voxel_fauna::social::dependent(fv.config, b) { 9 } else { f.index() };
             let s = cadence as f64 / f64::from(TICK_HZ);
             for t in [&mut self.win, &mut self.all] {
                 t[k][0] += 1.0;
@@ -3112,7 +3132,7 @@ impl Stuck {
         let fv = sim.fauna().view();
         let cadence = params.fauna.manifest(VH).cadence_ticks().max(1);
         let long = (STUCK_S * f64::from(TICK_HZ) / cadence as f64).ceil() as u64;
-        for b in fv.animals.iter().filter(|b| b.founder == Some(VH) && b.pack.is_some_and(|m| !m.pup)) {
+        for b in fv.animals.iter().filter(|b| b.founder == Some(VH) && !cubarium_voxel_fauna::social::dependent(fv.config, b)) {
             if b.age_ticks % cadence != 0 || b.state == State::Asleep {
                 continue;
             }
@@ -3123,10 +3143,8 @@ impl Stuck {
             let n = *r;
             if self.log {
                 let ring = f64::from(sim.world().config().width) * sim.world().config().voxel_m;
-                let d = b
-                    .pack
-                    .and_then(|m| sim.fauna().pack(m.pack))
-                    .and_then(|p| p.target)
+                let d = sim.fauna().hound(b.id)
+                    .and_then(|h| h.target)
                     .and_then(|t| fv.animal(t))
                     .map_or(f64::NAN, |o| {
                         let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
@@ -3217,7 +3235,8 @@ impl Ends {
         };
         for e in events {
             match e {
-                PackEvent::ChaseStart { pack, participants, taker, target, .. } => {
+                PackEvent::ChaseStart { participants, taker, target, .. } => {
+                    let pack = taker;
                     self.commit_n.insert(pack, participants);
                     let Some((t_end, cause, f0, x0, z0)) = self.last.remove(&pack) else { continue };
                     if now.saturating_sub(t_end) > (RETARGET_S * f64::from(TICK_HZ)) as u64 {
@@ -3235,7 +3254,8 @@ impl Ends {
                     }
                     self.bump("rt:all".into());
                 }
-                PackEvent::ChaseEnd { pack, why, target, .. } => {
+                PackEvent::ChaseEnd { by, why, target, .. } => {
+                    let pack = by;
                     let Some(o) = fv.animal(target).copied() else {
                         self.last.remove(&pack);
                         continue;
@@ -3244,7 +3264,7 @@ impl Ends {
                     let pf = params.fauna.founder(of);
                     let hk = pf.hunker;
                     let opened = fauna.percept(o.id).is_some_and(|r| now < r.vigil.opened_until);
-                    let members: Vec<_> = fv.animals.iter().filter(|b| b.pack.is_some_and(|m| m.pack == pack && !m.pup)).copied().collect();
+                    let members: Vec<_> = fv.animals.iter().filter(|b| b.id == pack).copied().collect();
                     let n = members
                         .iter()
                         .filter(|b| b.state != State::Asleep && (b.eating || b.emergency) && dist(b.pose.x, b.pose.z, o.pose.x, o.pose.z) <= 2.0 * pk.pack_radius_m)
@@ -3337,14 +3357,15 @@ fn trace_probe(args: &[String]) {
                 t / hz, g.id, g.body < birth, g.hunkered, p.vigil.fleeing, p.vigil.running(fv.tick), g.pose.x, g.pose.z, g.site.y,
                 g.speed_m_s, p.vigil.pry, fv.tick < p.vigil.opened_until, fv.ledger.departed_founder(GRAZER, Departure::Killed { by: VH }));
         }
-        for r in fa.packs() {
-            let o = r.target.and_then(|t| fv.animal(t)).copied();
+        for a in fv.animals.iter().filter(|a| a.founder == Some(VH)) {
+            let hound = fa.hound(a.id);
+            let o = hound.and_then(|h| h.target).and_then(|t| fv.animal(t)).copied();
             let ts = o.map(|o| {
                 let (pry, open) = fa.percept(o.id).map_or((0.0, false), |p| (p.vigil.pry, fv.tick < p.vigil.opened_until));
                 format!("{}{}@({:.2},{:.2},y{}) hunk={} open={open} pry={pry:.2} mode={:?} heading={:.2}", o.founder.map_or("-", |f| f.name()), o.id, o.pose.x, o.pose.z, o.site.y, o.hunkered, o.mobility.mode, o.pose.heading_rad)
             });
-            println!("P,{}s,pack={},target={:?},feast={:?}", t / hz, r.id, ts, r.feast);
-            for b in fv.animals.iter().filter(|b| b.pack.is_some_and(|m| m.pack == r.id && !m.pup)) {
+            println!("P,{}s,pack={},target={:?},feast={:?}", t / hz, a.id, ts, hound.and_then(|h| h.carcass));
+            for b in fv.animals.iter().filter(|b| b.id == a.id) {
                 let (d, dy, bear) = o.map_or((f64::NAN, 0i64, f64::NAN), |o| {
                     let (dx, dz) = wdelta(b.pose.x, b.pose.z, o.pose.x, o.pose.z, ring);
                     let mut x = dx.atan2(dz) - b.pose.heading_rad;
@@ -3433,11 +3454,12 @@ fn pit_probe(args: &[String]) {
         let b = p.adult_body();
         println!("lineage,{},step_up={},step_down={},walls={},adult_r={:.3},headroom={},margin={margin},route_clearance={},route_line_clearance={}", f.name(), st.up, st.down, p.climbs_walls, b.footprint_radius(), b.headroom_voxels(v), params.fauna.route_clearance_m, params.fauna.route_line_clearance_m);
     }
-    for r in sim.fauna().packs().to_vec() {
-        let g = graph_of(&sim, &mut graphs, r.lineage, 0);
-        let rr = (params.fauna.founder(r.lineage).adult_body().footprint_radius() / v).ceil() as u32;
-        let (cx, cz) = cubarium_voxel_fauna::pack_centre(r.den, v);
-        println!("den,pack={},den={:?},choice={:?},node={:?},near={:?},nearest={}", r.id, r.den, r.den_choice, g.face(r.den), g.node_near(r.den, (cx, cz), rr), nearest_any(&g, r.den, cx, cz, rr));
+    for a in sim.fauna().animals() {
+        let (Some(lineage), Some(den)) = (a.founder, sim.fauna().den_of(a.id)) else { continue };
+        let g = graph_of(&sim, &mut graphs, lineage, 0);
+        let rr = (params.fauna.founder(lineage).adult_body().footprint_radius() / v).ceil() as u32;
+        let (cx, cz) = cubarium_voxel_fauna::pack_centre(den, v);
+        println!("den,hound={},den={den:?},node={:?},near={:?},nearest={}", a.id, g.face(den), g.node_near(den, (cx, cz), rr), nearest_any(&g, den, cx, cz, rr));
     }
     // id -> (on graph, site, pose xz, mode, homing ticks, state, strike, tick)
     #[derive(Clone, Copy)]
@@ -3467,7 +3489,6 @@ fn pit_probe(args: &[String]) {
         let fv = sim.fauna().view();
         let tick = fv.tick;
         let animals: Vec<cubarium_voxel_fauna::Animal> = fv.animals.iter().filter(|a| a.founder.is_some()).copied().collect();
-        let dens: rustc_hash::FxHashMap<u64, cubarium_voxel_flora::Site> = sim.fauna().packs().iter().map(|p| (p.id, p.den)).collect();
         for a in &animals {
             let f = a.founder.unwrap();
             let k = f.index();
@@ -3484,7 +3505,7 @@ fn pit_probe(args: &[String]) {
                 let add = if *r == long { long } else if *r > long { 1 } else { 0 };
                 wedge[k][1] += add;
                 if f == Founder::Chorister {
-                    let o = if a.pack.is_some_and(|m| m.pup) { 2 } else { 0 };
+                    let o = if cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) { 2 } else { 0 };
                     vh_wedge[o] += 1;
                     vh_wedge[o + 1] += add;
                 }
@@ -3500,7 +3521,7 @@ fn pit_probe(args: &[String]) {
             let geom = p.body_at(a.body);
             let r = (geom.footprint_radius() / v).ceil().max(0.0) as u32;
             let on = g.node_near(a.site, (a.pose.x, a.pose.z), r).is_some();
-            let pup = a.pack.is_some_and(|m| m.pup);
+            let pup = cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a);
             tally[k][0] += 1;
             if !on {
                 tally[k][1] += 1;
@@ -3511,8 +3532,8 @@ fn pit_probe(args: &[String]) {
                     tally[k][3] += 1;
                 }
             }
-            let den_d = a.pack.and_then(|m| dens.get(&m.pack)).map_or(f64::NAN, |d| {
-                let (cx, cz) = cubarium_voxel_fauna::pack_centre(*d, v);
+            let den_d = sim.fauna().den_of(a.id).map_or(f64::NAN, |d| {
+                let (cx, cz) = cubarium_voxel_fauna::pack_centre(d, v);
                 let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring);
                 (dx * dx + dz * dz).sqrt()
             });
@@ -3543,7 +3564,7 @@ fn pit_probe(args: &[String]) {
                             f.name(), a.id, a.age_ticks / hz, l.site, a.site,
                             i64::from(a.site.y) - i64::from(l.site.y), tick - l.tick, l.mode, l.homing, a.homing_ticks, a.state,
                             a.strike.map(|s| s.phase), a.rest.is_some(), a.eating, a.emergency,
-                            a.pack.and_then(|m| sim.fauna().pack(m.pack)).and_then(|p| p.target),
+                            sim.fauna().hound(a.id).and_then(|h| h.target),
                             a.hunt.mode, a.speed_m_s,
                             if fb.attempted_equivalent > 1e-12 { fb.delivered_equivalent / fb.attempted_equivalent } else { f64::NAN },
                             nearest_any(&g, a.site, a.pose.x, a.pose.z, r), a.body,
@@ -3606,7 +3627,7 @@ fn pit_probe(args: &[String]) {
             let fb = a.founder_state.feedback;
             println!(
                 "end_off,{}{},site={:?},pose=({:.3},{:.3}),pup={},still_s={},nearest={},water={:.3},wade={:.3},r={:.3},height={:.3},motor={:.2},held={:?}",
-                f.name(), a.id, a.site, a.pose.x, a.pose.z, a.pack.is_some_and(|m| m.pup), a.still_ticks / hz, nearest_any(&g, a.site, a.pose.x, a.pose.z, r),
+                f.name(), a.id, a.site, a.pose.x, a.pose.z, cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a), a.still_ticks / hz, nearest_any(&g, a.site, a.pose.x, a.pose.z, r),
                 view.water_depth_m(i64::from(a.site.x), a.site.y, a.site.z), params.fauna.founder(f).wade_depth_m(&geom), geom.footprint_radius(), geom.height_m,
                 if fb.attempted_equivalent > 1e-12 { fb.delivered_equivalent / fb.attempted_equivalent } else { f64::NAN }, a.founder_state.held,
             );
@@ -4357,12 +4378,11 @@ fn fear2_probe(args: &[String]) {
             return base.into();
         }
         let fa = sim.fauna();
-        let pk = h.pack.and_then(|m| fa.pack(m.pack));
+        let pk = fa.hound(h.id);
         let tgt = match pk {
             Some(r) if r.target == Some(a.id) => "tgt_me",
-            Some(r) if r.drawn == Some(a.id) => "drawn_me",
             Some(r) if r.target.is_some() => "tgt_other",
-            Some(r) if r.feast.is_some() => "feast",
+            Some(r) if r.carcass.is_some() => "feast",
             _ => "no_tgt",
         };
         let st = match h.state {
@@ -4370,7 +4390,7 @@ fn fear2_probe(args: &[String]) {
             State::Walking => "walk",
             _ => "other",
         };
-        let pup = if h.pack.is_some_and(|m| m.pup) { "pup" } else { "adult" };
+        let pup = if cubarium_voxel_fauna::social::dependent(fa.config(), h) { "pup" } else { "adult" };
         format!("{base}/{st}/{tgt}/{}/{pup}", if facing(h, a, ring) { "facing" } else { "away" })
     };
     struct Ep {
@@ -4566,20 +4586,20 @@ fn pit2_probe(args: &[String]) {
         let tick = fv.tick;
         let vh: Vec<cubarium_voxel_fauna::Animal> = fv.animals.iter().filter(|a| a.founder == Some(VH)).copied().collect();
         for a in &vh {
-            if a.pack.is_some_and(|m| m.pup) && seen.insert(a.id) {
+            if cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) && seen.insert(a.id) {
                 let g = params.fauna.walking_graph(&sim.world().view(), &p);
                 let view = sim.world().view();
                 let geom = p.body_at(a.body);
                 let own_r = (geom.footprint_radius() / v).ceil() as u32;
                 let on = g.node_near(a.site, (a.pose.x, a.pose.z), own_r).is_some();
                 let way = g.way_on(&view, a.site, (a.pose.x, a.pose.z), geom.footprint_radius(), geom.headroom_voxels(v), p.step_limits(v), p.wade_depth_m(&geom), own_r, 4 * (t.pit_search_m / v).ceil() as u32);
-                let rec = a.pack.and_then(|m| sim.fauna().pack(m.pack)).copied();
-                let den_d = rec.map_or(f64::NAN, |rc| { let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc.den, v); let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring); (dx * dx + dz * dz).sqrt() });
-                let breeder = rec.and_then(|rc| rc.breeder).and_then(|b| fv.animal(b)).copied();
+                let rec = sim.fauna().den_of(a.id);
+                let den_d = rec.map_or(f64::NAN, |rc| { let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc, v); let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring); (dx * dx + dz * dz).sqrt() });
+                let breeder = a.mother.and_then(|b| fv.animal(b)).copied();
                 let b_on = breeder.is_some_and(|b| g.node_near(b.site, (b.pose.x, b.pose.z), (p.body_at(b.body).footprint_radius() / v).ceil() as u32).is_some());
                 println!("born,{tick},m{},vh{},age_s={},site={:?},on={on},way={},den_d={den_d:.2},breeder_on={b_on},breeder_state={:?},breeder_site={:?}", minute0 + tt / (60 * hz), a.id, a.age_ticks / hz, a.site, way.is_some(), breeder.map(|b| b.state), breeder.map(|b| b.site));
             }
-            if trace_pups && a.pack.is_some_and(|m| m.pup) && a.age_ticks <= 240 * hz && (a.age_ticks % (2 * hz) == 0 || (a.age_ticks >= 12 * hz && a.age_ticks <= 26 * hz && a.age_ticks % cadence == 0)) {
+            if trace_pups && cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) && a.age_ticks <= 240 * hz && (a.age_ticks % (2 * hz) == 0 || (a.age_ticks >= 12 * hz && a.age_ticks <= 26 * hz && a.age_ticks % cadence == 0)) {
                 let g = params.fauna.walking_graph(&sim.world().view(), &p);
                 let own_r = (p.body_at(a.body).footprint_radius() / v).ceil() as u32;
                 let on = g.node_near(a.site, (a.pose.x, a.pose.z), own_r).is_some();
@@ -4611,11 +4631,11 @@ fn pit2_probe(args: &[String]) {
                     }
                 }
                 {
-                    let rec = a.pack.and_then(|m| sim.fauna().pack(m.pack)).copied();
+                    let rec = sim.fauna().den_of(a.id);
                     if let Some(rc) = rec {
-                        let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc.den, v);
+                        let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc, v);
                         let from = g.node_near(a.site, (a.pose.x, a.pose.z), own_r);
-                        let to = g.node_near(rc.den, (cx, cz), own_r);
+                        let to = g.node_near(rc, (cx, cz), own_r);
                         let wl = from.is_some_and(|f| g.walk_line(f, (a.pose.x, a.pose.z), (cx, cz)));
                         let reach = match (from, to) { (Some(f), Some(t)) => g.distances(t, u32::MAX).contains_key(&f), _ => false };
                         println!("wh,{tick},vh{},from={:?},to={:?},walk_line={wl},in_field={reach}", a.id, from.map(|f| (g.faces[f], g.component_of(g.faces[f]))), to.map(|f| (g.faces[f], g.component_of(g.faces[f]))));
@@ -4628,7 +4648,7 @@ fn pit2_probe(args: &[String]) {
             if a.age_ticks % cadence != 0 || a.state == State::Asleep || a.mobility.mode != MobilityMode::Ground || a.attached.is_some() {
                 continue;
             }
-            let pup = a.pack.is_some_and(|m| m.pup);
+            let pup = cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a);
             let fb = a.founder_state.feedback;
             let refused = fb.attempted_equivalent > 1e-12 && fb.delivered_equivalent / fb.attempted_equivalent < 0.05;
             let r = run.entry(a.id).or_default();
@@ -4651,11 +4671,11 @@ fn pit2_probe(args: &[String]) {
             let way = if on { None } else { g.way_on(&view, a.site, (a.pose.x, a.pose.z), geom.footprint_radius(), geom.headroom_voxels(v), p.step_limits(v), p.wade_depth_m(&geom), own_r, reach) };
             let way_far = if on || way.is_some() { None } else { g.way_on(&view, a.site, (a.pose.x, a.pose.z), geom.footprint_radius(), geom.headroom_voxels(v), p.step_limits(v), p.wade_depth_m(&geom), own_r, 4 * reach) };
             let (line, gx, gz) = pit2_diag(a.id);
-            let rec = a.pack.and_then(|m| sim.fauna().pack(m.pack)).copied();
+            let rec = sim.fauna().den_of(a.id);
             let (den_d, den_node, den_reach) = rec.map_or((f64::NAN, false, false), |rc| {
-                let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc.den, v);
+                let (cx, cz) = cubarium_voxel_fauna::pack_centre(rc, v);
                 let (dx, dz) = wdelta(a.pose.x, a.pose.z, cx, cz, ring);
-                let dn = g.node_near(rc.den, (cx, cz), own_r);
+                let dn = g.node_near(rc, (cx, cz), own_r);
                 let me = g.node_near(a.site, (a.pose.x, a.pose.z), own_r);
                 let reach = match (dn, me) {
                     (Some(d), Some(m)) => g.distances(d, u32::MAX).contains_key(&m),
@@ -4663,7 +4683,7 @@ fn pit2_probe(args: &[String]) {
                 };
                 ((dx * dx + dz * dz).sqrt(), dn.is_some(), reach)
             });
-            let target = rec.and_then(|rc| rc.target).and_then(|tid| fv.animal(tid)).copied();
+            let target = sim.fauna().hound(a.id).and_then(|h| h.target).and_then(|tid| fv.animal(tid)).copied();
             // What its disc touches: another body within the sum of radii + 5 cm, within 3 layers.
             let mut touch = "none".to_string();
             for o in fv.animals.iter().filter(|o| o.id != a.id && o.mobility.mode == MobilityMode::Ground) {
@@ -4672,7 +4692,7 @@ fn pit2_probe(args: &[String]) {
                 let (dx, dz) = wdelta(a.pose.x, a.pose.z, o.pose.x, o.pose.z, ring);
                 let d = (dx * dx + dz * dz).sqrt();
                 if d <= geom.footprint_radius() + orr + 0.05 && (i64::from(o.site.y) - i64::from(a.site.y)).abs() <= 3 {
-                    let rel = if Some(o.id) == target.map(|t| t.id) { "target" } else if o.pack.is_some_and(|m| Some(m.pack) == a.pack.map(|m| m.pack)) { "packmate" } else { of.name() };
+                    let rel = if Some(o.id) == target.map(|t| t.id) { "target" } else if cubarium_voxel_fauna::social::group_of(sim.fauna(), a.id).is_some_and(|g| cubarium_voxel_fauna::social::group_of(sim.fauna(), o.id) == Some(g)) { "packmate" } else { of.name() };
                     touch = rel.to_string();
                     break;
                 }

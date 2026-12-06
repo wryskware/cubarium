@@ -1,8 +1,8 @@
 //! **VH-BOLD, independent contracts** (written from the brief's requirements, not from the
 //! package's own tests): a Veilhound whose emergency latch is on and whose heuristic holds it
-//! still runs its search's patrol, while a hound only hungry (its eating latch on, no
-//! emergency) held the same way keeps the old gate and holds; and a Veilhound's patrol
-//! engages only prey its tactic's reach rule accepts.
+//! still runs its search's patrol; BONDS-PATROL (Wrysk 2026-12-04): so does a hound only
+//! hungry (its eating latch on, no emergency), and a fed one held the same way holds; and a
+//! Veilhound's patrol engages only prey its tactic's reach rule accepts.
 //!
 //! A lone Veilhound of a pack of one, its own tactic on, the patrol on, on the predation
 //! plain (clock off), its heuristic replaced by one that holds it still with feed off (the
@@ -50,7 +50,6 @@ fn config() -> FaunaConfig {
     c.hunt.sight_m = SIGHT_M;
     let pk = c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table");
     pk.pack_size = 1;
-    pk.tactics.enabled = true;
     c
 }
 
@@ -62,7 +61,7 @@ fn scene(c: FaunaConfig, stores: StartingStores) -> (World, Fauna, Flora, u64) {
     fauna.set_births_enabled(false);
     let den = Site { x: 8, y: SURFACE_Y, z: 6 };
     assert!(fauna.apply(&world, Command::FoundPack { den, founder: CH, stores, heading_rad: EAST }), "fixture: the pack");
-    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).expect("the adult").id;
+    let id = fauna.animals().iter().find(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).expect("the adult").id;
     fauna.controllers.set(id, Box::new(Still));
     place(&mut fauna, id, 2.0, LANE_Z, EAST);
     (world, fauna, Flora::new(FloraConfig::default()), id)
@@ -105,13 +104,18 @@ fn vh_bold_indep_a_starving_hound_held_still_goes_out_on_its_patrol() {
     assert!(far >= 0.5 * HOP_M, "it went out (at most {far:.2} m from where it was held)");
 }
 
-/// **Requirement 1, the other side: a hound only hungry keeps the old gate.** Its eating
-/// latch on but no emergency (a full reserve, an empty stomach), held still with feed off:
-/// its patrol never runs and it stays where it is held over `WATCH_S`. With the gate opened
-/// past the emergency it would patrol as the starving hound does.
+/// **BONDS-PATROL: a hound only hungry goes out too** (Wrysk 2026-12-04: "reserves dont
+/// generally correspond to how hungry something is"). Its eating latch on but no emergency (a
+/// reserve well over its emergency floor, an empty stomach), held still with feed off: within
+/// `WATCH_S` its patrol runs and it walks off at least half a hop. Gated on the emergency (the
+/// reserve), it stood. BONDS-GORGE (Wrysk 2026-12-05, "gorge then rest like wolves do"): only
+/// a hound whose reserve is under its search line gets up to look for food, so the line is set
+/// at 0.8 and its reserve at 0.6 (it was full, over any line).
 #[test]
-fn vh_bold_indep_a_hungry_hound_not_starving_held_still_does_not_patrol() {
-    let (world, mut fauna, mut flora, id) = scene(config(), StartingStores { body: 1.0, reserve: 1.0 });
+fn vh_bold_indep_a_hungry_hound_not_starving_held_still_goes_out_on_its_patrol() {
+    let mut c = config();
+    c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table").tactics.search_reserve = 0.8;
+    let (world, mut fauna, mut flora, id) = scene(c, StartingStores { body: 1.0, reserve: 0.6 });
     let mut hold = |f: &mut Fauna| {
         f.body_mut(id).eating = true;
     };
@@ -119,6 +123,26 @@ fn vh_bold_indep_a_hungry_hound_not_starving_held_still_does_not_patrol() {
     let far = watch(&world, &mut fauna, &mut flora, id, WATCH_S, &mut hold);
     let a = animal(&fauna, id);
     assert!(a.eating && !a.emergency, "fixture: hungry, not starving");
+    assert!(patrol_counts(&fauna) > 0, "its patrol ran");
+    assert!(far >= 0.5 * HOP_M, "it went out (at most {far:.2} m from where it was held)");
+}
+
+/// **BONDS-PATROL, the other side: a fed hound does not patrol.** A full reserve and a full
+/// stomach (its eating latch off, held off), held still with feed off: its patrol never runs
+/// and it stays where it is held over `WATCH_S`.
+#[test]
+fn vh_bold_indep_a_fed_hound_held_still_does_not_patrol() {
+    let (world, mut fauna, mut flora, id) = scene(config(), StartingStores { body: 1.0, reserve: 1.0 });
+    let mut hold = |f: &mut Fauna| {
+        let k = f.config().founder(CH).gut.capacity(animal(f, id).body);
+        let mut a = f.body_mut(id);
+        a.eating = false;
+        a.stomach.pools[crate::Food::Carrion.index()].organic = k;
+    };
+    hold(&mut fauna);
+    let far = watch(&world, &mut fauna, &mut flora, id, WATCH_S, &mut hold);
+    let a = animal(&fauna, id);
+    assert!(!a.eating && !a.emergency, "fixture: fed");
     assert_eq!(patrol_counts(&fauna), 0, "its patrol never ran");
     assert!(far < 0.25, "it stays where it is held (moved {far:.2} m)");
 }

@@ -420,7 +420,7 @@ fn an_asleep_veilhound_and_a_pup_in_contact_add_no_pry() {
     c.founders[GRAZER.index()].hunker = Hunker { pry_per_member_s: p, resist_per_s: r, ring_resist_per_kin: 0.0, opened_s: 1.0, ..hunker(1.5, 3.0, 1.0) };
     let (mut fauna, g, hs) = pry_scene(c, &world, &[0.4, -0.4, 0.0]);
     animal_mut(&mut fauna, hs[1]).state = State::Asleep;
-    animal_mut(&mut fauna, hs[2]).pack = Some(crate::PackMember { pack: 999, pup: true, calling_ticks: 0 });
+    animal_mut(&mut fauna, hs[2]).mother = Some(999); // BONDS stage 1: a dependent young
     let n = 10u64;
     for _ in 0..n {
         fauna.tick += 1;

@@ -37,6 +37,8 @@ fn two_hundred_ticks_of_the_live_path_stand_eat_and_see() {
     // `founding.arrival_stomach`, 2026-10-08).
     let mut fauna_cfg = FaunaConfig::default();
     fauna_cfg.founding.arrival_stomach = 0.0;
+    // ARRIVAL: the founders must stand from tick 0, so the founding places them.
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let mut fauna = Fauna::new(fauna_cfg);
     habitat::seed(&mut world, &mut flora, &mut fauna);
     install_default_founders(&mut fauna).expect("the default heuristic controllers install");

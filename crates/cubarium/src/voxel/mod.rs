@@ -50,6 +50,7 @@ pub mod colour_fade;
 pub mod chiplet;
 pub mod hunker;
 pub mod idle;
+pub mod live_option;
 pub mod colours;
 pub mod figure;
 pub mod fine;

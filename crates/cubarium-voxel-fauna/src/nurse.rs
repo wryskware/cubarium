@@ -46,15 +46,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use cubarium_voxel::weather::EcologyClocks;
 use cubarium_voxel::{DT, VoxelView};
 
 use crate::herding::Pull;
 use crate::perception::class;
 use crate::{FaunaCore, Founder};
-
-/// The reference world year the weaning age is stated in, seconds: five 7,200 s ecological
-/// days (10 h), the seedporter's calendar's year (SP-TWINS).
-const YEAR_S: f64 = 5.0 * 7200.0;
 
 /// **A lineage's nursing** (module note): its knobs. Off with `weaning_age_s` 0 or
 /// `nurse_rate_per_s` 0.
@@ -152,12 +149,14 @@ impl Nursing {
 /// lactating at once too).
 ///
 /// The loftstrider is a live-bearer too, but its calves are another design thread's: off.
-pub fn nursing_of(founder: Founder) -> Nursing {
+/// **Each lineage's nursing** derived from `clocks` and the mother's awake upkeep `maint_per_s`:
+/// `weaning_age_s = 0.2 * bio_year_s` and `nurse_rate_per_s = 1.2 * maint_per_s`.
+pub fn nursing_derived(founder: Founder, clocks: EcologyClocks, maint_per_s: f64) -> Nursing {
     match founder {
         Founder::Seedporter => Nursing {
-            weaning_age_s: 0.2 * YEAR_S,
+            weaning_age_s: 0.2 * clocks.bio_year_s,
             nurse_radius_m: 0.5,
-            nurse_rate_per_s: 2.2e-5,
+            nurse_rate_per_s: 1.2 * maint_per_s,
             nurse_reserve_floor: 0.25,
             nurse_efficiency: 0.8,
             follow_m: 0.4,
@@ -167,6 +166,13 @@ pub fn nursing_of(founder: Founder) -> Nursing {
         },
         _ => Nursing::default(),
     }
+}
+
+pub fn nursing_of(founder: Founder) -> Nursing {
+    let maint = crate::derive::animal_spec(founder)
+        .map(|s| crate::derive::maintenance_per_s(s, EcologyClocks::DEFAULT))
+        .unwrap_or(0.0);
+    nursing_derived(founder, EcologyClocks::DEFAULT, maint)
 }
 
 /// The nursing table of body `i`'s lineage, when on.

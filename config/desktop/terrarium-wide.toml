@@ -37,9 +37,10 @@ lake_scale = 1.0
 water_level_m = 0.375   # or 0.75
 
 # The day clock (`design/handoffs/voxel-weather-2026-09-24.md`, Wrysk's decision 1).
+
 [world.day]
 mode = "cycle"      # "cycle" | "local" | "off"
-length_min = 120    # cycle: one day and night, minutes of simulated time
+length_min = 12    # cycle: one day and night, minutes of simulated time
 daylight = 0.67     # cycle: the share of it the sun is up
 start_hour = 8.0    # cycle: where a fresh world starts, on a 24-hour clock of its day
 # local: the wall clock, with today's sunrise and sunset at this place
@@ -48,10 +49,11 @@ start_hour = 8.0    # cycle: where a fresh world starts, on a 24-hour clock of i
 # longitude = -122.3
 # off: no night in the simulation (plants always lit, animals never sleep)
 # look = "day"      # off only: "day" or "night", the picture alone
-# plant_night_factor = 0.05  # plant upkeep and leaf loss in the dark, a fraction of the day rate (1 = none)
+# plant_night_factor = 0.11  # plant upkeep and leaf loss in the dark, a fraction of the day rate (1 = none)
 
 # The climate: temperature and wetness, and so when and how it rains. Any key of the
 # preset can be overridden here one by one (crates/cubarium-voxel/src/weather.rs).
+
 [world.climate]
 preset = "tropical_jungle"
 # weather_speed = "auto"  # (24 h / day)^0.65: 5x nature on a 2 h day; or a number
@@ -66,9 +68,14 @@ preset = "tropical_jungle"
 # Checks on this preset that don't study the season pass --set world.climate.dry_season_len_days=0
 # (the year clock keeps running).
 dry_season = true
-dry_season_every_days = 5.0   # world days (the day clock's, as the plants count)
-dry_season_len_days = 1.0
-dry_season_phase_days = 5.0
+bio_year_days = 40.0          # 8 h biological year (40 x 12-min world days, K_year = 1095x)
+dry_season_phase_days = 7.0   # first dry season 7 world days in (84 min @ 1x / 28 min @ 3x)
+dry_season_every_days = 9.5   # cycle-0 period (7.0 d wet + 2.5 d dry)
+dry_season_len_days = 2.5     # cycle-0 dry length (30 min @ 1x / 10 min @ 3x)
+dry_season_len_step_days = 0.5 # progressive Core cycle: +0.5 d dry per cycle up to cap
+dry_season_len_max_days = 6.0
+dry_season_wet_step_days = 0.5 # progressive Core cycle: -0.5 d wet per cycle down to floor
+dry_season_wet_min_days = 3.0
 # CORE-SEASON (Wrysk 2026-10-19): the season is the Core's maintenance. Its pump stops, so the
 # spring stops and the season's seep draws the water table and the lake down ([world.core]);
 # the air runs dry_season_warm_c (4 degC) warmer, so the skies clear; the rain runs by the
@@ -80,23 +87,15 @@ dry_season_phase_days = 5.0
 # Roster R1 (design/handoffs/voxel-roster-2026-10-01.md): the capgnawer (glowcap caps)
 # and the loftstrider (tall browser) are founded in the live presets; their code default
 # is 0, so training worlds are unchanged.
+
 [fauna.founders.capgnawer]
 founding_count = 6
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.0005694177775501706
-core.reproduction.birth_interval_s = 1097.8253659193513
-core.reproduction.incubation_s = 182.97089431989187
-core.reproduction.surplus_hold_s = 548.9126829596756
 # The detritus web D1 (design/lanternjaw-detritus-web-proposal-2026-10-05.md §3.1 with
 # Astra's corrections): dark-active (awake where its own face is dark), breeding at 0.4 of
 # the adult with 0.12-adult hatchlings (egg 1.2 hatchlings, floor a quarter egg), the
 # clutch sized at laying from the surplus (eligible on one affordable egg), and the
 # nest-site brake shipped with it. Plausible, untuned.
 active = "Leaning"   # RHYTHMS-CADENCE (2026-10-09): its leaning, shade read as night (was "DarkActive")
-core.birth_body = 0.51072
-core.body_min = 0.153216
-core.reproduction.egg_organic = 0.1838592
-core.reproduction.surplus_floor = 0.0459648
 core.reproduction.clutch_max = 3
 core.reproduction.nest_radius_m = 1.0
 core.reproduction.nest_crowd_max = 8
@@ -113,7 +112,6 @@ core.reproduction.brood_share = 0.8
 # can. Plausible, untuned.
 egg_site = "fungus"
 core.reproduction.egg_fungus_radius_m = 0.5
-core.reproduction.clutch_hold_max_s = 1800.0
 # Role call 5A (Wrysk 2026-10-10, ROLES5): caps are its real food. Litter yields it a
 # twentieth of a cap (0.025 against the caps' 0.5, was 0.25), so it lives at the glowcaps,
 # lays there, and its numbers follow theirs. It weighs its foods by the worth of a bite
@@ -121,7 +119,6 @@ core.reproduction.clutch_hold_max_s = 1800.0
 # however deep the pile (CAPGNAWER-CAPS).
 yield_by_food.litter = 0.025
 taste_by_yield = true
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
 [fauna.teachers]
 # CAPGNAWER-CAPS: the capgnawer holds still to feed only on food worth a quarter of a full
@@ -133,8 +130,8 @@ capgnawer_stay_worth = 0.25
 # LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/direction.md, "Loftstrider calves
 # nurse lightly"): about 1 simulated hour of nursing at about half the seedporter's milk rate, the calf
 # at its mother's side meanwhile ("not on the level or length that seedporters do").
-nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 simulated hour (the seedporter's 7200 s halved)
-nursing.nurse_rate_per_s = 2.0e-5 # CARE-COSTS: 1.0x her best reserve gain on foliage (0.073 body/h), 3.6x her awake upkeep
+nursing.weaning_age_s = 2880.0 # LS-NURSE & ECO-C3: 0.10 of the 8-h bio-year (half seedporter's 5760 s)
+nursing.nurse_rate_per_s = 5.45e-5 # LS-NURSE & ECO-C3: 1.2x loftstrider awake upkeep (4.54e-5 /s)
 nursing.nurse_efficiency = 0.8 # LS-NURSE: the seedporter's (milk synthesis ~80 %)
 nursing.nurse_reserve_floor = 0.25 # LS-NURSE: the seedporter's; a fraction of her own cap, so no body scaling
 nursing.nurse_radius_m = 2.2 # LS-NURSE: contact is one adult length (the seedporter's 0.5 m is its own length)
@@ -150,47 +147,29 @@ strip_exponent = 0.5
 founding_together = true
 founding_min_region_faces = 500
 founding_count = 2
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.4934555320156417
-core.reproduction.birth_interval_s = 1097.8253659193513
-# 0.4 of the 10 sim-hour year: longer single-calf gestation.
-core.reproduction.gestation_s = 14400.0
-core.reproduction.litters_per_year = 1 # one conception per adult per year
-core.reproduction.breeding_phase = 0.8 # +0.4 gestation births at 0.2, after the dry season
-core.reproduction.breeding_window = 0.15 # births span 0.2–0.35 of the wetter growing season
+# ECO-C4a: one single-calf conception per adult per 8-h biological year (bio_year_days = 40).
+core.reproduction.litters_per_year = 1 # one conception per adult per biological year
+core.reproduction.breeding_phase = 0.8 # biological-year phase 0.8..0.95 (decoupled from Core dry cycle)
+core.reproduction.breeding_window = 0.15
 # Role call 1 (B): a calf reaching adult size leaves when the herd's adults plus itself exceed group_max.
 dispersal.enabled = true
 dispersal.group_max = 3 # 3 adults plus that year's calves: a herd of 3–6
 dispersal.at = "adult"
-core.reproduction.surplus_hold_s = 548.9126829596756
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
 # Roster R2b: glassfilm is seeded at founding and the ripple-snail (a water-bound film
 # grazer) is founded on it; both code defaults are off, so training worlds are unchanged.
+
 [flora]
 seed_film_at_founding = true
-# The curiosity gate's ecology (the block at the end of this file).
-carrion_decomposition = 0.0001928075350251471
-decomposition = 0.0006885983393755254
-wood_decomposition = 0.00006885983393755254
 
 [fauna.founders."ripple-snail"]
 founding_count = 8
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.00012982725328143893
-core.reproduction.birth_interval_s = 1097.8253659193513
-core.reproduction.incubation_s = 182.97089431989187
-core.reproduction.surplus_hold_s = 548.9126829596756
 # The detritus web D1 (design/lanternjaw-detritus-web-proposal-2026-10-05.md §3.1 with
 # Astra's corrections): dark-active (awake where its own face is dark), breeding at 0.4 of
 # the adult with 0.12-adult hatchlings (egg 1.2 hatchlings, floor a quarter egg), the
 # clutch sized at laying from the surplus (eligible on one affordable egg), and the
 # nest-site brake shipped with it. Plausible, untuned.
 active = "DarkActive"
-core.birth_body = 0.1164442
-core.body_min = 0.0349332
-core.reproduction.egg_organic = 0.0419198
-core.reproduction.surplus_floor = 0.01047998
 core.reproduction.clutch_max = 3
 core.reproduction.nest_radius_m = 1.0
 core.reproduction.nest_crowd_max = 8
@@ -203,14 +182,12 @@ core.reproduction.nest_crowd_max = 8
 core.reproduction.brood_share = 0.8
 # A full clutch first, as the capgnawer: wait up to a quarter world day for the clutch
 # its reserve cap can hold.
-core.reproduction.clutch_hold_max_s = 1800.0
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
 # F1: the bellwing, a diurnal nectar flyer, founded perched within its fan's reach of
 # nectar (bloomcrown flowers, latticevine faces); the code default is 0, so training
 # worlds are unchanged.
+
 [fauna.founders.bellwing]
-yield_by_food.nectar = 0.95
 # BW-CYCLE (Wrysk 2026-10-15, "tune their life cycle around what gives good average larval
 # and adult numbers"): founded near the budget's steady adults (36 x land / 346 m2: ~90 on this world, 37 per
 # d96), so a world starts settled and an 8-h check reads the steady state (was 6).
@@ -224,19 +201,13 @@ founding_count = 36
 # larva.crowd_per_m2 = 0.5
 # larva.death_per_s = 2.78e-5
 # larva.founding_emerge_per_h = 17.0
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.000026758354208184715
-core.reproduction.birth_interval_s = 1097.8253659193513
-core.reproduction.incubation_s = 182.97089431989187
-core.reproduction.surplus_hold_s = 182.97089431989187
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 # LARVA (Wrysk 2026-10-12 "yah (c) for mix"; plan design/larva-nuts-plan-2026-10-12.md §3): a bellwing
 # egg is 1 % of the adult (0.01 × body_max 0.06), laid into the larva field on leaves.
-core.reproduction.egg_organic = 0.0006
 
 # F3: the seedporter, a diurnal fruit eater that climbs stems and vine faces and glides
 # between groves, founded on the ground within its roost reach of fruit (lanternberry
 # crowns, latticevine faces); the code default is 0, so training worlds are unchanged.
+
 [fauna.founders.seedporter]
 # SP-GROOM (Wrysk 2026-10-11): 'another one should be able to "groom" it off them and eat it.'
 # Under Wrysk's 2026-12-01 choice C, the default grooming time is 5 s per pick
@@ -252,77 +223,39 @@ hunter.prey = [true, false, true, false, false, false, true, false, false, false
 hunter.prey_max_ratio = 1.25
 # FRUIT-FAST (Wrysk 2026-10-11: "monkeys can pick off berries and eat tons"): picking
 # runs near gut speed until a face is nearly stripped; K is ~1/8 of an average vine face's fruit.
-fruit_bite_half_stock = 0.00001
+fruit_bite_half_stock = 2e-06
 # Leave below ~2 upkeep rates (5% of the ~45-upkeep full gut rate).
 give_up_fraction = 0.05
 founding_count = 4
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.0002215288583684138
 # SP-TWINS: postpartum refractory, 0.04 of the 36,000 s year.
-core.reproduction.birth_interval_s = 1440.0
 # SP-TWINS: carry for 0.4 year; common marmosets usually bear twins.
-core.reproduction.gestation_s = 14400.0
 core.reproduction.young_per_birth = 2
-core.reproduction.surplus_hold_s = 548.9126829596756
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 # SP-PROTEIN: insect flesh digests as the other foods here (GUT-MASS rescaled every class but larva, added later; it ran at the code default 60 s, 6x faster than carrion).
 
-# R3: the chorister, a diurnal pack hunter (frondgrazer, loftstrider, lanternjaw,
-# grounded seedporter) living as packs with a covered den, one breeder, provisioned
-# pups and a territory. The count is packs of pack_size (4) adults; the code default is
-# 0, so training worlds are unchanged.
+# R3 and BONDS stage 1: the Veilhound, a diurnal pack hunter (frondgrazer, loftstrider,
+# lanternjaw, grounded seedporter) living in bonded groups. Each founded group is pack_size
+# (4) adults at a covered den: a mated pair and their grown young. After that, bonds make the
+# groups: any two adults may pair, the better-fed partner carries, the group provisions the
+# den's pups, and scent marks claim ground. There is no pack record, breeder or size limit.
+# The count is groups; the code default is 0, so training worlds are unchanged.
+
 [fauna.founders.chorister]
-# Role call 2 (B1): young leave once grown; pups still at the den do not count.
-dispersal.enabled = true # Wrysk chose B1
-dispersal.at = "adult" # VH-STAY (Wrysk 2026-10-26, "yeah start with A"): a grown young stays while a grown member's place is free, and leaves only if the pack is still full once it is grown
-dispersal.group_max = 4 # a pack of 4 adults plus up to 4 pups at the den
+# No dispersal keys: the code never disperses a Veilhound (a grown young stays, or leaves by
+# hunger ranging and pairing, never out of the world), so dispersal.* is not set here.
 founding_count = 1
-# The curiosity gate's ecology (the block at the end of this file).
-core.growth_max_per_s = 0.04820438809562687
-core.reproduction.birth_interval_s = 1097.8253659193513
-core.reproduction.gestation_s = 6000.0
-# LIFE-HISTORY (Wrysk 2026-10-06): the Veilhound litters once a pack a year, conceived in a
-# window just after the dry season (the year is the season cycle, phase 0 its start), a
-# wolf's gestation (0.17 of the year) at 1.5x upkeep; only a breeder at 0.6 of its reserve
-# cap conceives, its litter 1-4 by condition; pups stay fed at the den for 0.6 of a year.
+# LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter a year for each partner of a
+# pair (an 8-h biological year), conceived within 2.0 world days (24 min) after a Core dry
+# season ends (falling back to biological-year phase 0.20..0.35 when dry seasons are off);
+# 1.5x pregnancy upkeep. Only a carrier (the better-fed partner, with its mate at their
+# shared den, one brood per den) at 0.6 of its reserve cap conceives, litter 1-4 by condition.
 core.reproduction.litters_per_year = 1
 core.reproduction.breeding_phase = 0.2
 core.reproduction.breeding_window = 0.15
+core.reproduction.breeding_after_dry_days = 2.0
 core.reproduction.gestation_upkeep_factor = 1.5
 pack.breed_reserve_fraction = 0.6
 pack.litter_by_condition = true
-pack.independence_age_s = 21600.0
-core.reproduction.surplus_hold_s = 548.9126829596756
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
-# ---------------------------------------------------------------------------
-# The minimal gut (2026-10-03, design/metabolism-meals-2026-10-02.md repair 2): the
-# per-lineage maintenance_per_s, motor_respiration_per_s, bite_per_s and
-# lifespan_median_s this gate baked in are removed, so the code defaults apply: the
-# daily need f / 7,200 s with motor at its ratio, the stomach's body-scaled bite (the
-# old bite_per_s is no longer read), and the new lifespans. The block's other leaves
-# (plants, decomposition, yields, reproduction, growth) stand.
-# The live ecology: the 2026-10-02 curiosity gate (design/cotraining-plan-2026-10-01.md,
-# "Result, 2026-10-02"; Wrysk: "lets get the new defaults locked in now"). Desktop run
-# C2's ecology, config/training/curiosity-2026-10-02/C2-mean.toml (41 genes), baked in
-# as plain registry values: each one is this preset's dump with `--params C2-mean.toml`
-# (`cargo run -p cubarium-voxel-sim --example params`), group genes expanded per
-# species. Tables this preset already declares above carry their share in place.
-# Code defaults are unchanged; co-training worlds still build from them.
-
-[flora.bloomcrown]
-alpha = 3.194679386878516
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.0015956992506552662
-maintenance = 0.0003279210074532441
-propagule_rate = 0.0006558420149064882
-seed_attrition_per_s = 0.00005693073046063266
-seed_max_age_s = 17565.20585470962
-# LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second.
-senescence = 0.00011265432098765431
-wood_rate = 0.0016396050372662204
 
 [flora.glowcap]
 # Substrate demand, carbon dependence and exposed-mycelium grazing (GLOWCAP).
@@ -344,57 +277,13 @@ sun_cap_loss_per_s = 0.0006
 sun_mycelium_loss_per_s = 0.0
 # Its own dark habitat (darkness of its sky) shelters it from that drying, in proportion.
 sun_dark_shelter = 1.0
-defence_half_life_s = 731.8835772795675
-maintenance = 0.0003279210074532441
-propagule_rate = 0.0008198025186331102
-seed_attrition_per_s = 0.00022772292184253064
-seed_max_age_s = 4391.301463677405
-substrate_uptake_per_s = 0.032792100745324404
-wood_rate = 0.003279210074532441
-
-[flora.lanternberry]
-alpha = 3.194679386878516
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.0015956992506552662
-maintenance = 0.0003279210074532441
-propagule_rate = 0.001967526044719464
-seed_attrition_per_s = 0.00005693073046063266
-seed_max_age_s = 17565.20585470962
-# LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second.
-senescence = 0.00011265432098765431
-wood_rate = 0.0016396050372662204
 
 [flora.latticevine]
-assimilation = 0.0004426933600618795
-bud_s = 36.59417886397838
-dry_spell_s = 365.94178863978374
-flower_s = 73.18835772795676
 # Role call 3A (Wrysk 2026-10-09): ripe fruit hangs about 12 days at the 10 h year, as real
 # berries do (1-3 weeks), not 1.5 days; spur_share keeps each face flowering as often as
 # before: cycle (flower_s + fruit_s) / spur_share = 2,196 s, unchanged.
 fruit_s = 1200.0
 spur_share = 0.5799
-leaf_upkeep = 0.000016396050372662205
-regrow_rate = 0.003279210074532441
-spent_s = 36.59417886397838
-wet_spell_s = 182.97089431989187
-wood_upkeep = 0.0000032792100745324405
-
-[flora.siphonreed]
-alpha = 1.2852762203479797
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.0006785472361051138
-maintenance = 0.0006558420149064882
-propagule_rate = 0.000491881511179866
-seed_attrition_per_s = 0.00004554458436850613
-seed_max_age_s = 21956.507318387026
-# LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second.
-senescence = 0.00011265432098765431
-wood_rate = 0.0016396050372662204
 
 [flora.springturf]
 # The meadow's turf knobs (DRY-SEASON, from the model's winner `ew+run+d5:1:0.5`,
@@ -403,100 +292,17 @@ wood_rate = 0.0016396050372662204
 establish_water_min = 0.2
 clonal_share = 0.6
 runner_reach = 3
-alpha = 6.3
-cure_after_s = 1097.825
 # Dormancy (DORMANCY, 2026-10-05): a cured stand lives on its stores, its reserve and then its
 # crown at cure_upkeep of its maintenance (about 12 days for an adult here), not a fixed cap.
 cure_max_s = 0.0
-assimilation = 0.013116840298129763
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.0204
-maintenance = 0.0006558420149064882
-propagule_rate = 0.003279210074532441
-seed_attrition_per_s = 0.000018977
-seed_max_age_s = 52696.0
-# LEAF-LIFE, Wrysk 2026-10-10: 30 days; 1 / (30 * 36000 / 365) per second.
-senescence = 0.000337962962962963
-wood_rate = 0.016396050372662202
-
-[flora.stonecushion]
-alpha = 4.0
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.000763337683381761
-maintenance = 0.00008198025186331102
-propagule_rate = 0.00008198025186331102
-seed_attrition_per_s = 0.00003795382030708844
-seed_max_age_s = 26347.80878206443
-# LEAF-LIFE, Wrysk 2026-10-10: 365 days; 1 / (365 * 36000 / 365) per second.
-senescence = 2.777777777777778e-05
-wood_rate = 0.0003279210074532441
-
-[flora.umbrellafrond]
-alpha = 3.194679386878516
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.0015956992506552662
-maintenance = 0.0003279210074532441
-propagule_rate = 0.0003279210074532441
-seed_attrition_per_s = 0.00011386146092126532
-seed_max_age_s = 8782.60292735481
-# LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second.
-senescence = 0.00011265432098765431
-wood_rate = 0.0016396050372662204
-
-[flora.vaulttree]
-alpha = 0.8259819502241197
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.001436784840637648
-maintenance = 0.00016396050372662204
-propagule_rate = 0.0013116840298129763
-seed_attrition_per_s = 0.00007590764061417688
-seed_max_age_s = 13173.904391032214
-# LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second.
-senescence = 0.00011265432098765431
-wood_rate = 0.000491881511179866
-
-[flora.velvetpad]
-alpha = 2.0
-assimilation = 0.006558420149064882
-defence_half_life_s = 439.18820662503924
-defence_per_bite = 0.002975200559889063
-foliage_rate = 0.006106701467054088
-maintenance = 0.0003279210074532441
-propagule_rate = 0.0008198025186331102
-seed_attrition_per_s = 0.00015181528122835375
-seed_max_age_s = 6586.952195516107
-# LEAF-LIFE, Wrysk 2026-10-10: 365 days; 1 / (365 * 36000 / 365) per second.
-senescence = 2.777777777777778e-05
-wood_rate = 0.003279210074532441
 
 [fauna.founders.littershredder]
-core.growth_max_per_s = 0.00023257418627470287
-core.reproduction.birth_interval_s = 1097.8253659193513
-core.reproduction.incubation_s = 158.4026610179037
-core.reproduction.surplus_hold_s = 548.9126829596756
-yield_by_food.litter = 0.4781518604723609
-yield_by_food.cap_tissue = 0.4781518604723609
-yield_by_food.foliage = 0.4781518604723609
-yield_by_food.film = 0.4781518604723609
-yield_by_food.nectar = 0.4781518604723609
-yield_by_food.fruit = 0.4781518604723609
 # The detritus web D1 (design/lanternjaw-detritus-web-proposal-2026-10-05.md §3.1 with
 # Astra's corrections): dark-active (awake where its own face is dark), breeding at 0.4 of
 # the adult with 0.12-adult hatchlings (egg 1.2 hatchlings, floor a quarter egg), the
 # clutch sized at laying from the surplus (eligible on one affordable egg), and the
 # nest-site brake shipped with it. Plausible, untuned.
 active = "Leaning"   # RHYTHMS-CADENCE (2026-10-09): its leaning, shade read as night (was "DarkActive")
-core.birth_body = 0.3
-core.body_min = 0.09
-core.reproduction.egg_organic = 0.108
-core.reproduction.surplus_floor = 0.027
 core.reproduction.clutch_max = 3
 core.reproduction.nest_radius_m = 1.0
 core.reproduction.nest_crowd_max = 8
@@ -513,31 +319,9 @@ core.reproduction.nest_seek_give_up_s = 60.0
 # per unit of itself), and a mature body earmarks 0.8 of its net income for its next full
 # clutch (the brood) and grows on the rest, so it lays at laying size instead of first
 # growing to body_max. Plausible, untuned.
-gut.mass_exponent = 0.75
 core.reproduction.brood_share = 0.8
 # A full clutch first, as the capgnawer: wait up to a quarter world day for the clutch
 # its reserve cap can hold.
-core.reproduction.clutch_hold_max_s = 1800.0
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
-
-[fauna.founders.frondgrazer]
-core.growth_max_per_s = 0.09241322946441258
-# Wrysk 2026-10-10: ungulate-like, a birth per world day. One calf a gestation (the
-# gestation mode carries one young); the gestation takes half the 7,200 s world day, a
-# deer's share of its year, and the interval the other half, so birth to birth is a day
-# plus the surplus hold (was 1,098 s + an 84 s gestation: ~22 births a year).
-core.reproduction.birth_interval_s = 3600.0
-core.reproduction.gestation_s = 3600.0
-core.reproduction.surplus_floor = 45.637615049205685
-core.reproduction.surplus_hold_s = 548.9126829596756
-yield_by_food.litter = 0.3364781725258478
-yield_by_food.cap_tissue = 0.3364781725258478
-yield_by_food.carrion = 0.3364781725258478
-yield_by_food.foliage = 0.3364781725258478
-yield_by_food.film = 0.3364781725258478
-yield_by_food.nectar = 0.3364781725258478
-yield_by_food.fruit = 0.3364781725258478
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
 [fauna.founders.lanternjaw]
 # Insectoid: no swimming (Wrysk 2026-10-10). The default table has it off too.
@@ -545,31 +329,23 @@ wade.swim_out = false
 # LJ-GROW (Wrysk 2026-10-10: "bugs dont take like 4 months to grow"): the ceiling
 # on structure built from the reserve, about 3x the searched 1.0e-4 (growth is this x
 # fullness, and the old ceiling held riders well under their take). Food still pays.
-core.growth_max_per_s = 0.0006
 # LANTERNJAW-LIFE (Wrysk 2026-10-10, "many offspring, low survival").
 # Wrysk chose slower laying and low survival on 2026-12-01 ("yah C is fine for lanternjaw").
 # The repeat interval is now six world days. Surplus above the floor pays for up to seven eggs.
 # The floor originally protected two days of a new adult's need: 0.06 at the former mass,
 # since 0.15 plus an egg exceeded its 0.22 reserve cap. At today's scale the floor
 # is 0.12, a new adult can store 0.441, and each egg costs 0.125.
-core.reproduction.surplus_hold_s = 548.9126829596756
 # LJ-GROW (d): three quarters of a grown body's net income saved for its next clutch
 # (the shared 0.5), so a new adult lays sooner.
 core.reproduction.brood_share = 0.75
 # LJ-GROW: a predatory insect's conversion, about 0.6 (assimilation ~0.85 less the
 # construction overhead; was the searched 0.469).
-yield_by_food.litter = 0.6
-yield_by_food.cap_tissue = 0.6
-yield_by_food.foliage = 0.6
-yield_by_food.film = 0.6
-yield_by_food.nectar = 0.6
-yield_by_food.fruit = 0.6
-# GUT-MASS (shipped 2026-10-10): mass_scale, its seven tied quantities and the gut ceiling are the code defaults (MASS-DEFAULT: FounderPhysiology::frozen, gut_mass_factor); tied lines left here are this preset's own.
 
 # The capgnawer package (2026-10-05): the fungal scent lasts 300 s, so a glowcap grove is
 # smelled a few metres off (the field falls by e over about 1.2 m at 0.125 m faces) and a
 # young capgnawer hatched or founded away from one can find it. The detritus and film
 # fields keep the shared 2 s.
+
 [fauna.cue]
 fungal_half_life_s = 300.0
 
@@ -577,19 +353,3 @@ fungal_half_life_s = 300.0
 # Founders and plant founder caps scale with dry support area over this: terrarium-d96
 # at seed 1 founds on 345.9 m2, so the 256-wide desk counts hold their density here.
 reference_land_m2 = 346.0
-starter_litter_organic = 0.13232116851858008
-
-[fauna.predation]
-# LJ-QUEST (Wrysk 2026-10-27, "eggs last about twice as long"): an older egg
-# can use a later dusk after its parent moves on. Median viability is 14.6 h
-# (7.3–29.3 h). Choice C (Wrysk 2026-12-01) keeps lean young. With a 0.125
-# egg and 0.105 structure, this dormant rate funds 31.25 h, as against 31.42 h
-# for the earlier 0.156 egg at 3.5e-6/s.
-# See design/7_Research/lanternjaw-hatch-2026-10-27/budget.md §4.
-egg_upkeep_per_s = 1.55e-6
-egg_viability_median_s = 52700.0
-wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
-
-
-[fauna.frondgrazer]
-# GUT-MASS (shipped 2026-10-10): the placeholder species follows the frondgrazer's mass in the code default (MASS-DEFAULT: FaunaConfig::default).

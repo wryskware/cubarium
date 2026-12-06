@@ -27,13 +27,13 @@ fn scene(hunters: usize) -> (World, Flora, Fauna, Vec<u64>, u64) {
     p.catch_foray_m = 0.0;
     p.diet = Diet::of(&[Food::Fruit, Food::Carrion]);
     p.hunter = Some(Hunter {
-        prey, strike_power: 8.0, prey_max_ratio: 4.0,
+        prey, strike_power: 8.0, prey_max_ratio: 4.0, prey_min_body_ratio: 0.0,
         strike_reach_length_fraction: 0.8, jaw_band_height_fraction: 2.0,
         vertical_reach_m: 0.0, jaw_forward_length_fraction: 0.5,
         strike_warning_scale: 1.0, windup_s: 0.1, lunge_s: 0.15,
         recovery_s: 0.5, strike_cost_s: 0.1, lure_power: 0.0,
         prey_weight: [1.0; Founder::COUNT], prey_juveniles_only: [false; Founder::COUNT],
-        prey_ashore_only: [false; Founder::COUNT], lunge_blocks: false,
+        prey_ashore_only: [false; Founder::COUNT], lunge_blocks: false, leaves_own_dead: false,
     });
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);

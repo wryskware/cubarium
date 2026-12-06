@@ -29,6 +29,7 @@ fn world(sizes: &[(Founder, usize)]) -> Sim {
     let mut flora = Flora::new(Default::default());
     let mut fauna_cfg = FaunaConfig::placeholder();
     fauna_cfg.founding.reference_land_m2 = 0.0;
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let mut fauna = Fauna::new(fauna_cfg);
     let mut counts = [0; Founder::COUNT];
     for &(f, n) in sizes {

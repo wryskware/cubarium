@@ -110,7 +110,7 @@ impl Default for ColonyTable {
             attack_m2_per_h: 0.12,
             handling_s: 360.0,
             colony_yield: 0.13,
-            worker_organic: 1.3e-4,
+            worker_organic: 6.5e-6,
             worker_death_per_s: 1.39e-4,
             brood_s: 3600.0,
             sap_workers_per_m2: 0.4,
@@ -126,10 +126,9 @@ impl Default for ColonyTable {
             swarm_per_h: 0.1,
             deter_below: 0.4,
             deter: 0.5,
-            // Derived (plan §3, `runs/bw-colony/read.txt` §1): a foliage unit is 0.42 kg of
-            // leaf (`foliage_kg_per_unit`, flora `vaulttree()`) at SLA 13 m²/kg, so a full
-            // 6.5-m vaulttree's 4.2 kg is 55 m².
-            leaf_m2_per_foliage: 0.42 * 13.0,
+            // ECO-C1 (1 org = 1 kg dry): a foliage unit is 1.0 kg dry leaf (`foliage_kg_per_unit`,
+            // flora `vaulttree()`) at SLA 13 m²/kg, so a full 6.5-m vaulttree's 4.2 kg is 54.6 m².
+            leaf_m2_per_foliage: 1.0 * 13.0,
             bud_range_m: 0.0,
             big_vine_leaf: 0.5,
             // COLONY C4 placeholder: a hundredth of a worker per deterred bite. A loftstrider

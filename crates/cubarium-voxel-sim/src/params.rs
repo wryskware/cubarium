@@ -66,40 +66,64 @@ impl Params {
         }
     }
 
+    /// Code defaults derived from `world`'s [`cubarium_voxel::weather::EcologyClocks`].
+    pub fn for_world(world: Config) -> Params {
+        let clocks = world.ecology_clocks();
+        Params {
+            world,
+            flora: FloraConfig::derived(clocks),
+            fauna: FaunaConfig::derived(clocks),
+        }
+    }
+
     /// [`Params::resolve_over`] the code defaults.
     pub fn resolve(layers: &Layers<'_>) -> Result<Params, String> {
         Params::resolve_over(Params::defaults(), layers)
     }
 
-    /// `base` with each layer applied in order, then validated whole.
+    /// Resolve `layers` over `base.world`: apply `[world]` and `world.*` sets first,
+    /// derive plant and animal baselines from the resolved world's
+    /// [`cubarium_voxel::weather::EcologyClocks`], then apply `[flora]` / `[fauna]`,
+    /// `layers.genome`, and `flora.*` / `fauna.*` sets on top, and validate whole.
     pub fn resolve_over(mut p: Params, layers: &Layers<'_>) -> Result<Params, String> {
+        let [world_sets, flora_sets, fauna_sets] = split_sets(&layers.sets)?;
         if let Some(doc) = &layers.file {
-            p.apply_file(doc)?;
+            p.apply_world_file(doc)?;
+        }
+        with_seeds_masked(&mut p.world, |w| registry::world().apply(w, &world_sets))
+            .map_err(|e| format!("--set: {e}"))?;
+        let clocks = p.world.ecology_clocks();
+        p.flora = FloraConfig::derived(clocks);
+        p.fauna = FaunaConfig::derived(clocks);
+        if let Some(doc) = &layers.file {
+            p.apply_life_file(doc)?;
         }
         if let Some(genome) = layers.genome {
             genome(&mut p);
         }
-        let mut sets: [Vec<(String, toml::Value)>; 3] = Default::default();
-        for s in &layers.sets {
-            let (path, value) = registry::parse_set(s)?;
-            let root = path.split('.').next().unwrap_or_default();
-            let i = tables()
-                .iter()
-                .position(|t| t.root() == root)
-                .ok_or_else(|| format!("unknown parameter `{path}`: no table is called `{root}`"))?;
-            sets[i].push((path, value));
-        }
-        let [world, flora, fauna] = sets;
-        with_seeds_masked(&mut p.world, |w| registry::world().apply(w, &world))
-            .map_err(|e| format!("--set: {e}"))?;
         cubarium_voxel_flora::registry()
-            .apply(&mut p.flora, &flora)
+            .apply(&mut p.flora, &flora_sets)
             .map_err(|e| format!("--set: {e}"))?;
         cubarium_voxel_fauna::registry()
-            .apply(&mut p.fauna, &fauna)
+            .apply(&mut p.fauna, &fauna_sets)
             .map_err(|e| format!("--set: {e}"))?;
         p.validate()?;
         Ok(p)
+    }
+
+    /// Apply `path=value` assignments directly over an already-resolved or saved set
+    /// without re-deriving plant or animal baselines from `self.world`, then validate.
+    pub fn apply_sets(&mut self, sets: &[String]) -> Result<(), String> {
+        let [world_sets, flora_sets, fauna_sets] = split_sets(sets)?;
+        with_seeds_masked(&mut self.world, |w| registry::world().apply(w, &world_sets))
+            .map_err(|e| format!("--set: {e}"))?;
+        cubarium_voxel_flora::registry()
+            .apply(&mut self.flora, &flora_sets)
+            .map_err(|e| format!("--set: {e}"))?;
+        cubarium_voxel_fauna::registry()
+            .apply(&mut self.fauna, &fauna_sets)
+            .map_err(|e| format!("--set: {e}"))?;
+        self.validate()
     }
 
     /// **`set=` over a loaded run**: `sets` resolved over the configs a saved world carries
@@ -135,17 +159,12 @@ impl Params {
                 _ => {}
             }
         }
-        let params = Params::resolve_over(
-            Params {
-                world,
-                flora: flora.clone().authored(),
-                fauna,
-            },
-            &Layers {
-                sets: sets.to_vec(),
-                ..Layers::default()
-            },
-        )?;
+        let mut params = Params {
+            world,
+            flora: flora.clone().authored(),
+            fauna,
+        };
+        params.apply_sets(sets)?;
         let rescaled = params.flora_for_world();
         let reg = cubarium_voxel_flora::registry();
         let mut edits = Vec::with_capacity(flora_paths.len());
@@ -162,15 +181,8 @@ impl Params {
         })
     }
 
-    fn apply_file(&mut self, doc: &toml::Table) -> Result<(), String> {
-        let table = |key: &str| -> Result<Option<toml::Table>, String> {
-            match doc.get(key) {
-                None => Ok(None),
-                Some(toml::Value::Table(t)) => Ok(Some(t.clone())),
-                Some(_) => Err(format!("[{key}] is not a table")),
-            }
-        };
-        if let Some(mut world) = table("world")? {
+    fn apply_world_file(&mut self, doc: &toml::Table) -> Result<(), String> {
+        if let Some(mut world) = subtable(doc, "world")? {
             let cell = cubarium_voxel::Preset::find("default")
                 .expect("the shipped presets include `default`")
                 .voxel_m;
@@ -179,7 +191,11 @@ impl Params {
             with_seeds_masked(&mut self.world, |w| registry::world().apply_table(w, &world))
                 .map_err(|e| format!("[world]: {e}"))?;
         }
-        if let Some(mut flora) = table("flora")? {
+        Ok(())
+    }
+
+    fn apply_life_file(&mut self, doc: &toml::Table) -> Result<(), String> {
+        if let Some(mut flora) = subtable(doc, "flora")? {
             // Old config files store a volume per foliage unit. It has no depth
             // equivalent. Keep the current species default (or an explicit new rate).
             for sp in cubarium_voxel_flora::Species::ALL {
@@ -191,7 +207,7 @@ impl Params {
                 .apply_table(&mut self.flora, &flora)
                 .map_err(|e| format!("[flora]: {e}"))?;
         }
-        if let Some(fauna) = table("fauna")? {
+        if let Some(fauna) = subtable(doc, "fauna")? {
             cubarium_voxel_fauna::registry()
                 .apply_table(&mut self.fauna, &fauna)
                 .map_err(|e| format!("[fauna]: {e}"))?;
@@ -420,6 +436,28 @@ impl Params {
 
 /// Run `f` on a world config whose seeds read 0 (TOML's integers stop at `i64::MAX` and a
 /// drawn seed is any `u64`), then put the seeds back unless `f` set them.
+fn subtable(doc: &toml::Table, key: &str) -> Result<Option<toml::Table>, String> {
+    match doc.get(key) {
+        None => Ok(None),
+        Some(toml::Value::Table(t)) => Ok(Some(t.clone())),
+        Some(_) => Err(format!("[{key}] is not a table")),
+    }
+}
+
+fn split_sets(sets: &[String]) -> Result<[Vec<(String, toml::Value)>; 3], String> {
+    let mut out: [Vec<(String, toml::Value)>; 3] = Default::default();
+    for s in sets {
+        let (path, value) = registry::parse_set(s)?;
+        let root = path.split('.').next().unwrap_or_default();
+        let i = tables()
+            .iter()
+            .position(|t| t.root() == root)
+            .ok_or_else(|| format!("unknown parameter `{path}`: no table is called `{root}`"))?;
+        out[i].push((path, value));
+    }
+    Ok(out)
+}
+
 fn with_seeds_masked(
     world: &mut Config,
     f: impl FnOnce(&mut Config) -> Result<(), String>,

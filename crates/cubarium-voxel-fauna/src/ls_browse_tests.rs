@@ -92,7 +92,7 @@ fn knobs(phys: FounderPhysiology, handling: f64, strip: f64) -> FounderPhysiolog
 /// one stand's foliage).
 fn config(handling: f64, strip: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
-    let k = crate::COMMON_MASS_SCALE / c.founders[LS.index()].mass_scale;
+    let k = 4.0 * crate::COMMON_MASS_SCALE / c.founders[LS.index()].mass_scale;
     c.founders[LS.index()].scale_mass(k);
     c.founders[LS.index()] = knobs(c.founders[LS.index()], handling, strip);
     for f in [LS, FG] {
@@ -200,9 +200,10 @@ fn a_loftstriders_bite_shrinks_as_its_stand_is_stripped_far_above_bite_half_stoc
 fn fill_time(cfg: &FaunaConfig, limit: u64) -> Option<(u64, f64)> {
     let world = world();
     let mut flora = Flora::new(flora_config());
-    stand(&mut flora, &world, Plant::Vaulttree, 1.0, 20, 8);
+    stand(&mut flora, &world, Plant::Vaulttree, 0.3, 20, 8);
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, &world, LS, 16, 8);
+    fauna.body_mut(id).reserve = 0.05 * cfg.founder(LS).core.reserve_of(cfg.founder(LS).core.body_max);
     feed_still(&mut fauna, id);
     for t in 1..=limit {
         fauna.step(&world, &mut flora);
@@ -246,16 +247,17 @@ fn a_loftstrider_stripping_its_stand_falls_under_its_memory_and_leaves_before_it
     cfg.teachers.give_up_window_s = 0.0;
     let world = world();
     let mut flora = Flora::new(flora_config());
-    stand(&mut flora, &world, Plant::Vaulttree, 1.0, 20, 8);
+    stand(&mut flora, &world, Plant::Vaulttree, 0.3, 20, 8);
     let mut fauna = Fauna::new(cfg.clone());
     let id = body(&mut fauna, &world, LS, 16, 8);
+    fauna.body_mut(id).reserve = 0.0;
     assert!(fauna.set_controller(id, crate::controller::heuristic(LS, cfg.teachers)));
     let (_, stock) = mouth(&fauna, &world, &flora, id).expect("fixture: the mouth reaches the stand");
     let i = index(&fauna, id);
     let phys = *cfg.founder(LS);
     let period = LS.manifest().controller_period_s;
     let full = offer(&fauna.animals()[i], &phys, Food::Foliage, period, 1.0, stock);
-    fauna.side_mut(|s| { s.forage.insert(id, Patch { memory: Some(0.9 * full), ..Patch::default() }); });
+    fauna.side_mut(|s| { s.forage.insert(id, Patch { memory: Some(0.95 * full), ..Patch::default() }); });
     let k = phys.bite_half_stock_for(Food::Foliage);
     let limit = 200_000;
     for _ in 0..limit {
@@ -282,7 +284,9 @@ fn a_frondgrazer_bites_as_before_whatever_the_loftstriders_knobs() {
     let species = [Plant::Bloomcrown, Plant::Umbrellafrond, Plant::Springturf, Plant::Vaulttree]
         .into_iter()
         .find(|&sp| {
-            let mut f = Flora::new(flora_config());
+            let mut fc = flora_config();
+            fc.bloomcrown.wood_max *= 10.0;
+            let mut f = Flora::new(fc);
             stand(&mut f, &world, sp, 1.0, 20, 8);
             let mut fauna = Fauna::new(config(1.0, 0.0));
             let id = body(&mut fauna, &world, FG, 19, 8);
@@ -291,7 +295,9 @@ fn a_frondgrazer_bites_as_before_whatever_the_loftstriders_knobs() {
         .expect("fixture: a stand a frondgrazer's mouth reaches");
     let mut bites: Vec<Vec<f64>> = Vec::new();
     for cfg in [config(1.0, 0.0), config(0.4, 2.0)] {
-        let mut flora = Flora::new(flora_config());
+        let mut fc = flora_config();
+        fc.bloomcrown.wood_max *= 10.0;
+        let mut flora = Flora::new(fc);
         stand(&mut flora, &world, species, 1.0, 20, 8);
         let p = cfg.founder(FG);
         let mut arm = Vec::new();

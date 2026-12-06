@@ -80,6 +80,16 @@ class RendererDouble:
 	var scale := 100
 	var vines := true
 	var counted := 0
+	## DEV-ROWS: the presentation options, as a config gives them (the double's own values,
+	## not the defaults: the panel must show what the renderer says, whatever it is).
+	var options := {"render.rock_look": "slate", "render.rock_strata": "none", "render.rock.cap": 0.4,
+		"render.rock.grain": 0.28, "render.rock.flecks": 0.125, "render.rock.strata": 0.5,
+		"render.meadow.strength_calm": 0.4, "render.meadow.strength_breezy": 1.0,
+		"render.meadow.strength_lively": 2.0, "render.meadow.sheen": 0.8, "render.meadow.cover_looks": true,
+		"light.torus_haze_enabled": true, "light.torus_haze_start_worlds": 1.25, "light.horizon": "curve",
+		"light.horizon_worlds": 1.5, "drape.cords": false}
+	var cap := 60.0
+	var buildings := true
 
 	func attach(session: SessionDouble) -> void:
 		live = session
@@ -222,6 +232,41 @@ class RendererDouble:
 	func set_plan_view(_on: bool) -> void:
 		pass
 
+	func set_render_option(key: String, value) -> String:
+		calls.append(["set_render_option", key, value])
+		if not options.has(key):
+			return "the presentation config has no option \"%s\"" % key
+		options[key] = value
+		return ""
+
+	func render_option(key: String):
+		return options.get(key)
+
+	func set_frame_cap(fps: float) -> void:
+		cap = fps
+		calls.append(["set_frame_cap", fps])
+
+	func frame_cap() -> float:
+		return cap
+
+	func free_set_edges(value: String) -> String:
+		calls.append(["free_set_edges", value])
+		return ""
+
+	func free_set_primary(value: String) -> String:
+		calls.append(["free_set_primary", value])
+		return ""
+
+	func free_set_sync(value: bool) -> void:
+		calls.append(["free_set_sync", value])
+
+	func set_buildings_enabled(on: bool) -> void:
+		buildings = on
+		calls.append(["set_buildings_enabled", on])
+
+	func buildings_enabled() -> bool:
+		return buildings
+
 	func stats() -> Dictionary:
 		counted += 1
 		return {"free_frames": counted * 30, "frames": counted * 30, "gpu_ms": counted * 30 * 4.0}
@@ -280,6 +325,28 @@ func big_controls(node: Node, out: Array) -> Array:
 	return out
 
 
+## A value for `row` other than `now`: another option, the other side of a switch, or a
+## slider's other end.
+func _another(row: Dictionary, now):
+	match row["type"]:
+		"toggle":
+			return not bool(now)
+		"stops", "options":
+			for o in row["options"]:
+				if not _same(o[0], now):
+					return o[0]
+		"slider":
+			var r: Array = row["range"]
+			return r[0] if now != null and float(now) > (r[0] + r[1]) / 2.0 else r[1]
+	return null
+
+
+func _same(a, b) -> bool:
+	if typeof(a) in [TYPE_INT, TYPE_FLOAT] and typeof(b) in [TYPE_INT, TYPE_FLOAT]:
+		return is_equal_approx(float(a), float(b))
+	return typeof(a) == typeof(b) and a == b
+
+
 func all_controls(node: Node, out: Array) -> Array:
 	if node is Control:
 		out.append(node)
@@ -323,9 +390,27 @@ func run() -> void:
 	var paused_before: bool = main.player_paused
 	var pauses_before := session.pauses
 	check(not panel.visible, "the panel starts closed")
+	renderer.calls.clear()
 	tap(KEY_APOSTROPHE)
 	await frames(3)
 	check(panel.is_visible_in_tree(), "the apostrophe opens the panel")
+	var options_before: Dictionary = renderer.options.duplicate()
+	var sets := renderer.calls.filter(func(c): return c[0] in ["set_render_option", "set_frame_cap",
+		"free_set_edges", "free_set_primary", "free_set_sync", "set_buildings_enabled", "free_set_water", "free_set_stream"])
+	check(sets.is_empty() and renderer.cap == 60.0, "opening the panel sets no Dev option (%s)" % [sets])
+	var dev_shown := {}
+	for row in panel.rows.filter(func(r): return r.has("key")):
+		dev_shown[row["key"]] = panel.shown(row["name"])
+	var mismatched := []
+	for key in dev_shown:
+		var want = renderer.options[key]
+		var got = dev_shown[key]
+		var near: bool = got == want if typeof(want) in [TYPE_BOOL, TYPE_STRING] else absf(float(got) - float(want)) <= 0.051
+		if not near:
+			mismatched.append([key, want, got])
+	check(not dev_shown.is_empty() and mismatched.is_empty(),
+		"the option rows show the renderer's values, not their own (%d rows, mismatched %s)" % [dev_shown.size(), mismatched])
+	check(panel.shown("Frame cap") == 60.0, "and the frame cap the renderer reports (%s)" % [panel.shown("Frame cap")])
 	check(main.player_paused == paused_before and session.pauses == pauses_before,
 		"opening it pauses nothing (paused %s, pause calls %d)" % [main.player_paused, session.pauses - pauses_before])
 	check(not main.overlay_open() and main.world_view.input_enabled,
@@ -422,6 +507,56 @@ func run() -> void:
 		if child is Label and child.text == "restart":
 			mark = true
 	check(mark, "a row that needs a restart is marked so")
+
+	# --- DEV-ROWS: every Dev row ------------------------------------------------------------
+	var dev_rows: Array = panel.rows.filter(func(r): return r["section"] == "Dev")
+	var no_pair := []
+	for row in dev_rows:
+		if not (row.has("get") and row.has("set") and row["get"] is Callable and row["set"] is Callable):
+			no_pair.append(row["name"])
+	check(no_pair.is_empty(), "every Dev row has a getter and a setter (%d rows, missing %s)" % [dev_rows.size(), no_pair])
+	var greyed := dev_rows.filter(func(r): return r.has("enabled") and not r["enabled"].call()).map(func(r): return r["name"])
+	check(greyed.is_empty(), "every Dev row is live with a renderer that has its setter (greyed %s)" % [greyed])
+	var unreached := []
+	var unshown := []
+	for row in dev_rows:
+		if row["name"] in ["Ray queries", "GPU frame handoff"]:
+			continue  # stored in the shell's settings file, checked by DEV-PANEL's own rows
+		var now = panel.shown(row["name"])
+		var next = _another(row, now)
+		renderer.calls.clear()
+		panel.choose(row["name"], next)
+		var reached: bool = not renderer.calls.is_empty()
+		if row["name"] == "Falling water":
+			reached = main.world_view.free_stream == next  # the view's, sent on when its free camera is on
+		if row.has("key"):
+			reached = renderer.calls.size() == 1 and renderer.calls[0][0] == "set_render_option" \
+				and renderer.calls[0][1] == row["key"] and _same(renderer.calls[0][2], next)
+		if not reached:
+			unreached.append([row["name"], next, renderer.calls.duplicate()])
+		if not _same(panel.shown(row["name"]), next):
+			unshown.append([row["name"], next, panel.shown(row["name"])])
+	check(unreached.is_empty(), "each Dev row's change reaches the renderer, with its key and value (%s)" % [unreached])
+	check(unshown.is_empty(), "and the row shows the value set (%s)" % [unshown])
+	check(renderer.options["render.rock_look"] != options_before["render.rock_look"]
+		and renderer.cap != 60.0, "the renderer holds the new rock look and frame cap (%s, %s)" % [renderer.options["render.rock_look"], renderer.cap])
+	var groups := {}
+	for row in dev_rows:
+		groups[row.get("group", "")] = true
+	var subs := all_controls(panel, []).filter(func(c): return c is Label and groups.has(c.text) and c.text != "")
+	check(subs.size() == groups.size() - (1 if groups.has("") else 0),
+		"the Dev rows sit under sub-headers (%s)" % [subs.map(func(c): return c.text)])
+	renderer.calls.clear()
+	renderer.options["render.rock_look"] = "today"
+	panel.refresh()
+	check(panel.shown("Rock look") == "today" and renderer.calls.is_empty(),
+		"a refresh shows the renderer's value again and sets nothing")
+	var refused_before: Dictionary = panel.dev_values.duplicate()
+	renderer.options.erase("drape.cords")
+	panel.choose("Drape cords", not bool(refused_before.get("Drape cords")))
+	check(panel.dev_values.get("Drape cords") == refused_before.get("Drape cords"),
+		"a value the renderer refuses is not remembered")
+	check(stored("rock_look") == null and stored("drape.cords") == null, "and the option rows store nothing in the shell's settings file")
 
 	# --- Closing -------------------------------------------------------------------------
 	tap(KEY_APOSTROPHE)

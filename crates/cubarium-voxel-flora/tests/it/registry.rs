@@ -237,17 +237,23 @@ fn hand_rescaled(voxel_m: f64) -> FloraConfig {
         return config;
     }
     let scale = REFERENCE_VOXEL_M / voxel_m;
+    let k = 1.0 / (scale * scale);
     for species in Species::ALL {
         let sc = config.species_mut(species);
         sc.rooting_depth = scaled(sc.rooting_depth, scale);
         sc.rooting_radius = scaled(sc.rooting_radius, scale);
         sc.substrate_reach_up_down = scaled(sc.substrate_reach_up_down, scale);
         sc.hop = scaled(sc.hop, scale);
+        if sc.ground_cover {
+            sc.wood_max *= k;
+            sc.alive_min *= k;
+            sc.donor_min *= k;
+            sc.propagule_rate *= k;
+        }
     }
     let vc: &mut VineConfig = &mut config.latticevine;
     vc.rooting_depth = scaled(vc.rooting_depth, scale);
     vc.rooting_radius = scaled(vc.rooting_radius, scale);
-    let k = 1.0 / (scale * scale);
     for v in [
         &mut vc.transpiration_m3_per_s,
         &mut vc.assimilation,
@@ -295,13 +301,17 @@ fn the_tag_driven_rescale_matches_the_hand_list() {
 
 #[test]
 fn every_scaled_row_is_one_the_hand_list_named() {
-    // The tags are the hand list: four voxel distances per species, the vine's root box,
-    // and its twelve per-face amounts. Nothing else carries a scale.
+    // The tags are the hand list: four voxel distances per species, four per-face mass
+    // fields per ground-cover species, the vine's root box, and its twelve per-face amounts.
+    let ground_covers = Species::ALL
+        .iter()
+        .filter(|&&s| FloraConfig::default().species(s).ground_cover)
+        .count();
     let scaled: Vec<String> = registry()
         .rows()
         .iter()
         .filter(|r| r.scale != cubarium_voxel::registry::Scale::None)
         .map(|r| r.path.clone())
         .collect();
-    assert_eq!(scaled.len(), 4 * Species::ALL.len() + 2 + 12, "{scaled:#?}");
+    assert_eq!(scaled.len(), 4 * Species::ALL.len() + 4 * ground_covers + 2 + 12, "{scaled:#?}");
 }

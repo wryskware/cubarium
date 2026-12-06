@@ -34,7 +34,10 @@ fn an_upkeep_multiplier_moves_the_walking_price_with_it() {
 /// per-lineage multiplying; the defaults are the shipped prices.
 #[test]
 fn motor_factor_prices_walking_per_lineage() {
-    let base = FaunaConfig::default();
+    // The shipped prices, the animals founded at once as every training world founds them
+    // (ARRIVAL-2, [`EcologyParams::world_params`]).
+    let mut base = FaunaConfig::default();
+    base.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     assert_eq!(EcologyParams::defaults().fauna(), base);
     let mut e = EcologyParams::legacy();
     e.set("founder.motor_factor@frondgrazer", 2.0)

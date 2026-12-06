@@ -93,6 +93,13 @@ pub struct FruitlessPatch {
     pub x: f64,
     pub z: f64,
     pub until_tick: u64,
+    /// **The meal's own** (BONDS-MEAT): remembered by the meal step, a walk to a carcass there
+    /// that did not arrive ([`HuntMemory::remember_meal_fruitless`]); only these give a carcass
+    /// up ([`HuntMemory::is_meal_fruitless`]). A patrol's empty wait or a carrion trail that
+    /// found no carcass is not one: it says nothing about a carcass that lies there now. By
+    /// name; a save without it reads `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meal: bool,
 }
 
 /// A patroller's memory ([`crate::Animal::hunt`]).
@@ -149,7 +156,15 @@ impl HuntMemory {
             .iter_mut()
             .min_by_key(|p| p.until_tick)
             .expect("at least one slot");
-        *slot = FruitlessPatch { x, z, until_tick };
+        *slot = FruitlessPatch { x, z, until_tick, meal: false };
+    }
+
+    /// The meal step's give-up: a carcass at `(x, z)` it walked to and did not reach, remembered
+    /// like any fruitless patch (the patrol avoids it too) and, alone among them, one that
+    /// gives a carcass there up ([`Self::is_meal_fruitless`]).
+    pub fn remember_meal_fruitless(&mut self, x: f64, z: f64, until_tick: u64) {
+        let slot = self.fruitless.iter_mut().min_by_key(|p| p.until_tick).expect("at least one slot");
+        *slot = FruitlessPatch { x, z, until_tick, meal: true };
     }
 
     /// Whether `(x, z)` is within [`HuntConfig::fruitless_radius_m`] of a fruitless patch
@@ -157,6 +172,14 @@ impl HuntMemory {
     pub fn is_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
         let ring = ring.into();
         near_any(&self.fruitless, cfg.fruitless_radius_m, x, z, tick, ring)
+    }
+
+    /// Whether a carcass at `(x, z)` is one the meal step gave up (BONDS-MEAT): within
+    /// [`HuntConfig::fruitless_radius_m`] of a patch its own give-up remembered
+    /// ([`Self::remember_meal_fruitless`]) and still remembered at `tick`.
+    pub fn is_meal_fruitless(&self, cfg: &HuntConfig, x: f64, z: f64, tick: u64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+        let ring = ring.into();
+        self.fruitless.iter().any(|p| p.meal && near_any(std::slice::from_ref(p), cfg.fruitless_radius_m, x, z, tick, ring))
     }
 
     /// Remember a kill at `(x, z)` as a productive place until `until_tick`, over the slot
@@ -168,7 +191,7 @@ impl HuntMemory {
             .iter_mut()
             .min_by_key(|p| p.until_tick)
             .expect("at least one slot");
-        *slot = FruitlessPatch { x, z, until_tick };
+        *slot = FruitlessPatch { x, z, until_tick, meal: false };
         for p in &mut self.fruitless {
             if near_any(std::slice::from_ref(p), cfg.fruitless_radius_m, x, z, tick, ring) {
                 p.until_tick = 0;
@@ -431,6 +454,10 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     }
     // The layer as its base has it, read until the pick.
     let lay = fauna.layer();
+    // BONDS-BATCH3 (Wrysk 2026-12-05: "1, keep off unless in real need like wolves do"): a
+    // hound that minds other packs' ground (`Some(its den)`) chooses no place that reads
+    // foreign to it; one in real need chooses as before. Read once per candidate, at a choice.
+    let keep_off = crate::pack::tactics::patrol_keeps_off(&lay, view, &a);
     // Which foods mark which prey lineage's habitat. COLONIST-BODY: only a lineage the world
     // founds or holds now: a prey neither founded nor placed (the colonist in an ambient
     // world, placed only by a god tool) is no reason to patrol its foods.
@@ -572,6 +599,16 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             unreachable += 1;
             continue;
         }
+        // BONDS-BATCH3: the place it would walk to (the node, on its route; else the square).
+        if keep_off.is_some() {
+            let place = match (sq.node, &route) {
+                (Some((_, j)), Some(r)) => r.graph.centre(j),
+                _ => (x.rem_euclid(ring.x_m), z),
+            };
+            if crate::pack::foreign_at(&lay, &a, place, view) {
+                continue;
+            }
+        }
         let productive = a.hunt.is_productive(&cfg, x, z, tick, ring);
         if productive {
             score *= 1.0 + cfg.success_boost.max(0.0);
@@ -635,6 +672,11 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
                         d >= cfg.patch_min_hop_m && d <= scan.max(cfg.patch_min_hop_m)
                     })
                     .collect();
+                // BONDS-BATCH3: none on foreign ground (read only for the nodes in the hop band).
+                if keep_off.is_some() {
+                    let lay = fauna.layer();
+                    far.retain(|&j| !crate::pack::foreign_at(&lay, &a, r.graph.centre(j), view));
+                }
                 if !far.is_empty() {
                     // PATH-S0: in key order, not index order (the same order today).
                     far.sort_unstable_by_key(|&j| r.graph.node_key(j));
@@ -647,10 +689,20 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             let angle = draw(DOMAIN_EXPLORE, a.id, tick, 2) * std::f64::consts::TAU;
             let r = 0.5 * scan.max(cfg.patch_min_hop_m);
             let depth_m = f64::from(view.config.depth) * v;
-            (
+            let drawn = (
                 (a.pose.x + r * angle.sin()).rem_euclid(ring.x_m),
                 if view.config.topology.wraps_z() { ring.canon(a.pose.x, a.pose.z + r * angle.cos()).unwrap().1 } else { (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)) },
-            )
+            );
+            // BONDS-BATCH3 (OPEN: how a hound with every place foreign "rests"): nothing but
+            // foreign ground in reach, it goes home and waits at its den (the patrol's wait),
+            // choosing again when the wait runs out.
+            match keep_off {
+                Some(den) if crate::pack::foreign_at(&fauna.layer(), &a, drawn, view) => {
+                    fauna.me_mut(i).hunt.patch_face = Some((den.x, den.y, den.z));
+                    ((f64::from(den.x) + 0.5) * v, (f64::from(den.z) + 0.5) * v)
+                }
+                _ => drawn,
+            }
         }
     }
 }
@@ -948,9 +1000,10 @@ fn waypoint<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, graph: &Arc<
 }
 
 /// Whether a mouth of `a` (standing as it is) reaches a **usable carcass**: a dead body of
-/// `remains` holding organic matter ([`crate::body::mouth_remains`], REMAINS).
-pub(crate) fn mouth_on_carcass(remains: &[crate::Remains], view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body) -> bool {
-    !remains.is_empty() && crate::body::mouth_remains(remains, view, &crate::body::mouth_columns(view, &a.pose, geometry), a.site.y).is_some()
+/// `remains` holding organic matter ([`crate::body::mouth_remains`], REMAINS), not of lineage
+/// `left` (its own dead it leaves, [`crate::FounderPhysiology::dead_left`]).
+pub(crate) fn mouth_on_carcass(remains: &[crate::Remains], view: &VoxelView<'_>, a: &crate::Animal, geometry: &crate::Body, left: Option<crate::Founder>) -> bool {
+    !remains.is_empty() && crate::body::mouth_remains(remains, view, &crate::body::mouth_columns(view, &a.pose, geometry), a.site.y, left).is_some()
 }
 
 /// **The meal step** (HUNTER-MEAL, [`HuntConfig::meal_first`]) for the hungry hunter at `i`
@@ -986,7 +1039,40 @@ pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i:
     let v = view.config.voxel_m;
     let geometry = phys.body_at(a.body);
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m;
-    !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry)
+    !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry, phys.dead_left(founder))
+}
+
+/// **Body `i` stands with its mouth on the meat** (BONDS-RIVAL-MEAT2: the meeting's
+/// `resolve_meat`, Wrysk 2026-12-06: "1, mouth on the meat adds resolve"): it eats carrion and
+/// a usable carcass ([`mouth_on_carcass`]'s, not of the lineage it leaves) lies under its mouth
+/// from where it stands when it faces that carcass. Where it stands, not what it does: it keeps
+/// it while it turns in place (a meeting's display turns it to face its rival), whether or not
+/// it is eating or striking now; it loses it when it steps away. Not up a stem, not riding a
+/// body, not perched above the meal. Reads its own body and the remains.
+pub(crate) fn mouth_at_meat(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> bool {
+    let fauna = &fauna.see();
+    let a = &fauna.animals[i];
+    let Some(founder) = a.founder else { return false };
+    let phys = fauna.config.founder(founder);
+    if fauna.remains.is_empty() || a.attached.is_some() || a.mobility.mode == crate::MobilityMode::Climb || !phys.diet.foods().any(|f| f == Food::Carrion) {
+        return false;
+    }
+    let v = view.config.voxel_m;
+    let geometry = phys.body_at(a.body);
+    if a.mobility.mode == crate::MobilityMode::Perched && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m {
+        return false;
+    }
+    let left = phys.dead_left(founder);
+    let ring = view.config.wrap_m();
+    let width = i64::from(view.config.width);
+    fauna.remains.iter().filter(|r| r.edible() && !r.left_by(left)).any(|r| {
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (r.pose.x, r.pose.z));
+        let mut pose = a.pose;
+        if dx * dx + dz * dz > 1e-18 {
+            pose.heading_rad = dx.atan2(dz);
+        }
+        crate::body::mouth_reaches(r, width, &crate::body::mouth_columns(view, &pose, &geometry), a.site.y)
+    })
 }
 
 pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
@@ -1020,6 +1106,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let geometry = phys.body_at(a.body);
+    let left = phys.dead_left(founder);
     let mut m = a.hunt;
     let above_meal = a.mobility.mode == crate::MobilityMode::Perched
         && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m;
@@ -1038,9 +1125,9 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         let list = &fauna.layer().core().remains;
         match only {
             Some(id) => crate::remains::find(list, id).is_some_and(|r| {
-                r.edible() && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
+                r.edible() && !r.left_by(left) && crate::body::mouth_reaches(r, i64::from(view.config.width), &crate::body::mouth_columns(view, &a.pose, &geometry), a.site.y)
             }),
-            None => mouth_on_carcass(list, view, &a, &geometry),
+            None => mouth_on_carcass(list, view, &a, &geometry, left),
         }
     };
     if at_mouth {
@@ -1068,7 +1155,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
     let sites: Vec<Site> = {
         let layer = fauna.layer();
         let list = &layer.core().remains;
-        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible()).map(|r| r.site)).collect()
+        ids.iter().filter_map(|&id| crate::remains::find(list, id).filter(|r| r.edible() && !r.left_by(left)).map(|r| r.site)).collect()
     };
     let near: Vec<(Site, f64)> = sites
         .iter()
@@ -1076,7 +1163,9 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
             let (x, z) = centre(s);
             let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (x, z));
             let d = (dx * dx + dz * dz).sqrt();
-            ((only.is_some() || d <= scan) && !a.hunt.is_fruitless(&cfg, x, z, tick, ring)).then_some((s, d))
+            // BONDS-MEAT: only the meal's own give-up gives a carcass up; a patrol's empty
+            // patch or a spent carrion trail there said nothing of the carcass lying there now.
+            ((only.is_some() || d <= scan) && !a.hunt.is_meal_fruitless(&cfg, x, z, tick, ring)).then_some((s, d))
         })
         .collect();
     if on_stem {
@@ -1137,7 +1226,7 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         m.samples += 1;
         if m.samples >= samples_for(cfg.patrol_give_up_s, cadence_s) {
             let (x, z) = centre(site);
-            m.remember_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
+            m.remember_meal_fruitless(x, z, tick + cubarium_voxel::ticks_at_least_one(cfg.fruitless_memory_s));
             fauna.defer(|f| f.ledger_mut().hunt_fruitless += 1);
             m.mode = HuntMode::Idle;
             m.samples = 0;
