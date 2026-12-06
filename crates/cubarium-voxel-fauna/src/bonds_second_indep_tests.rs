@@ -24,7 +24,7 @@
 mod fixture;
 
 use crate::bonds::{BondKind, Rules};
-use crate::test_social::{make_dependent, set_den, tie};
+use crate::test_social::{make_dependent, set_den, share_odour, tie};
 use crate::{Activity, Command, Fauna, FaunaConfig, Food, Founder, StartingStores, State};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
@@ -172,6 +172,8 @@ impl Scene {
         });
     }
 
+    /// `x` and `y` packmates: companions at full strength and (BONDS-ODOUR: a pack is the
+    /// odour it shares) one odour, `y` taking `x`'s.
     fn companions(&mut self, x: u64, y: u64) {
         let r = Rules::of(self.f.config(), VH).expect("rules");
         let now = self.f.tick;
@@ -179,6 +181,7 @@ impl Scene {
             cx.side.bonds.entry(x).or_default().note(y, BondKind::Companion, 1.0, now, &r, 0);
             cx.side.bonds.entry(y).or_default().note(x, BondKind::Companion, 1.0, now, &r, 0);
         });
+        share_odour(&mut self.f, x, y);
     }
 
     fn hold_at(&mut self, id: u64, den: Site, since: u64) {
@@ -257,7 +260,8 @@ impl Scene {
 /// A pack of four grown hounds and (with [`Litter::Pups`]) a pup: the litter's pair `c1`
 /// (carrier) and `c2` on the litter's den with their litter; the pair under test `a`, `b`
 /// mated, also on the litter's den, neither with a litter. Every grown hound is a packmate of
-/// every other at full strength. `pair_first`: the pair under test has the lower ids.
+/// every other at full strength, all of one odour. `pair_first`: the pair under test has the
+/// lower ids.
 fn pack(litter: Litter, pair_first: bool, open: bool) -> Scene {
     let mut f = Fauna::new(config(open));
     f.set_births_enabled(false);
@@ -300,6 +304,9 @@ fn pack(litter: Litter, pair_first: bool, open: bool) -> Scene {
         }
     }
     // The fixture's facts, checked rather than assumed.
+    for &x in &grown {
+        assert!(crate::pack::packmate(&s.f, s.a, x) || x == s.a, "fixture: one pack by odour");
+    }
     assert_eq!(crate::bonded::living_mate(&s.f, s.a), Some(s.b), "fixture: a and b are mates");
     assert_eq!(crate::bonded::living_mate(&s.f, s.c1), Some(s.c2), "fixture: c1 and c2 are mates");
     let year = s.w.view().year().expect("fixture: the world keeps a biological year");

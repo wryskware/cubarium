@@ -1,6 +1,6 @@
 //! **Test support for bonded groups** (BONDS stage 1): what the crate's tests used the stored
 //! pack for — a group's members and den, a dependent young, two bodies as packmates — done
-//! through the bodies' own bonds, pedigree and den. Tests only.
+//! through the bodies' own bonds, odour, pedigree and den. Tests only.
 
 use cubarium_voxel_flora::Site;
 
@@ -25,8 +25,29 @@ pub(crate) fn set_den(fauna: &mut Fauna, id: u64, den: Option<Site>) {
     fauna.lane(|cx| cx.side.place_memory.entry(id).or_default().set_den(den, now));
 }
 
+/// Bodies `a` and `b` made one pack by odour (BONDS-ODOUR): `b` takes `a`'s odour, or `a`
+/// takes `b`'s when only `b` has one, or both take the one key of `a`'s own label when neither
+/// has one.
+pub(crate) fn share_odour(fauna: &mut Fauna, a: u64, b: u64) {
+    fauna.lane(|cx| {
+        let (oa, ob) = (cx.side.odour.get(&a).copied(), cx.side.odour.get(&b).copied());
+        let smell = oa.or(ob).unwrap_or_else(|| crate::odour::Odour::of_key(crate::FOUNDING_GROUP_TAG | a));
+        cx.side.odour.insert(a, smell);
+        cx.side.odour.insert(b, smell);
+    });
+}
+
+/// Body `id`'s odour set to the one key `key` (a pack of its own, or a fixture's other pack).
+pub(crate) fn set_odour(fauna: &mut Fauna, id: u64, key: u64) {
+    fauna.lane(|cx| {
+        cx.side.odour.insert(id, crate::odour::Odour::of_key(key));
+    });
+}
+
 /// Bodies `a` and `b` tied both ways at full strength as `kind` from `a`'s side (`Companion`
-/// both ways, or `Mate` both ways, or `Young` for `a` and `Parent` for `b`), met now.
+/// both ways, or `Mate` both ways, or `Young` for `a` and `Parent` for `b`), met now. Any
+/// kind but a rival's also makes them one pack ([`share_odour`]), as a full tie did before
+/// packs were read by odour.
 pub(crate) fn tie(fauna: &mut Fauna, a: u64, b: u64, kind: BondKind) {
     let now = fauna.tick();
     let f = fauna.animals().iter().find(|x| x.id == a).and_then(|x| x.founder).unwrap_or(Founder::Chorister);
@@ -41,6 +62,9 @@ pub(crate) fn tie(fauna: &mut Fauna, a: u64, b: u64, kind: BondKind) {
         cx.side.bonds.entry(a).or_default().note(b, kind, 1.0, now, &r, if kind.is_care() { care } else { 0 });
         cx.side.bonds.entry(b).or_default().note(a, back, 1.0, now, &r, if kind.is_care() { care } else { 0 });
     });
+    if !matches!(kind, BondKind::Rival { .. }) {
+        share_odour(fauna, a, b);
+    }
 }
 
 /// **Body `young` made `carrier`'s dependent young** (it was a pack's pup): its recorded mother
@@ -98,12 +122,14 @@ pub(crate) fn pair(fauna: &Fauna) -> Option<(u64, u64)> {
     Some((c, crate::bonded::living_mate(fauna, c)?))
 }
 
-/// Body `id` cut out of every group: its own bonds and den gone, and every other body's slot
-/// for it forgotten (it was a body with no pack).
+/// Body `id` cut out of every group: its own bonds and den gone, its odour a pack of its own
+/// (BONDS-ODOUR2: every Veilhound carries one), and every other body's slot for it forgotten
+/// (it was a body with no pack).
 pub(crate) fn detach(fauna: &mut Fauna, id: u64) {
     set_den(fauna, id, None);
     fauna.lane(|cx| {
         cx.side.bonds.remove(&id);
+        cx.side.odour.insert(id, crate::odour::arrival_odour(id));
         let peers: Vec<u64> = cx.side.bonds.iter().map(|(k, _)| *k).collect();
         for p in peers {
             if let Some(b) = cx.side.bonds.get_mut(&p) {
@@ -113,14 +139,17 @@ pub(crate) fn detach(fauna: &mut Fauna, id: u64) {
     });
 }
 
-/// A fresh scent mark of body `marker` laid now on face `s`'s cell (the Veilhound's rules).
+/// A fresh scent mark of body `marker`'s pack odour laid now on face `s`'s cell (the
+/// Veilhound's rules); a marker with no odour (a body id no body holds) lays the one key of
+/// its id, a pack no body carries.
 pub(crate) fn mark(fauna: &mut Fauna, view: &cubarium_voxel::VoxelView<'_>, s: Site, marker: u64) {
     let Some(r) = Rules::of(fauna.config(), Founder::Chorister) else { return };
     let v = view.config.voxel_m;
     let (x, z) = crate::pack::centre(s, v);
     let cell = crate::marks::MarkCell::at(x, z, f64::from(view.config.width) * v, r.social.mark_cell_m);
     let now = fauna.tick();
-    fauna.marks.lay(&r, cell, marker, now);
+    let odour = fauna.side().odour.get(&marker).copied().unwrap_or(crate::odour::Odour::of_key(marker));
+    fauna.marks.lay(&r, cell, &odour, now);
 }
 
 /// Whether any hound holds a target (it was the pack record's target).

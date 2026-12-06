@@ -1,28 +1,33 @@
-//! **Identified scent marks** (BONDS stage 1, the bond plan of 2026-12-04 §2 "Marks" and
-//! "Reading a mark"): who marked a patch of ground, and when. Unlike the scent field
-//! ([`crate::scent`], diffusing levels that never name an individual) a mark names its marker,
-//! never diffuses, and only fades, at read time.
+//! **Pack scent marks** (BONDS stage 1, the bond plan of 2026-12-04 §2 "Marks"; BONDS-ODOUR,
+//! Wrysk 2026-12-06: a scent mark carries the pack's odour): which pack marked a patch of
+//! ground, and when. Unlike the scent field ([`crate::scent`], diffusing levels that name no
+//! pack) a mark carries its marker's whole pack odour ([`crate::odour::Odour`], every key and
+//! weight), never diffuses, and only fades, at read time.
 //!
 //! - **The field** ([`MarkField`]): a sparse map from a column cell (`social.mark_cell_m` on a
-//!   side, x wrapping round the world, height ignored) to at most [`PER_CELL`] marks, each a
-//!   marker id and the tick it was laid. Cells nobody marked hold nothing.
-//! - **Laying** ([`MarkField::lay`]): in its cell a new mark replaces the same marker's, then
+//!   side, x wrapping round the world, height ignored) to at most [`PER_CELL`] marks, each an
+//!   odour and the tick it was laid. Cells nobody marked hold nothing.
+//! - **Laying** ([`MarkField::lay`]): in its cell a new mark replaces its own pack's (the mark
+//!   whose odour matches the marker's by the overlap rule, the closest match: any packmate
+//!   refreshes its pack's mark, and the refreshed mark carries the refresher's odour), then
 //!   takes an empty entry, then replaces the most faded (the oldest). It writes the shared
 //!   field, so its caller lays **in a serial lane, in body order** (the sense pass's fold).
 //! - **Reading** ([`MarkField::read`]): each mark with its fade, `0.5^(age / half_life)`; a
 //!   mark counts while that is above `mark_fresh`.
-//! - **Classing** ([`MarkField::classify`]): through the reader's own bond slots only — self;
-//!   packmate (a tie, not a rival's, at `group_level` or above); known neighbour (a rival, or
-//!   any other tie below `group_level`); stranger (no live slot). Two readers with different
-//!   slots class one mark differently. Distance from home is never read.
-//! - **Saved by name** as `(cell, marker, laid)` rows with the cell size; a changed cell knob
-//!   drops the marks, as the scent field drops its levels.
+//! - **Classing** ([`MarkField::classify`]): by the same overlap rule and knob that class a
+//!   hound ([`crate::odour::same_pack`], `social.odour_match`): its pack's ground when the
+//!   mark's odour matches the reader's, foreign when it does not. A mark outlives its marker:
+//!   it is its pack's, not the body's. Distance from home is never read.
+//! - **Saved by name** as `(cell, laid, [(key, weight)])` rows (only the keys a mark carries)
+//!   with the cell size; a changed cell knob drops the marks, as the scent field drops its
+//!   levels.
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::DT;
-use crate::bonds::{BondKind, Bonds, Rules};
+use crate::bonds::Rules;
+use crate::odour::Odour;
 
 /// The most marks one cell holds.
 pub const PER_CELL: usize = 4;
@@ -42,44 +47,32 @@ impl MarkCell {
 }
 
 /// One mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
-    pub marker: u64,
+    /// Its marker's pack odour, whole.
+    pub odour: Odour,
     pub laid: u64,
 }
 
-/// **A mark's class** to one reader (module note).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MarkClass {
-    Own,
-    Packmate,
-    Neighbour,
-    Stranger,
-}
-
-/// **What a reader makes of a cell** ([`MarkField::classify`]): the freshest fade per class
-/// among the cell's fresh marks (0: none of that class).
+/// **What a reader makes of a cell** ([`MarkField::classify`]): the freshest fade among the
+/// cell's fresh marks of its own pack's odour, and among those of other odours (0: none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ground {
     #[serde(default)]
     pub own: f64,
     #[serde(default)]
-    pub packmate: f64,
-    #[serde(default)]
-    pub neighbour: f64,
-    #[serde(default)]
-    pub stranger: f64,
+    pub foreign: f64,
 }
 
 impl Ground {
-    /// Its own ground: a fresh mark of its own or a packmate's.
+    /// Its own ground: a fresh mark of its pack's odour.
     pub fn is_own(&self) -> bool {
-        self.own > 0.0 || self.packmate > 0.0
+        self.own > 0.0
     }
 
-    /// Foreign ground: fresh neighbours' or strangers' marks, and no own mark.
+    /// Foreign ground: fresh marks of other odours, and none of its pack's.
     pub fn is_foreign(&self) -> bool {
-        !self.is_own() && (self.neighbour > 0.0 || self.stranger > 0.0)
+        !self.is_own() && self.foreign > 0.0
     }
 }
 
@@ -112,29 +105,48 @@ impl MarkField {
         self.cell_m == r.social.mark_cell_m
     }
 
-    /// **A mark laid** by `marker` in `cell` at tick `now` (module note). The shared field: its
-    /// caller lays in a serial lane, in body order. A field laid at another cell size is
-    /// cleared first.
-    pub fn lay(&mut self, r: &Rules, cell: MarkCell, marker: u64, now: u64) {
+    /// The entry of `cell` holding `odour`'s pack's mark: the mark whose odour matches it at
+    /// `odour_match` ([`crate::odour::same_pack`]), the closest (the earlier entry on a tie).
+    fn own_entry(&self, r: &Rules, cell: MarkCell, odour: &Odour) -> Option<usize> {
+        let entries = self.cells.get(&cell)?;
+        let mut best: Option<(usize, f64)> = None;
+        for (i, m) in entries.iter().enumerate() {
+            let Some(m) = m else { continue };
+            if !crate::odour::same_pack(r, Some(&m.odour), Some(odour)) {
+                continue;
+            }
+            let o = m.odour.overlap(odour);
+            if best.is_none_or(|(_, b)| o > b) {
+                best = Some((i, o));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// **A mark of pack odour `odour` laid** in `cell` at tick `now` (module note). The shared
+    /// field: its caller lays in a serial lane, in body order. A field laid at another cell size
+    /// is cleared first.
+    pub fn lay(&mut self, r: &Rules, cell: MarkCell, odour: &Odour, now: u64) {
         if !self.current(r) {
             self.cells.clear();
             self.cell_m = r.social.mark_cell_m;
         }
+        let own = self.own_entry(r, cell, odour);
         let entries = self.cells.entry(cell).or_insert([None; PER_CELL]);
-        let i = entries
-            .iter()
-            .position(|m| m.is_some_and(|m| m.marker == marker))
+        let i = own
             .or_else(|| entries.iter().position(Option::is_none))
             .unwrap_or_else(|| (0..PER_CELL).min_by_key(|&i| (entries[i].map_or(0, |m| m.laid), i)).unwrap_or(0));
-        entries[i] = Some(Mark { marker, laid: now });
+        entries[i] = Some(Mark { odour: *odour, laid: now });
     }
 
-    /// The tick `marker` last marked `cell` (for its refresh), if its mark is still there.
-    pub fn laid_by(&self, r: &Rules, cell: MarkCell, marker: u64) -> Option<u64> {
+    /// The tick `odour`'s pack last marked `cell` (for its refresh), if its mark is still
+    /// there (the mark [`MarkField::lay`] would refresh).
+    pub fn laid_by(&self, r: &Rules, cell: MarkCell, odour: &Odour) -> Option<u64> {
         if !self.current(r) {
             return None;
         }
-        self.cells.get(&cell)?.iter().flatten().find(|m| m.marker == marker).map(|m| m.laid)
+        let i = self.own_entry(r, cell, odour)?;
+        self.cells.get(&cell)?[i].map(|m| m.laid)
     }
 
     /// **The marks of `cell` at tick `now`**, each with its fade `0.5^(age / half_life)`, in
@@ -149,42 +161,32 @@ impl MarkField {
         })
     }
 
-    /// **`cell` as `reader` reads it** at tick `now`, through its own bond table `bonds`
-    /// (module note): the freshest fade per class among the fresh marks.
-    pub fn classify(&self, r: &Rules, cell: MarkCell, now: u64, reader: u64, bonds: Option<&Bonds>) -> Ground {
+    /// **`cell` as a reader of pack odour `odour` reads it** at tick `now` (module note): the
+    /// freshest fade of the fresh marks its odour matches and of those it does not. A reader
+    /// with no odour (`None`) has no ground of its own.
+    pub fn classify(&self, r: &Rules, cell: MarkCell, now: u64, odour: Option<&Odour>) -> Ground {
         let mut g = Ground::default();
         for (m, fade) in self.read(r, cell, now).filter(|&(_, f)| f > r.social.mark_fresh) {
-            let slot = match class_of(r, now, reader, bonds, m.marker) {
-                MarkClass::Own => &mut g.own,
-                MarkClass::Packmate => &mut g.packmate,
-                MarkClass::Neighbour => &mut g.neighbour,
-                MarkClass::Stranger => &mut g.stranger,
-            };
+            let slot = if crate::odour::same_pack(r, Some(&m.odour), odour) { &mut g.own } else { &mut g.foreign };
             *slot = slot.max(fade);
         }
         g
     }
 
-    /// Every mark as saved: `(cell, marker, laid)` in cell order, each cell's in its order.
-    fn rows(&self) -> Vec<(u64, u64, u64)> {
+    /// Every mark as saved: `(cell, laid, [(key, weight)])` in cell order, each cell's in its
+    /// order, only the keys it carries.
+    fn rows(&self) -> Vec<SavedMark> {
         let mut cells: Vec<_> = self.cells.iter().collect();
         cells.sort_unstable_by_key(|(c, _)| **c);
-        cells.into_iter().flat_map(|(c, e)| e.iter().flatten().map(move |m| (c.0, m.marker, m.laid))).collect()
+        cells
+            .into_iter()
+            .flat_map(|(c, e)| e.iter().flatten().map(move |m| (c.0, m.laid, m.odour.saved())))
+            .collect()
     }
 }
 
-/// **`marker`'s class to `reader`** at tick `now`, through the reader's own slots (module note).
-pub fn class_of(r: &Rules, now: u64, reader: u64, bonds: Option<&Bonds>, marker: u64) -> MarkClass {
-    if marker == reader {
-        return MarkClass::Own;
-    }
-    match bonds.and_then(|t| t.get(marker, now, r)) {
-        None => MarkClass::Stranger,
-        Some(b) if matches!(b.kind, BondKind::Rival { .. }) => MarkClass::Neighbour,
-        Some(b) if b.read(now, r) >= r.social.group_level => MarkClass::Packmate,
-        Some(_) => MarkClass::Neighbour,
-    }
-}
+/// One mark in a save: its cell, the tick it was laid, its odour's keys and weights.
+type SavedMark = (u64, u64, Vec<(u64, f32)>);
 
 /// The field in a save (module note).
 #[derive(Serialize, Deserialize)]
@@ -192,7 +194,7 @@ struct SavedMarks {
     #[serde(default)]
     cell_m: f64,
     #[serde(default)]
-    marks: Vec<(u64, u64, u64)>,
+    marks: Vec<SavedMark>,
 }
 
 impl Serialize for MarkField {
@@ -205,10 +207,11 @@ impl<'de> Deserialize<'de> for MarkField {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let saved = SavedMarks::deserialize(d)?;
         let mut f = MarkField { cell_m: saved.cell_m, cells: FxHashMap::default() };
-        for (c, marker, laid) in saved.marks {
+        for (c, laid, keys) in saved.marks {
+            let odour = Odour::of_entries(&keys);
             let e = f.cells.entry(MarkCell(c)).or_insert([None; PER_CELL]);
             if let Some(slot) = e.iter_mut().find(|m| m.is_none()) {
-                *slot = Some(Mark { marker, laid });
+                *slot = Some(Mark { odour, laid });
             }
         }
         Ok(f)
@@ -230,22 +233,30 @@ mod tests {
         Rules { social: Social::VEILHOUND, day_s: 720.0 }
     }
 
+    /// The one-key odour of `k`.
+    fn o(k: u64) -> Odour {
+        Odour::of_key(k)
+    }
+
+    fn keys_of(f: &MarkField, r: &Rules, c: MarkCell, now: u64) -> Vec<u64> {
+        f.read(r, c, now).filter_map(|(m, _)| m.odour.key()).collect()
+    }
+
     #[test]
-    fn a_cell_holds_four_and_refreshes_the_same_marker_in_place() {
+    fn a_cell_holds_four_and_refreshes_the_same_key_in_place() {
         let r = rules();
         let mut f = MarkField::default();
         let c = MarkCell::at(1.0, 1.0, 100.0, r.social.mark_cell_m);
         for (i, m) in [10, 11, 12, 13].into_iter().enumerate() {
-            f.lay(&r, c, m, i as u64);
+            f.lay(&r, c, &o(m), i as u64);
         }
-        f.lay(&r, c, 11, 50);
+        f.lay(&r, c, &o(11), 50);
         let marks: Vec<Mark> = f.read(&r, c, 50).map(|(m, _)| m).collect();
         assert_eq!(marks.len(), 4);
-        assert_eq!(marks[1], Mark { marker: 11, laid: 50 }, "refreshed in place");
-        // A fifth marker replaces the most faded (10, laid at 0).
-        f.lay(&r, c, 14, 60);
-        let markers: Vec<u64> = f.read(&r, c, 60).map(|(m, _)| m.marker).collect();
-        assert_eq!(markers, vec![14, 11, 12, 13]);
+        assert_eq!(marks[1], Mark { odour: o(11), laid: 50 }, "refreshed in place");
+        // A fifth pack replaces the most faded (10, laid at 0).
+        f.lay(&r, c, &o(14), 60);
+        assert_eq!(keys_of(&f, &r, c, 60), vec![14, 11, 12, 13]);
     }
 
     #[test]
@@ -260,43 +271,69 @@ mod tests {
         let r = rules();
         let mut f = MarkField::default();
         let c = MarkCell(0);
-        f.lay(&r, c, 1, 0);
+        f.lay(&r, c, &o(1), 0);
         let half = ((r.social.mark_half_life_days * r.day_s) / DT).round() as u64;
         let (_, fade) = f.read(&r, c, half).next().unwrap();
         assert!((fade - 0.5).abs() < 1e-9);
     }
 
     #[test]
-    fn one_mark_is_classed_differently_by_two_readers() {
+    fn a_mark_is_its_packs_ground_and_foreign_to_any_other_odour() {
         let r = rules();
         let mut f = MarkField::default();
         let c = MarkCell(5);
-        f.lay(&r, c, 1, 0);
-        // Reader 2 is 1's packmate; reader 3 knows 1 a little; reader 4 never met it.
-        let mut b2 = Bonds::default();
-        b2.note(1, BondKind::Companion, 0.9, 0, &r, 0);
-        let mut b3 = Bonds::default();
-        b3.note(1, BondKind::Companion, 0.3, 0, &r, 0);
-        let g1 = f.classify(&r, c, 1, 1, None);
-        let g2 = f.classify(&r, c, 1, 2, Some(&b2));
-        let g3 = f.classify(&r, c, 1, 3, Some(&b3));
-        let g4 = f.classify(&r, c, 1, 4, None);
-        assert!(g1.own > 0.0 && g1.is_own());
-        assert!(g2.packmate > 0.0 && g2.is_own());
-        assert!(g3.neighbour > 0.0 && g3.is_foreign());
-        assert!(g4.stranger > 0.0 && g4.is_foreign());
+        // Pack 1 marks; a reader of odour 1 (any packmate, the marker or not) reads its own
+        // ground; a reader of odour 2 reads foreign ground; one with no odour has no own ground.
+        f.lay(&r, c, &o(1), 0);
+        let mine = f.classify(&r, c, 1, Some(&o(1)));
+        let theirs = f.classify(&r, c, 1, Some(&o(2)));
+        let none = f.classify(&r, c, 1, None);
+        assert!(mine.is_own() && !mine.is_foreign());
+        assert!(theirs.is_foreign() && !theirs.is_own());
+        assert!(none.is_foreign());
+        // A packmate's mark over a foreign one makes the cell its own again.
+        f.lay(&r, c, &o(2), 1);
+        assert!(f.classify(&r, c, 1, Some(&o(1))).is_own());
         // A mark past freshness counts for no one.
         let stale = ((r.social.mark_half_life_days * r.day_s * 3.0) / DT) as u64;
-        assert_eq!(f.classify(&r, c, stale, 4, None), Ground::default());
+        assert_eq!(f.classify(&r, c, stale, Some(&o(2))), Ground::default());
+    }
+
+    #[test]
+    fn a_mark_is_classed_by_the_overlap_rule_not_by_its_heaviest_key() {
+        // BONDS-ODOUR2 follow-up 1. The knob at 0.6: a blended marker (A 0.55, B 0.45) and a
+        // reader (B 0.55, A 0.45) share 0.9 though their heaviest keys differ: own ground. A
+        // reader of B alone shares 0.45: foreign. A reader of A alone shares 0.55: foreign.
+        let r = rules();
+        assert!((r.social.odour_match - 0.6).abs() < 1e-9, "fixture: worked at odour_match 0.6");
+        let (a, b) = (1, 2);
+        let marker = Odour::from_weights([(a, 0.55), (b, 0.45)]);
+        let reader = Odour::from_weights([(b, 0.55), (a, 0.45)]);
+        assert_ne!(marker.key(), reader.key(), "fixture: heaviest keys differ");
+        let mut f = MarkField::default();
+        let c = MarkCell(9);
+        f.lay(&r, c, &marker, 0);
+        assert!(f.classify(&r, c, 1, Some(&reader)).is_own(), "overlap 0.9: own");
+        assert!(f.classify(&r, c, 1, Some(&o(b))).is_foreign(), "overlap 0.45: foreign");
+        assert!(f.classify(&r, c, 1, Some(&o(a))).is_foreign(), "overlap 0.55: foreign");
+        // The reader refreshes that mark in place (its pack's), carrying its own odour now.
+        assert_eq!(f.laid_by(&r, c, &reader), Some(0));
+        f.lay(&r, c, &reader, 7);
+        let marks: Vec<Mark> = f.read(&r, c, 7).map(|(m, _)| m).collect();
+        assert_eq!(marks, vec![Mark { odour: reader, laid: 7 }], "one mark, refreshed");
+        // Another pack's mark goes beside it, not over it.
+        f.lay(&r, c, &o(3), 8);
+        assert_eq!(f.read(&r, c, 8).count(), 2);
+        assert_eq!(f.laid_by(&r, c, &o(b)), None, "B alone has no mark of its pack here");
     }
 
     #[test]
     fn the_field_round_trips_by_name_and_a_changed_cell_size_drops_it() {
         let r = rules();
         let mut f = MarkField::default();
-        f.lay(&r, MarkCell(3), 1, 5);
-        f.lay(&r, MarkCell(3), 2, 6);
-        f.lay(&r, MarkCell(9), 1, 7);
+        f.lay(&r, MarkCell(3), &o(1), 5);
+        f.lay(&r, MarkCell(3), &o(2), 6);
+        f.lay(&r, MarkCell(9), &Odour::from_weights([(1, 0.7), (4, 0.2), (5, 0.1)]), 7);
         let bytes = cubarium_voxel::statecodec::encode(&f);
         let back: MarkField = cubarium_voxel::statecodec::decode(&bytes).unwrap();
         assert_eq!(back, f);

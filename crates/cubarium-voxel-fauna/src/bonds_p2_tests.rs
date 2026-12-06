@@ -146,28 +146,46 @@ fn suitors() -> (Fauna, u64, u64, u64) {
     (f, a, b, c)
 }
 
-/// **Mate choice prefers the least related, and takes a sibling only after its patience; a
-/// parent and its own young never** (decision 2).
+/// **Mate choice prefers the least related; a full sibling never, a half sibling only after
+/// its patience; a parent and its own young never** (decision 2; BONDS-ODOUR, Wrysk
+/// 2026-12-06: relatedness `kin_bar_r` (0.5) or more never pairs, a lesser relative from
+/// `kin_close_r` (0.25) keeps the wait; this test took a full sibling after the wait before).
 #[test]
-fn mate_choice_prefers_the_least_related_and_a_sibling_only_after_patience() {
+fn mate_choice_prefers_the_least_related_never_a_sibling_and_a_half_sibling_only_after_patience() {
     let (f, a, b, c) = suitors();
     let ka = f.side().kin[&a];
     let kb = f.side().kin[&b];
-    assert!(crate::kin::relatedness(a, &ka, b, &kb) >= f.config().founder(VH).social.unwrap().kin_close_r, "fixture: close kin");
+    let social = f.config().founder(VH).social.unwrap();
+    let r_ab = crate::kin::relatedness(a, &ka, b, &kb);
+    assert!(r_ab >= social.kin_bar_r, "fixture: full siblings ({r_ab})");
     assert_eq!(crate::bonded::first_choice(&f, a), Some(c), "the unrelated suitor first");
-    // Without `c`, the sibling only once `a` has waited its patience.
+    let day_s = crate::bonds::Rules::of(f.config(), VH).unwrap().day_s;
+    let patient = (social.kin_patience_days * day_s / crate::DT).ceil() as u64 + 1;
+    let wait = |f: &mut Fauna| {
+        for id in [a, b] {
+            animal_mut(f, id).age_ticks = patient;
+        }
+    };
+    // Without `c`, the full sibling never, before the wait or after it.
     let mut f2 = f.clone();
     crate::test_social::detach(&mut f2, c);
-    assert_eq!(crate::bonded::first_choice(&f2, a), None, "a sibling before patience");
-    let s = f2.config().founder(VH).social.unwrap();
-    let day_s = crate::bonds::Rules::of(f2.config(), VH).unwrap().day_s;
-    let patient = (s.kin_patience_days * day_s / crate::DT).ceil() as u64 + 1;
-    for id in [a, b] {
-        animal_mut(&mut f2, id).age_ticks = patient;
-    }
-    assert_eq!(crate::bonded::first_choice(&f2, a), Some(b), "the sibling after patience");
+    assert_eq!(crate::bonded::first_choice(&f2, a), None, "a full sibling before patience");
+    wait(&mut f2);
+    assert_eq!(crate::bonded::first_choice(&f2, a), None, "a full sibling never, however patient");
+    // `b` a half sibling (one parent shared, r 0.25): only once `a` has waited its patience.
+    let mut f4 = f.clone();
+    crate::test_social::detach(&mut f4, c);
+    let q2 = (1u64 << 61) | 0x30;
+    f4.lane(|cx| {
+        cx.side.kin.insert(b, Kin::of_birth(b, (ka.parents[0], None), Some((q2, None))));
+    });
+    let r_half = crate::kin::relatedness(a, &ka, b, &f4.side().kin[&b]);
+    assert!(r_half >= social.kin_close_r && r_half < social.kin_bar_r, "fixture: half siblings ({r_half})");
+    assert_eq!(crate::bonded::first_choice(&f4, a), None, "a half sibling before patience");
+    wait(&mut f4);
+    assert_eq!(crate::bonded::first_choice(&f4, a), Some(b), "the half sibling after patience");
     // A parent and its own young: never, however patient.
-    let mut f3 = f2.clone();
+    let mut f3 = f4.clone();
     f3.lane(|cx| {
         cx.side.kin.insert(b, Kin::of_birth(b, (a, Some(&ka)), None));
     });
@@ -220,17 +238,18 @@ fn a_pair_settles_only_on_unmarked_ground() {
     assert!(!crate::pack::foreign_to(&f, &animal(&f, a), marked, &w.view()), "the den taken is not foreign ground");
 }
 
-/// **A loner holds no den and never marks; a hound of a group does** (plan §2): a lone
-/// introduced hound and a founded one, awake, over the same steps.
+/// **A loner holds no den and never marks; a mated hound of a group does** (plan §2;
+/// BONDS-ODOUR2, Wrysk 2026-12-06: only a hound with a mate marks): a lone introduced hound
+/// and a founded pair, awake, over the same steps.
 #[test]
-fn a_loner_never_marks_and_a_grouped_hound_does() {
+fn a_loner_never_marks_and_a_mated_hound_of_a_group_does() {
     let w = clock_off(75);
     let mut flora = Flora::new(FloraConfig::default());
     for grouped in [false, true] {
         let mut f = Fauna::new(config());
         f.set_births_enabled(false);
         let id = if grouped {
-            f.found_group(&w, den(), VH, StartingStores::FULL, EAST, 1)[0]
+            f.found_group(&w, den(), VH, StartingStores::FULL, EAST, 2)[0]
         } else {
             introduce(&mut f, &w, VH, StartingStores::FULL)
         };

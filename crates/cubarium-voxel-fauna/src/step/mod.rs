@@ -628,6 +628,10 @@ mod hunt_meal_tests;
 #[cfg(test)]
 #[path = "../bonds_life_indep_tests.rs"]
 mod bonds_life_indep_tests;
+// BONDS-ODOUR: the pack odour on the sense pass.
+#[cfg(test)]
+#[path = "../bonds_odour_tests.rs"]
+mod bonds_odour_tests;
 // ECO-LJ-YOUNG: hostless lanternjaw young scavenge free (Wrysk 2026-11-30), on the stepped rules.
 #[cfg(test)]
 #[path = "../lj_young_tests.rs"]

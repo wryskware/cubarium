@@ -96,8 +96,8 @@ fn a_save_keeps_bonds_kin_dens_and_marks() {
     let (mut fauna, g1, _, d1, _) = two_groups();
     let rules = Rules::of(fauna.config(), VEILHOUND).unwrap();
     let tick = fauna.tick;
-    fauna.core_mut().marks.lay(&rules, MarkCell(7), g1[0], tick);
-    fauna.core_mut().marks.lay(&rules, MarkCell(7), g1[1], tick);
+    fauna.core_mut().marks.lay(&rules, MarkCell(7), &crate::odour::Odour::of_key(g1[0]), tick);
+    fauna.core_mut().marks.lay(&rules, MarkCell(7), &crate::odour::Odour::of_key(g1[1]), tick);
     let loaded = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("it loads");
     for a in fauna.animals() {
         assert_eq!(loaded.side().bonds.get(&a.id), fauna.side().bonds.get(&a.id));

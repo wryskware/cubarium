@@ -66,9 +66,10 @@ fn den_placed(world: &World, flora: &Flora, fauna: &Fauna, place: &dyn Fn(&World
 
 /// **Founding and arrival keep off ground freshly marked by another hound.** A world with
 /// grazers to hunt and no Veilhound. Placed on it as it is, the first group's den is `D`. A
-/// lone Veilhound founded on `D` and stepped lays its marks there, and is then removed (no den
-/// is remembered by any living hound, only the marks remain): placed again, by the founding
-/// call and by arrival, the group's den is elsewhere, on a face with no fresh mark.
+/// founded pair on `D` (BONDS-ODOUR2: only a hound with a mate marks) is stepped until it lays
+/// its marks there, and is then removed (no den is remembered by any living hound, only the
+/// marks remain): placed again, by the founding call and by arrival, the group's den is
+/// elsewhere, on a face with no fresh mark.
 #[test]
 fn founding_and_arrival_do_not_place_a_den_on_freshly_marked_ground() {
     let mut cfg = empty_roster();
@@ -89,19 +90,20 @@ fn founding_and_arrival_do_not_place_a_den_on_freshly_marked_ground() {
     // Marks laid by a hound of the layer, on `d`.
     let mut marked = fauna.clone();
     let mut fl = flora.clone();
-    let marker = marked.found_group(&world, d, VH, StartingStores::FULL, 0.0, 1);
-    assert_eq!(marker.len(), 1, "fixture: a lone hound founded on the den");
-    let m = marker[0];
+    let marker = marked.found_group(&world, d, VH, StartingStores::FULL, 0.0, 2);
+    assert_eq!(marker.len(), 2, "fixture: a pair founded on the den");
     let mut laid = false;
     for _ in 0..40 {
         marked.step_with(&world, &mut fl, 1);
-        if marked.fresh_markers_at(VH, d, &world.view()).contains(&m) {
+        if !marked.fresh_markers_at(VH, d, &world.view()).is_empty() {
             laid = true;
             break;
         }
     }
-    assert!(laid, "fixture: the hound marked its den's ground");
-    marked.remove_body(m).expect("the marker is removed");
+    assert!(laid, "fixture: the pair marked its den's ground");
+    for &m in &marker {
+        marked.remove_body(m).expect("the marker is removed");
+    }
     assert!(hounds(&marked).is_empty(), "fixture: no living hound remembers a den");
     assert!(!marked.fresh_markers_at(VH, d, &world.view()).is_empty(), "fixture: its marks are still fresh");
 
