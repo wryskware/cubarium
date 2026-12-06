@@ -1435,6 +1435,8 @@ struct Shared {
     /// VRAM-FIT: the free camera fit's log lines not yet taken by the app
     /// ([`Hosted::take_fit_notes`]).
     fit_notes: Mutex<Vec<String>>,
+    /// BLANK-START: the presenter's wait for the render core ([`CoreWait`]).
+    core_wait: Mutex<CoreWait>,
     generation: AtomicU64,
     baseline_s: std::sync::atomic::AtomicU32,
     quit: AtomicBool,
@@ -1556,6 +1558,44 @@ impl FailLog {
         };
         self.printed = Some(now);
         Some(line)
+    }
+}
+
+/// BLANK-START: the first line of a wait for the render core, after this long.
+const CORE_WAIT_NOTE: Duration = Duration::from_secs(30);
+/// BLANK-START: then a line this often while it lasts.
+const CORE_WAIT_AGAIN: Duration = Duration::from_secs(60);
+
+/// BLANK-START: **how long the presenter has wanted the render core and not had it**, for the
+/// app's log: nothing for a wait under [`CORE_WAIT_NOTE`] (a warm start), then a line with
+/// the reason and every [`CORE_WAIT_AGAIN`] another, and one when the core comes after a wait
+/// that was told. Never a line a frame.
+#[derive(Debug, Default)]
+struct CoreWait {
+    since: Option<Instant>,
+    noted: Option<Instant>,
+}
+
+impl CoreWait {
+    /// Still waiting at `now`, for `reason`: the line to log, if one is due.
+    fn waiting(&mut self, now: Instant, reason: &str) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let waited = now.saturating_duration_since(since);
+        if waited < CORE_WAIT_NOTE || self.noted.is_some_and(|t| now.saturating_duration_since(t) < CORE_WAIT_AGAIN) {
+            return None;
+        }
+        self.noted = Some(now);
+        Some(format!(
+            "render core: the world has waited {:.0} s for its render core's pipelines, nothing drawn meanwhile: {reason}",
+            waited.as_secs_f64()
+        ))
+    }
+
+    /// Not (or no longer) waiting at `now`: the line to log when a told wait ended.
+    fn have(&mut self, now: Instant) -> Option<String> {
+        let since = self.since.take()?;
+        self.noted.take()?;
+        Some(format!("render core: ready after {:.0} s of waiting; the world is drawn", now.saturating_duration_since(since).as_secs_f64()))
     }
 }
 
@@ -2192,6 +2232,29 @@ impl Shared {
             }
         }
         let core_usable = matches!(core, None | Some(CoreWarm::Ready(_) | CoreWarm::Failed));
+        // BLANK-START: a world drawn through the core waits on it: its build may not stay at
+        // the warm-up's lowered priority, and a long wait is said in the app's log, with why.
+        {
+            let now = Instant::now();
+            let mut wait = self.core_wait.lock().unwrap_or_else(|e| e.into_inner());
+            let line = if free_asked && !core_usable {
+                if matches!(core, Some(CoreWarm::Building)) {
+                    warm::hurry("the world waits for the render core");
+                }
+                let reason = match core {
+                    Some(CoreWarm::Building) => "they are being compiled (a cold driver shader cache takes minutes)",
+                    Some(CoreWarm::Missing) if !st.ready => "the world is not ready to draw yet",
+                    _ => "nobody has taken on their build",
+                };
+                wait.waiting(now, reason)
+            } else {
+                wait.have(now)
+            };
+            drop(wait);
+            if let Some(line) = line {
+                warm::note(line);
+            }
+        }
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
@@ -3257,6 +3320,7 @@ impl Hosted {
             error: Mutex::new(None),
             fail_log: Mutex::new(FailLog::default()),
             fit_notes: Mutex::new(Vec::new()),
+            core_wait: Mutex::new(CoreWait::default()),
             generation: AtomicU64::new(0),
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
@@ -4222,8 +4286,13 @@ impl Hosted {
 
     /// VRAM-FIT: the free camera fit's log lines since the last call (the first fault of an
     /// episode, each step change, each recovery): the app prints them to its log.
+    /// BLANK-START: also the render warm-up's and the render core's lines (a build begun,
+    /// finished, failed or discarded; a compile set back from the lowered priority; a long
+    /// wait for the core, with why), which are the process's, so the app's log has them.
     pub fn take_fit_notes(&self) -> Vec<String> {
-        self.shared.fit_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
+        let mut notes = self.shared.fit_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
+        notes.extend(super::warm::take_notes());
+        notes
     }
 
     /// What the presenter has spent so far.
@@ -5635,6 +5704,51 @@ fn meter_pack(ms: f64) {
 #[cfg(test)]
 #[path = "present_pace_independent.rs"]
 mod present_pace_independent;
+
+#[cfg(test)]
+mod core_wait_tests {
+    use super::{CORE_WAIT_AGAIN, CORE_WAIT_NOTE, CoreWait};
+    use std::time::{Duration, Instant};
+
+    /// BLANK-START: **a long wait for the render core reaches the app's log with its reason,
+    /// at a bounded rate, and its end does too.** A presenter pass every 8 ms for three
+    /// minutes of waiting: nothing before 30 s (a warm start says nothing), the first line at
+    /// 30 s naming the reason, then one a minute (lines at 30, 90 and 150 s); the core's
+    /// arrival then gives one "ready" line, and a second arrival none. A short wait that ends
+    /// before 30 s logs nothing at all, and a later wait's clock starts afresh.
+    #[test]
+    fn a_long_core_wait_is_logged_with_its_reason_at_a_bounded_rate() {
+        let t0 = Instant::now();
+        let pass = Duration::from_millis(8);
+        let mut wait = CoreWait::default();
+        let mut lines = Vec::new();
+        let passes = (180_000 / 8) as u32;
+        for i in 0..passes {
+            if let Some(l) = wait.waiting(t0 + pass * i, "they are being compiled") {
+                lines.push((pass * i, l));
+            }
+        }
+        let at: Vec<u64> = lines.iter().map(|(t, _)| t.as_secs()).collect();
+        assert_eq!(at, vec![30, 90, 150], "lines at {at:?}: {lines:?}");
+        assert_eq!(CORE_WAIT_NOTE, Duration::from_secs(30));
+        assert_eq!(CORE_WAIT_AGAIN, Duration::from_secs(60));
+        assert!(lines.iter().all(|(_, l)| l.contains("they are being compiled")), "the reason is named: {lines:?}");
+        assert!(lines[0].1.contains("30 s"), "the first line says how long: {}", lines[0].1);
+        let end = t0 + pass * passes;
+        let ready = wait.have(end).expect("a told wait's end is logged");
+        assert!(ready.contains("ready after 180 s"), "{ready}");
+        assert_eq!(wait.have(end), None, "the end is logged once");
+
+        // A short wait, then a long one: the long one's clock starts at its own beginning.
+        let t1 = end + Duration::from_secs(5);
+        assert_eq!(wait.waiting(t1, "short"), None);
+        assert_eq!(wait.waiting(t1 + Duration::from_secs(29), "short"), None);
+        assert_eq!(wait.have(t1 + Duration::from_secs(29)), None, "an untold wait ends silently");
+        let t2 = t1 + Duration::from_secs(100);
+        assert_eq!(wait.waiting(t2, "long"), None, "a new wait starts its own clock");
+        assert!(wait.waiting(t2 + Duration::from_secs(30), "long").is_some());
+    }
+}
 
 #[cfg(test)]
 mod fail_log_tests {
