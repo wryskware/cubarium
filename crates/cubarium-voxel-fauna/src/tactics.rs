@@ -345,6 +345,12 @@ pub struct Tactics {
     /// hound's own, as an opponent's: BONDS-BATCH3, Wrysk 2026-12-06). Resolve.
     pub resolve_den: f64,
     pub resolve_young: f64,
+    /// ...**its mouth on the meat** (BONDS-RIVAL-MEAT, Wrysk 2026-12-06: "1, mouth on the meat
+    /// adds resolve"): added while it is at a carcass meal ([`crate::hunt::eating_carrion_here`]:
+    /// hungry, its mouth on a usable carcass from where it stands). Unlike the den, it shows: it
+    /// also counts on the other side for an opponent that sees it so (sight among the senses
+    /// that last detected it), so whoever is back on the meat first holds it. Resolve.
+    pub resolve_meat: f64,
     pub resolve_ally: f64,
     /// ...an **old** grown hound (itself, a packmate or an opponent: its age, read as
     /// [`old_hound`] does, at or past `old_age` × its lineage's `independence_age_s`) counts
@@ -536,6 +542,12 @@ impl Tactics {
         chase_speed: 0.0,
         resolve_den: 0.5,
         resolve_young: 1.0,
+        // BONDS-RIVAL-MEAT (a placeholder; wolves respect a wolf in possession of food, but a
+        // larger pack takes a carcass): as the den, half a grown hound. A lone unhurt feeder
+        // then reads 0.5 + 0.5 = 1 against one equal arrival's 0.5, and the arrival reads
+        // 0.5 under 0.8 x (0.5 + 0.5) = 0.8 and yields at the display; two arrivals read
+        // 1.0, not under 0.8 x 1, so numbers still decide.
+        resolve_meat: 0.5,
         resolve_ally: 0.5,
         resolve_old: 0.5,
         old_age: 4.0,
@@ -2864,14 +2876,18 @@ pub(crate) fn tactic(
 ///   it does not hold as packmates ([`crate::marks::class_of`]: a neighbour or a stranger). A
 ///   meeting starts with the nearest within `meet_m` and holds that one.
 /// - **Resolve**: `resolve_den` with its den within 2 × `den_radius_m`, `resolve_young` with
-///   its own dependent young sensed, `resolve_ally` for itself, and per grown packmate
+///   its own dependent young sensed, `resolve_meat` with its mouth on the meat
+///   ([`crate::hunt::eating_carrion_here`]; BONDS-RIVAL-MEAT, Wrysk 2026-12-06: "1, mouth on
+///   the meat adds resolve"), `resolve_ally` for itself, and per grown packmate
 ///   sensed `resolve_ally` × that one's length over its own (BONDS-BATCH3, Wrysk 2026-12-06:
 ///   "1, count size on both sides."), + `resolve_old` for each of those that is old
 ///   ([`old_hound`]; a packmate's also × its length over its own); × the bold dial;
 ///   × 0.5^(wound / `resolve_wound_half`); × (1 ± `rival_factor`) against a rival it beat or
 ///   lost to. Where it stands (its own ground or another's) does not count.
 /// - **The other side**: per grown opponent it senses, `resolve_ally` (+ `resolve_old` when
-///   that one is old), × that one's length over its own (their apparent number, age and size).
+///   that one is old), × that one's length over its own (their apparent number, age and size),
+///   + `resolve_meat` for one it sees with its mouth on the meat (sight among the senses that
+///   last detected it; a den does not show, a hound at its meal does).
 /// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
 ///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]) at its
 ///   sprint while it senses the other; with the other out of its senses (turned away), on at
@@ -2922,13 +2938,14 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         return None;
     }
     // What it senses: the grown others (nearest first, the lower id on a tie; each with
-    // whether it is old), its grown packmates' weight, its own dependent young.
+    // whether it is old and whether it is seen with its mouth on the meat), its grown
+    // packmates' weight, its own dependent young.
     let len = geometry.length_m.max(1e-9);
     let lineage = founder.index() as u8;
     let weight = |old: bool| tac.resolve_ally + if old { tac.resolve_old } else { 0.0 };
     let (opp, allies, young) = {
         let bonds = fauna.side.bonds.get(&id);
-        let mut opp: Vec<(f64, Track, bool)> = Vec::new();
+        let mut opp: Vec<(f64, Track, bool, bool)> = Vec::new();
         let (mut allies, mut young) = (0.0f64, false);
         if let Some(p) = fauna.percept(id) {
             for t in p.tracks().iter().filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != id && age_s(t, now) <= lost_s) {
@@ -2948,7 +2965,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                     // BONDS-BATCH3 (Wrysk 2026-12-06: "1, count size on both sides."): a
                     // packmate's weight × its sensed length over its own, as an opponent's.
                     crate::marks::MarkClass::Packmate => allies += weight(old) * t.size_m / len,
-                    crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old)),
+                    crate::marks::MarkClass::Neighbour | crate::marks::MarkClass::Stranger => {
+                        // BONDS-RIVAL-MEAT: a hound at its meal shows it (a den does not): read
+                        // by eye, as its posture is.
+                        let meat = t.modes & SIGHT != 0 && fauna.see().animals.index_of(t.id).is_some_and(|j| crate::hunt::eating_carrion_here(&*fauna, j, view));
+                        opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old, meat));
+                    }
                     crate::marks::MarkClass::Own => {}
                 }
             }
@@ -2959,13 +2981,13 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // The meeting it holds goes on while the other is within `meet_m`, or it chases it.
     let from_chase = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
     let chasing = mem.meet.phase == MeetPhase::Chase && from_chase <= tac.chase_max_m;
-    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t, _)| t.id == rv).map(|&(d, t, _)| (d, t))).filter(|&(d, _)| d <= tac.meet_m || chasing);
+    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t, ..)| t.id == rv).map(|&(d, t, ..)| (d, t))).filter(|&(d, _)| d <= tac.meet_m || chasing);
     let (d, t) = match held {
         Some(x) => x,
         // Breaking off, the other out of its senses (turned away, it no longer sees it): on
         // until it is `meet_m` from where it last sensed it.
         None if mem.meet.phase == MeetPhase::Yield
-            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, _)| t.id == rv))
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv))
             && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
         {
             drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
@@ -2977,7 +2999,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         // it last sensed it: the meeting holds; it stands and turns to face where it last
         // sensed it, so it senses it again if it is still there. Its eating waits.
         None if matches!(mem.meet.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
-            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, _)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
             && now.saturating_sub(mem.meet.seen_tick) as f64 * DT < tac.rival_keep_s =>
         {
             fauna.side.hounds.insert(id, mem);
@@ -2994,7 +3016,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                 }
             }
             mem.meet = Meeting::default();
-            let Some(&(d, t, _)) = opp.first().filter(|(d, _, _)| *d <= tac.meet_m) else {
+            let Some(&(d, t, ..)) = opp.first().filter(|(d, ..)| *d <= tac.meet_m) else {
                 if before != mem.meet {
                     fauna.side.hounds.insert(id, mem);
                 }
@@ -3017,7 +3039,9 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         gap(a.pose.x, a.pose.z, x, z, ring).2 <= 2.0 * pk.den_radius_m
     });
     let on = |b: bool, w: f64| if b { w } else { 0.0 };
-    let mut resolve = on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + weight(old_hound(pk, tac, &a)) + allies;
+    // BONDS-RIVAL-MEAT (Wrysk 2026-12-06: "1, mouth on the meat adds resolve"): at its meal.
+    let meat = crate::hunt::eating_carrion_here(&*fauna, i, view);
+    let mut resolve = on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + on(meat, tac.resolve_meat) + weight(old_hound(pk, tac, &a)) + allies;
     resolve = crate::temperament::Dials::of(&fauna.config, &a).mul(crate::temperament::Trait::Bold, crate::temperament::Sign::Up, resolve);
     if tac.resolve_wound_half > 0.0 {
         resolve *= 0.5f64.powf(a.wound.max(0.0) / tac.resolve_wound_half);
@@ -3027,7 +3051,8 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         Some(crate::bonds::BondKind::Rival { won: false }) => resolve *= (1.0 - tac.rival_factor).max(0.0),
         _ => {}
     }
-    let other: f64 = opp.iter().map(|(_, o, old)| weight(*old) * o.size_m / len).sum();
+    // BONDS-RIVAL-MEAT: + `resolve_meat` for one seen at its meal (unscaled, as on its own side).
+    let other: f64 = opp.iter().map(|&(_, o, old, meat)| weight(old) * o.size_m / len + on(meat, tac.resolve_meat)).sum();
 
     // Yield, at any step; and a hound that has yielded stays yielded for this meeting (its
     // resolve moves tick to tick as packmates pass in and out of its senses: it does not turn

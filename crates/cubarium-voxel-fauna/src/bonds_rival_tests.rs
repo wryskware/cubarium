@@ -8,6 +8,11 @@
 //! tick it last sensed it, turning to face where it last sensed it; past that, with the rival
 //! truly gone, the meeting ends as before. The meeting comes before eating.
 //!
+//! **BONDS-RIVAL-MEAT** (Wrysk 2026-12-06: "1, mouth on the meat adds resolve";
+//! `/build/scratch/BONDS/brief-rival-meat.md`): a hound with its mouth on the meat adds
+//! [`crate::pack::tactics::Tactics::resolve_meat`] to its own side, and an opponent that sees it
+//! so adds it to the other side, so whoever is back on the carcass first holds it.
+//!
 //! Every knob a case relies on is set here (the meeting knobs of `bonds_indep5_tests.rs`); no
 //! shipped default is asserted. Whole ticks (`Fauna::step_with`), the predation fixture's 12 m
 //! plain, the day clock off, every Veilhound awake on its own heuristic with a neutral
@@ -15,7 +20,7 @@
 
 use super::fixture::{EAST, SURFACE_Y, VOXEL_M, WEST, animal, clock_off, drive, introduce};
 use crate::pack::tactics::{MeetPhase, Meeting};
-use crate::{Activity, Command, Fauna, FaunaConfig, Founder, StartingStores};
+use crate::{Activity, Command, Departure, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::{DT, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
 
@@ -34,8 +39,8 @@ fn ticks(s: f64) -> usize {
 /// 3 m chase at walking pace, touch within 2.5 m; the den and young off; each grown hound weighs
 /// 1, age adds nothing; a hound under 0.3 of the adult length looks young; a wound of 0.5 halves
 /// resolve; a rival met before moves it by half; yields under 0.5 × the other side; the rival
-/// kept `keep_s`.
-fn config(keep_s: f64, display_s: f64) -> FaunaConfig {
+/// kept `keep_s`; the mouth on the meat adds `meat`.
+fn config(keep_s: f64, display_s: f64, meat: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
     c.founders[VH.index()].active = Activity::Always;
     let mut pk = c.founders[VH.index()].pack.expect("the Veilhound has a pack table");
@@ -49,6 +54,7 @@ fn config(keep_s: f64, display_s: f64) -> FaunaConfig {
         t.yield_ratio = 0.5;
         t.resolve_den = 0.0;
         t.resolve_young = 0.0;
+        t.resolve_meat = meat;
         t.resolve_ally = 1.0;
         t.resolve_old = 0.0;
         t.old_age = 2.0;
@@ -145,6 +151,20 @@ fn carcass_left(f: &Fauna, c: u64) -> f64 {
 
 // ------------------------------------------------------------------ (a) the carcass scene
 
+/// The first death in a scene: when (s), who, why (the [`Departure`] the ledger booked), and the
+/// tick before it: each hound's (id, meeting phase, wound, a strike under way), their gap (m),
+/// and the Veilhound hits booked since the start.
+#[derive(Debug)]
+#[allow(dead_code)]
+struct Death {
+    t_s: f64,
+    who: u64,
+    cause: Option<Departure>,
+    before: [(u64, MeetPhase, f64, bool); 2],
+    gap_m: f64,
+    hits: u64,
+}
+
 #[derive(Debug, Default)]
 struct Scene {
     first_meeting_s: Option<f64>,
@@ -173,21 +193,55 @@ struct Scene {
     carcass_taken_after: f64,
     winner_first_bite_after_s: Option<f64>,
     end_wounds: (f64, f64),
+    /// The first death, if any.
+    death: Option<Death>,
+    /// The holder: the first hound to take a bite after the first yield, and when (s); `tie`
+    /// when both took their first such bite in that one tick (the lower id is named).
+    holder: Option<(u64, f64)>,
+    tie: bool,
+    /// From the holder's first bite to the end: the times the holder and the other entered a
+    /// yield, the ticks the other stood at a fight, the ledger's meetings, yields and fights
+    /// (per hound), and what each took in (the sum of its stomach's rises).
+    holder_yields_after: u64,
+    other_yields_after: u64,
+    other_fight_ticks_after: u64,
+    meetings_after: u64,
+    yields_after: u64,
+    fights_after: u64,
+    holder_intake_after: f64,
+    other_intake_after: f64,
+    holder_alive: bool,
+    /// The whole watch: the ledger's meetings and yields (per hound).
+    meetings: u64,
+    yields: u64,
 }
 
 fn on_unyielded(m: Meeting) -> bool {
     matches!(m.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
 }
 
+/// A fresh carcass of `CARCASS_ORGANIC` at (6.125, `LANE_Z`): its id and where it lies.
+fn lay_carcass(f: &mut Fauna) -> (u64, (f64, f64)) {
+    let c = f.lay_remains(Site { x: (6.125 / VOXEL_M) as u32, y: SURFACE_Y, z: (LANE_Z / VOXEL_M) as u32 }, PREY, CARCASS_ORGANIC, 0.0, VOXEL_M).expect("a carcass");
+    let r = f.view().remains.iter().find(|r| r.id == c).expect("laid").pose;
+    (c, (r.x, r.z))
+}
+
+/// What a hound has taken in across a tick: its stomach's rise (0 for a fall or the dead).
+fn rise(after: f64, before: f64) -> f64 {
+    let r = after - before;
+    if r.is_finite() && r > 0.0 { r } else { 0.0 }
+}
+
 /// Two full-size hungry hounds of different packs (no ties: strangers), 1.2 m apart facing each
 /// other with a fresh carcass halfway between them (the scene of the probe that found the
-/// back-to-back eating), kept hungry (latch on, half reserve) every tick; `secs` of whole ticks.
-/// `old_a`: `Some(r)` makes A old (aged a tick past `old_age` 2 × the 1000 s independence age,
-/// B aged 0) with `resolve_old` r; `None` leaves both alike (the even scene). With `probe`, a
-/// line per phase change and per 0.5 s after the first yield (a temporary probe).
-fn carcass_scene(seed: u64, keep_s: f64, old_a: Option<f64>, secs: f64, probe: bool) -> (Scene, u64, u64, f64) {
+/// back-to-back eating), kept hungry (latch on, half reserve) every tick; `secs` of whole ticks;
+/// `resolve_meat` = `meat`. `old_a`: `Some(r)` makes A old (aged a tick past `old_age` 2 × the
+/// 1000 s independence age, B aged 0; neither has a lifespan, so no one dies of age) with
+/// `resolve_old` r; `None` leaves both alike (the even scene).
+fn carcass_scene(seed: u64, keep_s: f64, meat: f64, old_a: Option<f64>, secs: f64) -> (Scene, u64, u64, f64) {
     let w = clock_off(seed);
-    let mut c = config(keep_s, 2.0);
+    let mut c = config(keep_s, 2.0, meat);
     if let Some(r) = old_a {
         c.founders[VH.index()].pack.as_mut().expect("pack").tactics.resolve_old = r;
     }
@@ -198,50 +252,46 @@ fn carcass_scene(seed: u64, keep_s: f64, old_a: Option<f64>, secs: f64, probe: b
         let old_s = 2.0 * f.config().founders[VH.index()].pack.expect("pack").independence_age_s;
         f.body_mut(a).age_ticks = (old_s / DT).ceil() as u64 + 1;
         f.body_mut(b).age_ticks = 0;
+        f.body_mut(a).lifespan_ticks = 0;
+        f.body_mut(b).lifespan_ticks = 0;
     }
-    let c = f.lay_remains(Site { x: (6.125 / VOXEL_M) as u32, y: SURFACE_Y, z: (LANE_Z / VOXEL_M) as u32 }, PREY, CARCASS_ORGANIC, 0.0, VOXEL_M).expect("a carcass");
-    let c_at = {
-        let r = f.view().remains.iter().find(|r| r.id == c).expect("laid").pose;
-        (r.x, r.z)
-    };
+    let (c, c_at) = lay_carcass(&mut f);
     hungry(&mut f, a);
     hungry(&mut f, b);
+    let len = crate::body_of(f.config(), &animal(&f, a)).map_or(f64::NAN, |g| g.length_m);
     let mut flora = Flora::new(FloraConfig::default());
     let mut s = Scene { loser_least_carcass_gap_after: f64::INFINITY, ..Scene::default() };
     let h0 = f.ledger.hits_by_founder[VH.index()];
+    let (meet0, yield0) = (f.ledger.meetings, f.ledger.meeting_yields);
+    let mut after0 = (0, 0, 0);
     let mut both_named = false;
     let mut at_yield: Option<(f64, f64, f64)> = None; // loser stomach, winner stomach, carcass
-    let mut last = (meet(&f, a), meet(&f, b));
     for k in 0..ticks(secs) {
         for id in [a, b] {
             if alive(&f, id) {
                 keep_hungry(&mut f, id);
             }
         }
+        let snap = |f: &Fauna, id: u64| (id, meet(f, id).phase, wound(f, id), f.view().animal(id).is_some_and(|x| x.strike.is_some()));
+        let pre = [snap(&f, a), snap(&f, b)];
+        let pre_alive = [alive(&f, a), alive(&f, b)];
+        let pre_gap = if pre_alive == [true, true] { gap(&w, pos(&f, a), pos(&f, b)) } else { f64::NAN };
+        let causes0 = f.ledger.deaths_by_cause;
         let before = [(a, meet(&f, a), stomach(&f, a)), (b, meet(&f, b), stomach(&f, b))];
         f.step_with(&w, &mut flora, 1);
         let t_s = (k + 1) as f64 * DT;
         let (ma, mb) = (meet(&f, a), meet(&f, b));
-        for (id, m0, st0) in before {
-            let rise = stomach(&f, id) - st0;
-            if s.fed_in_meeting.is_none() && on_unyielded(m0) && on_unyielded(meet(&f, id)) && rise > 1e-12 {
-                s.fed_in_meeting = Some((t_s, id, rise));
-            }
+        if s.death.is_none()
+            && let Some(who) = [a, b].into_iter().zip(pre_alive).find(|&(id, was)| was && !alive(&f, id)).map(|(id, _)| id)
+        {
+            let cause = Departure::ALL.into_iter().find(|d| f.ledger.deaths_by_cause[d.index()] > causes0[d.index()]);
+            s.death = Some(Death { t_s, who, cause, before: pre, gap_m: pre_gap, hits: f.ledger.hits_by_founder[VH.index()] - h0 });
         }
-        if probe {
-            let changed = (ma.phase, ma.rival, mb.phase, mb.rival) != (last.0.phase, last.0.rival, last.1.phase, last.1.rival);
-            let tick_line = s.yield_at.is_some() && (k + 1) % ticks(0.5) == 0;
-            if changed || tick_line {
-                let (pa, pb) = (pos(&f, a), pos(&f, b));
-                eprintln!(
-                    "PROBE t {t_s:.2}{} A ({:.2},{:.2}) {:?}/{:?} st {:.4} w {:.3} cg {:.2} | B ({:.2},{:.2}) {:?}/{:?} st {:.4} w {:.3} cg {:.2} | ab {:.2} carcass {:.4} meetings {} yields {}",
-                    if changed { " *" } else { "" },
-                    pa.0, pa.1, ma.phase, ma.rival, stomach(&f, a), wound(&f, a), gap(&w, pa, c_at),
-                    pb.0, pb.1, mb.phase, mb.rival, stomach(&f, b), wound(&f, b), gap(&w, pb, c_at),
-                    gap(&w, pa, pb), carcass_left(&f, c), f.ledger.meetings, f.ledger.meeting_yields,
-                );
+        for (id, m0, st0) in before {
+            let r = stomach(&f, id) - st0;
+            if s.fed_in_meeting.is_none() && on_unyielded(m0) && on_unyielded(meet(&f, id)) && r > 1e-12 {
+                s.fed_in_meeting = Some((t_s, id, r));
             }
-            last = (ma, mb);
         }
         if s.first_meeting_s.is_none() && (ma.rival == Some(b) || mb.rival == Some(a)) {
             s.first_meeting_s = Some(t_s);
@@ -297,6 +347,30 @@ fn carcass_scene(seed: u64, keep_s: f64, old_a: Option<f64>, secs: f64, probe: b
                 s.winner_ate_after = s.winner_ate_after.max(ate);
             }
             s.carcass_taken_after = c0 - carcass_left(&f, c);
+            // BONDS-RIVAL-MEAT: the first back on the meat (its first bite after the first
+            // yield), and from then on what each does.
+            let took = before.map(|(id, _, st0)| (id, rise(stomach(&f, id), st0)));
+            if s.holder.is_none() {
+                let biters: Vec<u64> = took.iter().filter(|&&(_, r)| r > 1e-12).map(|&(id, _)| id).collect();
+                if let Some(&first) = biters.iter().min() {
+                    s.holder = Some((first, t_s));
+                    s.tie = biters.len() > 1;
+                    after0 = (f.ledger.meetings, f.ledger.meeting_yields, f.ledger.meeting_fights);
+                }
+            }
+            if let Some((hd, _)) = s.holder {
+                for ((id, m0, _), (_, r)) in before.into_iter().zip(took) {
+                    let entered = m0.phase != MeetPhase::Yield && meet(&f, id).phase == MeetPhase::Yield;
+                    if id == hd {
+                        s.holder_intake_after += r;
+                        s.holder_yields_after += u64::from(entered);
+                    } else {
+                        s.other_intake_after += r;
+                        s.other_yields_after += u64::from(entered);
+                        s.other_fight_ticks_after += u64::from(meet(&f, id).phase == MeetPhase::Fight);
+                    }
+                }
+            }
         }
     }
     if let Some((l, ..)) = s.yield_at {
@@ -307,9 +381,36 @@ fn carcass_scene(seed: u64, keep_s: f64, old_a: Option<f64>, secs: f64, probe: b
         let wn = if l == a { b } else { a };
         s.end_wounds = (wound(&f, l), wound(&f, wn));
     }
-    let len = crate::body_of(f.config(), &animal(&f, a)).map_or(f64::NAN, |g| g.length_m);
-    eprintln!("BONDS-RIVAL carcass scene (seed {seed}, rival_keep_s {keep_s}, old A {old_a:?}, {secs} s; A {a}, B {b}; length {len} m): {s:?}");
+    if let Some((hd, _)) = s.holder {
+        s.holder_alive = alive(&f, hd);
+        s.meetings_after = f.ledger.meetings - after0.0;
+        s.yields_after = f.ledger.meeting_yields - after0.1;
+        s.fights_after = f.ledger.meeting_fights - after0.2;
+    }
+    s.meetings = f.ledger.meetings - meet0;
+    s.yields = f.ledger.meeting_yields - yield0;
+    eprintln!("BONDS-RIVAL carcass scene (seed {seed}, rival_keep_s {keep_s}, resolve_meat {meat}, old A {old_a:?}, {secs} s; A {a}, B {b}; length {len} m): {s:?}");
     (s, a, b, len)
+}
+
+/// A lone hungry hound (A's place in [`carcass_scene`], no rival) at the same fresh carcass
+/// for `secs`, kept hungry the same way: what it takes in (the sum of its stomach's rises).
+fn lone_intake(seed: u64, secs: f64) -> f64 {
+    let w = clock_off(seed);
+    let mut f = fauna(config(3.0, 2.0, 0.0));
+    let a = hound(&mut f, &w, 5.525, EAST);
+    let _ = lay_carcass(&mut f);
+    hungry(&mut f, a);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut took = 0.0;
+    for _ in 0..ticks(secs) {
+        keep_hungry(&mut f, a);
+        let st0 = stomach(&f, a);
+        f.step_with(&w, &mut flora, 1);
+        took += rise(stomach(&f, a), st0);
+    }
+    eprintln!("BONDS-RIVAL-MEAT lone hound at the carcass (seed {seed}, {secs} s): took in {took}");
+    took
 }
 
 /// The resolve_old of the decisive scene: old A reads 1 + 0.75 = 1.75, and B reads it so.
@@ -318,11 +419,14 @@ const OLD: f64 = 0.75;
 /// **(a) The carcass scene ends with one hound yielded and gone from the carcass and the other
 /// eating** (the decision: "the meeting goes on until one side yields, the loser leaves and the
 /// winner eats"). Made decisive by age (the rules count an old hound more on both sides): A old
-/// with `resolve_old` 0.75, B young. Worked by hand on the knobs: A reads 1.75 against B's 1, B
-/// reads 1 against A's 1.75; resolve × 0.5^(wound / 0.5); yield under 0.5 × the other side. So
-/// unhurt neither yields (1 ≥ 0.875, 1.75 ≥ 0.5); B yields once its wound passes
-/// 0.5 × log2(1 / 0.875) ≈ 0.096 (one bite), A only past 0.5 × log2(1.75 / 0.5) ≈ 0.904. With
-/// the rival kept 3 s through a loss of the senses:
+/// with `resolve_old` 0.75, B young; `resolve_meat` 0 (this case is the age's, not the meat's).
+/// Worked by hand on the knobs: A reads 1.75 against B's 1, B reads 1 against A's 1.75;
+/// resolve × 0.5^(wound / 0.5); yield under 0.5 × the other side. So unhurt neither yields
+/// (1 ≥ 0.875, 1.75 ≥ 0.5); B yields once its wound passes 0.5 × log2(1 / 0.875) ≈ 0.096 (one
+/// bite), A only past 0.5 × log2(1.75 / 0.5) ≈ 0.904. With the rival kept 3 s through a loss of
+/// the senses:
+/// - old A lives through it (no lifespan in the fixture; a death is printed with its cause and
+///   the tick before it);
 /// - from the moment both name the other until the first yield, neither meeting drops, and no
 ///   hound feeds across a tick its meeting is on unyielded (the meeting outranks eating);
 /// - B is the one that yields; A never yields;
@@ -330,7 +434,8 @@ const OLD: f64 = 0.75;
 ///   body length from it; A eats from it (its stomach rises and the carcass loses matter).
 #[test]
 fn bonds_rival_at_a_carcass_one_yields_and_leaves_and_the_other_eats() {
-    let (s, a, b, len) = carcass_scene(5701, 3.0, Some(OLD), 90.0, false);
+    let (s, a, b, len) = carcass_scene(5701, 3.0, 0.0, Some(OLD), 90.0);
+    assert!(!matches!(&s.death, Some(d) if d.who == a), "old A lives through the scene; it died: {:?} ({s:?})", s.death);
     let Some((loser, at, lw, ww)) = s.yield_at else { panic!("one hound yields within 90 s: {s:?}") };
     assert!(s.dropped.is_none(), "the meeting does not drop before a yield: {:?} ({s:?})", s.dropped);
     assert!(s.fed_in_meeting.is_none(), "no hound feeds while its meeting is on unyielded: {:?}", s.fed_in_meeting);
@@ -343,36 +448,52 @@ fn bonds_rival_at_a_carcass_one_yields_and_leaves_and_the_other_eats() {
     assert!(s.winner_ate_after > 0.0 && s.carcass_taken_after > 0.0, "the winner eats after the yield (stomach +{}, carcass -{})", s.winner_ate_after, s.carcass_taken_after);
 }
 
-/// **(a′) The even scene: two alike hounds at the carcass.** Equal resolve, so the first
-/// exchange decides, and a mutual bite can wound both past the yield line at once: a draw. What
-/// the decision and the rules imply whatever the outcome:
-/// - one of them yields within 90 s (a wound over 0.5 makes either yield; the meeting does not
-///   end unyielded while both are there);
-/// - from the moment both name the other until the first yield, neither meeting drops, and no
-///   hound feeds across a tick its meeting is on unyielded;
-/// - after a double yield both break off: a yielder goes on until it is `meet_m` (3 m) from
-///   where it last sensed the other, the other going its own way, so within 10 s the two stand
-///   at least 0.9 × 3 m apart (0.3 m for a controller period's movement unsensed).
+/// The `resolve_meat` of the even scene. After a draw each hound is wounded about 0.7 and
+/// holds the other as a rival it lost to, so its own resolve is (1 + its meat) × 0.5 ×
+/// 0.5^(0.7 / 0.5) ≈ 0.19 × (1 + its meat). Back on the meat it reads 0.19 × 4 ≈ 0.76, not
+/// under 0.5 × 1 (it holds); the one arriving reads 0.19, under 0.5 × (1 + 3) = 2 (it yields
+/// at the first step of its display). Any value over 0.5 / 0.19 − 1 ≈ 1.64 would do; 3 leaves
+/// room either side of the wound's slow heal.
+const MEAT: f64 = 3.0;
+
+/// **(a′) The even scene: two alike hounds at the carcass, the mouth on the meat adding
+/// resolve** (BONDS-RIVAL-MEAT, Wrysk 2026-12-06: "1, mouth on the meat adds resolve", so
+/// whoever is back on the carcass first holds it and the other yields at the display). Equal
+/// resolve, so the first exchange decides, and a mutual bite can wound both past the yield line
+/// at once (a draw). What the decisions and the rules imply whatever the first exchange does:
+/// - one of them yields within 90 s; until the first yield neither meeting drops, and no hound
+///   feeds across a tick its meeting is on unyielded (the meeting outranks eating);
+/// - after the first yield a hound eats (the holder: the first to bite), and lives to the end;
+/// - from its first bite on, the holder never yields, and the other never stands to fight (it
+///   yields at the display; a catch inside the holder's chase is the holder's fight, not its);
+/// - the loop is gone: the other yields at most once per 10 s on average from the holder's
+///   first bite (one more for the meeting under way then). The old loop yielded about every
+///   1.4 s per hound and a yield-and-return cycle (out to `meet_m` 3 m and back at a walk) takes
+///   a few seconds, so 10 s (5 displays) is far from both;
+/// - the holder eats a real share: from its first bite to the end it takes in at least half of
+///   what a lone hound at the same carcass takes in over as long (half: the holder loses time
+///   standing at the other's displays and chasing it off), and more than the other.
 ///
-/// The rest (who eats after, where each ends) is printed, not asserted; the same scene with the
-/// rival not kept (the behaviour the decision overruled) is printed for the record only.
+/// Who holds, and the scene without the meat term (the loop the decision ended), are printed.
 #[test]
-fn bonds_rival_even_scene_at_a_carcass() {
-    let (s, ..) = carcass_scene(5701, 3.0, None, 90.0, false);
+fn bonds_rival_even_scene_at_a_carcass_the_first_back_on_the_meat_holds_it() {
+    let secs = 90.0;
+    let (s, a, b, _) = carcass_scene(5701, 3.0, MEAT, None, secs);
     assert!(s.yield_at.is_some(), "one hound yields within 90 s: {s:?}");
     assert!(s.dropped.is_none(), "the meeting does not drop before a yield: {:?} ({s:?})", s.dropped);
     assert!(s.fed_in_meeting.is_none(), "no hound feeds while its meeting is on unyielded: {:?}", s.fed_in_meeting);
-    if s.both_yielded {
-        assert!(s.draw_max_gap >= 0.9 * 3.0, "after a double yield both break off ({} m apart then, at most {} m within 10 s)", s.draw_gap_at, s.draw_max_gap);
-    }
-    let _ = carcass_scene(5701, 0.0, None, 90.0, false);
-}
-
-/// TEMPORARY PROBE (BONDS-RIVAL-FIX; remove once read): the even scene's timeline after the
-/// first yield, every 0.5 s and at each phase change. Asserts nothing.
-#[test]
-fn bonds_rival_probe_even_scene_timeline() {
-    let _ = carcass_scene(5701, 3.0, None, 90.0, true);
+    let Some((holder, t_hold)) = s.holder else { panic!("a hound eats after the first yield: {s:?}") };
+    assert!(holder == a || holder == b, "fixture: the holder is one of the two");
+    assert!(s.holder_alive, "the holder lives to the end: {s:?}");
+    assert_eq!(s.holder_yields_after, 0, "the holder never yields once on the meat: {s:?}");
+    assert_eq!(s.other_fight_ticks_after, 0, "the other never stands to fight once the holder is on the meat: {s:?}");
+    let span = secs - t_hold;
+    let cap = 1 + (span / 10.0).floor() as u64;
+    assert!(s.other_yields_after <= cap, "the other keeps off: {} yields in the {span} s after the holder's first bite (at most {cap}): {s:?}", s.other_yields_after);
+    let lone = lone_intake(5701, span);
+    assert!(s.holder_intake_after >= 0.5 * lone, "the holder eats a real share: {} against a lone hound's {lone} over {span} s", s.holder_intake_after);
+    assert!(s.other_intake_after < s.holder_intake_after, "the other takes less than the holder ({} against {})", s.other_intake_after, s.holder_intake_after);
+    let _ = carcass_scene(5701, 3.0, 0.0, None, secs);
 }
 
 // ------------------------------------------------------------------ (b), (c) the hold
@@ -383,7 +504,7 @@ fn bonds_rival_probe_even_scene_timeline() {
 /// meeting.
 fn standoff(seed: u64, keep_s: f64) -> (World, Fauna, Flora, u64, u64) {
     let w = clock_off(seed);
-    let mut f = fauna(config(keep_s, 30.0));
+    let mut f = fauna(config(keep_s, 30.0, 0.0));
     let a = hound(&mut f, &w, 5.125, EAST);
     let b = hound(&mut f, &w, 7.125, WEST);
     drive(&mut f, b, 0.0, false);
