@@ -241,11 +241,14 @@ impl FineSun {
         let bytes = std::mem::size_of_val(words) as u64;
         let resize = base + bytes > self.buffer.size();
         if resize {
-            anyhow::ensure!(base + bytes <= u64::from(gpu.device.limits().max_storage_buffer_binding_size),
-                "painted meadow exceeds the scene storage limit");
+            let limit = u64::from(gpu.device.limits().max_storage_buffer_binding_size);
+            anyhow::ensure!(base + bytes <= limit, "painted meadow exceeds the scene storage limit");
+            // FINE-SPIKE: an eighth to spare, so a cover build whose paint grew a little writes
+            // in place (a new buffer is bound afresh in three groups, on the presenter).
+            let size = (base + bytes + bytes / 8).next_multiple_of(1 << 16).min(limit).max(base + bytes);
             let buffer = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("core scene words with meadow"),
-                size: base + bytes, usage: self.buffer.usage(), mapped_at_creation: false,
+                size, usage: self.buffer.usage(), mapped_at_creation: false,
             });
             let mut copy = gpu.encoder("extend core scene words");
             copy.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, base);

@@ -78,6 +78,22 @@ pub fn visible(cell: f32, min_px: f32, max_px: f32) -> bool {
 #[derive(Clone, Copy)]
 pub struct GroundQuarters { pub site: [u32; 3], pub rgba: [u32; 16] }
 
+/// FINE-SPIKE: the ground table ([`RenderCore::set_ground`]'s) packed ahead, off the
+/// presenter, for a world of `world` cells (width, height, depth): sorting and laying out the
+/// whole world's paint took ~9 ms of the picture that took a cover build in. Set with
+/// [`RenderCore::set_ground_words`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroundWords {
+    pub world: (u32, u32, u32),
+    pub words: Vec<u32>,
+}
+
+impl GroundWords {
+    pub fn pack(flat: &[GroundPaint], quarters: &[GroundQuarters], world: (u32, u32, u32)) -> Result<Self> {
+        Ok(Self { world, words: pack(flat, quarters, world)? })
+    }
+}
+
 /// A prefix table over columns followed by (support height, paint) pairs. A quarter-painted
 /// support sets the height's top bit and its paint word points (from the table's start) at
 /// its sixteen samples, which follow all pairs.
@@ -130,8 +146,24 @@ impl RenderCore {
     pub fn set_ground(&mut self, gpu: &Gpu, flat: &[GroundPaint], quarters: &[GroundQuarters],
                       wind: Option<f32>, layered: bool) -> Result<()> {
         let words = pack(flat, quarters, self.world_size)?;
+        self.set_ground_table(gpu, &words, wind, layered)
+    }
+
+    /// FINE-SPIKE: [`Self::set_ground`] with the table packed ahead ([`GroundWords::pack`]),
+    /// for this core's world.
+    pub fn set_ground_words(&mut self, gpu: &Gpu, ground: &GroundWords, wind: Option<f32>, layered: bool) -> Result<()> {
+        ensure!(ground.world == self.world_size, "ground paint packed for a world of {:?}, not {:?}", ground.world, self.world_size);
+        self.set_ground_table(gpu, &ground.words, wind, layered)
+    }
+
+    /// The world (width, height, depth) this core draws.
+    pub fn world_size(&self) -> (u32, u32, u32) {
+        self.world_size
+    }
+
+    fn set_ground_table(&mut self, gpu: &Gpu, words: &[u32], wind: Option<f32>, layered: bool) -> Result<()> {
         self.meadow_wind = wind;
-        if self.fine_sun.set_meadow(gpu, &words, wind.unwrap_or(1.0), layered)? {
+        if self.fine_sun.set_meadow(gpu, words, wind.unwrap_or(1.0), layered)? {
             let (cells, generation) = self.sky_cut.cells();
             let extra = &self.fine_sun.buffer;
             self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer,
