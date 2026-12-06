@@ -82,6 +82,8 @@ const CURSOR_REST_S := 3.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
+## UI-LOAD: LOADING_DRAW_WAIT_S, shortened by a test of the give-up path.
+var loading_draw_wait_s := LOADING_DRAW_WAIT_S
 var autoload := true
 var start_new := false
 var launch_antialiasing := ""
@@ -893,6 +895,7 @@ func _process(delta: float) -> void:
 	# menu, so Continue showed nothing).
 	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
 	_follow_loading()
+	_sync_view_hold()
 	if tooltip.visible:
 		var at := ui.get_local_mouse_position() + Vector2(18, 18)
 		at.x = clampf(at.x, 8.0, maxf(8.0, ui.size.x - tooltip.size.x - 8))
@@ -1371,6 +1374,8 @@ func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
 	var drawn = world_view.get("frame_generation")
 	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0))
+	# LOAD-HOLD: held before the load or founding is sent on, so its install lands held.
+	_sync_view_hold()
 
 
 ## The world is installed: the screen stays until the view draws it.
@@ -1484,7 +1489,7 @@ func _follow_loading() -> void:
 		return
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
 	var drawn := _loading_drawn()
-	if drawn or waited >= LOADING_DRAW_WAIT_S:
+	if drawn or waited >= loading_draw_wait_s:
 		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
 		# of this size (the view's only when it was drawn, not given up on).
 		load_bar.finish(Time.get_ticks_msec())
@@ -1507,6 +1512,7 @@ func _close_loading(failed: bool) -> void:
 	var from: String = _loading.get("from", "")
 	_loading = {}
 	loading.close()
+	_sync_view_hold()
 	if not failed:
 		return
 	if from == "slots":
@@ -1514,6 +1520,31 @@ func _close_loading(failed: bool) -> void:
 		slots.refresh()
 	elif from == "menu" or not has_world():
 		open_menu()
+
+
+## **LOAD-HOLD** (Wrysk, 2026-12-05: "can we pause the sim until the world finishes
+## loading?"): the world does not step while the shell waits for a world to be shown, so the
+## view's load (pipeline compiles, the first encode, the first picture) has the CPU. Held while
+## the loading screen is up (it comes down on the new world's first drawn frame, a failed or
+## cancelled load, or LOADING_DRAW_WAIT_S) and while the picker founds a world (from
+## `found_candidate` until `on_founded` opens the loading screen, or the founding fails or is
+## cancelled). Asked again every frame, so no way the screen comes down can leave it held.
+## Separate from the player's pause (`set_player_paused`): neither reads nor changes it, and
+## shows no paused badge.
+func _view_wait() -> bool:
+	if loading != null and loading.visible:
+		return true
+	return picker != null and picker.has_method("is_founding") and picker.is_founding()
+
+
+func _sync_view_hold() -> void:
+	_set_view_hold(_view_wait())
+
+
+func _set_view_hold(on: bool) -> void:
+	# A session without the hold (an older extension, a test's fake) runs as before.
+	if session != null and session.has_method("set_view_hold"):
+		session.set_view_hold(on)
 
 
 ## What the loading screen says, or "" while it is down (tests and pictures).
@@ -1859,6 +1890,9 @@ func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
 	if problem == "":
 		thumbnail_handoff = before
 		_found_frame = before["frame"]
+		# LOAD-HOLD: the founded world is held from its install (the picker founds it, then
+		# the loading screen waits for its first picture); `_sync_view_hold` lets it go.
+		_set_view_hold(true)
 	return problem
 
 
