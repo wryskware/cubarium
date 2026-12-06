@@ -4307,6 +4307,10 @@ pub struct FaunaLedger {
     pub meeting_chases: u64,
     #[serde(default)]
     pub meeting_fights: u64,
+    /// BONDS-RIVAL-MEAT3: meetings that ended in a draw (both sides yielded; booked once, by
+    /// the second to yield, [`pack::tactics::Meeting::keep_off`]).
+    #[serde(default)]
+    pub meeting_draws: u64,
     /// BONDS-CARRIER ([`pack::provision`], `pack.tactics.feed_carrier`): transfers into a grown
     /// packmate carrying a litter at the den, one per giver, carrier and tick it was fed, by
     /// either path (regurgitation or the reserve fallback); and the organic matter the carriers

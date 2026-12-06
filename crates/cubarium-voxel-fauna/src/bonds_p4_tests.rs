@@ -264,7 +264,15 @@ fn equal_resolve_reaches_a_fight_and_the_wound_comes_through_the_strike_path() {
     let loser = first_yield.expect("a rising wound makes one yield");
     let winner = if loser == a { b } else { a };
     assert!(wound(&f, loser) > 0.0 && wound(&f, loser) >= wound(&f, winner), "the more wounded yields ({} against {})", wound(&f, loser), wound(&f, winner));
-    assert_eq!(rival_kind(&f, loser, winner), Some(BondKind::Rival { won: false }), "the loser remembers a rival it lost to");
+    // BONDS-RIVAL-MEAT3: both yielding in that one tick is a draw, and a draw leaves neither a
+    // rival it lost to or beat (the parent's rule on Wrysk's standing go, 2026-12-06).
+    if meet(&f, winner).phase == MeetPhase::Yield {
+        for (h, p) in [(loser, winner), (winner, loser)] {
+            assert!(!matches!(rival_kind(&f, h, p), Some(BondKind::Rival { .. })), "a draw: {h} holds {p} as no rival ({:?})", rival_kind(&f, h, p));
+        }
+    } else {
+        assert_eq!(rival_kind(&f, loser, winner), Some(BondKind::Rival { won: false }), "the loser remembers a rival it lost to");
+    }
 }
 
 // ------------------------------------------------------------------ dependants

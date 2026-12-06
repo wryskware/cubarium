@@ -136,6 +136,26 @@ impl Bond {
     }
 }
 
+/// **A drawn contest** (BONDS-RIVAL-MEAT3; the parent's rule on Wrysk's standing go, 2026-12-06:
+/// when both sides of one meeting yield, neither holds the other as a rival it lost to or beat
+/// from it), between `a` and `b`: each one's slot for the other, where it is a rival's, turns a
+/// companion's at the strength it has (so it reads neutral in a meeting and as a known
+/// neighbour under `group_level`); a table or slot it does not have stays absent. It writes two
+/// bodies, so its caller runs it **in a serial stage** (the meeting, on the serial lane).
+pub(crate) fn on_draw(bonds: &mut LiveKind<'_, Bonds>, a: u64, b: u64) {
+    for (holder, peer) in [(a, b), (b, a)] {
+        let Some(t) = bonds.get(&holder) else { continue };
+        if !t.slots.iter().any(|s| s.peer == peer && matches!(s.kind, BondKind::Rival { .. })) {
+            continue;
+        }
+        let mut t = t.clone();
+        for s in t.slots.iter_mut().filter(|s| s.peer == peer && matches!(s.kind, BondKind::Rival { .. })) {
+            s.kind = BondKind::Companion;
+        }
+        bonds.insert(holder, t);
+    }
+}
+
 /// **A body's bond table** (module note), the side kind `bonds`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bonds {

@@ -641,6 +641,12 @@ fn bonds_pupflee_indep_a_pup_with_a_stranger_in_sight_is_still_fed_by_a_packmate
 /// home (within the den radius inside 20 s) and is never wounded (every tick). The mother is not
 /// sent home by the pup's rule: she never comes within the den radius except by having broken
 /// off (the meeting's yield step) first.
+///
+/// BONDS-RIVAL-MEAT3: the stranger is a grown hound in a meeting with the mother, and the
+/// meeting's rules (not this case) decide whether it lives: since BONDS-RIVAL-MEAT2 it reads the
+/// mother at the meat by where she stands and yields at its first step, and the mother's chase
+/// may strike it in touch (`close_in_m` 2.5 m, the meeting from 3 m) until it dies. Its distance
+/// is read while it lives; its yield and any death are printed.
 #[test]
 fn bonds_pupflee_indep_a_live_stranger_at_the_kill_sends_the_pup_home_unhurt_not_its_mother() {
     let (mut s, b, p, k) = kill_scene(LONG_HOLD_S);
@@ -653,9 +659,31 @@ fn bonds_pupflee_indep_a_live_stranger_at_the_kill_sends_the_pup_home_unhurt_not
     let mut yielded = false;
     let mut mother_home_without_yield = None;
     let mut stranger_near_m = f64::INFINITY;
+    let mut stranger_yield: Option<(f64, bool, bool)> = None;
+    let mut stranger_death: Option<(f64, Vec<crate::Departure>, crate::pack::tactics::MeetPhase)> = None;
     for t in 0..ticks(20.0) {
+        // What the stranger's tactic reads of the mother this tick (the meat term's two readings).
+        let mother_meat = s.f.animals().iter().position(|a| a.id == b).map(|j| {
+            let view = s.w.view();
+            (crate::hunt::mouth_at_meat(&s.f, j, &view), crate::hunt::eating_carrion_here(&s.f, j, &view))
+        });
+        let st_was = s.f.side().hounds.get(&st).map(|h| h.meet.phase).unwrap_or_default();
+        let causes0 = s.f.ledger.deaths_by_cause;
+        let st_alive = s.f.view().animal(st).is_some();
         s.step();
-        stranger_near_m = stranger_near_m.min(s.from(st, k));
+        let st_now = s.f.side().hounds.get(&st).map(|h| h.meet.phase).unwrap_or_default();
+        if stranger_yield.is_none() && st_was != crate::pack::tactics::MeetPhase::Yield && st_now == crate::pack::tactics::MeetPhase::Yield {
+            let (m, e) = mother_meat.unwrap_or((false, false));
+            stranger_yield = Some(((t + 1) as f64 * DT, m, e));
+        }
+        if st_alive && s.f.view().animal(st).is_none() && stranger_death.is_none() {
+            let causes = crate::Departure::ALL.into_iter().filter(|d| s.f.ledger.deaths_by_cause[d.index()] > causes0[d.index()]).collect();
+            let mother_phase = s.f.side().hounds.get(&b).map(|h| h.meet.phase).unwrap_or_default();
+            stranger_death = Some(((t + 1) as f64 * DT, causes, mother_phase));
+        }
+        if s.f.view().animal(st).is_some() {
+            stranger_near_m = stranger_near_m.min(s.from(st, k));
+        }
         if s.from_den(p) <= DEN_R {
             pup_home.get_or_insert(t);
         }
@@ -665,6 +693,10 @@ fn bonds_pupflee_indep_a_live_stranger_at_the_kill_sends_the_pup_home_unhurt_not
             mother_home_without_yield.get_or_insert(t);
         }
     }
+    eprintln!(
+        "BONDS-RIVAL-MEAT3 pupflee live stranger: the stranger yielded at {:?} (s, the mother at the meat by where she stands, by the eating reading); died at {:?} (s, causes, the mother's meeting phase then); came within {stranger_near_m:.2} m of the kill",
+        stranger_yield, stranger_death
+    );
     assert!(pup_home.is_some(), "the pup runs home from the kill when the stranger comes ({:.2} m out at the end)", s.from_den(p));
     assert_eq!(mother_home_without_yield, None, "the grown mother is not sent home as a pup is (stranger came within {stranger_near_m:.2} m of the kill)");
 }
