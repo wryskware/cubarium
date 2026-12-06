@@ -363,6 +363,13 @@ pub struct Tactics {
     /// cap. At or above it, it rests on an empty stomach. Its appetite still decides whether
     /// it eats. 1: any reserve short of full gets it up; 0: only its emergency. Fraction.
     pub search_reserve: f64,
+    /// **BONDS-BATCH2, the patrol keeps off foreign ground** (Wrysk 2026-12-05: "1, keep off
+    /// unless in real need like wolves do"; [`keeps_off`]): a searching hound standing on ground
+    /// another pack marked fresh ([`crate::pack::foreign_to`]) turns back and patrols elsewhere
+    /// while its reserve, less what it holds back ([`crate::step::hunger`]), is at or above this
+    /// share of its cap; under it, it crosses. 0: it never crosses; 1: it crosses unless its
+    /// reserve is full. Fraction.
+    pub border_cross_reserve: f64,
 }
 
 impl Default for Tactics {
@@ -523,6 +530,9 @@ impl Tactics {
         // a day in hand; 0.7 gets it up with about 60 world minutes of awake upkeep left, some
         // seven times the old 10 % emergency point.
         search_reserve: 0.7,
+        // BONDS-BATCH2 (placeholder): real need, well under the search line and three times the
+        // old 10 % emergency point.
+        border_cross_reserve: 0.3,
     };
 }
 
@@ -3742,6 +3752,21 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
     if tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
         return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
     }
+    // BONDS-BATCH2 (Wrysk 2026-12-05, "1, keep off unless in real need like wolves do"): on
+    // foreign ground, not in real need, it turns back home and patrols elsewhere ([`keeps_off`]).
+    // Its pack's calls above still take it across.
+    if keeps_off(fauna, view, &a, tac, den) {
+        let until = now + cubarium_voxel::ticks_at_least_one(fauna.config.hunt.fruitless_memory_s);
+        let m = &mut fauna.animals[i].hunt;
+        if m.mode != crate::hunt::HuntMode::Idle {
+            m.remember_fruitless(m.patch.0, m.patch.1, until);
+        }
+        m.mode = crate::hunt::HuntMode::Idle;
+        m.samples = 0;
+        label(fauna, a.id, "den", Subject::None);
+        let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+        return if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+    }
     if let Some((x, z)) = scent_step(fauna, i, founder) {
         return go_to(&a, x, z, ring, 0.0, 1.0);
     }
@@ -3783,6 +3808,28 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
         return Actions::REST;
     }
     held
+}
+
+/// **BONDS-BATCH2, whether searching hound `a` keeps off the ground it stands on** (Wrysk
+/// 2026-12-05: "the patrol turns back at fresh foreign marks and crosses only when its reserve
+/// is low (a knob)", "1, keep off unless in real need like wolves do"). All of, read off the
+/// frozen layer and its own body and bonds:
+/// - its own face is foreign ground to it ([`crate::pack::foreign_to`]: in its mark cell a mark
+///   of a body it does not hold as a packmate, fresher than `social.mark_fresh` — a fade
+///   `0.5^(age / mark_half_life_days)` above it — and no fresh mark of its own or a
+///   packmate's);
+/// - its own den's face is not ([`crate::pack::foreign_to`]): a hound whose den lies on
+///   foreign ground, or with no den (its own face stands for one), does not turn back;
+/// - its reserve, less what it holds back (`1 −` [`crate::step::hunger`], the reading
+///   [`crate::pack::searches`] takes), is at or above `border_cross_reserve` of its cap: under
+///   it, it is in real need and crosses.
+///
+/// A lineage with no social table never reads foreign ground.
+pub(crate) fn keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
+    let see = fauna.see();
+    let Some(f) = a.founder else { return false };
+    let stocked = 1.0 - crate::step::hunger(a, &see.config.founder(f).core);
+    stocked >= tac.border_cross_reserve && crate::pack::foreign_to(&see, a, a.site, view) && !crate::pack::foreign_to(&see, a, den, view)
 }
 
 // ------------------------------------------------------------------ strikes and couplings

@@ -5,10 +5,15 @@
 //!   ([`crate::pack::holds_den`]) goes to a carcass it knows within `pup_feast_m` of the den
 //!   centre, or to its pack's regroup howl from inside that ring, and no farther; a hungry young
 //!   pup that sees her feed there goes to her; fed, she walks home.
+//! - **B. The patrol keeps off foreign ground** (Wrysk 2026-12-05: "1, keep off unless in real
+//!   need like wolves do"): a searching hound on ground freshly marked by a body it does not
+//!   hold as a packmate turns back home, and its patrol's patch is remembered fruitless, while
+//!   its reserve (less what it holds back) is at or above `border_cross_reserve`; under it, or on
+//!   its own or a packmate's ground, or with its own den on that ground, it patrols on.
 //!
 //! Every knob a case relies on is set here: den radius 1 m, `pup_feast_m` 3 m, carcass scan 6 m,
-//! sight 12 m all round, howls heeded for 60 s and reached within 0.5 m, the search line 0.7.
-//! No tuned default is asserted. A child of `tactics_tests`.
+//! sight 12 m all round, howls heeded for 60 s and reached within 0.5 m, the search line 0.7,
+//! the border line 0.3. No tuned default is asserted. A child of `tactics_tests`.
 
 use super::*;
 
@@ -16,10 +21,14 @@ const DEN_R: f64 = 1.0;
 const FEAST_M: f64 = 3.0;
 const SCAN_M: f64 = 6.0;
 const SEARCH_LINE: f64 = 0.7;
+const BORDER_LINE: f64 = 0.3;
+/// A marker id no body holds a slot for: a stranger to every hound here.
+const STRANGER: u64 = 999_999;
 
 fn set_knobs(f: &mut Fauna) {
     let c = f.config_mut();
     c.hunt.carcass_scan_m = SCAN_M;
+    c.hunt.patrol = true;
     let phys = &mut c.founders[CH.index()];
     let s = &mut phys.senses;
     s.sight_m = 12.0;
@@ -35,6 +44,7 @@ fn set_knobs(f: &mut Fauna) {
     pk.tactics.howl_keep_s = 60.0;
     pk.tactics.follow_m = 0.5;
     pk.tactics.search_reserve = SEARCH_LINE;
+    pk.tactics.border_cross_reserve = BORDER_LINE;
 }
 
 /// The face `dx` metres east of `(x, z)`.
@@ -204,4 +214,121 @@ fn bonds_batch2_a_carcass_beyond_the_ring_keeps_the_mother_and_her_young_pup_hom
     }
     assert!(m_far <= DEN_R, "the mother stayed home ({m_far:.2} m out)");
     assert!(pup_far <= DEN_R, "the young pup stayed home ({pup_far:.2} m out)");
+}
+
+// ------------------------------------------------------------------ B. foreign ground
+
+/// A pack of `n`, the first hound 5 m east of its den on the arena's middle row facing east,
+/// hungry (stomach empty, latch on, not in its emergency) with its reserve at `share` of its
+/// cap, its patrol travelling to a patch 6 m farther east. The knobs above set. Returns the
+/// hounds and the den centre.
+fn patroller(n: usize, share: f64) -> (World, Flora, Fauna, Vec<u64>, (f64, f64)) {
+    let w = arena(17);
+    let flora = Flora::new(FloraConfig::default());
+    let mut f = Fauna::new(config());
+    set_knobs(&mut f);
+    let hs = pack(&mut f, &w, n);
+    let den = crate::pack::centre(f.den_of(hs[0]).expect("a den"), VOXEL_M);
+    let h = hs[0];
+    place(&mut f, h, den.0 + 5.0, den.1, EAST);
+    let cap = crate::body::effective_config(&f.config, &animal(&f, h)).reserve_of(animal(&f, h).body);
+    {
+        let mut a = animal_mut(&mut f, h);
+        a.reserve = share * cap;
+        a.eating = true;
+        a.emergency = false;
+        a.stomach = crate::Stomach::default();
+        a.hunt.mode = crate::hunt::HuntMode::Travel;
+        a.hunt.patch = (den.0 + 11.0, den.1);
+    }
+    for &o in &hs[1..] {
+        place(&mut f, o, den.0, den.1, EAST);
+    }
+    set_percept(&mut f, h, &[]);
+    (w, flora, f, hs, den)
+}
+
+fn mark_at(f: &mut Fauna, w: &World, s: Site, marker: u64) {
+    crate::test_social::mark(f, &w.view(), s, marker);
+}
+
+fn patch_fruitless(f: &Fauna, h: u64) -> bool {
+    let a = animal(f, h);
+    a.hunt.is_fruitless(&f.config.hunt, a.hunt.patch.0, a.hunt.patch.1, f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
+}
+
+/// **On a stranger's fresh mark, well stocked, it turns back.** The patroller at 0.6 of its
+/// reserve (under the 0.7 search line, at or over the 0.3 border line) on a cell a stranger
+/// marked now: labelled `den`, it walks (forward) turning toward its den, its patrol is idle
+/// and the patch it travelled to is remembered fruitless.
+#[test]
+fn bonds_batch2_a_patroller_on_fresh_foreign_marks_turns_back_home() {
+    let (w, flora, mut f, hs, den) = patroller(1, 0.6);
+    let h = hs[0];
+    let site = animal(&f, h).site;
+    mark_at(&mut f, &w, site, STRANGER);
+    let patch = animal(&f, h).hunt.patch;
+    let (act, label) = decide_walking(&mut f, &w, &flora, h);
+    assert_eq!(label, "den", "it turns back ({act:?})");
+    assert!(act.forward > 0.0 && turns_toward(&f, h, act, den), "it walks toward its den ({act:?})");
+    let a = animal(&f, h);
+    assert_eq!(a.hunt.mode, crate::hunt::HuntMode::Idle, "its patrol chooses again");
+    assert!(a.hunt.is_fruitless(&f.config.hunt, patch.0, patch.1, f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), "the patch beyond is remembered fruitless");
+}
+
+/// **In real need it crosses**: the same, its reserve at 0.2 (under the 0.3 border line, not
+/// its emergency): it searches on (labelled `search`), its patch not remembered fruitless.
+#[test]
+fn bonds_batch2_a_patroller_in_real_need_crosses_foreign_ground() {
+    let (w, flora, mut f, hs, _) = patroller(1, 0.2);
+    let h = hs[0];
+    let site = animal(&f, h).site;
+    mark_at(&mut f, &w, site, STRANGER);
+    let (act, label) = decide_walking(&mut f, &w, &flora, h);
+    assert_eq!(label, "search", "it searches on ({act:?})");
+    assert!(!patch_fruitless(&f, h), "its patch is not given up");
+}
+
+/// **The line is the knob**: at 0.6 of its reserve with the border line moved to 0.65, it
+/// crosses; with it at 0.55, it turns back.
+#[test]
+fn bonds_batch2_the_border_line_is_the_knob() {
+    for (line, turns) in [(0.65, false), (0.55, true)] {
+        let (w, flora, mut f, hs, _) = patroller(1, 0.6);
+        f.config_mut().founders[CH.index()].pack.as_mut().unwrap().tactics.border_cross_reserve = line;
+        let h = hs[0];
+        let site = animal(&f, h).site;
+        mark_at(&mut f, &w, site, STRANGER);
+        let (act, label) = decide_walking(&mut f, &w, &flora, h);
+        assert_eq!(label == "den", turns, "line {line}: turns back {turns} ({act:?}, {label})");
+    }
+}
+
+/// **Not foreign, no turn**: well stocked (0.6) on a cell a stranger marked now, and also
+/// (a) marked by itself now, (b) marked by a packmate now; or (c) with only the stranger's mark
+/// but `mark_fresh` raised to 1 (no mark fresh); or (d) with its own den's cell marked by the
+/// stranger as well (its den lies on that ground): in each it searches on (`search`).
+#[test]
+fn bonds_batch2_own_or_packmate_marks_stale_marks_and_a_den_on_that_ground_do_not_turn_it() {
+    for case in ["own", "packmate", "stale", "den"] {
+        let (w, flora, mut f, hs, _) = patroller(2, 0.6);
+        let h = hs[0];
+        let site = animal(&f, h).site;
+        mark_at(&mut f, &w, site, STRANGER);
+        match case {
+            "own" => mark_at(&mut f, &w, site, h),
+            "packmate" => {
+                assert!(crate::pack::packmate(&f, h, hs[1]), "fixture: packmates");
+                mark_at(&mut f, &w, site, hs[1]);
+            }
+            "stale" => f.config_mut().founders[CH.index()].social.as_mut().expect("a social table").mark_fresh = 1.0,
+            _ => {
+                let den = f.den_of(h).expect("a den");
+                mark_at(&mut f, &w, den, STRANGER);
+            }
+        }
+        let (act, label) = decide_walking(&mut f, &w, &flora, h);
+        assert_eq!(label, "search", "{case}: it searches on ({act:?})");
+        assert!(!patch_fruitless(&f, h), "{case}: its patch is not given up");
+    }
 }
