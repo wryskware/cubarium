@@ -60,6 +60,10 @@ mod bonds_rival;
 #[path = "bonds_indep6_tests.rs"]
 mod bonds_indep6;
 
+// BONDS-INDEP7: the independent pass over Veilhounds at one carcass and after the meeting.
+#[path = "bonds_indep7_tests.rs"]
+mod bonds_indep7;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
