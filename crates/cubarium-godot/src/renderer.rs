@@ -1306,6 +1306,26 @@ impl WorldRenderer {
         GString::from(self.handoff.as_ref().map_or_else(|| "none".to_string(), |p| p.state()).as_str())
     }
 
+    /// LOAD-FAIL: where the graphics the world waits on stand, for the player: `state` ""
+    /// (nothing to say: drawn, or not waiting on them), "building" (still being prepared) or
+    /// "failed" (they could not be prepared); `waited_s`, seconds the world has waited on them;
+    /// `reason`, the renderer's error in one line when failed. Safe to poll every frame.
+    #[func]
+    fn graphics_state(&self) -> VarDictionary {
+        use cubarium::sink::gpu::voxel::hosted::GraphicsState;
+        let g = self.hosted.as_ref().map(|h| h.graphics()).unwrap_or_default();
+        let state = match g.state {
+            GraphicsState::Idle => "",
+            GraphicsState::Building => "building",
+            GraphicsState::Failed => "failed",
+        };
+        let mut d = VarDictionary::new();
+        d.set("state", &GString::from(state).to_variant());
+        d.set("waited_s", f64::from(g.waited_s));
+        d.set("reason", &GString::from(g.reason.as_str()).to_variant());
+        d
+    }
+
     /// The last thing that went wrong, or "".
     #[func]
     fn error(&self) -> GString {
