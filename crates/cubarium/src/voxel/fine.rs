@@ -692,6 +692,10 @@ mod tests {
         let entry = real_rig(super::super::FineRig::bellwing());
         let l = super::load_rig("bellwing", &entry, 0.125).expect("the rig loads");
         assert_eq!(l.model.levels.len(), 7);
+        for (k, lv) in l.model.levels.iter().enumerate() {
+            eprintln!("bellwing level {k}: voxel {:.5} m, {} voxels, {} faces, {} device bytes", lv.size * 0.125, lv.voxels, lv.faces.len(), lv.bytes());
+        }
+        eprintln!("bellwing palette: {} entries, {} bytes", l.model.palette.len(), l.model.palette.len() * 32);
         assert!(l.rig.clip("hover").is_some() && l.rig.clip("feed").is_some());
         let t = l.tints.expect("its tints");
         let lin = |c: u32| cubarium_gpu::palette::srgb_linear(c);
