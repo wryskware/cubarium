@@ -93,6 +93,9 @@ mod traced {
     mod warm_key_independent;
     // WARM-KEY-FIX: a set handed in or grown while the structures stand is taken again.
     mod warm_key_fix;
+    // TRACED-PACE (independent pass): work follows what changed, bounded a picture, starving
+    // nothing; the packed TLAS holds the live instances; off and on again ends the same.
+    mod traced_pace_indep;
 
     /// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
     /// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of
