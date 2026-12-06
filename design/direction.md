@@ -808,6 +808,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   Wrysk's go, reported to Wrysk; a leaning). Before, every strange hound in sight was added together, so two
   unrelated packs counted as one side. Also: a hound keeping off the rival it yielded to can still meet any other
   hound, and a winner whose chase is over ends its meeting once the loser is turned away or keeping off.
+- **World 5 is not converted; its landform is founded fresh and an ecology run's result is kept** (Wrysk
+  2026-12-06, a leaning). Asked whether a one-off script could convert World 5 to the bonded-groups branch.
+  Offered: (1) the same 512 planned landform founded fresh on the branch; (2) the played terrain carried over with
+  fresh life; (3) a full conversion of plants and animals (four save-format steps: kilogram units, arrival roster,
+  bonds, odour). Wrysk: "thats fine i guess. do 1. we can do an ecology run, and then just keep the world after
+  its done. so its not totally t=0".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
