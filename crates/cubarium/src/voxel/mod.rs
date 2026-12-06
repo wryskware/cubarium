@@ -607,12 +607,16 @@ pub struct RenderConfig {
     pub clouds_cell: f32,
     /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
     pub clouds_shadow: f32,
-    /// CLOUDS: whether the volumes hide the play area (`solid`, `clear-view`, `off`).
+    /// CLOUDS-R2: what the shadows are cast from (`smooth`, `cells`).
+    pub clouds_shadow_from: cubarium_voxel::registry::CloudShadowFrom,
+    /// CLOUDS: how the volumes and the camera get along (`under`, `solid`, `clear-view`, `off`).
     pub clouds_view: cubarium_voxel::registry::CloudView,
     /// CLOUDS `clear-view`: the clear cone's radius, a share of the picture's half-height.
     pub clouds_clear_share: f32,
-    /// CLOUDS: the field goes on past the draw distance as a far deck.
+    /// CLOUDS: the field goes on past the reach as a far deck (flat land ends).
     pub clouds_far: bool,
+    /// CLOUDS-R2: how far from the eye clouds are drawn over the sky, map widths.
+    pub clouds_reach: f32,
     /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
     pub clouds_weather: cubarium_voxel::registry::CloudWeather,
     /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
@@ -675,9 +679,11 @@ impl Default for RenderConfig {
             clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
             clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
             clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
+            clouds_shadow_from: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow_from,
             clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
             clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
             clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
+            clouds_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_reach,
             clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
             rock_look: Default::default(),
             rock_strata: Default::default(),

@@ -37,9 +37,9 @@ struct SkyCam {
     c0: vec4<f32>,     // the slab's floor and top (world y), a cell's side, the look (1 soft,
                        // 2 blocky, 3 decks; 0 the painted sky's)
     c1: vec4<f32>,     // the field's largest feature (voxels), the view (0 solid, 1 clear-view,
-                       // 2 off), the shadow's strength, the far deck (1 on)
+                       // 2 off, 3 under), the shadow's strength, the far deck (1 on)
     c2: vec4<f32>,     // clear-view's cone (a share of the half-height), the focus's view
-                       // depth; z, w: -
+                       // depth, the shadows' source (0 smooth, 1 cells), the reach (map widths)
 }
 
 // The colour and the surface (its depth's bits and the emission packed in: the world's
@@ -592,12 +592,21 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sky = depth >= 0.5 * SKY_DEPTH || c.a <= 0.0;
         // Over the sky, and over land as it fades into the sky (the same colour as the sky
         // beside it, so the land's fade has no seam).
+        // CLOUDS-R2: how much of the pixel is sky behind what it met: its sky share, and of
+        // its land the share faded into the sky at the draw distance. Clouds past the surface
+        // show there (round 1 left a cloudless rim round land against a cloudy sky).
+        let behind = select((1.0 - clamp(c.a, 0.0, 1.0)) + clamp(c.a, 0.0, 1.0) * fullHaze, 1.0, sky);
         let far = clFar(d);
-        let k = far.a * select(fullHaze, 1.0, sky);
+        let k = far.a * behind;
         rgb = mix(rgb, far.rgb, k);
         emit *= 1.0 - k;
         let tSurface = select(depth / max(dot(d, cam.fwd.xyz), 1e-6), SKY_DEPTH, sky);
-        let cl = clVolume(o, d, tSurface, gid.xy);
+        if (!sky && behind > 0.0) {
+            let past = clVolume(o, d, tSurface, SKY_DEPTH, gid.xy);
+            rgb = rgb * (1.0 - behind * past.a) + behind * past.rgb;
+            emit *= 1.0 - behind * past.a;
+        }
+        let cl = clVolume(o, d, 0.0, tSurface, gid.xy);
         rgb = rgb * (1.0 - cl.a) + cl.rgb;
         emit *= 1.0 - cl.a;
     }

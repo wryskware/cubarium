@@ -13,10 +13,18 @@
 //! - **The looks** ([`CloudLook`], Wrysk's call): `Sky` (today's painted clouds, the
 //!   default), `Soft` (raymarched volumes), `Blocky` (coarse voxel cells, a DDA), `Decks`
 //!   (two thin voxel sheets, the same DDA).
-//! - **Where they end**: the land's draw distance, fade and curve (`cam.haze`, `cam.bend`).
-//! - **Shadows** on everything drawn, from the same field along the sun.
-//! - **The camera** ([`CloudView`]): `Solid`, `ClearView` (thinned in a cone round the eye's
-//!   line to the focus), `Off`.
+//! - **Where they end** (CLOUDS-R2): over the sky they go on past the land's draw distance to
+//!   [`Clouds::reach`] map widths from the eye, fading out over its far half, so from the
+//!   ground they carry on down to the horizon: under the curve (`cam.bend`) the slab sinks
+//!   with distance and meets the land's own horizon; flat, a far deck fills the last degrees.
+//!   In front of land they stop at what the ray met; behind land fading at its draw distance
+//!   they are seen through the fade.
+//! - **Shadows** on everything drawn, from the same field along the sun: from the smooth
+//!   shapes or from the cells ([`ShadowFrom`]), softened out as the cover closes in (an
+//!   overcast sky is no gloomier than today's).
+//! - **The camera** ([`CloudView`]): `Under` (CLOUDS-R2, Wrysk 2026-12-06: the camera stays
+//!   under the layer; [`under_zoom_max`] is the free camera's limit), `Solid`, `ClearView`
+//!   (thinned in a cone round the eye's line to the focus), `Off`.
 //!
 //! The march's step law is mirrored here ([`soft_steps`], [`cell_steps`]) so its cost can be
 //! counted per ray on the CPU ([`march_counts`]).
@@ -49,10 +57,15 @@ impl CloudLook {
     }
 }
 
-/// Whether the volumes hide what is behind them.
+/// How the volumes and the camera get along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CloudView {
+    /// CLOUDS-R2: the camera stays under the layer (the free camera's zoom and eye stop just
+    /// under its floor, [`under_zoom_max`]); the clouds are solid. An orthographic view (whose
+    /// rays start far behind the picture) draws only the clouds past its focus.
     #[default]
+    Under,
+    /// Clouds hide what is behind them, wherever the camera is.
     Solid,
     ClearView,
     Off,
@@ -64,8 +77,19 @@ impl CloudView {
             Self::Solid => 0.0,
             Self::ClearView => 1.0,
             Self::Off => 2.0,
+            Self::Under => 3.0,
         }
     }
+}
+
+/// CLOUDS-R2: what the ground's cloud shadows are cast from, whatever the look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowFrom {
+    /// The field's smooth shapes (soft edges): the shadow `soft` would cast.
+    #[default]
+    Smooth,
+    /// The look's cells (`blocky`, `decks`; `soft` has none and casts the smooth shadow).
+    Cells,
 }
 
 /// The clouds' settings (`[render] clouds*`).
@@ -82,11 +106,15 @@ pub struct Clouds {
     pub cell: f32,
     /// How dark a shadow makes the ground at full day (0 none).
     pub shadow: f32,
+    /// What the shadows are cast from.
+    pub shadow_from: ShadowFrom,
     pub view: CloudView,
     /// [`CloudView::ClearView`]: the cone's radius, a share of the picture's half-height.
     pub clear_share: f32,
-    /// The far deck past the draw distance.
+    /// The far deck past the clouds' reach (flat land ends only).
     pub far: bool,
+    /// How far from the eye clouds are drawn over the sky, map widths (the larger side).
+    pub reach: f32,
 }
 
 impl Default for Clouds {
@@ -109,9 +137,11 @@ impl Clouds {
         size: 160.0,
         cell: 8.0,
         shadow: 0.5,
-        view: CloudView::Solid,
+        shadow_from: ShadowFrom::Smooth,
+        view: CloudView::Under,
         clear_share: 0.6,
         far: true,
+        reach: 2.5,
     };
 
     /// Whether the atmosphere pass draws with the volume pipeline (any look but `Sky`: the
@@ -127,15 +157,62 @@ impl Clouds {
     }
 
     /// `SkyCam`'s cloud rows (`c0`, `c1`, `c2`): the slab, cell and look; the field's size, the
-    /// view, the shadow, the far deck; the clear cone and the focus's view depth.
+    /// view, the shadow, the far deck; the clear cone, the focus's view depth, the shadow's
+    /// source and the reach (map widths).
     pub fn rows(&self, height: u32, focus_depth: f32) -> [f32; 12] {
         let (base, top) = self.slab(height);
+        let from = match self.shadow_from {
+            ShadowFrom::Smooth => 0.0,
+            ShadowFrom::Cells => 1.0,
+        };
         [
             base, top, self.cell.max(1.0), self.look.code(),
             self.size.max(1.0), self.view.code(), self.shadow.clamp(0.0, 1.0), f32::from(self.far),
-            self.clear_share.max(0.0), focus_depth, 0.0, 0.0,
+            self.clear_share.max(0.0), focus_depth, from, self.reach.max(0.0),
         ]
     }
+
+    /// CLOUDS-R2: the slab floor (world y) the free camera's eye stays under, when volumes are
+    /// drawn and the view is [`CloudView::Under`]; `None`: no limit.
+    pub fn eye_limit(&self, height: u32) -> Option<f32> {
+        (self.volume() && self.view == CloudView::Under).then(|| self.slab(height).0)
+    }
+}
+
+/// CLOUDS-R2: how far under the drawn slab floor the eye stays, voxels.
+pub const EYE_HEADROOM: f32 = 4.0;
+
+/// CLOUDS-R2: **the furthest zoom that keeps perspective camera `cam`'s eye under the cloud
+/// layer** whose floor is world y `floor`, drawn under `bend` measured from `cam`'s focus: the
+/// eye stays [`EYE_HEADROOM`] under the floor as drawn over it (the curve lowers the slab
+/// with the eye's ground distance from the focus, as it lowers the land). The eye is taken at
+/// the tilt the app draws it at (no lower than the low-eye floor's
+/// [`PITCH_MIN`](super::camera::PITCH_MIN)), so this holds looking level or up too. An
+/// orthographic camera, or a focus already under no room, gives the camera's zoom limits
+/// ([`ZOOM_MAX`](super::camera::ZOOM_MAX), [`ZOOM_MIN`](super::camera::ZOOM_MIN)).
+pub fn under_zoom_max(cam: &super::camera::CoreCamera, floor: f32, bend: &super::horizon::Bend) -> f32 {
+    use super::camera::{PITCH_MIN, Projection, ZOOM_MAX, ZOOM_MIN};
+    if !matches!(cam.projection, Projection::Perspective { .. }) || !floor.is_finite() {
+        return ZOOM_MAX;
+    }
+    let pitch = cam.pitch_deg.max(PITCH_MIN).to_radians();
+    let (rise, run) = (pitch.sin(), pitch.cos());
+    let bend = bend.centred([cam.focus[0], cam.focus[2]]);
+    // How far the eye at zoom `z` is under the drawn floor less the headroom (positive: clear);
+    // it only falls as `z` grows.
+    let room = |z: f32| floor - bend.drop(z * run) - EYE_HEADROOM - (cam.focus[1] + z * rise);
+    if room(ZOOM_MIN) <= 0.0 {
+        return ZOOM_MIN;
+    }
+    if room(ZOOM_MAX) >= 0.0 {
+        return ZOOM_MAX;
+    }
+    let (mut lo, mut hi) = (ZOOM_MIN, ZOOM_MAX);
+    for _ in 0..40 {
+        let m = 0.5 * (lo + hi);
+        if room(m) >= 0.0 { lo = m } else { hi = m }
+    }
+    lo
 }
 
 /// Where ray `o + t d` is inside the slab `[lo, hi]` (y), from `t` 0, cut at `t_end`.
@@ -232,6 +309,43 @@ mod tests {
         assert_eq!(slab_span([0.0, 120.0, 0.0], [0.0, -1.0, 0.0], 100.0, 148.0, f32::INFINITY), Some((0.0, 20.0)));
     }
 
+    /// CLOUDS-R2: at the zoom [`under_zoom_max`] gives, the eye is the headroom under the
+    /// layer's floor as drawn over it, flat or bent, looking down or up; any further out it
+    /// would be closer. Orthographic cameras are not held.
+    #[test]
+    fn the_zoom_stop_holds_the_eye_under_the_drawn_floor() {
+        use crate::wgpu_backend::render_core::camera::{PITCH_MIN, Projection};
+        use crate::wgpu_backend::render_core::horizon::Bend;
+        let floor = 264.0;
+        let flat = Bend::default();
+        let bent = Bend { at: [0.0, 0.0], k: 1.0 / 2048.0, flat: 128.0 };
+        for pitch in [26.565, 60.0, 89.0, 0.0, -10.0] {
+            for bend in [flat, bent] {
+                let cam = CoreCamera { pitch_deg: pitch, ..CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 30.0, 35.0, 30.0) };
+                let z = under_zoom_max(&cam, floor, &bend);
+                // The eye as the app draws it: no lower than the low-eye floor's tilt.
+                let eye_at = |zoom: f32| {
+                    let c = CoreCamera { zoom, pitch_deg: pitch.max(PITCH_MIN), ..cam };
+                    let e = c.eye();
+                    let drop = bend.centred([cam.focus[0], cam.focus[2]]).drop_at(e);
+                    floor - drop - e[1]
+                };
+                assert!((eye_at(z) - EYE_HEADROOM).abs() < 0.05, "pitch {pitch}: {} under the floor at zoom {z}", eye_at(z));
+                assert!(eye_at(z * 1.05) < EYE_HEADROOM, "pitch {pitch}: further out is closer");
+            }
+        }
+        // The curve lowers the layer away from the focus: bent, the stop comes sooner.
+        let cam = CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 26.565, 35.0, 30.0);
+        assert!(under_zoom_max(&cam, floor, &bent) < under_zoom_max(&cam, floor, &flat));
+        let ortho = CoreCamera { projection: Projection::Orthographic, ..cam };
+        assert_eq!(under_zoom_max(&ortho, floor, &flat), crate::wgpu_backend::render_core::camera::ZOOM_MAX);
+        // Only drawn volumes under the "under" view stop the camera.
+        let under = Clouds { look: CloudLook::Blocky, ..Clouds::SKY };
+        assert_eq!(under.eye_limit(256), Some(under.slab(256).0));
+        assert_eq!(Clouds::SKY.eye_limit(256), None, "the painted sky stops nothing");
+        assert_eq!(Clouds { view: CloudView::Solid, ..under }.eye_limit(256), None);
+    }
+
     #[test]
     fn the_march_is_capped_and_never_skips_a_slab_it_crosses() {
         assert_eq!(soft_steps(0.5, 48.0), 1, "a sliver still takes a sample");
@@ -242,7 +356,7 @@ mod tests {
         assert_eq!(cell_steps([0.0, 300.0, 0.0], [1.0, 0.0, 0.0], 0.0, 1e6, [8.0; 3]), CELL_STEPS);
     }
 
-    /// The march's work at three World 5 cameras (512 x 256 x 512, the draw distance 768): the
+    /// The march's work at three World 5 cameras (512 x 256 x 512, the clouds' reach): the
     /// opening view looks down below the slab (every pixel skips it), a level look runs
     /// through it toward the horizon, and the view zoomed far out looks down through it. The
     /// counts are printed for the return; the checks are the mechanism's: a pixel that skips
@@ -267,7 +381,7 @@ mod tests {
             ("level", CoreCamera { pitch_deg: -10.0, ..start }),
             ("far", CoreCamera { zoom: 600.0, ..start }),
         ] {
-            let n = march_counts(&cam.view(size), size, &clouds, 256, 768.0, &ground(&cam));
+            let n = march_counts(&cam.view(size), size, &clouds, 256, clouds.reach * 512.0, &ground(&cam));
             let marched = (n.pixels - n.skipped).max(1);
             eprintln!(
                 "{name}: {} of {} pixels skip the march; the rest take {:.1} soft samples (max {}) or {:.1} cells (max {})",

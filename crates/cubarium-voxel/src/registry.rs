@@ -1422,12 +1422,16 @@ impl Clouds {
     }
 }
 
-/// CLOUDS: whether the cloud volumes hide what is behind them from the camera.
+/// CLOUDS: how the cloud volumes and the camera get along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CloudView {
-    /// Clouds hide what is behind them, wherever the camera is.
+    /// CLOUDS-R2 (Wrysk, 2026-12-06: "the zoom level before the clouds hide the camera seems
+    /// sufficient"): the camera stays under the layer: the free camera's zoom-out and eye stop
+    /// just under the clouds' floor while volumes are drawn. The clouds are solid.
     #[default]
+    Under,
+    /// Clouds hide what is behind them, wherever the camera is (the camera is free).
     Solid,
     /// Clouds between the eye and the camera's focus thin out inside a cone round that line
     /// (`clouds_clear_share` of the picture's half-height), so the play area stays visible;
@@ -1438,13 +1442,42 @@ pub enum CloudView {
 }
 
 impl CloudView {
-    pub const ALL: [CloudView; 3] = [Self::Solid, Self::ClearView, Self::Off];
+    pub const ALL: [CloudView; 4] = [Self::Under, Self::Solid, Self::ClearView, Self::Off];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Under => "under",
             Self::Solid => "solid",
             Self::ClearView => "clear-view",
             Self::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS-R2: what the ground's cloud shadows are cast from, whatever the look (Wrysk,
+/// 2026-12-06: "i like the blocky clouds for the vibes but the shadows look way better off the
+/// solid ones").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudShadowFrom {
+    /// The field's smooth shapes: soft-edged shadows, the ones `soft` casts.
+    #[default]
+    Smooth,
+    /// The look's cells (`blocky`, `decks`): hard-edged square shadows.
+    Cells,
+}
+
+impl CloudShadowFrom {
+    pub const ALL: [CloudShadowFrom; 2] = [Self::Smooth, Self::Cells];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Cells => "cells",
         }
     }
 
@@ -1512,12 +1545,16 @@ pub struct CloudsConfig {
     pub clouds_cell: f32,
     /// How dark a cloud's shadow makes the ground by full day (0: no shadows).
     pub clouds_shadow: f32,
+    /// What the shadows are cast from.
+    pub clouds_shadow_from: CloudShadowFrom,
     pub clouds_view: CloudView,
     /// `clear-view`: the clear cone's radius, a share of the picture's half-height.
     pub clouds_clear_share: f32,
-    /// Past the draw distance the field goes on as a far deck in the sky (heavy cover reads
-    /// as overcast down to the horizon); off leaves clear sky past the last volume.
+    /// Past the reach the field goes on as a far deck in the sky (flat land ends only: under
+    /// the curve the clouds sink to the horizon); off leaves clear sky past the last volume.
     pub clouds_far: bool,
+    /// How far from the eye the clouds are drawn over the sky, map widths (the larger side).
+    pub clouds_reach: f32,
     pub clouds_weather: CloudWeather,
 }
 
@@ -1530,9 +1567,11 @@ impl Default for CloudsConfig {
             clouds_size: 160.0,
             clouds_cell: 8.0,
             clouds_shadow: 0.5,
+            clouds_shadow_from: CloudShadowFrom::default(),
             clouds_view: CloudView::default(),
             clouds_clear_share: 0.6,
             clouds_far: true,
+            clouds_reach: 2.5,
             clouds_weather: CloudWeather::default(),
         }
     }
@@ -1554,12 +1593,16 @@ pub fn clouds() -> &'static Registry {
             "blocky, decks: a cloud cell's side"),
         Row::new("render.clouds_shadow", "fraction", Range::fraction(),
             "how dark a cloud's shadow makes the ground at full day; 0 no shadows"),
-        Row::new("render.clouds_view", "mode (solid, clear-view, off)", Range::any(),
-            "whether clouds hide the play area from the camera; off draws no volumes"),
+        Row::new("render.clouds_shadow_from", "mode (smooth, cells)", Range::any(),
+            "what the ground's cloud shadows are cast from: the smooth shapes or the cells"),
+        Row::new("render.clouds_view", "mode (under, solid, clear-view, off)", Range::any(),
+            "under keeps the camera under the clouds; solid lets it rise through; off draws no volumes"),
         Row::new("render.clouds_clear_share", "fraction", Range::positive(),
             "clear-view: the clear cone's radius, a share of the picture's half-height"),
         Row::new("render.clouds_far", "bool", Range::fraction(),
-            "past the draw distance the field goes on as a far deck in the sky"),
+            "past the reach the field goes on as a far deck in the sky (flat land ends)"),
+        Row::new("render.clouds_reach", "larger world-widths", Range::nonneg(),
+            "how far from the eye clouds are drawn over the sky"),
         Row::new("render.clouds_weather", "mode (live, clear, patchy, overcast, storm)", Range::any(),
             "live follows the world; the others hold the clouds and sky at a preset (rain stays live)"),
     ], Vec::new(), Vec::new()))

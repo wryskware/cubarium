@@ -4,7 +4,8 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::wgpu_backend::render_core::clouds::{CloudLook, CloudView, Clouds};
+use crate::wgpu_backend::render_core::clouds::{CloudLook, CloudView, Clouds, ShadowFrom};
+use crate::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
 use crate::wgpu_backend::render_core::Primary;
 use crate::weather::{Look, Weather, WeatherEase};
 
@@ -56,10 +57,15 @@ fn volumes(look: CloudLook) -> Clouds {
 
 /// The picture under `cover` with `clouds`, through the sky passes, from `cam`.
 fn draw(rig: &mut Rig, core: &mut RenderCore, cam: &CoreCamera, cover: f32, clouds: Clouds) -> Vec<u8> {
+    draw_under(rig, core, cam, cover, clouds, Horizon::TODAY)
+}
+
+/// [`draw`] with the land ending as `horizon` says.
+fn draw_under(rig: &mut Rig, core: &mut RenderCore, cam: &CoreCamera, cover: f32, clouds: Clouds, horizon: Horizon) -> Vec<u8> {
     let p = rig.r.params();
     rig.r.force_look_for_test(weather(&p, cover));
     rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
-    let look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, ..CoreLook::default() };
+    let look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, horizon, ..CoreLook::default() };
     core.render(&rig.gpu, &rig.r, &cam.view(SIZE), look, SIZE).expect("core frame").0
 }
 
@@ -113,7 +119,9 @@ fn sky_draws_todays_picture_whatever_the_volume_knobs() {
 
 /// Cover 0 draws no cloud and no shadow: every volume look under a clear sky draws the
 /// painted sky's picture under it (which has no cloud either). Under cover the same looks
-/// change it: from above the clouds hide the floor, from under them their shadows darken it.
+/// change it: from above the clouds hide the floor, from under them their shadows darken it
+/// under broken cloud; CLOUDS-R2: under a closed sky they add no shade (the weather's light
+/// already dims an overcast day).
 #[test]
 fn a_clear_sky_draws_no_cloud_and_no_shadow() {
     let Some(mut rig) = torus_rig() else { return };
@@ -131,10 +139,13 @@ fn a_clear_sky_draws_no_cloud_and_no_shadow() {
         let got = draw(&mut rig, &mut core, &above(), 0.95, volumes(look));
         let n = differ(&sky, &got);
         assert!(n * 4 > sky.len() / 4, "{look:?}: overcast from above hides the floor ({n} pixels)");
-        let lit = draw(&mut rig, &mut core, &under(), 0.95, Clouds { shadow: 0.0, ..volumes(look) });
-        let shaded = draw(&mut rig, &mut core, &under(), 0.95, volumes(look));
-        assert!(mean_luma(&shaded) < mean_luma(&lit) - 5.0, "{look:?}: overcast shades the floor ({} vs {})",
+        let lit = draw(&mut rig, &mut core, &under(), 0.6, Clouds { shadow: 0.0, ..volumes(look) });
+        let shaded = draw(&mut rig, &mut core, &under(), 0.6, volumes(look));
+        assert!(mean_luma(&shaded) < mean_luma(&lit) - 5.0, "{look:?}: broken cloud shades the floor ({} vs {})",
             mean_luma(&shaded), mean_luma(&lit));
+        let lit = draw(&mut rig, &mut core, &under(), 1.0, Clouds { shadow: 0.0, ..volumes(look) });
+        let closed = draw(&mut rig, &mut core, &under(), 1.0, volumes(look));
+        assert_eq!(differ(&lit, &closed), 0, "{look:?}: a closed sky adds no shade");
     }
     rig.no_errors();
 }
@@ -154,8 +165,8 @@ fn off_draws_no_cloud() {
         assert_eq!(differ(&want, &got), 0, "{look:?}: off drew a cloud");
         let shown = draw(&mut rig, &mut core, &above(), 0.95, volumes(look));
         assert!(differ(&want, &shown) * 4 > want.len() / 4, "{look:?}: solid hides the floor where off does not");
-        let lit = draw(&mut rig, &mut core, &under(), 0.95, off);
-        let shaded = draw(&mut rig, &mut core, &under(), 0.95, Clouds { shadow: 0.8, ..off });
+        let lit = draw(&mut rig, &mut core, &under(), 0.6, off);
+        let shaded = draw(&mut rig, &mut core, &under(), 0.6, Clouds { shadow: 0.8, ..off });
         assert!(mean_luma(&shaded) < mean_luma(&lit) - 5.0, "{look:?}: off keeps its shadows when asked");
     }
     rig.no_errors();
@@ -206,7 +217,7 @@ fn probe_source() -> String {
     for (text, names) in [
         (world, vec!["wrapMod", "cellHash"]),
         (voxel, vec!["wrapI", "hash01", "vnoise", "vnoiseZ"]),
-        (clouds, vec!["clLook", "clH", "clField", "clFloor", "clRoof", "clSoftAt", "clCellSize", "clCellAt"]),
+        (clouds, vec!["clLook", "clH", "clNoise", "clField", "clFloor", "clRoof", "clSoftAt", "clCellSize", "clCellAt"]),
     ] {
         for name in names {
             s.push_str(&function(text, name));
@@ -303,4 +314,57 @@ fn the_field_loops_with_no_seam_at_the_wrap() {
     let f: Vec<f32> = v[..3072].iter().map(|s| s[0]).collect();
     assert!(f.iter().any(|&x| x > 0.5) && f.iter().any(|&x| x < 0.05), "the fixture has cloud and clear sky");
     assert!(gpu.take_errors().is_empty());
+}
+
+/// CLOUDS-R2: the shadows' source is its own setting: under the slab (no ray reaches a cloud,
+/// so the floor's shading is all the clouds do), blocky bodies with smooth shadows shade the
+/// floor exactly as the soft look does, and with cell shadows differently.
+#[test]
+fn the_shadows_come_from_the_smooth_shapes_or_the_cells_as_set() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    let with = |look, from| Clouds { shadow_from: from, ..volumes(look) };
+    let soft = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Soft, ShadowFrom::Smooth));
+    let smooth = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Blocky, ShadowFrom::Smooth));
+    let cells = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Blocky, ShadowFrom::Cells));
+    let lit = draw(&mut rig, &mut core, &under(), 0.6, Clouds { shadow: 0.0, ..with(CloudLook::Blocky, ShadowFrom::Smooth) });
+    assert_eq!(differ(&soft, &smooth), 0, "blocky's smooth shadows are soft's");
+    assert!(differ(&lit, &smooth) * 10 > lit.len() / 4, "the smooth shadows shade the floor");
+    assert!(differ(&smooth, &cells) * 20 > lit.len() / 4, "the cells cast other shadows");
+    rig.no_errors();
+}
+
+/// CLOUDS-R2: from the ground the clouds go on past the land's draw distance. On a 64-voxel
+/// torus whose land stops 64 voxels from the eye, a camera on the floor tilted up sees the
+/// slab (y 24 to 72) along rays that reach its floor only past the land: under an overcast
+/// sky those pixels carry cloud (they differ from the same sky with no volumes drawn), each
+/// look alike. (Round 1 stopped every cloud at the land's draw distance: none of them would.)
+#[test]
+fn from_the_ground_the_clouds_go_on_past_the_land_toward_the_horizon() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    let horizon = Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 0.25, ..Horizon::TODAY };
+    let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
+    let reach = 5.0;
+    // The pixels whose ray first meets the slab's floor past the land (with a margin) and
+    // before the clouds' fade begins (half the reach).
+    let view = cam.view(SIZE);
+    let (land, fade) = (64.0 * 1.1, 0.5 * reach * 64.0);
+    let past: Vec<usize> = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))).filter(|&(x, y)| {
+        let (o, d) = view.rays.at([x as f32 + 0.5, y as f32 + 0.5]);
+        let t = (24.0 - o[1]) / d[1];
+        let ground = t * d[0].hypot(d[2]);
+        d[1] > 0.0 && ground > land && ground < fade
+    }).map(|(x, y)| (y * SIZE.0 + x) as usize).collect();
+    assert!(past.len() > 200, "the view has a band of sky past the land ({} pixels)", past.len());
+    for look in [CloudLook::Soft, CloudLook::Blocky] {
+        let clouds = Clouds { far: false, reach, shadow: 0.0, ..volumes(look) };
+        let clear = draw_under(&mut rig, &mut core, &cam, 0.95, Clouds { view: CloudView::Off, ..clouds }, horizon);
+        let overcast = draw_under(&mut rig, &mut core, &cam, 0.95, clouds, horizon);
+        let changed = past.iter().filter(|&&i| (0..3).any(|c| clear[4 * i + c].abs_diff(overcast[4 * i + c]) > 1)).count();
+        assert!(changed * 2 > past.len(), "{look:?}: {changed} of {} pixels past the land carry cloud", past.len());
+    }
+    rig.no_errors();
 }

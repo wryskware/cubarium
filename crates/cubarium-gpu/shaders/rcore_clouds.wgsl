@@ -5,8 +5,10 @@
 // core's module; its code runs only in the pipeline built with `CLOUD_VOLUME` (any look but
 // the painted sky's), so today's atmosphere pipeline carries none of it.
 //
-// The slab: world y from `sk.c0.x` to `sk.c0.y`, every lap of the torus, ending where the land
-// ends (the draw distance and its fade, `rcFullHaze`; the curve's drop, `rcBendDrop`).
+// The slab: world y from `sk.c0.x` to `sk.c0.y`, every lap of the torus, drawn under the curve
+// as the land is (`rcBendDrop`). Over the sky it reaches `clReach()` from the eye (past the
+// land's draw distance: from the ground the clouds go on down to the horizon), fading out
+// over the reach's far half; in front of land it stops at what the ray met.
 
 override CLOUD_VOLUME: bool = false;
 
@@ -21,6 +23,16 @@ const CL_SALT: i32 = 150;
 fn clLook() -> i32 { return i32(sk.c0.w + 0.5); }
 fn clView() -> i32 { return i32(sk.c1.y + 0.5); }
 fn clH() -> f32 { return max(sk.c0.y - sk.c0.x, 1.0); }
+// CLOUDS-R2: how far from the eye clouds are drawn, ground voxels (`Clouds::reach`).
+fn clReach() -> f32 { return max(sk.c2.w, 0.0) * f32(max(W, D)); }
+// The noise the field is made from (fbm, every octave looping with the torus; mean about
+// 0.51, spread about 0.12 at the defaults).
+fn clNoise(q: vec2<f32>) -> f32 {
+    let f = 1.0 / max(sk.c1.x, 1.0);
+    let lap = f32(D);
+    return 0.5333 * vnoiseZ(q, f, 0, CL_SALT, lap) + 0.2667 * vnoiseZ(q, 2.0 * f, 1, CL_SALT, lap)
+         + 0.1333 * vnoiseZ(q, 4.0 * f, 2, CL_SALT, lap) + 0.0667 * vnoiseZ(q, 8.0 * f, 3, CL_SALT, lap);
+}
 
 // --- the field ---------------------------------------------------------------------------
 
@@ -34,23 +46,41 @@ fn clH() -> f32 { return max(sk.c0.y - sk.c0.x, 1.0); }
 // planes, replaces this body and nothing else: read it at (xz.x - drift, xz.y) / the column's
 // size, bilinear for `soft`, nearest for the cell looks.
 fn clField(xz: vec2<f32>) -> f32 {
-    let cover = u.cloudK.x;
+    let cover = clamp(u.cloudK.x, 0.0, 1.0);
     var t = 0.0;
     if (cover > 0.0) {
         let q = vec2(xz.x - u.cloudK.y, xz.y);
-        let f = 1.0 / max(sk.c1.x, 1.0);
-        let lap = f32(D);
-        let n = 0.5333 * vnoiseZ(q, f, 0, CL_SALT, lap) + 0.2667 * vnoiseZ(q, 2.0 * f, 1, CL_SALT, lap)
-              + 0.1333 * vnoiseZ(q, 4.0 * f, 2, CL_SALT, lap) + 0.0667 * vnoiseZ(q, 8.0 * f, 3, CL_SALT, lap);
-        let thr = 0.75 - 0.5 * cover - 0.1 * u.cloudK.z;
+        let n = clNoise(q);
+        // CLOUDS-R2: the threshold is the noise's quantile at 1 - cover (a normal's, Tukey's
+        // lambda approximation of its inverse), so about `cover` of the columns carry cloud
+        // (round 1's 0.75 - cover / 2 left a third of them at the patchy preset's 0.4). The
+        // storm thickens it.
+        let p = clamp(1.0 - cover, 0.002, 0.998);
+        let z = 4.91 * (pow(p, 0.14) - pow(1.0 - p, 0.14));
+        let thr = 0.51 + 0.122 * z - 0.03 - 0.1 * u.cloudK.z;
         t = smoothstep(thr, thr + 0.18, n) * smoothstep(0.0, 0.1, cover);
+        // CLOUDS-R2: a closed sky keeps its relief: past half cover the columns' thickness
+        // follows the noise (thin and thick stretches, a lumpy underside) rather than all
+        // filling the slab, more so in a storm.
+        let relief = smoothstep(0.5, 1.0, cover) * (0.6 + 0.4 * u.cloudK.z);
+        t *= mix(1.0, 0.35 + 0.65 * smoothstep(0.3, 0.7, n), relief);
     }
     return t;
 }
 
 // A column's cloud: a nearly flat floor and a domed roof, both meeting at a fifth of the
-// slab's height as the field thins to nothing.
-fn clFloor(f: f32) -> f32 { return sk.c0.x + clH() * 0.2 * (1.0 - f); }
+// slab's height as the field thins to nothing. CLOUDS-R2: a storm's floor hangs in lumps
+// (a finer noise, looping as the field does): rolls of dark cloud under the deck.
+fn clFloor(xz: vec2<f32>, f: f32) -> f32 {
+    var lo = sk.c0.x + clH() * 0.2 * (1.0 - f);
+    let storm = u.cloudK.z;
+    if (storm > 0.0) {
+        let q = vec2(xz.x - u.cloudK.y, xz.y);
+        let bump = vnoiseZ(q, 3.0 / max(sk.c1.x, 1.0), 5, CL_SALT + 2, f32(D));
+        lo += clH() * 0.3 * storm * smoothstep(0.35, 0.75, bump) * f;
+    }
+    return lo;
+}
 fn clRoof(f: f32) -> f32 { return sk.c0.x + clH() * (0.2 + 0.8 * f); }
 
 // `soft`: the density (0..1) at world point `p` in a column of field `f`: the column's
@@ -58,7 +88,7 @@ fn clRoof(f: f32) -> f32 { return sk.c0.x + clH() * (0.2 + 0.8 * f); }
 fn clSoftAt(p: vec3<f32>, f: f32) -> f32 {
     var dens = 0.0;
     if (f > 0.002) {
-        let lo = clFloor(f);
+        let lo = clFloor(p.xz, f);
         let hi = clRoof(f);
         let q = vec2(p.x - u.cloudK.y + 0.71 * p.y, p.z + 0.43 * p.y);
         let det = vnoiseZ(q, 6.0 / max(sk.c1.x, 1.0), 4, CL_SALT + 1, f32(D));
@@ -83,27 +113,36 @@ fn clColour(lit: f32, up: f32) -> vec3<f32> {
 // --- where a ray meets the slab ------------------------------------------------------------
 
 // The span [x, y] of ray o + t d (drawn) the clouds can be on: inside the slab (lowered by
-// the curve's largest drop on screen), before `tEnd` and the draw distance. Empty: y <= x.
-fn clSpan(o: vec3<f32>, d: vec3<f32>, tEnd: f32) -> vec2<f32> {
-    let bendR = length(sk.eye.xz - cam.bend.xy) + max(cam.haze.z, 0.0);
+// the curve's largest drop within the reach), from `tFrom`, before `tEnd` and the reach.
+// Empty: y <= x. CLOUDS-R2: over the sky the clouds go past the land's draw distance (round 1
+// stopped them there, `rcGroundExit`: from a camera on the ground, tilted up, only rays
+// steeper than about 20 degrees met the slab before it, so the sky below was empty).
+fn clSpan(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> vec2<f32> {
+    let reach = clReach();
+    let bendR = length(sk.eye.xz - cam.bend.xy) + reach;
     let lo = sk.c0.x - rcBendDrop(cam.bend, vec3(cam.bend.x + bendR, 0.0, cam.bend.y));
     let hi = sk.c0.y;
-    var r = vec2(0.0, tEnd);
+    var r = vec2(tFrom, tEnd);
     if (abs(d.y) < 1e-6) {
         if (o.y < lo || o.y > hi) { r = vec2(1.0, 0.0); }
     } else {
         let a = (lo - o.y) / d.y;
         let b = (hi - o.y) / d.y;
-        r = vec2(max(min(a, b), 0.0), min(max(a, b), tEnd));
+        r = vec2(max(min(a, b), tFrom), min(max(a, b), tEnd));
     }
-    if (WRAP_Z && HAZE_ON && cam.haze.z > 0.0) {
-        r.y = min(r.y, rcGroundExit(o, d, sk.eye.xyz, cam.haze.z));
-    } else if (!WRAP_Z) {
+    if (WRAP_Z) {
+        r.y = min(r.y, rcGroundExit(o, d, sk.eye.xyz, reach));
+    } else {
         // A ring's clouds stand over its strip; past it the backdrop stays.
         let s = skStrip(o, d);
         r = vec2(max(r.x, s.x), min(r.y, s.y));
     }
-    // No draw distance: at most four maps of cloud.
+    // An orthographic view under the layer: its rays start far behind the picture, as if
+    // above the clouds; only the clouds past the focus's depth are drawn.
+    if (clView() == 3 && !skPerspective()) {
+        r.x = max(r.x, sk.c2.y);
+    }
+    // No reach: at most four maps of cloud.
     r.y = min(r.y, r.x + 4.0 * f32(max(W, D)));
     return r;
 }
@@ -112,7 +151,8 @@ fn clSpan(o: vec3<f32>, d: vec3<f32>, tEnd: f32) -> vec2<f32> {
 // and `clear-view`'s cone round the line from the eye to the focus (inside it, in front of
 // the focus, the clouds thin out; elsewhere they stay).
 fn clKeep(p: vec3<f32>) -> f32 {
-    var keep = 1.0 - rcFullHaze(rcGroundDistance(p, sk.eye.xyz));
+    let reach = clReach();
+    var keep = 1.0 - smoothstep(0.5 * reach, reach, rcGroundDistance(p, sk.eye.xyz));
     if (clView() == 1) {
         let rel = p - sk.eye.xyz;
         let z = dot(rel, cam.fwd.xyz);
@@ -148,7 +188,7 @@ fn clSoft(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>, px: vec2<u32>) -> vec4<f3
         if (f <= 0.002 || keep <= 0.0) { continue; }
         let dens = clSoftAt(p, f);
         if (dens <= 0.0) { continue; }
-        let lo = clFloor(f);
+        let lo = clFloor(p.xz, f);
         let hi = clRoof(f);
         let lit = exp(-CL_SOFT_SIGMA * 0.6 * max(hi - p.y, 0.0) / max(L.y, 0.2));
         let up = clamp((p.y - lo) / max(hi - lo, 1.0), 0.0, 1.0);
@@ -185,7 +225,7 @@ fn clCellAt(c: vec3<i32>, cs: vec3<f32>) -> vec2<f32> {
             let row1 = i32(floor((sk.c0.x + 0.8 * clH()) / cs.y));
             occ = (c.y == row0 && f > 0.04) || (c.y == row1 && f > 0.5);
         } else {
-            occ = centre.y >= clFloor(f) && centre.y <= clRoof(f);
+            occ = centre.y >= clFloor(centre.xz, f) && centre.y <= clRoof(f);
         }
     }
     return vec2(select(0.0, 1.0, occ), f);
@@ -203,7 +243,7 @@ fn clCellColour(n: vec3<f32>, c: vec3<i32>, cs: vec3<f32>, f: f32) -> vec3<f32> 
         lit = select(1.0, 0.45, lower && f > 0.5);
         up = select(1.0, 0.6, lower);
     } else {
-        let lo = clFloor(f);
+        let lo = clFloor((vec2<f32>(c.xz) + 0.5) * cs.xz, f);
         let hi = clRoof(f);
         lit = exp(-CL_SOFT_SIGMA * 0.6 * max(hi - top, 0.0) / max(L.y, 0.2));
         up = clamp((top - lo) / max(hi - lo, 1.0), 0.0, 1.0);
@@ -224,6 +264,12 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
     let tDelta = abs(cs * inv);
     // Entered through the slab's floor or roof; from inside, lit as if facing the eye.
     var n = select(vec3(0.0, -sign(d.y), 0.0), -d, span.x <= 0.0);
+    // CLOUDS-R2: the face the ray came into the cloud through. A run of filled cells is lit
+    // by the face it was entered by: the faces between two filled cells are inside the cloud
+    // and are not drawn (round 1 lit each cell by the face it was entered through, so the
+    // inner faces' shade showed as dark lines along every cell edge, a tiled floor from above).
+    var entry = n;
+    var inside = false;
     var t = span.x;
     var tr = 1.0;
     var col = vec3(0.0);
@@ -236,9 +282,13 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
         let wc = vec3(c.x, i32(floor(((f32(c.y) + 0.5) * cs.y + drop) / cs.y)), c.z);
         let at = clCellAt(wc, cs);
         if (at.x > 0.0) {
+            if (!inside) { entry = n; }
+            inside = true;
             let a = (1.0 - exp(-CL_CELL_SIGMA * max(tOut - t, 0.0))) * clKeep(mid);
-            col += tr * a * clCellColour(n, wc, cs, at.y);
+            col += tr * a * clCellColour(entry, wc, cs, at.y);
             tr *= 1.0 - a;
+        } else {
+            inside = false;
         }
         if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
             t = tMax.x;
@@ -264,11 +314,11 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
 
 // The volumes along ray o + t d up to `tSurface` (what it met; SKY_DEPTH none), premultiplied
 // (colour, coverage). Nothing for `off`, the painted sky's look, or a clear sky.
-fn clVolume(o: vec3<f32>, d: vec3<f32>, tSurface: f32, px: vec2<u32>) -> vec4<f32> {
+fn clVolume(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tSurface: f32, px: vec2<u32>) -> vec4<f32> {
     var r = vec4(0.0);
     let look = clLook();
     if (clView() != 2 && look > 0 && u.cloudK.x > 0.0) {
-        let span = clSpan(o, d, tSurface);
+        let span = clSpan(o, d, tFrom, tSurface);
         if (span.y > span.x) {
             if (look == 1) {
                 r = clSoft(o, d, span, px);
@@ -283,22 +333,34 @@ fn clVolume(o: vec3<f32>, d: vec3<f32>, tSurface: f32, px: vec2<u32>) -> vec4<f3
 // How much a cloud's shadow darkens drawn point `point` (drawn, so lifted by the curve's drop
 // to the world's): the same field along the sun ray through the slab, times the shadow's
 // strength, the day and the sun's height. Whatever the view (`off` keeps its shadows).
+// CLOUDS-R2: cast from the smooth shapes (`sk.c2.z` 0, the default, whatever the look: soft
+// edges that drift with the clouds) or from the look's cells (1). Each soft sample is the
+// column's share of cloud at that height, so a cloud's core casts a full shadow and its edges
+// fade over the field's own soft margin. As the cover closes in the shadows ease out: the
+// weather's light already dims an overcast day, and a shadow over all of it would only add
+// gloom.
 fn clShadowAt(point: vec3<f32>) -> f32 {
     var s = 0.0;
     let L = u.sunK.xyz;
-    let strength = sk.c1.z * u.dayA.w * smoothstep(0.03, 0.15, L.y);
+    let cover = u.cloudK.x;
+    let strength = sk.c1.z * u.dayA.w * smoothstep(0.03, 0.15, L.y) * (1.0 - smoothstep(0.55, 0.97, cover));
     var pw = point;
     pw.y += rcBendDrop(cam.bend, point);
-    if (strength > 0.0 && u.cloudK.x > 0.0 && clLook() > 0 && pw.y < sk.c0.x) {
+    if (strength > 0.0 && cover > 0.0 && clLook() > 0 && pw.y < sk.c0.x) {
         let h = clH();
-        if (clLook() == 1) {
+        if (clLook() == 1 || sk.c2.z < 0.5) {
             var tau = 0.0;
             for (var k = 0; k < 4; k++) {
                 let y = sk.c0.x + h * (f32(k) + 0.5) / 4.0;
                 let xz = pw.xz + L.xz * ((y - pw.y) / L.y);
-                let p = vec3(xz.x, y, xz.y);
                 let f = clField(xz);
-                if (f > 0.002) { tau += CL_SOFT_SIGMA * clSoftAt(p, f) * (h / 4.0) / L.y; }
+                if (f > 0.002) {
+                    let lo = clFloor(xz, f);
+                    let hi = clRoof(f);
+                    // The column's cloud at this height, its edges a quarter of its depth soft.
+                    let inside = min(y - lo, hi - y);
+                    tau += 1.2 * smoothstep(-0.25 * (hi - lo) - 2.0, 0.25 * (hi - lo) + 2.0, inside) * smoothstep(0.0, 0.3, f);
+                }
             }
             s = 1.0 - exp(-tau);
         } else {
@@ -318,17 +380,19 @@ fn clShadowAt(point: vec3<f32>) -> f32 {
     return s * strength;
 }
 
-// The far deck: past the draw distance the field goes on, unresolved, as a layer at the
-// slab's middle height. A ray that would meet it beyond the distance (low in the sky) takes
-// its mean colour, by how much of the sky the cover fills; nothing when the eye is above it.
+// The far deck: past the reach the field goes on, unresolved, as a layer at the slab's middle
+// height. A ray that would meet it beyond the reach (low in the sky) takes its mean colour, by
+// how much of the sky the cover fills; nothing when the eye is above it. CLOUDS-R2: flat land
+// ends only: under the curve the slab sinks to the horizon within the reach.
 fn clFar(d: vec3<f32>) -> vec4<f32> {
     var r = vec4(0.0);
     let cover = u.cloudK.x;
     let rise = 0.5 * (sk.c0.x + sk.c0.y) - sk.eye.y;
+    let reach = clReach();
     if (sk.c1.w > 0.5 && clView() != 2 && clLook() > 0 && cover > 0.0 && rise > 0.0
-        && WRAP_Z && HAZE_ON && cam.haze.z > 0.0) {
+        && WRAP_Z && reach > 0.0 && cam.bend.z <= 0.0) {
         let tanE = d.y / max(length(d.xz), 1e-4);
-        let at = rise / cam.haze.z;
+        let at = rise / reach;
         let a = smoothstep(0.1, 0.9, cover) * (1.0 - smoothstep(0.7 * at, 1.15 * at, tanE));
         r = vec4(clColour(0.55, 0.5), a);
     }
