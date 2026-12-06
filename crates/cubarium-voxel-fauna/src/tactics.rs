@@ -345,6 +345,13 @@ pub struct Tactics {
     /// hound's own, as an opponent's: BONDS-BATCH3, Wrysk 2026-12-06). Resolve.
     pub resolve_den: f64,
     pub resolve_young: f64,
+    /// ...**its mouth on the meat** (BONDS-RIVAL-MEAT, Wrysk 2026-12-06: "1, mouth on the meat
+    /// adds resolve"): added while its mouth is on the meat ([`crate::hunt::mouth_at_meat`]: a
+    /// usable carcass under its mouth from where it stands, facing it; eating now or not:
+    /// BONDS-RIVAL-MEAT2). Unlike the den, it shows: it
+    /// also counts on the other side for an opponent that sees it so (sight among the senses
+    /// that last detected it), so whoever is back on the meat first holds it. Resolve.
+    pub resolve_meat: f64,
     pub resolve_ally: f64,
     /// ...an **old** grown hound (itself, a packmate or an opponent: its age, read as
     /// [`old_hound`] does, at or past `old_age` × its lineage's `independence_age_s`) counts
@@ -357,6 +364,21 @@ pub struct Tactics {
     /// ...× (1 + this) against a rival it beat, × (1 − this) against one it lost to (its own
     /// rival slot), so the same two settle at display next time. Fraction.
     pub rival_factor: f64,
+    /// **BONDS-RIVAL, the rival kept through a short loss of the senses** (Wrysk 2026-12-06:
+    /// "the meeting goes on until one side yields, the loser leaves and the winner eats"): a
+    /// hound in a meeting it has not yielded that no longer senses its rival (turned away, the
+    /// rival behind it) keeps the meeting this long from the tick it last sensed it, turning to
+    /// face where it last sensed it ([`Meeting::seen`]); sensed again, the meeting goes on.
+    /// Past it, the meeting ends as before. 0: it ends at once. A placeholder. Seconds.
+    pub rival_keep_s: f64,
+    /// **BONDS-RIVAL-MEAT3, a hound that yielded keeps off** (what yielding means; the parent's
+    /// rule on Wrysk's standing go, 2026-12-06): for this long from its yield
+    /// ([`Meeting::keep_off`]) it does not come within `meet_m` of the one it yielded to while
+    /// it senses it: inside, it breaks off again (at its sprint); within a body length beyond,
+    /// it stands facing it; farther, it does as it would. Its real need (its reserve, less what
+    /// it holds back, under `border_cross_reserve` of its cap) ends it early. 0: it may come
+    /// straight back. A placeholder. Seconds.
+    pub yield_keep_off_s: f64,
     /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
     /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
     /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there by the paths,
@@ -541,11 +563,23 @@ impl Tactics {
         chase_speed: 0.0,
         resolve_den: 0.5,
         resolve_young: 1.0,
+        // BONDS-RIVAL-MEAT (a placeholder; wolves respect a wolf in possession of food, but a
+        // larger pack takes a carcass): as the den, half a grown hound. A lone unhurt feeder
+        // then reads 0.5 + 0.5 = 1 against one equal arrival's 0.5, and the arrival reads
+        // 0.5 under 0.8 x (0.5 + 0.5) = 0.8 and yields at the display; two arrivals read
+        // 1.0, not under 0.8 x 1, so numbers still decide.
+        resolve_meat: 0.5,
         resolve_ally: 0.5,
         resolve_old: 0.5,
         old_age: 4.0,
         resolve_wound_half: 0.5,
         rival_factor: 0.5,
+        // BONDS-RIVAL (a placeholder): a few seconds, time for a standing hound to turn about
+        // and look again; short enough that a rival truly gone is let go.
+        rival_keep_s: 3.0,
+        // BONDS-RIVAL-MEAT3 (a placeholder): a minute, long enough that the winner of a carcass
+        // gets a real feed before a hungry loser tries again, not so long that it gives the meat up.
+        yield_keep_off_s: 60.0,
         // BONDS-CARRIER: packmates feed a hungry carrier at the den.
         feed_carrier: true,
         // BONDS-GORGE (placeholder): a day's awake basal upkeep is about 1.4 of a grown
@@ -716,12 +750,34 @@ pub struct Meeting {
     pub fought: bool,
     /// Where it last sensed the other.
     pub seen: [f64; 2],
+    /// **BONDS-RIVAL:** the tick it last sensed the other ([`Tactics::rival_keep_s`]). By name;
+    /// a save without it reads 0 (the hold run out).
+    pub seen_tick: u64,
     /// The other was last seen turned away from it (heading within `flee_deg` of straight
     /// away): breaking off.
     pub away: bool,
+    /// **BONDS-RIVAL-MEAT3:** the one it last yielded to and the tick it yielded
+    /// ([`Tactics::yield_keep_off_s`]); kept when the meeting ends ([`Meeting::over`]), cleared
+    /// when the keep-off has run or its real need ends it. By name; a save without it reads none.
+    pub keep_off: Option<(u64, u64)>,
+    /// **BONDS-RIVAL-LAND:** where it last sensed the one it keeps off ([`Meeting::keep_off`]):
+    /// with that one out of its senses it walks on until it is `meet_m` from here. Kept when the
+    /// meeting ends, as `keep_off` is. By name; a save without it reads the origin.
+    pub keep_off_seen: [f64; 2],
+    /// **BONDS-RIVAL-END:** the one its last meeting that it did not yield ended on: while that
+    /// one keeps off it by its own yield record ([`Meeting::keep_off`]) it does not open a meeting
+    /// with it again. Kept when the meeting ends; cleared once that record is gone. By name; a
+    /// save without it reads none.
+    pub ran_off: Option<u64>,
 }
 
 impl Meeting {
+    /// The meeting over: no rival, no phase; what it keeps of the yield ([`Meeting::keep_off`])
+    /// carried.
+    pub fn over(self) -> Meeting {
+        Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, ran_off: self.ran_off, ..Meeting::default() }
+    }
+
     /// Whether this hound is in a contest with body `other`: every meeting is one (it
     /// displays, chases, fights or yields). Time in a contest is not calm time together: its
     /// tie to the one it contests does not grow (`perception::social_sense`).
@@ -2973,18 +3029,41 @@ fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: 
 ///   are not its packmates by odour ([`crate::odour::relation`]: a neighbour or a stranger). A
 ///   meeting starts with the nearest within `meet_m` and holds that one.
 /// - **Resolve**: `resolve_den` with its den within 2 × `den_radius_m`, `resolve_young` with
-///   its own dependent young sensed, `resolve_ally` for itself, and per grown packmate
+///   its own dependent young sensed, `resolve_meat` with its mouth on the meat
+///   ([`crate::hunt::mouth_at_meat`]: from where it stands, eating now or not; BONDS-RIVAL-MEAT,
+///   Wrysk 2026-12-06: "1, mouth on the meat adds resolve"), `resolve_ally` for itself, and per grown packmate
 ///   sensed `resolve_ally` × that one's length over its own (BONDS-BATCH3, Wrysk 2026-12-06:
 ///   "1, count size on both sides."), + `resolve_old` for each of those that is old
 ///   ([`old_hound`]; a packmate's also × its length over its own); × the bold dial;
 ///   × 0.5^(wound / `resolve_wound_half`); × (1 ± `rival_factor`) against a rival it beat or
 ///   lost to. Where it stands (its own ground or another's) does not count.
 /// - **The other side**: per grown opponent it senses, `resolve_ally` (+ `resolve_old` when
-///   that one is old), × that one's length over its own (their apparent number, age and size).
+///   that one is old), × that one's length over its own (their apparent number, age and size),
+///   + `resolve_meat` for one it sees with its mouth on the meat (sight among the senses that
+///   last detected it; a den does not show, a hound at the meat does).
 /// - **Yield**, at every step: resolve under `yield_ratio` × the other side. It writes the
-///   other as a rival it lost to (its own slot) and breaks off home ([`yield_home`]) at its
+///   other as a rival it lost to (when its yielded meeting ends one-sided, the other's table
+///   gets it as one it beat: BONDS-RIVAL-MEAT4, [`yielded_meeting_over`]) and breaks off home
+///   ([`yield_home`]) at its
 ///   sprint while it senses the other; with the other out of its senses (turned away), on at
-///   a walk until `meet_m` from where it last sensed it.
+///   a walk until `meet_m` from where it last sensed it. Not while it stood in the chase at its
+///   last step (BONDS-RIVAL-MEAT3: the other has broken off; it assesses again when the chase
+///   ends, or at a catch).
+/// - **A draw** (BONDS-RIVAL-MEAT3): the second of the two to yield in one meeting (the other's
+///   yield record names it, [`Meeting::keep_off`]) writes no loss and turns both rival slots
+///   neutral, never absent ([`crate::bonds::on_draw`]).
+/// - **The keep-off** (BONDS-RIVAL-MEAT3, [`Tactics::yield_keep_off_s`]): after its meeting,
+///   for that long from its yield, while it senses the one it yielded to it does not come
+///   within `meet_m` of it (it breaks off again inside, stands facing it within a body length
+///   beyond); with it out of its senses, on at a walk until `meet_m` from where it last sensed
+///   it ([`Meeting::keep_off_seen`], BONDS-RIVAL-LAND); its real need (`border_cross_reserve`)
+///   ends it. Within the body length beyond `meet_m` it stands facing the other only when it is
+///   not already leaving (BONDS-RIVAL-END: turning to face a chaser there, it had to turn
+///   straight back when the chaser crossed `meet_m`).
+/// - **Run off** (BONDS-RIVAL-END): a hound that has chased and whose chase is over, with the
+///   other seen turned away or keeping off it by its own yield record, ends its meeting (a
+///   rival it beat when seen turned away), and opens none with that one again while it keeps
+///   off ([`Meeting::ran_off`]).
 /// - **Display**: for `display_s` from the start it stands facing the other, with a regroup
 ///   howl as it starts; it ends at once when it sees the other breaking off (turned away from
 ///   it: BONDS-CHASE, Wrysk 2026-12-06), whether or not `display_s` has run.
@@ -2998,9 +3077,15 @@ fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: 
 ///   `chase_speed`) and strikes it in touch (a catch). It goes on through a catch, and
 ///   ends for the meeting when it stands again (the limit reached): past it, it lets one
 ///   breaking off go unstruck.
-/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses. A hound
-///   that did not yield and last saw the other turned away from it, or saw its dead body,
-///   writes it as a rival it beat.
+/// - **The hold** (BONDS-RIVAL, Wrysk 2026-12-06: "the meeting goes on until one side
+///   yields"): a hound that has not yielded and no longer senses the other at all keeps the
+///   meeting for `rival_keep_s` from the tick it last sensed it ([`Meeting::seen_tick`]),
+///   standing and turning to face where it last sensed it ([`Meeting::seen`]). The meeting
+///   comes before its eating, so a hungry hound at a carcass does not settle to feed with its
+///   rival behind it.
+/// - **The end**: the other out of `meet_m` (out of the chase), or out of its senses past the
+///   hold. A hound that did not yield and last saw the other turned away from it, or saw its
+///   dead body, writes it as a rival it beat.
 ///
 /// A hunt in hand is not broken: the meeting waits for it to end. Any other step it takes
 /// drops the hunt ([`crate::ChaseEnd::Trespass`]). `None`: no meeting; the tactic goes on.
@@ -3018,21 +3103,23 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     let before = mem.meet;
     // A hunt in hand runs on by the hunt's own rules.
     if mem.committed {
-        if before != Meeting::default() {
-            mem.meet = Meeting::default();
+        if before != before.over() {
+            yielded_meeting_over(fauna, id, &before, &r, now);
+            mem.meet = before.over();
             fauna.side.hounds.insert(id, mem);
         }
         return None;
     }
     // What it senses: the grown others (nearest first, the lower id on a tie; each with
-    // whether it is old), its grown packmates' weight, its own dependent young.
+    // whether it is old and whether it is seen with its mouth on the meat), its grown
+    // packmates' weight, its own dependent young.
     let len = geometry.length_m.max(1e-9);
     let lineage = founder.index() as u8;
     let weight = |old: bool| tac.resolve_ally + if old { tac.resolve_old } else { 0.0 };
     let (opp, allies, young) = {
         let bonds = fauna.side.bonds.get(&id);
         let who = |x: u64| crate::odour::Who { id: x, odour: fauna.side.odour.get(&x), bonds: fauna.side.bonds.get(&x), kin: fauna.side.kin.get(&x) };
-        let mut opp: Vec<(f64, Track, bool)> = Vec::new();
+        let mut opp: Vec<(f64, Track, bool, bool)> = Vec::new();
         let (mut allies, mut young) = (0.0f64, false);
         if let Some(p) = fauna.percept(id) {
             for t in p.tracks().iter().filter(|t| t.known && t.class == class::KIN && t.lineage == lineage && t.id != id && age_s(t, now) <= lost_s) {
@@ -3052,7 +3139,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                     // BONDS-BATCH3 (Wrysk 2026-12-06: "1, count size on both sides."): a
                     // packmate's weight × its sensed length over its own, as an opponent's.
                     crate::odour::Relation::Packmate => allies += weight(old) * t.size_m / len,
-                    crate::odour::Relation::Neighbour | crate::odour::Relation::Stranger => opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old)),
+                    crate::odour::Relation::Neighbour | crate::odour::Relation::Stranger => {
+                        // BONDS-RIVAL-MEAT: a hound at the meat shows it (a den does not): read
+                        // by eye, as its posture is.
+                        let meat = t.modes & SIGHT != 0 && fauna.see().animals.index_of(t.id).is_some_and(|j| crate::hunt::mouth_at_meat(&*fauna, j, view));
+                        opp.push((gap(a.pose.x, a.pose.z, t.x, t.z, ring).2, *t, old, meat));
+                    }
                     crate::odour::Relation::Itself => {}
                 }
             }
@@ -3063,17 +3155,33 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // The meeting it holds goes on while the other is within `meet_m`, or it chases it.
     let from_chase = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
     let chasing = mem.meet.phase == MeetPhase::Chase && from_chase <= tac.chase_max_m;
-    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t, _)| t.id == rv).map(|&(d, t, _)| (d, t))).filter(|&(d, _)| d <= tac.meet_m || chasing);
+    let held = mem.meet.rival.and_then(|rv| opp.iter().find(|(_, t, ..)| t.id == rv).map(|&(d, t, ..)| (d, t))).filter(|&(d, _)| d <= tac.meet_m || chasing);
     let (d, t) = match held {
         Some(x) => x,
         // Breaking off, the other out of its senses (turned away, it no longer sees it): on
         // until it is `meet_m` from where it last sensed it.
         None if mem.meet.phase == MeetPhase::Yield
-            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, _)| t.id == rv))
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv))
             && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
         {
             drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
             return Some(yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen, 1.0));
+        }
+        // BONDS-RIVAL (Wrysk 2026-12-06: "the meeting goes on until one side yields"): not
+        // yielded, the other out of its senses (not sensed at all; one sensed beyond `meet_m`
+        // out of a chase goes, as before) and not seen dead, within `rival_keep_s` of the tick
+        // it last sensed it: the meeting holds; it stands and turns to face where it last
+        // sensed it, so it senses it again if it is still there. Its eating waits. Not once the
+        // other is run off (BONDS-RIVAL-END: it chased, the chase is over, and the other was last
+        // seen turned away or keeps off it by its own yield record): nothing is left to settle.
+        None if matches!(mem.meet.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
+            && !mem.meet.rival.is_some_and(|rv| mem.meet.chased && mem.meet.phase != MeetPhase::Chase && (mem.meet.away || keeps_off_from(fauna, rv, id, now, tac)))
+            && now.saturating_sub(mem.meet.seen_tick) as f64 * DT < tac.rival_keep_s =>
+        {
+            fauna.side.hounds.insert(id, mem);
+            drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+            return Some(face_point(&a, mem.meet.seen[0], mem.meet.seen[1], ring, 0.0));
         }
         None => {
             // Over: the other went, seen turned away or dead, and it did not yield: a rival it
@@ -3084,19 +3192,76 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                     fauna.side.bonds.entry(id).or_default().note(rv, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
                 }
             }
-            mem.meet = Meeting::default();
-            let Some(&(d, t, _)) = opp.first().filter(|(d, _, _)| *d <= tac.meet_m) else {
+            yielded_meeting_over(fauna, id, &mem.meet, &r, now);
+            let ran_off = mem.meet.rival.filter(|_| mem.meet.phase != MeetPhase::Yield).or(mem.meet.ran_off);
+            mem.meet = Meeting { ran_off, ..mem.meet.over() };
+            // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06: a hound
+            // that yielded keeps off): within `yield_keep_off_s` of its yield, while it senses
+            // the one it yielded to, it does not come within `meet_m` of it: inside, it breaks
+            // off again (no meeting: it is not contesting); within a body length beyond, it
+            // stands facing it; farther, it goes on as it would. Its real need ends the keep-off.
+            // BONDS-RIVAL-LAND (the parent's rule on Wrysk's standing go, 2026-12-06): with that
+            // one out of its senses it does not stop where it is: it walks on until it is
+            // `meet_m` from where it last sensed it ([`Meeting::keep_off_seen`]), as a hound
+            // breaking off inside its meeting does (the `MeetPhase::Yield` arm above).
+            if let Some((rv, at)) = mem.meet.keep_off {
+                let stocked = 1.0 - crate::step::hunger(&a, &fauna.config.founder(founder).core);
+                let sensed = opp.iter().find(|(_, t, ..)| t.id == rv).copied();
+                if let Some((_, t, ..)) = sensed {
+                    mem.meet.keep_off_seen = [t.x, t.z];
+                }
+                if now.saturating_sub(at) as f64 * DT >= tac.yield_keep_off_s || stocked < tac.border_cross_reserve {
+                    mem.meet.keep_off = None;
+                    mem.meet.keep_off_seen = [0.0; 2];
+                } else if let Some((d, t, ..)) = sensed.filter(|(d, ..)| *d <= tac.meet_m + len) {
+                    fauna.side.hounds.insert(id, mem);
+                    drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+                    // BONDS-RIVAL-END (the hesitation): within the body length beyond `meet_m` it
+                    // stands facing the other only if it is not already leaving (its heading
+                    // with a component away from it). A hound breaking off that turned there to
+                    // face a chaser had to turn straight back the moment the chaser crossed
+                    // `meet_m` (two targets, either side of one line): it stood turning about
+                    // 1.7 s and was caught. One leaving goes on, out of the band, at its sprint.
+                    let (ox, oz, _) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
+                    let leaving = angle_between(a.pose.heading_rad, (-ox).atan2(-oz)) < FRAC_PI_2;
+                    if d <= tac.meet_m || leaving {
+                        let top = crate::gait::sprint_forward(&fauna.config, founder);
+                        return Some(yield_home(fauna, i, view, pk, h, geometry, None, [t.x, t.z], top));
+                    }
+                    return Some(face_point(&a, t.x, t.z, ring, 0.0));
+                } else if sensed.is_none() && gap(a.pose.x, a.pose.z, mem.meet.keep_off_seen[0], mem.meet.keep_off_seen[1], ring).2 <= tac.meet_m {
+                    fauna.side.hounds.insert(id, mem);
+                    drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
+                    return Some(yield_home(fauna, i, view, pk, h, geometry, None, mem.meet.keep_off_seen, 1.0));
+                }
+            }
+            // BONDS-RIVAL-END: not again with the one its last meeting ended on while that one
+            // keeps off it by its own yield record ([`Meeting::ran_off`]): it has yielded and been
+            // run off, and nothing is left to settle until its keep-off runs out or its need ends
+            // it (coming back then is a new meeting). Without this, a winner whose meeting ended on
+            // a loser turned away inside `meet_m` met it again at the next tick. A yield it never
+            // met (the other broke off before this one opened) still opens a meeting: the chase
+            // starts at the break-off (BONDS-CHASE), and a second yield there is a draw.
+            if mem.meet.ran_off.is_some_and(|o| !keeps_off_from(fauna, o, id, now, tac)) {
+                mem.meet.ran_off = None;
+            }
+            let settled = mem.meet.ran_off;
+            let Some(&(d, t, ..)) = opp.iter().find(|(d, t, ..)| *d <= tac.meet_m && settled != Some(t.id)) else {
                 if before != mem.meet {
                     fauna.side.hounds.insert(id, mem);
                 }
                 return None;
             };
-            mem.meet = Meeting { rival: Some(t.id), phase: MeetPhase::Display, since: now, ..Meeting::default() };
+            mem.meet = Meeting { rival: Some(t.id), phase: MeetPhase::Display, since: now, ..mem.meet };
             fauna.ledger_mut().meetings += 1;
             (d, t)
         }
     };
     mem.meet.seen = [t.x, t.z];
+    mem.meet.seen_tick = t.tick;
+    if mem.meet.keep_off.is_some_and(|(k, _)| k == t.id) {
+        mem.meet.keep_off_seen = [t.x, t.z];
+    }
     {
         let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
         mem.meet.away = t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
@@ -3107,7 +3272,11 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         gap(a.pose.x, a.pose.z, x, z, ring).2 <= 2.0 * pk.den_radius_m
     });
     let on = |b: bool, w: f64| if b { w } else { 0.0 };
-    let mut resolve = on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + weight(old_hound(pk, tac, &a)) + allies;
+    // BONDS-RIVAL-MEAT (Wrysk 2026-12-06: "1, mouth on the meat adds resolve"): its mouth on
+    // the meat from where it stands (BONDS-RIVAL-MEAT2: where it stands, not whether it is
+    // eating: the meeting itself stops its meal and turns it to face the other).
+    let meat = crate::hunt::mouth_at_meat(&*fauna, i, view);
+    let mut resolve = on(near_den, tac.resolve_den) + on(young, tac.resolve_young) + on(meat, tac.resolve_meat) + weight(old_hound(pk, tac, &a)) + allies;
     resolve = crate::temperament::Dials::of(&fauna.config, &a).mul(crate::temperament::Trait::Bold, crate::temperament::Sign::Up, resolve);
     if tac.resolve_wound_half > 0.0 {
         resolve *= 0.5f64.powf(a.wound.max(0.0) / tac.resolve_wound_half);
@@ -3117,15 +3286,40 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         Some(crate::bonds::BondKind::Rival { won: false }) => resolve *= (1.0 - tac.rival_factor).max(0.0),
         _ => {}
     }
-    let other: f64 = opp.iter().map(|(_, o, old)| weight(*old) * o.size_m / len).sum();
+    // BONDS-RIVAL-MEAT: + `resolve_meat` for one seen at the meat (unscaled, as on its own side).
+    let other: f64 = opp.iter().map(|&(_, o, old, meat)| weight(old) * o.size_m / len + on(meat, tac.resolve_meat)).sum();
 
     // Yield, at any step; and a hound that has yielded stays yielded for this meeting (its
     // resolve moves tick to tick as packmates pass in and out of its senses: it does not turn
     // back and forth with it).
-    if mem.meet.phase == MeetPhase::Yield || resolve < tac.yield_ratio * other {
+    // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06): a hound that
+    // stood in the chase at its last step does not yield: the other has broken off, and its
+    // assessment waits until the chase ends (a catch, the fight inside the chase, assesses).
+    let chasing_now = mem.meet.phase == MeetPhase::Chase;
+    if mem.meet.phase == MeetPhase::Yield || (!chasing_now && resolve < tac.yield_ratio * other) {
         if mem.meet.phase != MeetPhase::Yield {
             mem.meet.phase = MeetPhase::Yield;
-            fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
+            mem.meet.keep_off = Some((t.id, now));
+            mem.meet.keep_off_seen = [t.x, t.z];
+            // BONDS-RIVAL-MEAT3, a draw (the parent's rule on Wrysk's standing go,
+            // 2026-12-06: when both sides of one meeting yield, neither holds the other as a
+            // rival it lost to or beat from it): the other has yielded to it in this meeting
+            // already: its yield record ([`Meeting::keep_off`]) names this hound, made at or
+            // after this meeting began or while the other's own meeting still stands at its
+            // yield against this one (its meeting may have begun a tick before this one's). The
+            // second to yield books the contest's ending for both, as `bonds::on_contest` does
+            // (the tactic runs on the serial lane): each one's rival slot for the other turns
+            // neutral, a fresh neutral one where it has none ([`crate::bonds::on_draw`]).
+            // Otherwise it writes the other as a rival it lost to (the other's win is written
+            // when this yielded meeting ends one-sided: [`yielded_meeting_over`]).
+            let om = memory(fauna, t.id).meet;
+            let drew = om.keep_off.is_some_and(|(o, at)| o == id && (at >= mem.meet.since || (om.rival == Some(id) && om.phase == MeetPhase::Yield)));
+            if drew {
+                crate::bonds::on_draw(&mut fauna.side.bonds, &r, now, id, t.id);
+                fauna.ledger_mut().meeting_draws += 1;
+            } else {
+                fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: false }, r.social.familiar_level, now, &r, 0);
+            }
             fauna.ledger_mut().meeting_yields += 1;
         }
         fauna.side.hounds.insert(id, mem);
@@ -3153,6 +3347,22 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     }
     let far = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
     let chase_on = mem.meet.chased && far <= tac.chase_max_m && (began || matches!(mem.meet.phase, MeetPhase::Chase | MeetPhase::Fight));
+    // BONDS-RIVAL-END (the parent's rule on Wrysk's standing go, 2026-12-06: the meeting goes
+    // on until one side yields, the loser leaves and the winner eats): its chase run and over,
+    // and the other seen turned away from it or keeping off it by its own yield record, the
+    // other has yielded and been run off; nothing is left to settle and its meeting ends here.
+    // Seen turned away, it writes the other as a rival it beat (as at any end); the yielder's own
+    // end writes it too ([`yielded_meeting_over`]). It does not meet that one again while it
+    // keeps off (the opener above). Before it, the winner stood displaying at a loser turned
+    // away 2.48 m off to the end of the den scene.
+    if mem.meet.chased && !chase_on && (mem.meet.away || keeps_off_from(fauna, t.id, id, now, tac)) {
+        if mem.meet.away {
+            fauna.side.bonds.entry(id).or_default().note(t.id, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
+        }
+        mem.meet = Meeting { ran_off: Some(t.id), ..mem.meet.over() };
+        fauna.side.hounds.insert(id, mem);
+        return None;
+    }
     // Fight: in touch after the display, the other facing it, or caught in the chase.
     if d <= pk.close_in_m && ((shown && !mem.meet.away) || chase_on) {
         if !mem.meet.fought {
@@ -3191,6 +3401,34 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         let _ = call_kind(fauna, i, REGROUP_HOWL);
     }
     Some(face_point(&a, t.x, t.z, ring, 0.0))
+}
+
+/// **A yielded meeting's end, one-sided** (BONDS-RIVAL-MEAT4; the parent's rule, 2026-12-06: "a
+/// one-sided yield writes lost on the yielder and won on the other"): body `id`'s meeting `m`
+/// ending while it stands yielded to its rival, with its own slot for that rival still a rival's
+/// it lost to (a draw has turned it a companion's, [`crate::bonds::on_draw`]): the rival's
+/// table gets `id` as a rival it beat, at `familiar_level` or its tie if stronger, as
+/// [`crate::bonds::on_contest`] writes it. The winner no longer has to see its own meeting end
+/// with the yielder turned away (it stays the winner's only other way to a win): a yielder
+/// keeping off out of the winner's senses can stand inside `meet_m`, turned away, and the
+/// winner's meeting then holds without end (the BONDS P4 den case). Written at the yielder's
+/// end, not at its yield: a win written at the yield (× `1 + rival_factor` at once) lifted the
+/// other over its line in the same tick, and two hounds that both read under it (the draw case)
+/// no longer drew. Two bodies' tables, on the serial lane, as `on_draw`.
+fn yielded_meeting_over(fauna: &mut crate::live::Cx<'_>, id: u64, m: &Meeting, r: &crate::bonds::Rules, now: u64) {
+    let Some(rv) = m.rival.filter(|_| m.phase == MeetPhase::Yield) else { return };
+    let lost = fauna.side.bonds.get(&id).and_then(|b| b.get(rv, now, r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Rival { won: false });
+    if lost && fauna.animal_by_id(rv).is_some() {
+        fauna.side.bonds.entry(rv).or_default().note(id, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, r, 0);
+    }
+}
+
+/// **Whether body `other` keeps off body `id`** (BONDS-RIVAL-END; [`Meeting::keep_off`]): its
+/// own yield record names `id` and is within `yield_keep_off_s` of the yield (its need clears
+/// the record early, on its own step). Read off the other's tactical memory on the serial lane,
+/// as the draw reads it ([`meeting`]).
+fn keeps_off_from(fauna: &(impl crate::live::AsSee + ?Sized), other: u64, id: u64, now: u64, tac: &Tactics) -> bool {
+    memory(fauna, other).meet.keep_off.is_some_and(|(k, at)| k == id && (now.saturating_sub(at) as f64 * DT) < tac.yield_keep_off_s)
 }
 
 /// **Whether grown hound `b` is old** (BONDS-RESOLVE, [`Tactics::old_age`]): its age at or
@@ -3242,6 +3480,21 @@ pub(crate) fn contest_rival(fauna: &(impl crate::live::AsSee + ?Sized), i: usize
     let m = fauna.side.hounds().get(&a.id)?.meet;
     let rv = m.rival.filter(|_| m.phase == MeetPhase::Fight)?;
     fauna.animal_by_id(rv).filter(|o| crate::pack::grown_hound(&fauna.config, o)).map(|o| o.id)
+}
+
+/// **A meeting holds the mouth of body `i`** (BONDS-RIVAL-MEAT2; the parent's reading of
+/// Wrysk's "the meeting goes on until one side yields", 2026-12-06: snatching mouthfuls
+/// mid-fight is out): a grown hound whose meeting names a rival and stands at its display or
+/// its fight ([`MeetPhase::Display`], [`MeetPhase::Fight`]) takes no mouthful. Its fight's
+/// held feed is a strike request ([`close_in`]); with no strike to start (one under way, or
+/// the rival out of its jaws) the feed would otherwise fall through to a bite of the carcass
+/// under it. A hound that has yielded, or whose meeting is over (it won), feeds by the rules as
+/// before; a chase asks no feed.
+pub(crate) fn meeting_holds_mouth(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> bool {
+    let fauna = &fauna.see();
+    let a = &fauna.animals[i];
+    crate::pack::grown_hound(&fauna.config, a)
+        && fauna.side.hounds().get(&a.id).is_some_and(|h| h.meet.rival.is_some() && matches!(h.meet.phase, MeetPhase::Display | MeetPhase::Fight))
 }
 
 /// Whether hound `a` can reach prey `t` on foot within the chase (the strike node on its

@@ -149,6 +149,199 @@ fn a_stranger_yields_to_a_resident_at_its_den_on_its_own_ground_after_display_wi
     assert_eq!(rival_kind(&f, res, stranger), Some(BondKind::Rival { won: true }), "the resident remembers a rival it beat");
 }
 
+/// **Once the stranger's meeting has ended, the resident's ends too** (BONDS-RIVAL-LAND, the
+/// parent's rule on Wrysk's standing go, 2026-12-06: a hound keeping off that no longer senses
+/// the one it yielded to walks on until it is `meet_m` from where it last sensed it, as a hound
+/// breaking off inside its meeting does; before it, the stranger stood 2.47 m off, turned away,
+/// and the resident displayed at it to the end). The den scene above, 40 s, the keep-off
+/// (`yield_keep_off_s`) set longer than the watch: the stranger yields and its meeting ends;
+/// within `meet_m` at the walk + `rival_keep_s` + 1 s of that the resident's meeting ends too
+/// (it ends at once on the other sensed beyond `meet_m`, or after its hold on one out of its
+/// senses); the stranger then stands at least `meet_m` from the resident, and on every tick
+/// after; the resident never again stands in a meeting naming it.
+#[test]
+fn after_the_stranger_yields_and_walks_on_the_residents_meeting_ends() {
+    let w = clock_off(81);
+    let mut c = config();
+    {
+        let t = &mut c.founders[VH.index()].pack.as_mut().expect("pack").tactics;
+        t.yield_ratio = 1.5;
+        t.yield_keep_off_s = 1000.0;
+    }
+    let (meet_m, hold_s) = {
+        let t = &c.founders[VH.index()].pack.expect("pack").tactics;
+        (t.meet_m, t.rival_keep_s)
+    };
+    let cruise = c.manifest(VH).cruise_m_per_s;
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let den = Site { x: 8, y: SURFACE_Y, z: 6 };
+    let res = f.found_group(&w, den, VH, FULL, EAST, 1)[0];
+    own_heuristic(&mut f, res);
+    place(&mut f, res, 2.125, 1.625, EAST);
+    let stranger = hound(&mut f, &w, 4.125, 1.625, WEST);
+    mark_span(&mut f, &w, stranger, 0.0, RING_M);
+    let mut flora = Flora::new(FloraConfig::default());
+    let gap = |f: &Fauna| {
+        let (p, q) = (animal(f, stranger).pose, animal(f, res).pose);
+        let (dx, dz) = w.config().wrap_m().delta((p.x, p.z), (q.x, q.z));
+        dx.hypot(dz)
+    };
+    let dt = cubarium_voxel::DT;
+    let (mut yielded, mut stranger_end, mut res_end) = (None, None, None);
+    let (mut end_gap, mut min_after, mut res_meets_after) = (f64::NAN, f64::INFINITY, 0u64);
+    for k in 0..(40.0 / dt).round() as usize {
+        f.step_with(&w, &mut flora, 1);
+        let t_s = (k + 1) as f64 * dt;
+        let (ms, mr) = (meet(&f, stranger), meet(&f, res));
+        if yielded.is_none() && ms.phase == MeetPhase::Yield {
+            yielded = Some(t_s);
+        }
+        if yielded.is_some() && stranger_end.is_none() && ms.phase == MeetPhase::None {
+            stranger_end = Some(t_s);
+        }
+        if stranger_end.is_some() && res_end.is_none() && mr.phase == MeetPhase::None {
+            res_end = Some(t_s);
+            end_gap = gap(&f);
+        } else if res_end.is_some() {
+            min_after = min_after.min(gap(&f));
+            res_meets_after += u64::from(mr.rival == Some(stranger) && mr.phase != MeetPhase::None);
+        }
+    }
+    eprintln!("BONDS-RIVAL-LAND den scene: yielded {yielded:?} s, the stranger's meeting ended {stranger_end:?} s, the resident's {res_end:?} s; gap then {end_gap} m, least after {min_after} m; the resident in a meeting with it after {res_meets_after} ticks");
+    assert!(yielded.is_some(), "fixture: the stranger yields");
+    let se = stranger_end.expect("the stranger's meeting ends after its yield");
+    let re = res_end.expect("the resident's meeting ends after the stranger's");
+    let few = meet_m / cruise + hold_s + 1.0;
+    assert!(re - se <= few, "the resident's meeting ends within {few} s of the stranger's ({se} s; the resident's {re} s)");
+    assert!(end_gap >= meet_m, "the stranger stands at least meet_m {meet_m} m from the resident when the resident's meeting ends ({end_gap} m)");
+    assert!(min_after >= meet_m, "and on every tick after (least {min_after} m)");
+    assert_eq!(res_meets_after, 0, "the resident does not display at the stranger to the end");
+}
+
+/// The den scene of the two tests above and below: a resident at its den, a lone stranger 2 m
+/// east of it on ground all of its own marks, yields under 1.5 × the other side (the stranger's
+/// 0.5 is under 1.5 × 0.5, the resident's 1 is not), the keep-off longer than any watch here,
+/// the chase limit `chase_m`. The fauna, the resident and the stranger.
+fn den_scene(w: &World, chase_m: f64) -> (Fauna, u64, u64) {
+    let mut c = config();
+    {
+        let t = &mut c.founders[VH.index()].pack.as_mut().expect("pack").tactics;
+        t.yield_ratio = 1.5;
+        t.yield_keep_off_s = 1000.0;
+        t.chase_max_m = chase_m;
+    }
+    let mut f = Fauna::new(c);
+    f.set_births_enabled(false);
+    let den = Site { x: 8, y: SURFACE_Y, z: 6 };
+    let res = f.found_group(w, den, VH, FULL, EAST, 1)[0];
+    own_heuristic(&mut f, res);
+    place(&mut f, res, 2.125, 1.625, EAST);
+    let stranger = hound(&mut f, w, 4.125, 1.625, WEST);
+    mark_span(&mut f, w, stranger, 0.0, RING_M);
+    (f, res, stranger)
+}
+
+/// **A winner whose chase is over ends its meeting on a loser run off, and does not meet it
+/// again while it keeps off** (BONDS-RIVAL-END, the parent's rule on Wrysk's standing go,
+/// 2026-12-06). The den scene with a chase of 0.5 m: the resident's chase ends while the
+/// stranger, turned away and keeping off, is still well inside `meet_m` (it starts 2 m off and
+/// the chase carries the resident 0.5 m after it). The resident's meeting ends there, inside
+/// `meet_m` (before the rule it stood displaying at the stranger's back to the end); it holds
+/// the stranger as a rival it beat; and for the rest of the 40 s (the keep-off runs 1000 s) it
+/// never stands in a meeting naming the stranger again: with the stranger sensed inside
+/// `meet_m` it would otherwise open a new one at the next tick.
+#[test]
+fn a_winner_ends_its_meeting_on_a_loser_run_off_and_does_not_meet_it_again_while_it_keeps_off() {
+    let w = clock_off(81);
+    let meet_m = config().founders[VH.index()].pack.expect("pack").tactics.meet_m;
+    let (mut f, res, stranger) = den_scene(&w, 0.5);
+    let mut flora = Flora::new(FloraConfig::default());
+    let gap = |f: &Fauna| {
+        let (p, q) = (animal(f, stranger).pose, animal(f, res).pose);
+        let (dx, dz) = w.config().wrap_m().delta((p.x, p.z), (q.x, q.z));
+        dx.hypot(dz)
+    };
+    let dt = cubarium_voxel::DT;
+    let (mut chased, mut end, mut end_gap, mut again) = (false, None, f64::NAN, 0u64);
+    for k in 0..(40.0 / dt).round() as usize {
+        f.step_with(&w, &mut flora, 1);
+        let mr = meet(&f, res);
+        chased |= mr.rival == Some(stranger) && mr.chased;
+        if chased && end.is_none() && mr.phase == MeetPhase::None {
+            end = Some((k + 1) as f64 * dt);
+            end_gap = gap(&f);
+        } else if end.is_some() {
+            again += u64::from(mr.contests(stranger));
+        }
+    }
+    eprintln!("BONDS-RIVAL-END run off: the resident's meeting ended {end:?} s at {end_gap} m; in a meeting with the stranger after it {again} ticks");
+    assert!(chased, "fixture: the resident chases the stranger");
+    assert!(end.is_some(), "the resident's meeting ends once its chase is over and the stranger is run off");
+    assert!(end_gap < meet_m, "it ends with the stranger still inside meet_m {meet_m} m, its chase over and the stranger run off, not only once the stranger is out of range ({end_gap} m)");
+    assert_eq!(rival_kind(&f, res, stranger), Some(BondKind::Rival { won: true }), "the resident holds the stranger as a rival it beat");
+    assert_eq!(again, 0, "no new meeting with the stranger while it keeps off");
+}
+
+/// **A yielding hound turns once and goes** (BONDS-RIVAL-END; the cause found: in its keep-off,
+/// within a body length beyond `meet_m` of a chaser it turned to stand facing it, and turned
+/// straight back to break off the moment the chaser crossed `meet_m`: it stood turning from
+/// about 2.7 s to 4.45 s, heading 1.44 → 3.44 → 1.94 rad, and the resident caught it). The den
+/// scene at a chase of 4 m. From the stranger's first step after its yield (it turns round on the
+/// spot first, once) to the end of the resident's meeting: whenever the resident is within
+/// `meet_m` + a body length of it, its heading has a component away from the resident (within
+/// 90° of straight away) and its step never comes back toward the resident (its step along the
+/// line from the resident to it is never under −1 cm: on the 12 m ring a straight distance from
+/// a fixed place falls again past 6 m, so the ground is counted step by step); and once it has
+/// got out of `meet_m`, the resident never catches it again (no Fight).
+#[test]
+fn a_yielding_hound_turns_once_and_goes() {
+    let w = clock_off(81);
+    let meet_m = config().founders[VH.index()].pack.expect("pack").tactics.meet_m;
+    let (mut f, res, stranger) = den_scene(&w, 4.0);
+    let len = f.config().founder(VH).body_at(animal(&f, stranger).body).length_m;
+    let mut flora = Flora::new(FloraConfig::default());
+    let ring = w.config().wrap_m();
+    let dt = cubarium_voxel::DT;
+    let (mut yielded, mut last, mut moving, mut out, mut over) = (false, None::<(f64, f64)>, false, false, false);
+    let (mut worst_turn, mut worst_back, mut caught) = (0.0f64, 0.0f64, 0u64);
+    for _ in 0..(40.0 / dt).round() as usize {
+        f.step_with(&w, &mut flora, 1);
+        let (p, q) = (animal(&f, stranger).pose, animal(&f, res).pose);
+        let (ms, mr) = (meet(&f, stranger), meet(&f, res));
+        if !yielded && ms.phase == MeetPhase::Yield {
+            yielded = true;
+            last = Some((p.x, p.z));
+        }
+        let Some(l) = last else { continue };
+        let (sx, sz) = ring.delta(l, (p.x, p.z));
+        moving |= sx.hypot(sz) > 1e-6;
+        last = Some((p.x, p.z));
+        if !moving || over {
+            continue;
+        }
+        if mr.phase == MeetPhase::None {
+            over = true;
+            continue;
+        }
+        let (dx, dz) = ring.delta((q.x, q.z), (p.x, p.z));
+        let g = dx.hypot(dz);
+        if g <= meet_m + len && g > 1e-9 {
+            let d = (p.heading_rad - dx.atan2(dz)).rem_euclid(std::f64::consts::TAU);
+            worst_turn = worst_turn.max(d.min(std::f64::consts::TAU - d));
+            worst_back = worst_back.max(-(sx * dx + sz * dz) / g);
+        }
+        out |= g > meet_m;
+        caught += u64::from(out && mr.rival == Some(stranger) && mr.phase == MeetPhase::Fight);
+    }
+    eprintln!("BONDS-RIVAL-END hesitation: moving {moving}, the resident's meeting over {over}; worst heading off straight away within meet_m + a length {worst_turn} rad; worst step back toward the resident {worst_back} m; caught after it got out {caught} ticks");
+    assert!(moving && yielded, "fixture: the stranger yields and moves off");
+    assert!(over, "fixture: the resident's meeting ends within the watch");
+    assert!(worst_turn < std::f64::consts::FRAC_PI_2, "while the resident is near it heads away from it (worst {worst_turn} rad off straight away)");
+    assert!(worst_back <= 0.01, "it never steps back toward the resident (worst {worst_back} m in a tick)");
+    assert_eq!(caught, 0, "once out of meet_m it is not caught again");
+}
+
 // ------------------------------------------------------------------ the weaker yields
 
 /// **The side with less resolve yields without a fight, and the den counts**: the den worth 1
@@ -264,7 +457,15 @@ fn equal_resolve_reaches_a_fight_and_the_wound_comes_through_the_strike_path() {
     let loser = first_yield.expect("a rising wound makes one yield");
     let winner = if loser == a { b } else { a };
     assert!(wound(&f, loser) > 0.0 && wound(&f, loser) >= wound(&f, winner), "the more wounded yields ({} against {})", wound(&f, loser), wound(&f, winner));
-    assert_eq!(rival_kind(&f, loser, winner), Some(BondKind::Rival { won: false }), "the loser remembers a rival it lost to");
+    // BONDS-RIVAL-MEAT3: both yielding in that one tick is a draw, and a draw leaves neither a
+    // rival it lost to or beat (the parent's rule on Wrysk's standing go, 2026-12-06).
+    if meet(&f, winner).phase == MeetPhase::Yield {
+        for (h, p) in [(loser, winner), (winner, loser)] {
+            assert!(!matches!(rival_kind(&f, h, p), Some(BondKind::Rival { .. })), "a draw: {h} holds {p} as no rival ({:?})", rival_kind(&f, h, p));
+        }
+    } else {
+        assert_eq!(rival_kind(&f, loser, winner), Some(BondKind::Rival { won: false }), "the loser remembers a rival it lost to");
+    }
 }
 
 // ------------------------------------------------------------------ dependants

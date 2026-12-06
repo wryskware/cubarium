@@ -52,6 +52,10 @@ mod bonds_odour_scene;
 #[path = "bonds_indep5_tests.rs"]
 mod bonds_indep5;
 
+// BONDS-RIVAL: a meeting goes on until one side yields, also at a carcass.
+#[path = "bonds_rival_tests.rs"]
+mod bonds_rival;
+
 // BONDS-INDEP6: the independent pass over the pack odour (BONDS-ODOUR, BONDS-ODOUR2).
 #[path = "bonds_indep6_tests.rs"]
 mod bonds_indep6;

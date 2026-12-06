@@ -137,6 +137,36 @@ impl Bond {
     }
 }
 
+/// **A drawn contest** (BONDS-RIVAL-MEAT3; the parent's rule on Wrysk's standing go, 2026-12-06:
+/// when both sides of one meeting yield, neither holds the other as a rival it lost to or beat
+/// from it), between `a` and `b` at tick `now`: each one ends holding the other as a neutral
+/// acquaintance (BONDS-RIVAL-MEAT4: never nothing). A live rival's slot turns a companion's at
+/// the strength it has; with no live slot for the other, a fresh companion's at the contest's
+/// strength (`familiar_level`, as [`on_contest`] writes); any other live slot (a companion's, a
+/// care or mate tie) is already neutral and stays. So it reads neutral in a meeting and as a
+/// known neighbour under `group_level`. A full table with no weak slot to give takes nothing,
+/// as [`Bonds::note`]. It writes two bodies, so its caller runs it **in a serial stage** (the
+/// meeting, on the serial lane).
+pub(crate) fn on_draw(bonds: &mut LiveKind<'_, Bonds>, r: &Rules, now: u64, a: u64, b: u64) {
+    for (holder, peer) in [(a, b), (b, a)] {
+        let before = bonds.get(&holder).cloned();
+        let mut t = before.clone().unwrap_or_default();
+        let mut had = false;
+        for s in t.slots.iter_mut().filter(|s| s.peer == peer && s.read(now, r) >= r.social.bond_drop) {
+            had = true;
+            if matches!(s.kind, BondKind::Rival { .. }) {
+                s.kind = BondKind::Companion;
+            }
+        }
+        if !had {
+            t.note(peer, BondKind::Companion, r.social.familiar_level, now, r, 0);
+        }
+        if before.as_ref() != Some(&t) {
+            bonds.insert(holder, t);
+        }
+    }
+}
+
 /// **A body's bond table** (module note), the side kind `bonds`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bonds {
