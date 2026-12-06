@@ -29,6 +29,9 @@ mod plant_visibility;
 mod independent_plant_dispatch;
 mod rf_vram_independent;
 mod life_local_independent;
+mod rock_look;
+/// ROCK-LOOK-TESTS: the independent pass on the rock look and its strata.
+mod rock_look_indep;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
@@ -1659,6 +1662,12 @@ mod fix_r4_independent;
 // MESH-EXTRA-2D's list-fed dispatches past 65,535 workgroups at 4K (MESH-EXTRA-2D-TESTS).
 mod mesh_list_2d;
 
+// HORIZON: under the curve the surface output still names the cell drawn at each pixel.
+mod horizon_pick;
+
+// HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
+mod horizon_indep;
+
 // MAT-BUILT's wall and door look rows on the core (MAT-BUILT-TESTS).
 mod built;
 
@@ -1756,6 +1765,262 @@ fn switching_fine_off_draws_no_fine_instances() {
     let after = rig.shot(&mut core, &view, CoreLook::default()).rgba;
     assert!(core.fine_stats().is_none());
     assert_eq!(before, after);
+    rig.no_errors();
+}
+
+/// FINE-DIM: a model 300 voxels long draws its far end where it lies. The far block (voxels
+/// 260..300 along the model's x) is drawn by a model whose box is only that block, which any
+/// layout holds: the long model (the same block, and one voxel at 0 that makes its box 300
+/// long) covers every pixel that reference covers. Under 8 bits a coordinate the far block
+/// would wrap to 4..44 and draw elsewhere.
+#[test]
+fn a_model_longer_than_256_voxels_draws_its_far_end_where_it_lies() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let block = |x0: i32| (x0..x0 + 40).flat_map(move |x| (0..12).flat_map(move |y| (0..12).map(move |z| ([x, y, z], 0u16, 0u8))));
+    let build = |cells: Vec<([i32; 3], u16, u8)>| Model::build(&ModelSpec { name: "bar".into(), finest: 0.25,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells(cells), vec![Colour { base: [1.0, 0.0, 0.0], emit: None }]).unwrap();
+    let long = build(std::iter::once(([0, 0, 0], 0, 0)).chain(block(260)).collect());
+    assert_eq!(long.levels[0].dims[0], 300);
+    let far = build(block(260).collect());
+    // Heading 0 lays the model's x along the world's +z: the bar runs 75 world voxels in z.
+    let pos = [12.0, 5.0, 2.0];
+    // Framed on the far block (z 67..77); its wrapped place (z 3..13) is out of the picture.
+    let view = CoreCamera::framing([13.5, 6.5, 72.0], 30.0, 45.0, 35.0, 30.0, PIC).view(PIC);
+    let shot = |model: Option<&Model>| {
+        let mut core = rig.core();
+        let scene = model.map(|m| FineScene { models: vec![m.clone()],
+            instances: vec![FineInstance { key: 1, model: 0, place: FinePlace::Free { pos, heading: 0.0 } }],
+            ..Default::default() });
+        core.set_fine(&rig.gpu, &rig.r, scene).unwrap();
+        rig.shot(&mut core, &view, CoreLook::default()).rgba
+    };
+    let (empty, want, got) = (shot(None), shot(Some(&far)), shot(Some(&long)));
+    let drawn = |rgba: &[u8]| -> Vec<usize> { (0..rgba.len() / 4).filter(|&p| rgba[4 * p..4 * p + 4] != empty[4 * p..4 * p + 4]).collect() };
+    let (want, got) = (drawn(&want), drawn(&got));
+    assert!(want.len() >= 20, "the far block is in view: {} pixels", want.len());
+    let missed: Vec<usize> = want.iter().copied().filter(|p| !got.contains(p)).collect();
+    assert!(missed.is_empty(), "the long model leaves {} of the far block's {} pixels undrawn", missed.len(), want.len());
+    rig.no_errors();
+}
+
+/// COVER-WIRE: models put in place (one replaced by a larger one, one added) draw exactly
+/// what a whole list holding them draws; PIC-FINE: a put past the pass's room grows the
+/// buffers on the device and still draws what the whole list draws.
+#[test]
+fn fine_models_put_in_place_draw_as_the_whole_list_would() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    // `n` cubes along x, a voxel apart (each its own six faces).
+    let row = |rgb: [f32; 3], n: i32| Model::build(&ModelSpec { name: "row".into(), finest: 1.0,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..n).map(|x| ([2 * x, 0, 0], 0, 0))),
+        vec![Colour { base: rgb, emit: None }]).unwrap();
+    let (red, blue, green) = (row([1.0, 0.0, 0.0], 1), row([0.0, 0.0, 1.0], 2), row([0.0, 1.0, 0.0], 1));
+    let at = |key: u64, model: usize, z: f32| FineInstance { key, model, place: FinePlace::Free { pos: [12.0, 5.0, z], heading: 0.0 } };
+    let both = vec![at(1, 0, 5.0), at(2, 1, 7.0)];
+    let look = crate::fine::LodLook::default();
+    let view = CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC);
+
+    let mut whole = rig.core();
+    whole.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![blue.clone(), green.clone()], ..Default::default() })).unwrap();
+    whole.set_fine_instances(both.clone(), look, Some(0));
+    let want = rig.shot(&mut whole, &view, CoreLook::default()).rgba;
+
+    let mut put = rig.core();
+    put.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    put.set_fine_models_with_room(&rig.gpu, vec![red.clone()], 4096).unwrap();
+    put.set_fine_instances(vec![at(1, 0, 5.0)], look, Some(0));
+    let first = rig.shot(&mut put, &view, CoreLook::default()).rgba;
+    assert_ne!(first, want, "the red model draws otherwise");
+    assert!(put.put_fine_model(&rig.gpu, 0, blue.clone()).unwrap(), "a larger model goes into the room");
+    assert!(put.put_fine_model(&rig.gpu, 1, green.clone()).unwrap(), "an added model goes into the room");
+    put.set_fine_instances(both, look, Some(0));
+    assert_eq!(put.fine_models().unwrap(), &[blue.clone(), green.clone()][..]);
+    let got = rig.shot(&mut put, &view, CoreLook::default()).rgba;
+    assert!(got == want, "put in place: the picture of the whole list");
+
+    let long = row([1.0, 1.0, 1.0], 120);
+    assert!(long.levels[0].bytes() > 4096);
+    assert!(put.put_fine_model(&rig.gpu, 1, long.clone()).unwrap(), "past the room: the buffers grow");
+    assert_eq!(put.fine_models().unwrap(), &[blue.clone(), long.clone()][..]);
+    let mut grown = rig.core();
+    grown.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![blue, long], ..Default::default() })).unwrap();
+    grown.set_fine_instances(vec![at(1, 0, 5.0), at(2, 1, 7.0)], look, Some(0));
+    let want = rig.shot(&mut grown, &view, CoreLook::default()).rgba;
+    assert!(rig.shot(&mut put, &view, CoreLook::default()).rgba == want, "grown: the whole list's picture");
+    rig.no_errors();
+}
+
+/// COVER-WIRE-TESTS (independent): fine models of `n` cubes two voxels apart in rows of
+/// four, two levels, coloured from `rgb` (alternating when given two), and the pictures of a
+/// pass at every forced level.
+mod cover_put_indep {
+    use super::*;
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::super::{FineInstance, FinePlace, FineScene};
+
+    pub(super) fn block(rgb: &[[f32; 3]], n: i32) -> Model {
+        let k = rgb.len() as i32;
+        Model::build(&ModelSpec { name: "block".into(), finest: 1.0, anchor: [0.0; 3], levels: 2, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..n).map(|i| ([2 * (i % 4), 0, 2 * (i / 4)], (i % k) as u16, 0))),
+            rgb.iter().map(|&base| Colour { base, emit: None }).collect()).unwrap()
+    }
+
+    pub(super) fn at(i: usize) -> FineInstance {
+        FineInstance { key: 100 + i as u64, model: i, place: FinePlace::Free { pos: [6.0 + 3.0 * i as f32, 5.0, 4.0 + (i % 2) as f32 * 3.0], heading: 0.0 } }
+    }
+
+    fn view() -> CoreView {
+        CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC)
+    }
+
+    /// The pass's picture at each forced level, every model of `n` drawn once.
+    pub(super) fn shots(rig: &Rig, core: &mut RenderCore, n: usize) -> Vec<Vec<u8>> {
+        [Some(0), Some(1)].into_iter().map(|level| {
+            core.set_fine_instances((0..n).map(at).collect(), crate::fine::LodLook::default(), level);
+            rig.shot(core, &view(), CoreLook::default()).rgba
+        }).collect()
+    }
+
+    /// A fresh pass holding `models` uploaded whole, as from scratch.
+    pub(super) fn whole(rig: &Rig, models: &[Model]) -> Vec<Vec<u8>> {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.to_vec(), ..Default::default() })).unwrap();
+        shots(rig, &mut core, models.len())
+    }
+}
+
+/// COVER-WIRE-TESTS: a smaller model put over a larger one in its own slots draws exactly
+/// as a whole list holding the smaller would at both levels (no tail of the old model's
+/// faces or colours), and the larger put back into those slots draws as the first list.
+#[test]
+fn a_smaller_model_put_in_place_and_the_larger_put_back_draw_as_whole_lists_would() {
+    use cover_put_indep::{block, shots, whole};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let big = block(&[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 8);
+    let small = block(&[[0.0, 0.0, 1.0]], 2);
+    let other = block(&[[0.0, 1.0, 0.0]], 3);
+    let first = whole(&rig, &[big.clone(), other.clone()]);
+    let swapped = whole(&rig, &[small.clone(), other.clone()]);
+    assert_ne!(first, swapped, "the fixture's two lists draw differently");
+
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    core.set_fine_models_with_room(&rig.gpu, vec![big.clone(), other.clone()], 4096).unwrap();
+    assert!(shots(&rig, &mut core, 2) == first, "set with room: the whole list's picture");
+    assert!(core.put_fine_model(&rig.gpu, 0, small.clone()).unwrap(), "a smaller model fits its own slots");
+    assert!(shots(&rig, &mut core, 2) == swapped, "the smaller put in place draws as the whole list of it");
+    assert!(core.put_fine_model(&rig.gpu, 0, big.clone()).unwrap(), "the larger fits the slots it held");
+    assert!(shots(&rig, &mut core, 2) == first, "put back: the first list's picture");
+    assert_eq!(core.fine_models().unwrap(), &[big, other][..]);
+    rig.no_errors();
+}
+
+/// COVER-WIRE-TESTS, PIC-FINE: models added past the last are all taken, the room growing on
+/// the device once they pass it, and the list draws exactly as the same list uploaded from
+/// scratch; a model replaced by a larger one after that moves into freed or grown slots and
+/// the others keep their pictures.
+#[test]
+fn past_the_room_the_buffers_grow_and_draw_as_a_fresh_upload() {
+    use cover_put_indep::{block, shots, whole};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let colours = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]];
+    let models: Vec<_> = colours.iter().map(|&c| block(&[c], 16)).collect();
+    let each: usize = models[1].levels.iter().map(|l| l.bytes()).sum();
+    // Room for two added models' faces (and the palette's share of it for more colours).
+    let room = 2 * each as u64 + each as u64 / 2;
+
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene::default())).unwrap();
+    core.set_fine_models_with_room(&rig.gpu, vec![models[0].clone()], room).unwrap();
+    for (i, m) in models.iter().enumerate().skip(1) {
+        assert!(core.put_fine_model(&rig.gpu, i, m.clone()).unwrap(), "model {i} taken");
+    }
+    assert_eq!(core.fine_models().unwrap(), &models[..]);
+    assert!(shots(&rig, &mut core, models.len()) == whole(&rig, &models), "past the room: the fresh upload's picture");
+    // The first replaced by one twice its size: the rest keep their faces and colours.
+    let mut list = models.clone();
+    list[0] = block(&[[1.0, 1.0, 1.0], [0.5, 0.5, 0.5]], 32);
+    assert!(core.put_fine_model(&rig.gpu, 0, list[0].clone()).unwrap(), "the larger model taken");
+    assert!(shots(&rig, &mut core, list.len()) == whole(&rig, &list), "replaced: the fresh upload's picture");
+    rig.no_errors();
+}
+
+/// PIC-FINE: the fine pass's multi-draws (a run of unskinned draws one indirect draw, its
+/// entries named by its first instance, its faces by its base vertex) draw exactly what a
+/// direct draw each draws, at both levels, in fewer calls.
+#[test]
+fn fine_multi_draws_draw_what_direct_draws_draw() {
+    use cover_put_indep::{block, shots};
+    use super::FineScene;
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let models: Vec<_> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter()
+        .map(|&c| block(&[c, [1.0, 1.0, 1.0]], 12)).collect();
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.clone(), ..Default::default() })).unwrap();
+    assert!(core.fine.as_ref().unwrap().indirect, "the device takes an indirect first instance");
+    let multi = shots(&rig, &mut core, models.len());
+    let s = core.fine_stats().unwrap();
+    assert!(s.draws >= 3 && s.calls < s.draws, "three models' draws in fewer calls ({} draws, {} calls)", s.draws, s.calls);
+    core.fine.as_mut().unwrap().indirect = false;
+    let direct = shots(&rig, &mut core, models.len());
+    assert!(core.fine_stats().unwrap().calls >= s.draws, "direct: a call a draw at least");
+    assert!(multi == direct, "the multi-draws' pictures are the direct draws'");
+    rig.no_errors();
+}
+
+/// PIC-FINE: layered meadow instances (the cover bricks) on ground tiles out of view are passed
+/// over without changing what a frame draws: the same instances, entries, draws and picks, and
+/// the same picture, as testing each one; some are passed over, and none in view.
+#[test]
+fn meadow_tiles_out_of_view_pass_over_only_what_is_out_of_view() {
+    use cover_put_indep::block;
+    use super::{FineInstance, FinePlace, FineScene};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let model = block(&[[0.2, 0.8, 0.3], [0.6, 0.9, 0.2]], 6);
+    let mut instances = Vec::new();
+    for x in (0..W).step_by(4) {
+        for z in (0..D).step_by(4) {
+            instances.push(FineInstance { key: 1000 + u64::from(x * 100 + z), model: 0,
+                place: FinePlace::Meadow { pos: [x as f32, 4.0, z as f32], layered: true, still: true } });
+        }
+    }
+    // A view of a corner of the world, so tiles fall out of it.
+    let view = CoreCamera::framing([6.0, 4.0, 5.0], 0.0, 80.0, 35.0, 8.0, PIC).view(PIC);
+    let run = |tiles: bool| {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![model.clone()], ..Default::default() })).unwrap();
+        let f = core.fine.as_mut().unwrap();
+        f.tiles = tiles;
+        f.tile = 4.0;
+        core.set_fine_instances(instances.clone(), crate::fine::LodLook::default(), None);
+        // Two frames: the first makes every instance's swap; the second may pass them over.
+        rig.shot(&mut core, &view, CoreLook::default());
+        let pic = rig.shot(&mut core, &view, CoreLook::default()).rgba;
+        let f = core.fine.as_ref().unwrap();
+        (pic, f.stats, f.picks.clone())
+    };
+    let (each_pic, each, each_picks) = run(false);
+    let (tile_pic, tiled, tile_picks) = run(true);
+    assert!(each.instances > 0 && each.instances < instances.len() as u32, "some in view, some not ({} of {})", each.instances, instances.len());
+    assert_eq!(each.passed, 0);
+    assert!(tiled.passed > 0, "tiles out of view passed over");
+    assert!(tiled.passed + tiled.instances <= instances.len() as u32);
+    assert_eq!(super::fine::FineStats { passed: 0, upload_bytes: 0, ..tiled }, super::fine::FineStats { upload_bytes: 0, ..each });
+    assert_eq!(tile_picks, each_picks);
+    assert!(tile_pic == each_pic, "the same picture");
     rig.no_errors();
 }
 

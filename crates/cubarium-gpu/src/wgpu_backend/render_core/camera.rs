@@ -8,9 +8,15 @@
 //! centre.
 #![forbid(unsafe_code)]
 
+use super::horizon::Bend;
+
 /// The lowest and highest tilt, degrees below the horizon. 90 looks straight down.
+/// HORIZON: [`CoreCamera::orbit_within`] takes a lower one, down to [`PITCH_FLOOR`] (the app's
+/// `[light] camera_pitch_min_deg`); [`PITCH_MIN`] is the limit everywhere else, as before.
 pub const PITCH_MIN: f32 = 5.0;
 pub const PITCH_MAX: f32 = 90.0;
+/// HORIZON: the lowest tilt any setting may ask, degrees below the horizon (30 above it).
+pub const PITCH_FLOOR: f32 = -30.0;
 /// The nearest and farthest zoom: the eye's distance (perspective) or the picture's height
 /// (orthographic), voxels.
 pub const ZOOM_MIN: f32 = 4.0;
@@ -147,8 +153,22 @@ impl CoreCamera {
 
     /// Turn by `dyaw` (kept in [0, 360)) and tilt by `dpitch` (held in its range), degrees.
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
+        self.orbit_within(dyaw, dpitch, PITCH_MIN);
+    }
+
+    /// HORIZON: [`Self::orbit`] with the lowest tilt `lowest` (held in [`PITCH_FLOOR`],
+    /// [`PITCH_MAX`]) instead of [`PITCH_MIN`]: negative looks above the horizon.
+    pub fn orbit_within(&mut self, dyaw: f32, dpitch: f32, lowest: f32) {
+        let lowest = lowest.clamp(PITCH_FLOOR, PITCH_MAX);
         self.yaw_deg = (self.yaw_deg + dyaw).rem_euclid(360.0);
-        self.pitch_deg = (self.pitch_deg + dpitch).clamp(PITCH_MIN, PITCH_MAX);
+        self.pitch_deg = (self.pitch_deg + dpitch).clamp(lowest, PITCH_MAX);
+    }
+
+    /// HORIZON: [`Self::orbit_about`] with the lowest tilt `lowest` ([`Self::orbit_within`]).
+    pub fn orbit_about_within(&mut self, pivot: Vec3, dyaw: f32, dpitch: f32, lowest: f32) {
+        let rel = self.focus_from(pivot);
+        self.orbit_within(dyaw, dpitch, lowest);
+        self.set_focus_from(pivot, rel);
     }
 
     /// ORBIT-PIVOT (Wrysk, 2026-11-02: "when you right click, a ray is cast to whatever terrain
@@ -273,7 +293,8 @@ impl CoreCamera {
     /// cursor.
     pub fn pan_pixels(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
         let per_px = self.picture_height() / size.1 as f32;
-        let tilt = self.pitch_deg.to_radians().sin().max(0.05);
+        // HORIZON: level or looking up, a drag pans as at today's lowest tilt.
+        let tilt = self.pitch_deg.max(PITCH_MIN).to_radians().sin().max(0.05);
         self.pan(-dx * per_px, dy * per_px / tilt);
     }
 
@@ -347,6 +368,44 @@ impl CoreCamera {
         true
     }
 
+    /// HORIZON: [`Self::hold_under`] under a bend of `shape`'s strength (`k`, `flat`; it is
+    /// measured from this camera's focus, which moves with the camera): world point `p` is
+    /// DRAWN under `q` after the move. The bend moves with the focus, so in the camera's own
+    /// frame the land is fixed and slides under it: the ray through `q` must meet `p`'s level
+    /// as drawn now (lowered by the drop, [`Bend::ray_meets_level`]), and the camera moves by
+    /// what puts `p` at that crossing. Flat, exactly [`Self::hold_under`].
+    pub fn hold_under_bent(&mut self, p: Vec3, q: [f32; 2], size: (u32, u32), shape: Bend) -> bool {
+        if shape.is_flat() {
+            return self.hold_under(p, q, size);
+        }
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        let bend = shape.centred([self.focus[0], self.focus[2]]);
+        let parallel = self.projection == Projection::Orthographic;
+        let from = if parallel { -2.0 * rays.reach } else { 0.0 };
+        let Some(t) = bend.ray_meets_level(o, d, p[1], from, 2.0 * rays.reach) else { return false };
+        let (mx, mz) = (p[0] - (o[0] + d[0] * t), p[2] - (o[2] + d[2] * t));
+        if !(mx.is_finite() && mz.is_finite()) {
+            return false;
+        }
+        self.focus[0] += mx;
+        self.focus[2] += mz;
+        true
+    }
+
+    /// HORIZON: the world point whose level is `level` drawn under picture point `q` (the ray
+    /// meets that level as `bend` draws it, within the view's reach), as [`Self::level_point`]
+    /// does when flat.
+    pub fn level_point_bent(&self, q: [f32; 2], size: (u32, u32), level: f32, bend: Bend) -> Option<Vec3> {
+        if bend.is_flat() {
+            return self.level_point(q, size, level);
+        }
+        let rays = self.view(size).rays;
+        let (o, d) = rays.at(q);
+        let t = bend.ray_meets_level(o, d, level, 0.0, rays.reach)?;
+        (t > 0.0).then(|| bend.unbent(add(o, scale(d, t))))
+    }
+
     /// CAM: where the ray through picture point `q` of a `size` picture meets the level
     /// `y = level` ahead of it, within the view's reach (`None`: it does not).
     pub fn level_point(&self, q: [f32; 2], size: (u32, u32), level: f32) -> Option<Vec3> {
@@ -415,6 +474,7 @@ impl CoreCamera {
                     slice: self.slice,
                     haze_full: 0.0,
                     camera_focus_depth: None,
+                    bend: Bend::default(),
                 }
             }
             Projection::Orthographic => {
@@ -434,6 +494,8 @@ impl CoreCamera {
             }
         };
         view.camera_focus_depth = Some(super::sky::focus_depth(self));
+        // HORIZON: a bend is measured from the ground point the camera orbits.
+        view.bend.at = [self.focus[0], self.focus[2]];
         view
     }
 }
@@ -486,6 +548,39 @@ pub struct CoreView {
     /// The free camera's eye-to-focus view depth, voxels; used by sky/weather framing.
     /// Parallel views without a camera leave this absent for the strip-based fallback.
     pub camera_focus_depth: Option<f32>,
+    /// HORIZON's bend ([`Bend`]): every rastered point is drawn lower by its law, measured
+    /// from the camera's focus (a view without a camera: its eye). Flat by default; the render
+    /// core sets its strength from `CoreLook::horizon`.
+    pub bend: Bend,
+}
+
+impl CoreView {
+    /// HORIZON: the box `lo..hi` widened down by the most the bend can lower any point of it
+    /// (the drop grows with ground distance from the focus: largest at a corner of its ground
+    /// rectangle): what a cull of bent geometry must test. Unchanged when flat.
+    pub fn bent_box(&self, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+        if self.bend.is_flat() {
+            return (lo, hi);
+        }
+        let [ax, az] = self.bend.at;
+        let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
+        let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
+        ([lo[0], lo[1] - self.bend.drop(dx.hypot(dz)), lo[2]], hi)
+    }
+
+    /// HORIZON: **where world point `p` is drawn** under this view's bend: pixel x, pixel y
+    /// (y down) and clip depth ([`Self::project`] of [`Bend::bent`]). Every marker, label and
+    /// screen-space pick over a world position goes through this, so it sits where the land
+    /// under it is drawn.
+    pub fn project_drawn(&self, p: Vec3, size: (u32, u32)) -> Option<[f32; 3]> {
+        self.project(self.bend.bent(p), size)
+    }
+
+    /// This view drawn under `bend` (measured from wherever `bend.at` says).
+    pub fn with_bend(mut self, bend: Bend) -> Self {
+        self.bend = bend;
+        self
+    }
 }
 
 impl CoreView {
@@ -509,14 +604,16 @@ impl CoreView {
             -dot(inv[2], o) / rays.reach,
             1.0,
         ];
+        let eye = add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h));
         Self {
             rays,
-            eye: add(add(o, scale(a, 0.5 * w)), scale(b, 0.5 * h)),
+            eye,
             forward: d,
             view_proj: from_rows(rows, consts),
             slice,
             haze_full: 0.0,
             camera_focus_depth: None,
+            bend: Bend { at: [eye[0], eye[2]], ..Bend::default() },
         }
     }
 
@@ -552,6 +649,38 @@ impl CoreView {
     pub fn visible_top(&self, height: u32) -> i32 {
         visible_top(self.slice, height)
     }
+}
+
+/// HORIZON: [`first_solid`] for the camera's ray drawn under `bend`: how far along the drawn
+/// ray it first meets a solid cell as drawn (flat, exactly [`first_solid`]).
+pub fn first_solid_bent(o: Vec3, d: Vec3, reach: f32, height: u32, bend: Bend, solid: impl Fn(i32, i32, i32) -> bool) -> (Option<f32>, u32) {
+    if bend.is_flat() {
+        return first_solid(o, d, reach, height, solid);
+    }
+    // HORIZON: the camera's straight ray, drawn under `bend`, is a curve through the world's
+    // cells (each of its points unbent, `Bend::unbent`). Walked as chords of 8 voxels of ray:
+    // the curve's sag over one is k 4^2 voxels (under a tenth of a voxel for any radius over
+    // 80 voxels), so each chord's cell walk is the curve's. Returns the distance along the
+    // drawn ray, so the point is `o + d t` as drawn.
+    const CHORD: f32 = 8.0;
+    let at = |t: f32| bend.unbent(add(o, scale(d, t)));
+    let mut visited = 0;
+    let mut t0 = 0.0f32;
+    while t0 < reach {
+        let t1 = (t0 + CHORD).min(reach);
+        let (a, b) = (at(t0), at(t1));
+        let v = sub(b, a);
+        let len = dot(v, v).sqrt();
+        if len > 1e-6 {
+            let (hit, n) = first_solid(a, scale(v, 1.0 / len), len, height, &solid);
+            visited += n;
+            if let Some(s) = hit {
+                return (Some(t0 + (t1 - t0) * (s / len)), visited);
+            }
+        }
+        t0 = t1;
+    }
+    (None, visited)
 }
 
 /// CAM: how far along the ray from `o` in unit direction `d` it first enters a solid cell of a

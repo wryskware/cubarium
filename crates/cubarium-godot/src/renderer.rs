@@ -144,6 +144,14 @@ impl WorldRenderer {
         }
     }
 
+    /// QUIT-COMPILE: whether pipelines are compiling now (the warm-up, or any creation in the
+    /// driver). Unloading the extension waits for them, a minute or more cold, so the app
+    /// asked to quit meanwhile ends its process instead.
+    #[func]
+    fn compiling() -> bool {
+        cubarium::sink::gpu::voxel::warm::busy()
+    }
+
     /// Progress toward the current world's first frame; safe to poll every frame.
     #[func]
     fn warm_progress(&self) -> VarDictionary {
@@ -452,11 +460,20 @@ impl WorldRenderer {
         }
     }
 
-    /// Wheel zoom toward the ground seen at the middle of the picture.
+    /// Wheel zoom toward the ground seen at the middle of the picture: a gesture's first notch,
+    /// which picks the anchor.
     #[func]
     fn free_wheel_zoom(&self, factor: f64) {
         if let Some(h) = &self.hosted {
             h.free_wheel_zoom(factor as f32);
+        }
+    }
+
+    /// ZOOM-LATCH: a later notch of the same wheel gesture, about the anchor the first picked.
+    #[func]
+    fn free_wheel_zoom_held(&self, factor: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_wheel_zoom_held(factor as f32);
         }
     }
 
@@ -1009,7 +1026,8 @@ impl WorldRenderer {
     }
 
     /// VRAM-FIT: the fit's log lines since the last call (an episode's first fault with what
-    /// failed, each step change, each recovery), for the app's log.
+    /// failed, each step change, each recovery), for the app's log. BLANK-START: with them
+    /// the render core's (a build begun, finished, failed or discarded; a long wait for it).
     #[func]
     fn take_video_memory_notes(&self) -> PackedStringArray {
         let mut out = PackedStringArray::new();

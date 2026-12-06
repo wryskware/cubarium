@@ -305,6 +305,13 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
     /// retried a frame).
     fine_unavailable: Option<String>,
+    /// COVER-WIRE: the cover looks' bricks, built off the presenter from the packer's faces
+    /// ([`crate::voxel::cover_feed`]); the last build drawn, and its models' place in the fine
+    /// scene once uploaded (`None`: owed).
+    cover: crate::voxel::cover_feed::CoverBuilder,
+    cover_scene: crate::voxel::cover_feed::CoverScene,
+    /// FINE-SPIKE: where the last `prepare_fine` spent its time (diagnostics, the meter).
+    pub fine_laps: FineLaps,
     /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
     /// frondgrazer or a rigged species), once loaded.
     fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
@@ -324,6 +331,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_emission: bool,
     fine_voxel_m: f64,
     fine_started: Instant,
+    /// WIND-PAUSE: the meadow wind's clock. Running from the sink's start unless told the
+    /// world is paused ([`Self::set_world_running`], the hosted presenter's).
+    meadow: super::meadow_clock::MeadowClock,
     /// MODELS-SHADOW: whether the fine models cast into the core's sun map (a capture's A/B;
     /// on by default).
     fine_shadows: bool,
@@ -501,6 +511,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
+            cover: Default::default(),
+            cover_scene: Default::default(),
+            fine_laps: FineLaps::default(),
             fine_species: Vec::new(),
             fine_plant_model: None,
             fine_rigged: Vec::new(),
@@ -512,6 +525,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_emission: cfg.light.emission,
             fine_voxel_m: cfg.sim.world.voxel_m,
             fine_started: Instant::now(),
+            meadow: super::meadow_clock::MeadowClock::start(true, Instant::now()),
             fine_shadows: true,
             buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
@@ -852,6 +866,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.feed_world.as_ref().is_some_and(|f| f.withholds())
     }
 
+    /// COVER-PAUSED: the cover looks want frames while a build runs (the next frame takes it
+    /// in), and until its bricks and paint are in the fine pass; a still camera over a paused
+    /// world otherwise never draws an edit's or an install's ground cover. All three end on
+    /// their own (a build finishes, the puts and the paint are made by the frames).
+    pub fn cover_owed(&self) -> bool {
+        self.cover.busy() || self.cover_scene.owed() > 0 || self.cover_scene.paint_owed
+    }
+
     /// RENDER-FEED: the GPU world wants frames whether or not anything moved (the load, the
     /// compose's leftover, the sky bake).
     pub fn feed_owed(&self) -> bool {
@@ -1129,11 +1151,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
+        // the same world version) keeps the core's vine draws as they are: no scan, no table.
+        if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            return None;
+        }
         let scope = self.gpu.fault_scope();
+        let select_at = Instant::now();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
-        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
+        let picked = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
-        let table = core.set_vine_draws(&self.gpu,copies);
+        let set_at = Instant::now();
+        // VINE-PICK: only the copies that changed, and the meshes let go.
+        let table = core.change_vine_draws(&self.gpu,picked.changes,picked.released);
+        self.vine_presenter.counts.select_ms = (set_at - select_at).as_secs_f32() * 1e3;
+        self.vine_presenter.counts.set_ms = set_at.elapsed().as_secs_f32() * 1e3;
         let fault = scope.end();
         let table = match (fault, table) {
             (None, Ok(table)) => table,
@@ -1163,10 +1195,28 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let animals_on = self.fine_config.enabled;
         let buildings_on = self.buildings.config.enabled;
+        // COVER-WIRE: the newest cover build, when one came in (its paint owed to the core
+        // with its models), and the next started from the packer's faces.
+        let cover_log = std::env::var_os("CUBARIUM_COVER_LOG").is_some_and(|v| v == "1");
+        let mut lap = Instant::now();
+        let mut laps = FineLaps::default();
+        let mut tick = |at: &mut f64| { let now = Instant::now(); *at += (now - lap).as_secs_f64() * 1e3; lap = now; };
+        let world = core.world_size();
+        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref(), Some(world)) {
+            laps.took = true;
+            // The first build of a session is said; `CUBARIUM_COVER_LOG=1` says every one.
+            if !self.cover_scene.active() || cover_log {
+                eprintln!("cubarium: cover looks: {} ({} bricks built, {} kept)", built.summary(), built.rebuilt, built.reused);
+            }
+            self.cover_scene.take(built);
+        }
+        tick(&mut laps.poll_ms);
+        // With the switch off the packer carries no faces and nothing here runs.
+        let cover_on = self.packer.cover_faces.is_some() || self.cover_scene.active();
         if !animals_on {
             for r in &mut self.fine_rigged { r.driver.reset(); }
         }
-        if !animals_on && !buildings_on {
+        if !animals_on && !buildings_on && !cover_on {
             if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
             self.buildings.hidden.clear();
             return Ok(());
@@ -1231,27 +1281,79 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // building candidate. The buildings arriving later replace the pass's models in place.
         let animal_models = self.fine_models.as_ref().map_or(0, Vec::len);
         let building_models = self.buildings.lib.as_ref().map_or(0, |l| l.models.len());
+        let head = animal_models + building_models;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
+        let fresh_pass = core.fine_stats().is_none();
+        // COVER-WIRE: the cover bricks' models follow the animals' and the buildings'. The
+        // whole list goes up on a fresh pass, or when the models before them moved (or a put
+        // did not fit); otherwise the bricks a build changed are put in place, a few megabytes
+        // a frame.
+        let cover_whole = cover_on && (fresh_pass || self.cover_scene.base != Some(head)
+            || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count);
+        let cover_models: Vec<Arc<cubarium_gpu::fine::Model>> = if cover_whole { self.cover_scene.whole(head) } else { Vec::new() };
+        let cover_room = (cover_models.iter().flat_map(|m| &m.levels).map(|l| l.bytes()).sum::<usize>() as u64 / 2).max(32 << 20);
         let scene_models = || -> Vec<cubarium_gpu::fine::Model> {
             let mut m = self.fine_models.clone().unwrap_or_default();
             if let Some(lib) = &self.buildings.lib {
                 m.extend(lib.models.iter().cloned());
             }
+            m.extend(cover_models.iter().map(|b| (**b).clone()));
             m
         };
-        if core.fine_stats().is_none() {
+        let upload_at = Instant::now();
+        tick(&mut laps.load_ms);
+        if cover_on && (self.cover_scene.paint_owed || fresh_pass) {
+            // The ground paint lives with the core's fine sun table: set with each build, and
+            // again on a pass made afresh (a core made again). The meadow's wind follows the
+            // weather (`None`), its relief layered, as in the accepted films.
+            // FINE-SPIKE: packed on the build's thread when it was for this world.
+            match &self.cover_scene.ground {
+                Some(g) if g.world == core.world_size() => core.set_ground_words(&self.gpu, g, None, true)?,
+                _ => core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?,
+            }
+            self.cover_scene.paint_owed = false;
+        }
+        tick(&mut laps.ground_ms);
+        if fresh_pass {
+            // With the cover on, the list goes up once, with the room its bricks' puts use.
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
-                models: scene_models(), live: self.fine_live.clone(), ..FineScene::default()
+                models: if cover_on { Vec::new() } else { scene_models() }, live: self.fine_live.clone(), ..FineScene::default()
             }))?;
+            if cover_on {
+                core.set_fine_models_with_room(&self.gpu, scene_models(), cover_room)?;
+            }
             // A fresh pass: the next frame starts every body afresh, at rest.
             for r in &mut self.fine_rigged { r.driver.reset(); }
-        } else if core.fine_models().map_or(0, <[_]>::len) != animal_models + building_models {
-            core.set_fine_models(&self.gpu, scene_models())?;
+        } else if cover_whole || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count {
+            if cover_on {
+                core.set_fine_models_with_room(&self.gpu, scene_models(), cover_room)?;
+            } else {
+                core.set_fine_models(&self.gpu, scene_models())?;
+            }
             // The animals' models came or went before the buildings': every index moved, so
             // nothing fades from a model that is now another's.
             if self.buildings.offset != animal_models {
                 core.forget_fine_levels();
             }
+        } else if cover_on {
+            tick(&mut laps.lists_ms);
+            for (slot, model) in self.cover_scene.puts(COVER_PUT_BYTES) {
+                laps.puts += 1;
+                laps.put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
+                if !core.put_fine_model(&self.gpu, head + slot, (*model).clone())? {
+                    // No room even grown (the device's limits; PIC-FINE: a brick that outgrows its
+                    // slots takes freed ones or grows the buffers on the device): the whole list
+                    // goes up next frame.
+                    self.cover_scene.base = None;
+                    break;
+                }
+            }
+        }
+        if laps.puts > 0 { tick(&mut laps.puts_ms) } else { tick(&mut laps.lists_ms) }
+        if cover_log && (cover_whole || self.cover_scene.owed() > 0) {
+            eprintln!("cubarium: cover looks: {} on the presenter in {:.1} ms ({} owed, {:.1} MB put so far)",
+                if cover_whole { "the whole fine list set" } else { "bricks put" }, upload_at.elapsed().as_secs_f64() * 1e3,
+                self.cover_scene.owed(), self.cover_scene.put_bytes as f64 / 1e6);
         }
         self.buildings.offset = animal_models;
         core.set_fine_appear(self.buildings.config.ease_s);
@@ -1282,7 +1384,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             core.set_fine_live_arm(arm);
         }
-        let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
+        tick(&mut laps.live_ms);
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        let now = at.saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
         let mut rows = Vec::new();
         let animals = if animals_on && self.fine_models.is_some() {
@@ -1290,6 +1394,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else {
             Vec::new()
         };
+        tick(&mut laps.animals_ms);
         // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
         // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
         // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
@@ -1322,6 +1427,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             instances.extend(list);
             self.buildings.hidden = hidden;
         }
+        tick(&mut laps.instances_ms);
+        // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
+        instances.extend(self.cover_scene.instances(animal_models + building_models));
+        tick(&mut laps.cover_instances_ms);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
@@ -1330,7 +1439,31 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         core.set_fine_shadows(self.fine_shadows);
         core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
+        // WIND-PAUSE: the meadow's wind on its own clock, held while the world is paused; the
+        // animals and the fine pass's fades stay on the presenter's.
+        core.set_meadow_clock(self.meadow.at(at));
+        tick(&mut laps.set_ms);
+        self.fine_laps = laps;
         Ok(())
+    }
+
+    /// WIND-PAUSE: the world runs or is paused, now (the presenter's clock): the meadow wind
+    /// holds while it is paused and goes on from there when it runs.
+    pub fn set_world_running(&mut self, running: bool) {
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        self.meadow.set_running(running, at);
+    }
+
+    /// WIND-PAUSE: a world just installed starts the meadow wind at zero, held if it opened
+    /// paused, so a paused world's grass is drawn the same however it got there.
+    pub fn restart_meadow(&mut self, running: bool) {
+        let at = self.presenter_now.unwrap_or_else(Instant::now);
+        self.meadow = super::meadow_clock::MeadowClock::start(running, at);
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock (seconds) now.
+    pub fn meadow_seconds(&self) -> f64 {
+        self.meadow.at(self.presenter_now.unwrap_or_else(Instant::now))
     }
 
     /// The CPU-side cells the volume is uploaded from (the pack's master, the volume's
@@ -2236,7 +2369,33 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
 }
 
 /// Take `snap` into `mirror` and pack it.
+/// COVER-WIRE: the cover bricks' faces put in place on one frame, about (a plant step's
+/// changed bricks then go up over a few frames instead of in one stall).
+const COVER_PUT_BYTES: usize = 2 << 20;
+
+/// FINE-SPIKE: the parts of one `prepare_fine`, ms on the presenter (the meter's
+/// `fine_laps`): the cover build taken in (`took`), the models' loads, the ground paint, the
+/// model lists set whole, the bricks put (count and bytes), LIVE's arm, the animals' poses, the
+/// instances, the cover's instances and the core's setters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FineLaps {
+    pub took: bool,
+    pub poll_ms: f64,
+    pub load_ms: f64,
+    pub ground_ms: f64,
+    pub lists_ms: f64,
+    pub puts_ms: f64,
+    pub puts: u32,
+    pub put_bytes: usize,
+    pub live_ms: f64,
+    pub animals_ms: f64,
+    pub instances_ms: f64,
+    pub cover_instances_ms: f64,
+    pub set_ms: f64,
+}
+
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
+    stager.packer.cover_faces = snap.cover_faces();
     mirror.apply(snap);
     let staged = {
         let (view, flora, fauna) = mirror.views(snap);
@@ -2478,6 +2637,9 @@ struct Packer {
     /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
     /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
     fed_plants: Option<Vec<PlantSlot>>,
+    /// COVER-WIRE: the covered faces the cover looks draw, as of the last pack (`None`: the
+    /// switch is off), for the presenter's [`crate::voxel::cover_feed::CoverBuilder`].
+    cover_faces: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,
     /// A capture's own cells for some animals, by id, in place of their baked model
     /// ([`VoxelGpuSink::set_figure_cells`]; the FEED-RIG flipbook arm).
     figure_cells: rustc_hash::FxHashMap<u64, Arc<Vec<crate::voxel::model::ModelCell>>>,
@@ -3157,6 +3319,7 @@ impl Packer {
             vine_source: None,
             fine_bloomcrowns: Vec::new(),
             fed_plants: None,
+            cover_faces: None,
             figure_cells: Default::default(),
             figure_emitters: Vec::new(),
             specimens: Vec::new(),
@@ -5078,6 +5241,8 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
+        horizon: horizon_of(&cfg.light),
+        camera_pitch_min_deg: cfg.light.camera_pitch_min_deg,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
         one_light_full_px: cfg.light.one_light_full_px.clamp(0.0, 1.0),
@@ -6925,5 +7090,26 @@ mod fine_rig_tests {
         crate::voxel::fine::shift_rows(&mut want_b, offset_b);
         assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
         assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
+    }
+}
+
+/// HORIZON: the render core's horizon from the `[light]` knobs.
+pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
+    use cubarium_voxel::registry::Horizon as H;
+    Horizon {
+        end: match light.horizon {
+            H::Today => LandEnd::Today,
+            H::Haze => LandEnd::Haze,
+            H::Curve => LandEnd::Curve,
+            H::CurveDeep => LandEnd::CurveDeep,
+            H::CurveHaze => LandEnd::CurveHaze,
+        },
+        distance_worlds: light.horizon_worlds,
+        band_worlds: light.horizon_band_worlds,
+        limb_worlds: light.horizon_limb_worlds,
+        curve_worlds: light.horizon_curve_worlds,
+        deep_curve_worlds: light.horizon_deep_curve_worlds,
+        flat_worlds: light.horizon_flat_worlds,
     }
 }

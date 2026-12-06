@@ -39,7 +39,8 @@ priority sees their threads as free (Usage.release); their memory is always char
 (`lab pause`, or a unit frozen from outside) give their threads back to everyone; their memory and
 GPU slot stay charged.
 
-GPU: true requests the 5090; a device name requests that lane (Host.gpu_lanes). Each device
+GPU: true asks for any card: it is the 5090's here, and labkit/gpuguard.py (any_card) moves it to
+  another card that can run it now; a device name requests that lane (Host.gpu_lanes). Each device
   admits one exclusive task, including paused/frozen tasks. Opt-in shared 5090 tasks
   may overlap up to Host.gpu_share_max, subject to the guard's VRAM budget. Legacy
   hosts default to a single 5090. Paused/frozen tasks retain their GPU claims.
@@ -67,8 +68,8 @@ the task itself, every pass, so queued tasks follow the rules too:
     (meta toolchain = "self") and needs none. `toolchain_note` names hosts barred only by this.
   - local files: local_only, hidden (scripts/hidden.sh is local), and meta.local_inputs (the
     command kind: argv/cwd naming local paths that `files` does not stage) run on a local host only.
-  - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true is the 5090; the
-    5080 and 3070 only when a spec names them).
+  - GPU, memory, threads, arch: `fits` / `could_ever_fit` as before (gpu = true fits as the 5090;
+    labkit/gpuguard.py gives it the 5080 or a remote lane, core.REMOTE_GPU_LANES, when the 5090 cannot).
   - same host: a job with `timing`, or `same_host = true`, keeps its tasks on the host of its first
     placed task and, for L3 tasks, in groups of that task's L3 size class (`same_host_bind`, set by
     the scheduler as transient Task.l3_classes; Host.l3_mb, sysfs on a local host).
@@ -92,7 +93,7 @@ import re
 import shutil
 import tomllib
 
-from . import toolchain
+from . import hostos, toolchain
 from .evict import Config as EvictConfig, parse as parse_evictors
 
 
@@ -114,7 +115,7 @@ class Host:
     idle_overcommit: bool = False   # small GPU tasks may borrow measured idle cycles
     cpu_busy: float | None = None   # same whole-host sample used for external_load
     cpu_sample_at: float | None = None
-    launcher: str = "systemd"        # systemd | setsid | auto
+    launcher: str = "systemd"        # systemd | setsid | auto | darwin (an os = "darwin" host)
     address: str | None = None
     root: str | None = None          # remote working root (tasks, artifacts, tools)
     python: str = "python3"
@@ -127,14 +128,20 @@ class Host:
     build_overcommit_threads: int = 0
     quick_overcommit_threads: int = 0
     gpus: int | None = None          # GPU slots; None: 1 on a local host, 0 elsewhere
+    gpu_reserve_threads: int = 0     # kept for this local host's GPU-lane tasks (labkit/reserve.py)
+    gpu_reserve_mem_gb: float = 0
 
-    gpu_lanes: list | None = None    # named devices; true always requests 5090
+    gpu_lanes: list | None = None    # named devices; true asks the 5090 first (gpuguard any_card)
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
     tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote
     probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
     l3_mb: list | None = None        # L3 size per group (same order as groups); None: sysfs locally, else unknown
     evict: tuple[EvictConfig, ...] = ()
+    os: str = "linux"                # linux | darwin (labkit/hostos.py: probe, launcher, no pinning, cargo env)
+    caffeinate: bool = False         # darwin only: tasks run under `caffeinate -i` (no idle sleep while they run)
+    auto_place: bool = True          # False: only a spec naming this host lands here
+    timing_named_only: bool = False  # timing / same-host jobs (`same_host`) land here only when they name it
 
     @property
     def gpu_names(self):
@@ -458,7 +465,8 @@ def launch_argv(task, host, argv):
     the desktop's version at launch (toolchain.env_script), never the host's own rustc."""
     version = task_toolchain(task) if host.kind != "local" and host.root else None
     if version and not toolchain.wrapped(argv):
-        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root))
+        return toolchain.wrap(argv, version, homes=toolchain.root_expr(host.root),
+                              prelude=hostos.cargo_prelude(host))
     return argv
 
 
@@ -525,10 +533,24 @@ def allowed(task, host):
         return False
     if not needs_met(task, host):
         return False
+    if host.os != hostos.LINUX and linux_binaries(task):
+        return False
     names = task.hosts
     if names is None:
-        return host.kind != "ec2"     # EC2 costs money: a job opts in by naming it
-    return host.name in names or host.kind in names
+        return host.kind != "ec2" and host.auto_place     # EC2 costs money: a job opts in by naming it
+    return host.name in names or (host.kind in names and host.auto_place)
+
+
+def linux_binaries(task):
+    """Does the task run a binary labd built (a `binary:` input)? Those are Linux builds (the desktop's,
+    or EC2's), so a Darwin host never takes them, whatever their arch."""
+    return any(str(key).startswith("binary:") for key in task.inputs or ())
+
+
+def timing_host_ok(task, host):
+    """May a timing / same-host task (`same_host`) run on `host`? A reference host (hosts.toml
+    timing_named_only: the MacBook) takes one only when the spec names it; others always."""
+    return not host.timing_named_only or bool(task.hosts and host.name in task.hosts)
 
 
 def fits(task, host, usage, live_mem=None):
@@ -673,17 +695,24 @@ def refits(task, host, usage, group, external=0):
     return True
 
 
+def shares_lane(host, lane):
+    """May shared tasks run on `lane` of `host`: a local host's lane, or an ssh host's own card
+    (core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti)."""
+    from .core import remote_lane
+    return host.kind == "local" or (host.kind == "ssh" and remote_lane(lane))
+
+
 def gpu_waiting(task, host, usage):
     """Is a GPU task kept off this host by its GPU slots alone being taken?"""
-    from .core import gpu_lane
+    from .core import gpu_lane, remote_lane
     name = gpu_lane(task.gpu)
     if not task.gpu:
         return False
     held = [t for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == name]
     if name not in host.gpu_names:
         return True
-    if task.gpu_share and name in ("5090", "3070"):
-        return ((host.kind != "local" and not (host.kind == "ssh" and name == "3070"))
+    if task.gpu_share and (name == "5090" or remote_lane(name)):
+        return (not shares_lane(host, name)
                 or len(held) >= host.gpu_share_max
                 or any(not t.gpu_share for t in held))
     return bool(held)
@@ -745,8 +774,7 @@ def could_ever_fit(task, host):
     from .core import gpu_lane
     if task.gpu and gpu_lane(task.gpu) not in host.gpu_names:
         return False
-    if task.gpu_share and ((host.kind != "local" and not (host.kind == "ssh" and gpu_lane(task.gpu) == "3070"))
-                           or host.gpu_share_max < 1):
+    if task.gpu_share and (not shares_lane(host, gpu_lane(task.gpu)) or host.gpu_share_max < 1):
         return False
     if task.l3 and host.groups is not None:
         if any(task.threads <= host.group_cap(g) for g in range(len(host.groups))):
@@ -844,6 +872,14 @@ class Inventory:
                 host.l3_mb = local_l3_mb(host.groups)
             if host.kind != "local":
                 host.up = False       # until a probe says otherwise
+            if host.os not in hostos.OSES:
+                raise ValueError(f"hosts.{name}.os: {host.os!r} is not one of {', '.join(hostos.OSES)}")
+            if host.os == hostos.DARWIN and (host.kind != "ssh" or host.launcher != "darwin"):
+                raise ValueError(f"hosts.{name}: an os = \"darwin\" host is kind \"ssh\" with launcher \"darwin\"")
+            if host.launcher == "darwin" and host.os != hostos.DARWIN:
+                raise ValueError(f"hosts.{name}.launcher: \"darwin\" needs os = \"darwin\"")
+            if host.caffeinate and host.os != hostos.DARWIN:
+                raise ValueError(f"hosts.{name}.caffeinate: only a darwin host has caffeinate")
             self.hosts[name] = host
 
     @classmethod

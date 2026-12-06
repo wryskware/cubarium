@@ -29,7 +29,56 @@ ARCH = platform.machine()
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
-GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3070": "10de:2484!"}
+# Lane name -> MESA_VK_DEVICE_SELECT (the card's PCI vendor:device; "!" hides every other device).
+GPU_DEVICES = {"5090": "10de:2b85!", "5080": "10de:2c02!", "3070": "10de:2484!", "3080ti": "10de:2420!",
+               "5600xt": "1002:731f!"}
+# An ssh host's own card (wardian's 3070, vesper's 3080 Ti, eidolon's RX 5600 XT): placed only where a
+# spec names it and the host lists it (hosts.toml gpu_lanes), always budget-shared (vram_gb required),
+# guarded by that host's free VRAM and its kernel journal over ssh (labkit/gpuguard.py, remote_tick).
+# A new one is a line in GPU_DEVICES, its name here, and the host's gpu_lanes / gpu_pci_buses.
+REMOTE_GPU_LANES = frozenset({"3070", "3080ti", "5600xt"})
+# What a lane's task gets as CUBARIUM_GPU when the lane name is not a part of the adapter's name
+# (the water and renderer pick the adapter whose lower-cased name contains it): "NVIDIA GeForce RTX
+# 3080 Ti Laptop GPU"; RADV names eidolon's card "AMD Radeon RX 5600 XT (RADV NAVI10)" (the marketing
+# name from libdrm's amdgpu.ids, 731F rev CA; the family name stays if that lookup ever fails).
+GPU_ADAPTER_NAMES = {"3080ti": "3080 ti", "5600xt": "navi10"}
+# Lanes for basic renders only (Wrysk 2026-12-05, eidolon's AMD card: "basic renders that dont need
+# timing or realtime frame rates"): headless captures and render tests that need no frame rate and no
+# ray tracing. A job that measures time refuses them: a `timing` phase, an A/B arm, a sim-bench run.
+BASIC_GPU_LANES = frozenset({"5600xt"})
+# PCI vendor id -> the vendor whose probes guard the lane (labkit/gpuguard.py): free VRAM from
+# nvidia-smi or from amdgpu's sysfs files, faults from NVRM Xid or amdgpu kernel lines.
+GPU_VENDORS = {"10de": "nvidia", "1002": "amd"}
+
+
+def gpu_vendor(lane):
+    """"nvidia" or "amd" for a GPU_DEVICES lane, from its selector's PCI vendor id."""
+    return GPU_VENDORS[GPU_DEVICES[lane][:4]]
+
+
+def gpu_device_id(lane):
+    """(vendor, device) hex ids of a lane's card, as sysfs shows them without the 0x."""
+    vendor, _, device = GPU_DEVICES[lane].rstrip("!").partition(":")
+    return vendor, device
+
+
+def basic_lane(lane):
+    """Is `lane` for basic renders only (BASIC_GPU_LANES): never a timing?"""
+    return lane in BASIC_GPU_LANES
+
+
+def basic_lane_refusal(lane, what):
+    """The refusal text for `what` (a timing phase, an A/B arm, a bench) naming basic lane `lane`."""
+    return (f"{what} cannot use the {lane} lane: it is for basic renders only (headless captures and "
+            "render tests; no timing, frame rate or ray tracing). Time on the 5090")
+
+
+def refuse_basic_timing(spec):
+    """A job spec with a `timing` phase never names a basic-renders lane (ValueError). A/B arms
+    refuse it in labkit/kinds/ab.py, sim-bench in scripts/sim-bench/submit.py."""
+    lane = gpu_lane(spec.get("gpu"))
+    if "timing" in spec and basic_lane(lane):
+        raise ValueError(basic_lane_refusal(lane, "a timing job"))
 
 
 def gpu_lane(value):
@@ -37,16 +86,27 @@ def gpu_lane(value):
     return "5090" if value is True else value if isinstance(value, str) else None
 
 
+def remote_lane(lane):
+    """Is `lane` an ssh host's own card (REMOTE_GPU_LANES)?"""
+    return lane in REMOTE_GPU_LANES
+
+
+def gpu_adapter(lane):
+    """CUBARIUM_GPU for a task on `lane`: a part of that card's adapter name."""
+    return GPU_ADAPTER_NAMES.get(lane, lane)
+
+
 def validate_gpu(value, vram_gb=None, env=None, gpu_share=False):
     import math
     if value is not None and value is not True and value is not False and value not in GPU_DEVICES:
-        raise ValueError('gpu must be true, false, "5090", "5080" or "3070"')
+        raise ValueError("gpu must be true, false, " + ", ".join(f'"{name}"' for name in GPU_DEVICES))
     lane = gpu_lane(value)
     if not isinstance(gpu_share, bool):
         raise ValueError('gpu_share must be true or false')
-    if gpu_share and lane not in ("5090", "3070"):
-        raise ValueError('gpu_share requires gpu = true, "5090" or "3070"')
-    if (lane in ("5080", "3070") or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
+    if gpu_share and lane != "5090" and not remote_lane(lane):
+        raise ValueError('gpu_share requires gpu = true, "5090" or a remote lane ('
+                         + ", ".join(f'"{name}"' for name in sorted(REMOTE_GPU_LANES)) + ")")
+    if (lane == "5080" or remote_lane(lane) or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
                            or not math.isfinite(vram_gb) or vram_gb <= 0):
         raise ValueError('guarded GPU tasks require a positive finite vram_gb')
     selected = (env or {}).get("MESA_VK_DEVICE_SELECT")
@@ -79,10 +139,13 @@ class Task:
     priority: int = 0
     quick: bool = False              # quick lane: own overcommit pool, skips reservations, local first,
                                      # timeout capped at [lab] quick_timeout_min (a job spec's quick sets all)
-    gpu: bool | str = False          # true = 5090; named 5090/5080/3070
+    gpu: bool | str = False          # true = any card (labkit/gpuguard.py any_card: the 5090 when it is
+                                     # free, else another); a GPU_DEVICES name (5090/5080/3070/3080ti/5600xt) is that card
                                      # a small task may pass CPU-only reservations (labkit/hosts.py)
-    gpu_share: bool = False          # opt-in on 5090; always enabled on 3070
+    gpu_share: bool = False          # opt-in on 5090; always enabled on a remote lane (3070, 3080ti, 5600xt)
     vram_gb: float | None = None     # peak budget required for shared tasks and guarded lanes
+    gpu_fallback: bool = True        # gpu = true may get another card, a shared "5090" task may move
+                                     # (labkit/gpuguard.py, GpuGuard.fallback); false pins the 5090
     cwd: str | None = None
     env: dict = field(default_factory=dict)
     stdout: str | None = None        # default {out}/stdout.log
@@ -102,7 +165,9 @@ class Task:
 
     def __post_init__(self):
         validate_gpu(self.gpu, self.vram_gb, self.env, self.gpu_share)
-        if gpu_lane(self.gpu) == "3070":
+        if not isinstance(self.gpu_fallback, bool):
+            raise ValueError(f"task {self.name}: gpu_fallback must be true or false")
+        if remote_lane(gpu_lane(self.gpu)):
             self.gpu_share = True
         if not SAFE.fullmatch(self.name):
             raise ValueError(f"task name {self.name!r} is not a safe identifier")

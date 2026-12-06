@@ -184,6 +184,17 @@ header's tooltip is the column's meaning and unit. Rows start fresh at each load
 `tests/metrics_test.gd -- --open SAVE` checks it headless (without `--open` it founds a
 terrarium first); with `--shots DIR` under `scripts/hidden.sh` it takes two pictures.
 
+**Dev panel** (the apostrophe `'`, again to close): `ui/dev/dev_panel.gd`, a narrow strip on the
+right edge (its button docks it left) with no fade, scrim or pause; the world runs and takes the
+pointer round it, and its controls never take the keyboard focus. At the top the world's camera
+pictures a second and the time per picture (`stats()`'s `free_frames`), the GPU's time per picture, the pictures the view shows a second
+and Godot's loop. Then the Settings tab's rows, each calling the shell's own Settings handler
+(so both store and show the same thing), and Dev rows the Settings tab does not show (falling
+water, water look, edges, surface, readback, building models: this run only; ray queries and
+GPU frame handoff, stored under [view] and marked "restart"). A row is one entry in
+`declare_rows()`. `tests/dev_panel_test.gd -- DIR` checks it headless;
+`tests/dev_panel_shots.gd` takes its picture.
+
 **Field guide** (G, the pad's Y, or the pause menu's Field guide; back or Esc closes it to
 where it was opened; it never changes the pause state): `ui/field_guide/field_guide.tscn`,
 laid out in the editor from `ui/neon/` and opened there it shows round 3's Lanternjaw page.
@@ -467,11 +478,10 @@ Sparse records avoid dense empty surface planes and use the established generati
 reset contract. Coordinates below name the **support/rock voxel**, in global voxels.
 
 - `marks.site: I32` is x/y/z, three each; `kind: Byte` is named by
-  `species.mark_kinds` (log, litter, carrion, glassfilm, seed_bank), `species: I32` is the
-  seed mark's plant species or −1, `stock: F32` is organic stock (the named seed species'
-  summed bank stock), and `strength: F32` is glassfilm's stock/capacity clamped 0–1,
-  otherwise 1. Logs/litter/carrion use the legacy minimum visible stock; seed banks use
-  the simulation's recent-landing/sprouting rule. Film strength is the uneased target;
+  `species.mark_kinds` (log, litter, carrion, glassfilm), `species: I32` is −1,
+  `stock: F32` is organic stock, and `strength: F32` is glassfilm's stock/capacity clamped
+  0–1, otherwise 1. Logs/litter/carrion use the legacy minimum visible stock; seed banks
+  draw no mark (Wrysk, 2026-12-05). Film strength is the uneased target;
   easing belongs to the presenter.
 - `vines.site: I32` is rock x/y/z, three each; `direction: Byte` names its outward face
   via `species.vine_directions`; `owner: I64` is the vine id; `density: Byte` and

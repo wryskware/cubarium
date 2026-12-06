@@ -20,6 +20,29 @@
                          # .toml's relative include/path references come along). Local hosts use
                          # the files in place.
 
+Any card, any host (LAB-ANY-GPU, Wrysk 2026-12-06: "make the capture jobs able to run on the remote
+cards too!!! stop depending on local files! we can copy them!"): a job that names its checkout with
+`tree` runs unchanged on the desktop or on another host's card.
+
+    tree = "/build/cubarium-worktrees/clouds"   # the checkout it runs in; its commit (uncommitted
+                         # edits to tracked files snapshotted at submit) is what runs elsewhere
+    argv = ["bash", "/build/scratch/CLOUDS/capture.sh"]
+    outputs = "/build/scratch/CLOUDS"           # where it writes; a run elsewhere comes home here
+    files = ["/build/scratch/HORIZON/world5"]   # what it reads outside the tree (saves, configs)
+    tree_files = [...]   # ignored or archive-excluded files the tree needs (default: the voxel
+                         # textures and the fine models, PORTABLE_TREE_FILES)
+    home = ["bash", "/build/scratch/CLOUDS/sheet.sh"]   # optional: CPU-only, on the desktop, after
+                         # the run's outputs are home (sheets, films: tools every host need not have)
+    gpu = true           vram_gb = 6
+
+On the desktop it runs in `tree` as written. Elsewhere labd ships the commit's source archive (the
+cargo-test kind's), unpacks it under the host's labd root with its shared target (labkit/snaprun.py
+--link-target), stages `files`, `tree_files` and the scripts in `outputs`, and labkit/portrun.py
+rewrites each literal local path (tree, outputs, staged files) in those scripts to its copy there; the
+outputs are mirrored home into `outputs`. A literal /build or /home path the job's scripts name that
+none of these cover keeps it on the desktop (`lab submit` says which). Both get LAB_TREE, LAB_OUT and
+LAB_COMMIT. Template: scripts/lab/templates/capture-job.toml.
+
 Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
 {input:KEY} any artifact, {python}, {lab}. Display variables are scrubbed for every
 task; a window needs hidden = true (scripts/hidden.sh, local host only).
@@ -29,14 +52,25 @@ import math
 from pathlib import Path
 import re
 
-from ..core import Kind, SpecError, Task, gpu_lane, needs_pin
+from ..core import GPU_DEVICES, Kind, SpecError, Task, basic_lane, basic_lane_refusal, gpu_lane, needs_pin
+from .build import source_key
 from .staging import file_inputs
 
 FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only", "done_marker", "fail_marker", "cwd", "env", "stdout",
           "stderr", "hidden", "liveness", "timeout_h", "est_h", "retries", "resume_argv", "produces",
           "rlimit_as_gb", "inputs", "quick", "fetch_checkpoints", "gpu", "gpu_share", "vram_gb", "files",
-          "needs")
+          "needs", "gpu_fallback", "outputs")
 WINDOWED = ("window",)
+# What a capture needs in its tree that the source archive (kinds/build.py SOURCE_EXCLUDES) or git
+# leaves out: the voxel textures (crates/cubarium/src/voxel/mod.rs textures_dir) and the fine models in
+# the main checkout's ignored art/gen/runs (crates/cubarium-voxel/src/registry.rs models_dir and the
+# rigs' dir, crates/cubarium/src/voxel/buildings.rs). [lab] tree_files overrides; a job's own too.
+PORTABLE_TREE_FILES = ("assets/voxel-textures", "art/gen/runs/fine-voxel-2026-10-23/models",
+                       "art/gen/runs/frondgrazer-rig-2026-10-24/rig", "art/gen/runs/shredder-rig-2026-11-27/rig",
+                       "art/gen/runs/building-models/models")
+SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".toml")
+LOCAL_PATH = re.compile(r"(?<![\w.~-])(/(?:build|home)/[^\s'\"`;|&<>()$,\]]+)")
+SYSTEM_ROOTS = ("/usr", "/bin", "/etc", "/dev", "/proc", "/opt", "/lib")
 
 
 def headless_check(argv, hidden):
@@ -86,6 +120,111 @@ def stage_files(spec, ctx):
             spec[key] = [point(a) for a in spec[key]]
 
 
+def under(path, root):
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
+
+
+def portable(spec, ctx):
+    """A `tree` job (module docstring): pin its commit, stage what it reads, and work out what its
+    scripts need. Sets spec["portable"] (the plan's record) and spec["portable_notes"] (lab submit)."""
+    tree = ctx.path(spec, spec["tree"])
+    if not (tree / ".git").exists():
+        raise SpecError(f"tree: {tree} is not a git checkout")
+    pinned = ctx.resolve_commit(tree, spec.get("commit") if spec.get("commit") not in (None, "working") else None)
+    outputs = spec.get("outputs")
+    if not isinstance(outputs, str) or not outputs:
+        raise SpecError("a tree job names where it writes: outputs = \"/build/scratch/LABEL\"")
+    outputs = ctx.path(spec, outputs)
+    if under(outputs, tree):
+        raise SpecError("outputs must lie outside the tree (the tree is rebuilt from the commit elsewhere)")
+    notes = []
+    untracked = [line[3:] for line in subprocess_lines(["git", "-C", str(tree), "status", "--porcelain",
+                                                         "--untracked-files=normal"]) if line.startswith("?? ")]
+    if untracked:
+        notes.append("untracked files are not in the commit a run elsewhere builds (add or commit them): "
+                     + ", ".join(untracked[:5]) + (" ..." if len(untracked) > 5 else ""))
+    listed = spec.get("tree_files")
+    if listed is None:
+        listed = list(ctx.inventory.get("tree_files", PORTABLE_TREE_FILES) if ctx.inventory else PORTABLE_TREE_FILES)
+    if not isinstance(listed, list) or not all(isinstance(r, str) and r and not r.startswith("/")
+                                               and ".." not in Path(r).parts for r in listed):
+        raise SpecError("tree_files must be a list of paths relative to the tree")
+    files = dict(spec.get("files") or {})
+    links = {}
+    for rel in listed:
+        local = tree / rel
+        if not local.exists():
+            continue   # a tree without it (an older commit) runs without it here too
+        destination = "{job}/inputs/tree/" + rel
+        files[str(local.resolve())] = destination
+        links[rel] = destination
+    spec["files"] = files
+    # The home step runs on the desktop as written: its scripts are neither rewritten nor a reason to stay.
+    home = {str(Path(t)) for t in spec.get("home") or () if Path(t).is_absolute()}
+    # The run's scripts: those its argv names, then (three levels) the scripts in the outputs folder
+    # or among `files` that an included script names by path. Other files lying in the folder
+    # (an older job's scripts) are not the job's.
+    scripts = [str(Path(t)) for t in spec["argv"]
+               if Path(t).is_absolute() and Path(t).suffix in SCRIPT_SUFFIXES and Path(t).is_file()]
+    nearby = [p for p in sorted(outputs.iterdir()) if p.is_file() and p.suffix in SCRIPT_SUFFIXES] \
+        if outputs.is_dir() else []
+    nearby += [Path(f) for f in files if Path(f).suffix in SCRIPT_SUFFIXES and Path(f).is_file()]
+    for _ in range(3):
+        texts = ""
+        for script in scripts:
+            try:
+                texts += Path(script).read_text(errors="replace")
+            except OSError:
+                pass
+        # named as a path ("$S/make_sheet.py", a full path), not a word in a comment
+        more = [str(p) for p in nearby if str(p) not in scripts and re.search(rf"/{re.escape(p.name)}\b", texts)]
+        if not more:
+            break
+        scripts += more
+    scripts = [script for script in dict.fromkeys(scripts) if script not in home]
+    covered = [str(tree), str(outputs), *files]
+    stray, text = [], ""
+    for script in scripts:
+        try:
+            body = Path(script).read_text(errors="replace")
+        except OSError:
+            continue
+        text += body + "\n"
+        for found in LOCAL_PATH.findall(body):
+            found = found.rstrip(".:")
+            if not any(found == c or found.startswith(c.rstrip("/") + "/") for c in covered) \
+                    and not found.startswith(SYSTEM_ROOTS):
+                stray.append(found)
+    stray = list(dict.fromkeys(stray))
+    if stray:
+        notes.append("kept on this machine: its scripts name local paths it does not stage (add them to "
+                     "files, or write under outputs): " + ", ".join(stray[:6]))
+    needs = list(spec.get("needs") or [])
+    if re.search(r"\bcargo\b", text + " ".join(spec["argv"])) and "rust" not in needs:
+        needs.append("rust")
+    if re.search(r"\bnextest\b", text + " ".join(spec["argv"])) and "nextest" not in needs:
+        needs.append("nextest")
+    if needs:
+        spec["needs"] = needs
+    spec["portable"] = dict(tree=str(tree), commit=pinned["commit"], dirty=pinned["dirty"], outputs=str(outputs),
+                            links=links, scripts=scripts, stray=stray)
+    spec["portable_notes"] = notes
+    spec["cwd"] = str(tree)
+    spec["outputs"] = str(outputs)
+
+
+def subprocess_lines(argv):
+    import subprocess
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return done.stdout.splitlines() if done.returncode == 0 else []
+
+
 CODE_SPLIT = re.compile(r"[\s'\"`;&|()<>,]+")
 SHELLS = ("bash", "sh", "fish", "zsh", "python", "python3")
 
@@ -133,8 +272,8 @@ def runs_cargo(argv):
 def refresh_local_inputs(task, repo):
     """Mark a planned command task's local need with today's rules (`lab unpin` widens tasks planned
     before them). Only ever adds the mark."""
-    if task.meta.get("local_inputs"):
-        return
+    if task.meta.get("local_inputs") or task.meta.get("portable"):
+        return   # a tree job's literal tree and outputs are staged elsewhere (portable)
     literal = task.cwd and "{" not in task.cwd and task.cwd != str(repo)
     if literal or local_paths(task.argv, task.cwd, task.files) or ("{" not in (task.cwd or "{") and runs_cargo(task.argv)):
         task.meta = dict(task.meta, local_inputs=True)
@@ -158,9 +297,11 @@ class Command(Kind):
             if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
                 raise SpecError(f"{phase} must be a nonempty list of strings")
             if not spec.get("gpu"):
-                raise SpecError(f"{phase} requires an explicit gpu lane (true, 5090, 5080 or 3070)")
+                raise SpecError(f"{phase} requires an explicit gpu lane (true or one of {', '.join(GPU_DEVICES)})")
             headless_check(command, spec.get("hidden", False))
         if "timing" in spec:
+            if basic_lane(gpu_lane(spec["gpu"])):
+                raise SpecError(basic_lane_refusal(gpu_lane(spec["gpu"]), "timing"))
             if gpu_lane(spec["gpu"]) != "5090":
                 raise SpecError("timing requires gpu = true or 5090 (the exclusive compute lane)")
             # The work phase always shares, even if the spec omitted gpu_share.
@@ -173,6 +314,17 @@ class Command(Kind):
                 raise SpecError("timing_max_min requires timing")
             if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit <= 0:
                 raise SpecError("timing_max_min must be a positive finite number of minutes")
+        if "home" in spec:
+            home = spec["home"]
+            if not isinstance(home, list) or not home or not all(isinstance(a, str) for a in home):
+                raise SpecError("home must be a nonempty list of strings")
+        if spec.get("tree") and not spec.get("portable"):
+            if "timing" in spec or spec.get("binary") or spec.get("hidden"):
+                raise SpecError("a tree job has no timing, binary or hidden window (those stay as before)")
+            listed = spec.get("files")
+            if isinstance(listed, list):
+                stage_files(spec, ctx)   # the list form, normalized before the tree's own are added
+            portable(spec, ctx)
         stage_files(spec, ctx)
         argv = spec["argv"]
         binary = spec.get("binary")
@@ -210,6 +362,9 @@ class Command(Kind):
             if timing is not None:
                 timing = [a.replace("{bin}", "{input:" + key + "}") for a in timing]
             fields["inputs"] = list(fields.get("inputs", [])) + [key]
+        port = spec.get("portable")
+        if port:
+            return self.plan_portable(job, ctx, spec, fields, argv)
         cwd = spec.get("cwd")
         hosts = spec.get("hosts")
         local = ctx.inventory is None or hosts is None or all(
@@ -246,9 +401,12 @@ class Command(Kind):
             return tasks
         # Ordinary persisted tasks reuse admission, cancellation, retries and reconciliation.
         # The CPU phase is an explicit CPU-only contract, like gpu=false, even for --no-run tests.
+        # A compile gains nothing from one L3 group, and an L3 prebuild waits for a whole free group
+        # on a busy desktop (2026-12-05: the Godot check's prebuild waited "no room in one L3 group"
+        # with 16 threads free), so the CPU phase floats; the GPU phase keeps the spec's l3.
         build_fields = {k: v for k, v in fields.items() if k not in (
             "gpu", "gpu_share", "vram_gb", "done_marker", "fail_marker", "liveness", "produces",
-            "resume_argv", "stdout", "stderr", "meta")}
+            "resume_argv", "stdout", "stderr", "meta", "l3", "instances")}
         # A remote command defaults to its run output directory. Keep the same cwd in both
         # phases while giving the build separate output/log files (and separate rc.json).
         build_fields["cwd"] = (run.cwd or "{out}").replace("{out}", "{job}/" + run.name)
@@ -258,7 +416,47 @@ class Command(Kind):
         run.meta = dict(run.meta, prebuild=build.name)
         return [build, *tasks]
 
+    def plan_portable(self, job, ctx, spec, fields, argv):
+        """A tree job (module docstring): the run, placed anywhere its needs allow, and its home step."""
+        port = spec["portable"]
+        fields.pop("outputs", None)
+        commit = port["commit"]
+        source = source_key(ctx, port["tree"], commit)
+        env = dict(fields.pop("env", {}) or {}, LAB_COMMIT=commit, LAB_TREE=port["tree"], LAB_OUT="{out}")
+        meta = dict(fields.pop("meta", {}) or {}, portable=port)
+        if port["stray"]:
+            meta["local_inputs"] = True   # its scripts name local paths nothing stages
+        name = spec.get("task", "run")
+        paths = "{job}/.portable/" + name + ".json"
+        # Elsewhere: the commit's tree under the host's labd root, its target the host's shared one
+        # (linked as tree/target, so a script's target/release/... path works), then portrun.py puts
+        # the staged files in place and rewrites the scripts' local paths before the command runs.
+        remote = ["{python}", "{lab}/snaprun.py", "--commit", commit, "--trees", "{lab}/../trees",
+                  "--source-tar", "{input:" + source + "}", "--profile", "release", "--out", "{out}",
+                  "--target-dir", "{lab}/../target", "--link-target",
+                  "--", "{python}", "{lab}/portrun.py", "--paths", paths, "--", *argv]
+        home_argv = spec.get("home")
+        run_fields = dict(fields)
+        if home_argv:
+            run_fields.pop("done_marker", None)   # the home step finishes the job: its markers
+        run = Task(name=name, argv=argv, remote_argv=remote, outputs=port["outputs"], env=env,
+                   inputs=list(fields.pop("inputs", []) or []) + [source],
+                   meta=meta, **{k: v for k, v in run_fields.items() if k not in ("inputs",)})
+        if not home_argv:
+            return [run]
+        home = Task(name=name + "-home", argv=list(home_argv), deps=[name], local_only=True, gpu=False,
+                    threads=1, mem_gb=2, cwd=port["outputs"], outputs=port["outputs"],
+                    env=dict(env, LAB_OUT=port["outputs"]), est_h=0.2, timeout_h=1,
+                    stdout="{out}/home-stdout.log", stderr="{out}/home-stderr.log",
+                    done_marker=spec.get("done_marker"), fail_marker=spec.get("fail_marker"),
+                    meta=dict(kind="command", home_for=name))
+        return [run, home]
+
     def finish(self, job, ctx):
+        if job.spec.get("portable") and job.spec.get("home"):
+            view = job.tasks.get(job.spec.get("task", "run") + "-home")
+            if view is not None:
+                return f"{view.name} {view.state} rc={view.rc} on {view.host}; outputs {view.out}"
         name = job.spec.get("task", "run") + ("-timing" if "timing" in job.spec else "")
         view = (job.tasks.get(name) if "prebuild" in job.spec or "timing" in job.spec
                 else next(iter(job.tasks.values()), None))

@@ -66,6 +66,7 @@ fn lifted_form(mut s: Sides) -> Sides {
     s.flushes = None;
     s.nest_trips = None;
     s.hunt_paths = None;
+    s.ambush_memo = None;
     s.place_cache = None;
     s
 }

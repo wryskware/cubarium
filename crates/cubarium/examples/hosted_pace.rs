@@ -1,0 +1,336 @@
+//! `hosted_pace` (APP-PACE): **the app's two rates, headless.** A saved world runs on the
+//! hosted path the way the app's world view runs it (a session placed as `CubariumSession`
+//! places it, `Hosted::new` as `WorldRenderer::start` makes it, the core only, a loop taking
+//! frames about every 8 ms like Godot's), at `--speed`, while the free camera turns slowly.
+//! Each second prints the app's `--print-world-fps` rates (camera pictures/s = free frames,
+//! world versions/s = adoptions) and where the time went on each thread (the renderer's own
+//! stats: presenter submit wall, lock wait, adopt, pack/encode, the loop's snapshot copy).
+//! A measurement tool; frames come back by read-back here (the app hands them over in shared
+//! slots where it can).
+//!
+//! ```text
+//! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
+//!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
+//!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
+//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4]
+//! ```
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail, ensure};
+use clap::Parser;
+use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, HostedStats};
+use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
+use cubarium_session::{Session, SessionOptions};
+
+#[derive(Parser)]
+struct Args {
+    #[arg(long)]
+    save: PathBuf,
+    #[arg(long, default_value = "config/desktop/terrarium.toml")]
+    config: PathBuf,
+    /// What the config's relative asset paths are relative to (the app's repository).
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    #[arg(long, default_value_t = 2560)]
+    width: u32,
+    #[arg(long, default_value_t = 1440)]
+    height: u32,
+    /// Seconds measured, after the warm-up.
+    #[arg(long, default_value_t = 30.0)]
+    seconds: f64,
+    /// Seconds from the first free frame before measuring (the GPU world's load, sky bake).
+    #[arg(long, default_value_t = 20.0)]
+    warm: f64,
+    #[arg(long, default_value_t = 1.0)]
+    speed: f64,
+    #[arg(long)]
+    paused: bool,
+    /// The camera's turn, degrees a second.
+    #[arg(long, default_value_t = 4.0)]
+    orbit_dps: f32,
+    /// Voxels across the picture at the focus.
+    #[arg(long, default_value_t = 160.0)]
+    across: f32,
+    #[arg(long, default_value_t = 45.0)]
+    pitch: f32,
+    #[arg(long)]
+    vine_fine: Option<String>,
+    #[arg(long)]
+    shadows: Option<String>,
+    #[arg(long)]
+    aa: Option<String>,
+    #[arg(long)]
+    json: Option<PathBuf>,
+    /// The last camera picture, a PNG.
+    #[arg(long)]
+    png: Option<PathBuf>,
+    /// A real-time MP4 (60 fps, a quarter of the size each way) of the pictures as they came
+    /// during the last `--film-seconds` of the run: each 1/60 s shows the newest picture
+    /// arrived by then, so the film runs at the app's pace.
+    #[arg(long)]
+    film: Option<PathBuf>,
+    #[arg(long, default_value_t = 8.0)]
+    film_seconds: f64,
+}
+
+/// A picture a quarter of the size each way (a 4x4 box), RGBA.
+fn quarter(f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (f.width / 4, f.height / 4);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for dy in 0..4 {
+                let row = ((y * 4 + dy) * f.width + x * 4) as usize * 4;
+                for dx in 0..4 {
+                    for c in 0..4 {
+                        acc[c] += u32::from(f.rgba[row + dx * 4 + c]);
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / 16) as u8;
+            }
+        }
+    }
+    (w, h, out)
+}
+
+fn write_film(path: &std::path::Path, frames: &[(f64, (u32, u32, Vec<u8>))], seconds: f64) -> Result<()> {
+    use std::io::Write;
+    let Some((_, (w, h, _))) = frames.first() else { bail!("no pictures for the film") };
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", "60", "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv444p", "-crf", "12"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdin = ff.stdin.take().expect("piped");
+    let start = frames[0].0;
+    let mut i = 0;
+    for n in 0..(seconds * 60.0) as usize {
+        let t = start + n as f64 / 60.0;
+        while i + 1 < frames.len() && frames[i + 1].0 <= t {
+            i += 1;
+        }
+        stdin.write_all(&frames[i].1.2)?;
+    }
+    drop(stdin);
+    ensure!(ff.wait()?.success(), "ffmpeg failed");
+    Ok(())
+}
+
+fn per(a: f64, n: u64) -> f64 {
+    if n == 0 { 0.0 } else { a / n as f64 }
+}
+
+/// One window's rates and per-item costs from two stats samples `dt` seconds apart.
+fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::Value {
+    let free = b.free_frames - a.free_frames;
+    let adopt = b.adoptions - a.adoptions;
+    let packs = b.packs - a.packs;
+    let encodes = b.encodes - a.encodes;
+    let snaps = b.snapshots - a.snapshots;
+    let calls = b.present_calls - a.present_calls;
+    // PACK-MARKS: with CUBARIUM_PACK_LAPS=1, the snapshot copy's parts, ms a snapshot.
+    let before: std::collections::HashMap<&str, f64> = a.post_laps.iter().collect();
+    let post_laps: serde_json::Map<String, serde_json::Value> = b
+        .post_laps
+        .iter()
+        .map(|(k, v)| (k.to_string(), serde_json::json!(per(v - before.get(k).copied().unwrap_or(0.0), snaps))))
+        .collect();
+    serde_json::json!({
+        "post_laps": post_laps,
+        "pictures_s": free as f64 / dt,
+        "versions_s": adopt as f64 / dt,
+        "ticks_s": ticks / dt,
+        "snapshots_s": snaps as f64 / dt,
+        "packs_s": packs as f64 / dt,
+        "encodes_s": encodes as f64 / dt,
+        "present_calls_s": calls as f64 / dt,
+        "free_submit_wall_ms": per(b.free_wall_ms - a.free_wall_ms, free),
+        "free_gpu_ms": per(b.free_gpu_ms - a.free_gpu_ms, free),
+        "free_latency_ms": per(b.free_latency_ms - a.free_latency_ms, free),
+        "present_lock_wait_ms": per(b.present_wait_ms - a.present_wait_ms, calls),
+        "adopt_ms": per(b.adopt_ms - a.adopt_ms, adopt),
+        "pack_ms": per(b.pack_ms - a.pack_ms, packs),
+        "pack_hold_ms": per(b.pack_hold_ms - a.pack_hold_ms, packs),
+        "encode_ms": per(b.encode_ms - a.encode_ms, encodes),
+        "snapshot_ms": per(b.snapshot_ms - a.snapshot_ms, snaps),
+        "producer_ms": per(b.producer_ms - a.producer_ms, b.producers - a.producers),
+        "free_uploads_s": (b.free_uploads - a.free_uploads) as f64 / dt,
+        "uploads_owed_s": (b.free_uploads_owed - a.free_uploads_owed) as f64 / dt,
+        "packets_absorbed_s": (b.packets_absorbed - a.packets_absorbed) as f64 / dt,
+        "packs_refused": b.packs_refused - a.packs_refused,
+        "copy_ms": per(b.copy_ms - a.copy_ms, free),
+        "vram_mib": b.vram_bytes as f64 / (1 << 20) as f64,
+    })
+}
+
+/// Per thread name (the renderer's and the session's), the ms on a CPU and the ms runnable
+/// but waiting for one (`/proc/self/task/*/schedstat`), summed over threads of that name.
+fn sched() -> std::collections::BTreeMap<String, (f64, f64, usize)> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else { return out };
+    for t in dir.flatten() {
+        let p = t.path();
+        let name = std::fs::read_to_string(p.join("comm")).unwrap_or_default().trim().to_string();
+        let ss = std::fs::read_to_string(p.join("schedstat")).unwrap_or_default();
+        let v: Vec<f64> = ss.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if v.len() >= 2 {
+            // A thread pinned to a few CPUs (the presenter) keeps its own row.
+            let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+            let cpus = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap_or("").trim().to_string();
+            let base = name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+            let key = if cpus.len() < 12 { format!("{base}@{cpus}") } else if name.starts_with("cubarium-") {
+                format!("{name}#{}", t.file_name().to_string_lossy())
+            } else { base };
+            let e = out.entry(key).or_insert((0.0, 0.0, 0));
+            e.0 += v[0] / 1e6;
+            e.1 += v[1] / 1e6;
+            e.2 += 1;
+        }
+    }
+    out
+}
+
+fn sched_delta(a: &std::collections::BTreeMap<String, (f64, f64, usize)>, b: &std::collections::BTreeMap<String, (f64, f64, usize)>, dt: f64) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (k, (run, wait, n)) in b {
+        let (r0, w0, _) = a.get(k).copied().unwrap_or((0.0, 0.0, 0));
+        let (r, w) = ((run - r0) / dt, (wait - w0) / dt);
+        if r + w > 20.0 {
+            m.insert(k.clone(), serde_json::json!({"run_ms_s": r.round(), "wait_ms_s": w.round(), "threads": n}));
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
+fn load_avg() -> String {
+    std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split_whitespace().take(3).collect::<Vec<_>>().join(" ")
+}
+
+fn main() -> Result<()> {
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
+    let args = Args::parse();
+    let size = (args.width, args.height);
+    cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
+    let reserve = cubarium::sink::gpu::voxel::WORKER_RESERVE;
+    // As `WorldRenderer::start` and `CubariumSession::init` make them.
+    let host = Hosted::new(HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
+    host.warm_pipelines();
+    host.set_core_only(true);
+    host.free_set_size(size);
+    if let Some(v) = &args.vine_fine {
+        host.set_vine_fine(v == "on");
+    }
+    if let Some(s) = &args.shadows {
+        host.set_sun_shadows(s.parse().map_err(anyhow::Error::msg)?);
+    }
+    if let Some(a) = &args.aa {
+        host.set_antialiasing(a.parse().map_err(anyhow::Error::msg)?);
+    }
+    let placement = cubarium_session::HostedCpus::current(reserve);
+    let session = Session::with_placement(SessionOptions { worker_reserve: reserve, feed: false, paused: true, ..SessionOptions::default() }, placement);
+    session.set_hook(Some(host.hook()));
+    session.load(&args.save);
+    let started = Instant::now();
+    let check = |host: &Hosted| -> Result<()> {
+        if let Some(e) = host.error() {
+            bail!("the renderer failed: {e}");
+        }
+        Ok(())
+    };
+    // The first free frame of the loaded world.
+    let mut frames = 0u64;
+    while frames == 0 {
+        check(&host)?;
+        while let Some(f) = host.take_frame() {
+            frames += u64::from(f.free && !f.rgba.is_empty());
+        }
+        ensure!(started.elapsed() < Duration::from_secs(150), "no free frame in 150 s");
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    eprintln!("hosted_pace: first free frame at {:.1} s", started.elapsed().as_secs_f64());
+    // The 45-degree view, perspective, over the world's middle.
+    host.free_set_locked(false);
+    host.free_set_perspective(true);
+    if let Some(cur) = host.free_camera() {
+        let want = CoreCamera::framing(cur.focus, cur.yaw_deg, args.pitch, 35.0, args.across, size);
+        host.free_orbit(0.0, want.pitch_deg - cur.pitch_deg);
+        host.free_zoom(want.zoom / cur.zoom);
+    }
+    host.free_set_pointer(Some((size.0 / 2, size.1 / 2)), 6.0);
+    session.console(&format!("speed {}", args.speed));
+    if !args.paused {
+        session.console("p off");
+    }
+    let mut last = Instant::now();
+    let tick_of = |s: &Session| s.status().tick as f64;
+    let run_until = Instant::now() + Duration::from_secs_f64(args.warm + args.seconds);
+    let measure_from = Instant::now() + Duration::from_secs_f64(args.warm);
+    let mut lines = Vec::new();
+    let film_from = run_until - Duration::from_secs_f64(args.film_seconds);
+    let mut film: Vec<(f64, (u32, u32, Vec<u8>))> = Vec::new();
+    let mut last_frame = None;
+    let mut sample: Option<(Instant, HostedStats, f64)> = None;
+    let mut first: Option<(Instant, HostedStats, f64)> = None;
+    let mut threads = sched();
+    let mut threads0 = threads.clone();
+    while Instant::now() < run_until {
+        check(&host)?;
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f32();
+        last = now;
+        host.free_orbit(args.orbit_dps * dt, 0.0);
+        while let Some(f) = host.take_frame() {
+            if f.free && !f.rgba.is_empty() && f.width == size.0 && f.height == size.1 {
+                if args.film.is_some() && now >= film_from {
+                    film.push(((now - film_from).as_secs_f64(), quarter(&f)));
+                }
+                last_frame = Some(f);
+            }
+        }
+        if now >= measure_from {
+            let (stats, tick) = (host.stats(), tick_of(&session));
+            match &sample {
+                None => {
+                    sample = Some((now, stats, tick));
+                    first = Some((now, stats, tick));
+                    threads = sched();
+                    threads0 = threads.clone();
+                }
+                Some((at, s0, t0)) if (now - *at).as_secs_f64() >= 1.0 => {
+                    let mut w = window(s0, &stats, (now - *at).as_secs_f64(), tick - t0);
+                    let t = sched();
+                    w["threads"] = sched_delta(&threads, &t, (now - *at).as_secs_f64());
+                    threads = t;
+                    println!("{} load {}", w, load_avg());
+                    lines.push(w);
+                    sample = Some((now, stats, tick));
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let (at, s0, t0) = first.expect("measured");
+    let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
+    whole["threads"] = sched_delta(&threads0, &sched(), at.elapsed().as_secs_f64());
+    println!("WHOLE {} load {}", whole, load_avg());
+    if let (Some(p), Some(f)) = (&args.png, &last_frame) {
+        cubarium_gpu::target::write_png(p, f.width, f.height, &f.rgba)?;
+    }
+    if let Some(p) = &args.film {
+        write_film(p, &film, args.film_seconds)?;
+    }
+    if let Some(p) = &args.json {
+        std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"whole": whole, "seconds": lines, "load": load_avg()}))?)?;
+    }
+    session.set_hook(None);
+    session.close();
+    drop(host);
+    Ok(())
+}

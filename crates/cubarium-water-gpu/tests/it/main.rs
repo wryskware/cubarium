@@ -1,6 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
 mod agent_guard;
+mod gpu_bookends_indep;
 mod gpu_downpour;
 mod gpu_int64;
 mod gpu_int64_edges;

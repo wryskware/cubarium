@@ -23,6 +23,7 @@
 struct RasterCam {
     vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
     info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(0) @binding(0) var<uniform> rc: RasterCam;
 
@@ -88,7 +89,9 @@ fn vs(@builtin(vertex_index) vi: u32) -> WOut {
         case 4u: { p = c + vec3(1.0, y, uv.x); }
         default: { p = c + vec3(uv.x, 0.0, uv.y); }
     }
-    var clip = rc.vp * vec4(p, 1.0);
+    // HORIZON: drawn lower by the bend, as the terrain is (`mesh_raster.wgsl`'s `msBent`).
+    let e = max(length(p.xz - rc.bend.xy) - rc.bend.w, 0.0);
+    var clip = rc.vp * vec4(p, 1.0) - (rc.bend.z * e * e) * rc.vp[1];
     clip.z = clip.w - clip.z;
     o.pos = clip;
     o.p = p;

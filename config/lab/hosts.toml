@@ -73,6 +73,14 @@ max_mem_gb = 64       # Wrysk's ceiling for offline work (WORKING_POLICY.md); al
 max_cpu_fraction = 0.9
 reserve_cpus = 4      # Wrysk's app / desktop
 build_overcommit_threads = 8 # shared extra threads for build / cargo-test only
+# Desktop GPU reserve (labkit/reserve.py; Wrysk 2026-12-05: push jobs that don't need the GPU to a
+# free machine when GPU runs are requested). Kept for tasks on this host's GPU lanes and their
+# prebuilds: one of the largest common GPU tasks (cargo GPU suites ask 8 threads 24 GB, the Godot
+# check 8 threads 16 GB, slot device tests 4 threads 10 GB). CPU work that can run on another host
+# goes there first while this host is busy; CPU work starts into the reserve only when no other host
+# can take it and no GPU task waits here. 0 and 0 turn it off.
+gpu_reserve_threads = 8
+gpu_reserve_mem_gb = 24
 quick_overcommit_threads = 8 # separate extra threads for quick tasks only (Wrysk 2026-10-11)
 gpus = 2              # two devices; shared tasks use budgets; true = 5090
 # 5080 drives the desktop and holds vLLM: only small, proven headless stills/captures <= 1440p,
@@ -97,9 +105,17 @@ idle_overcommit = true
 # systemd-run --user works but Linger=no, so user units would die with the last session:
 # launcher "auto" falls back to setsid + pid files until linger is enabled there.
 kind = "ssh"
-# No GPU lane: the RTX 3070 left eidolon around 2026-10-29 (an AMD Navi 10 since; the kernel logs
-# "NVRM: No NVIDIA GPU found"), so a spec naming gpu "3070" can never be placed and is rejected.
-gpu_lanes = []
+# The RTX 3070 left eidolon around 2026-10-29 (now wardian's). Its card since: an AMD Radeon RX 5600 XT
+# (Navi 10, 1002:731f rev CA, 6 GB, no ray tracing) at PCI 03:00, card1, beside the integrated Radeon 610M
+# (0e:00, card0); Mesa 26.2.5 RADV (probed 2026-12-05). Wrysk, 2026-12-05: "we could probably add eidolons
+# amd gpu to labd and use it for like basic renders that dont need timing or realtime frame rates". The
+# "5600xt" lane (`eidolon-5600xt`) is a remote lane for basic renders only (labkit/core.py
+# BASIC_GPU_LANES: no timing phase, A/B arm or sim-bench run): only a spec naming gpu = "5600xt" lands
+# here; always budget-shared, vram_gb required, combined peaks + 3 GiB reserve fit free VRAM read from
+# amdgpu's sysfs (a desktop session holds ~0.6 GB); amdgpu faults in the kernel journal hold the lane.
+gpu_lanes = ["5600xt"]
+gpu_pci_buses = { "5600xt" = "0000:03:00" }   # sysfs /sys/bus/pci/devices/0000:03:00.0 (amdgpu)
+gpu_share_max = 2
 address = "eidolon.local"   # login shell is fish: labd always sends `bash -s` scripts
 arch = "x86_64"
 cpus = 24
@@ -109,7 +125,9 @@ tools = []                  # none configured; the probe adds labd's own rust-<v
                             # after `lab bootstrap eidolon`, and the host's available nextest (labkit/toolchain.py).
                             # Until then, and after the desktop's rustc changes, cargo jobs stay home.
 mem_gb = 62
-max_mem_gb = 48
+# Wrysk, 2026-12-06: "wardian can use like all the ram; i never use it for anything. same with eidolon
+# pretty much.. i mean besides leaving enough core for the OS". The cap leaves the OS its share.
+max_mem_gb = 58
 # Wrysk, 2026-10-20: eidolon needs no CPU reserve.
 max_cpu_fraction = 1.0
 reserve_cpus = 0
@@ -140,7 +158,9 @@ groups = "auto"
 l3_mb = [32]
 tools = []                  # the probe adds labd's rust after `lab bootstrap wardian`, and nextest once installed
 mem_gb = 15
-max_mem_gb = 12
+# Wrysk, 2026-12-06: "wardian can use like all the ram; i never use it for anything. same with eidolon
+# pretty much.. i mean besides leaving enough core for the OS". The cap leaves the OS its share.
+max_mem_gb = 14
 max_cpu_fraction = 1.0
 reserve_cpus = 0
 idle = true
@@ -148,6 +168,73 @@ external_load = true
 launcher = "auto"           # setsid until linger is enabled there
 root = "~/cubarium-train/lab"   # labd writes only here
 python = "python3"
+speed = 1.0
+enabled = true
+
+[hosts.vesper]
+idle_overcommit = true
+# Wrysk's Intel laptop, set up 2026-12-04 ("we can add it to labd. ssh vesper.local"): i7-12800H,
+# 6 P cores with two threads each (cpus 0-11) + 8 E cores (cpus 12-19), one 24 MB L3 over all 20;
+# 31 GB; RTX 3080 Ti Laptop 16 GB, PCI 10de:2420 at 01:00, driver 620.85.02, beside an Intel iGPU
+# (probed 2026-12-04). Wrysk, 2026-12-04: "add vesper's gpu as a labd lane i guess?". The "3080ti"
+# lane (`vesper-3080ti`) is a remote lane like wardian's 3070 (labkit/core.py REMOTE_GPU_LANES): only a
+# spec naming gpu = "3080ti" lands here; always budget-shared, vram_gb required, combined peaks + 3 GiB
+# reserve fit free VRAM; the kernel journal (readable as the login user) is read over ssh for Xid.
+# The laptop may sleep or leave: GPU tasks then wait for the host, they do not fail.
+kind = "ssh"
+gpu_lanes = ["3080ti"]
+gpu_pci_buses = { "3080ti" = "0000:01:00" }   # nvidia-smi PCI bus ID
+gpu_share_max = 3
+address = "vesper.local"    # login shell is fish: labd always sends `bash -s` scripts
+arch = "x86_64"
+cpus = 20
+groups = "auto"
+l3_mb = [24]
+tools = []                  # the probe adds labd's rust after `lab bootstrap vesper`
+mem_gb = 31
+max_mem_gb = 24
+max_cpu_fraction = 1.0
+reserve_cpus = 0
+idle = true
+external_load = true
+launcher = "auto"           # setsid until linger is enabled there
+root = "~/cubarium-train/lab"   # labd writes only here
+python = "python3"
+speed = 1.0
+enabled = true
+
+[hosts.space-puter]
+# Wrysk's MacBook (Apple M3: 4 performance + 4 efficiency cores, 16 GB, macOS 15.5, arm64; probed
+# 2026-12-05). Wrysk, 2026-12-05: "we should probably add space-puter.local to the cluster as well so
+# we have a reference on mac", then: "aparently the cpu is fast and its very power efficient so i
+# think its not wrong to put cpu jobs there". So ordinary CPU jobs that fit may land here unnamed
+# (auto_place), while timing / same-host jobs come only when they name it (timing_named_only: it is a
+# reference machine, its numbers never mix into another host's A/B). labkit/hostos.py holds every
+# macOS difference: sysctl/vm_stat/top probe, the darwin launcher (no setsid/systemd/proc), NO CPU
+# PINNING (one group over all 8 cores, mixed P and E cores), idle = nice 19 only (no SCHED_IDLE),
+# cargo under the SDK's sysroot. A binary labd built (Linux) never runs here (hosts.py linux_binaries).
+# It is a laptop: asleep, away or with the lid shut (on battery) it reads as down and work waits.
+kind = "ssh"
+os = "darwin"
+launcher = "darwin"
+caffeinate = true           # tasks run under `caffeinate -i`: no idle sleep while one runs
+auto_place = true           # CPU jobs that fit may land here without naming it
+timing_named_only = true    # timing / same-host jobs only when the spec names space-puter
+address = "space-puter.local"   # login shell is fish: labd always sends `bash -s` (macOS bash 3.2)
+arch = "aarch64"
+cpus = 8
+groups = "auto"             # the probe reports one group over every core: macOS cannot pin
+gpu_lanes = []              # GPU water needs Metal work first (sim-bench --water gpu refuses this host)
+tools = []                  # the probe adds labd's rust after `lab bootstrap space-puter`; no nextest
+mem_gb = 16
+max_mem_gb = 10             # leaves ~6 GB for macOS and Wrysk's own apps
+max_cpu_fraction = 1.0
+reserve_cpus = 0
+idle = true                 # nice 19 (macOS has no SCHED_IDLE)
+external_load = true        # Wrysk's own use of the laptop holds labd's work back
+idle_overcommit = false
+root = "/Users/steven/cubarium-lab"   # labd writes only here
+python = "/opt/homebrew/bin/python3"  # 3.14; /usr/bin/python3 is the old CommandLineTools 3.9
 speed = 1.0
 enabled = true
 

@@ -92,22 +92,6 @@ pub const ORDER_SHIFT: u32 = 16;
 /// life_feed.rs `pack_order`: a stand's order bits, `Stands::place`'s stand order (by site,
 /// then `Stand::place`), so the GPU's claim gives a tie between two stands' cells of one rank
 /// to the later stand, as the stamp does.
-/// **The ground sites whose marks a change list can move**: those a take or deposit moved,
-/// and the faces of the stands it lists, since a seed mark hides on a face ground cover
-/// holds ([`FloraView::seed_mark_shown`]). A stand that left the list leaves no face to
-/// read, so a list with removals reads every site (`None`), as a plant step does.
-fn mark_sites<'c>(c: &'c StandChanges, flora: FloraView<'_>) -> Option<std::borrow::Cow<'c, [Site]>> {
-    if !c.removed.is_empty() {
-        return None;
-    }
-    if c.stands.is_empty() {
-        return Some(std::borrow::Cow::Borrowed(&c.ground));
-    }
-    let mut sites = c.ground.clone();
-    sites.extend(c.stands.iter().filter_map(|&i| flora.stands.get(i as usize)).map(|s| s.site));
-    Some(std::borrow::Cow::Owned(sites))
-}
-
 pub fn pack_order(stand: &Stand) -> u32 {
     ((stand.site.y & 4095) | (stand.place.index() as u32 & 3) << 12) << ORDER_SHIFT
 }
@@ -1010,6 +994,9 @@ pub struct Encoder {
     stamp_remains: bool,
     tiles: bool,
     plants: PlantConfig,
+    /// COVER-WIRE-2: `[render.meadow] cover_looks`: the cover bricks draw springturf,
+    /// velvetpad and stonecushion, so their stands draw no plant instance here.
+    cover_looks: bool,
     fade_s: f64,
     candle: Option<Candle>,
     faces: SpeciesFaces,
@@ -1108,6 +1095,7 @@ impl Encoder {
             stamp_remains: cfg.figures.animals == crate::voxel::figure::AnimalDraw::Stamped,
             tiles: false,
             plants: cfg.plants.clone(),
+            cover_looks: cfg.render.meadow.cover_looks,
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
             // once both fades are over, and only then is its slot removed or settled here.
             fade_s: f64::from(life_timing(cfg).window()),
@@ -1432,11 +1420,15 @@ impl Encoder {
         out.flora = tag;
         if !self.tiles {
             let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
-            self.vine_detail.update(view, flora, same, out.material.whole, &out.material.cells);
+            // PACK-MARKS: only the slots the picture lists as moved since the one read last
+            // (a few hundred of World 5's 224,000); else the cover's records compared on the
+            // feed pool (the walk was 40 ms of a 65 ms version). The same source either way.
+            let drawn = if same { None } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            let pool = if cubarium_voxel_flora::cover_whole_switch() { None } else { self.pool.as_deref() };
+            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, drawn.as_deref());
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
-        let mark_sites = since.filter(|c| self.sparse && !c.ground_all).and_then(|c| mark_sites(c, flora));
-        self.encode_marks(view, flora, fauna, &out.material, now, mark_sites.as_deref(), &mut out.marks);
+        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
@@ -1903,6 +1895,7 @@ impl Encoder {
             slots: &self.slots,
             live: &self.live,
             plants: &self.plants,
+            cover_looks: self.cover_looks,
             candle: self.candle.as_ref(),
             emission: self.emission,
             now,
@@ -2381,6 +2374,7 @@ struct Judge<'a> {
     slots: &'a Slots,
     live: &'a FxHashMap<u32, Live>,
     plants: &'a PlantConfig,
+    cover_looks: bool,
     candle: Option<&'a Candle>,
     emission: bool,
     now: f64,
@@ -2422,6 +2416,12 @@ impl Judge<'_> {
     /// made yet.
     #[allow(clippy::type_complexity)]
     fn want_of(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
+        // COVER-WIRE-2: with the cover looks on, a stand of a species they draw (in a world
+        // without the cover field, every springturf, velvetpad and stonecushion) is drawn once,
+        // as its cover brick: no plant instance besides.
+        if self.cover_looks && crate::voxel::cover_feed::drawn(stand.species) {
+            return Ok(None);
+        }
         let drawn = match stand::as_drawn(view, flora, stand) {
             stand::Drawn::Hidden => return Ok(None),
             stand::Drawn::Same => *stand,
@@ -2805,33 +2805,8 @@ pub(super) mod tests;
 #[path = "tests/encode_changes.rs"]
 mod changes_tests;
 
-/// SEED-MARKS: the change-only mark pass revisits the faces of listed stands.
+/// COVER-WIRE-2: with the cover looks on, the cover species' stands draw only as cover.
 #[cfg(test)]
-mod mark_sites_tests {
-    use super::*;
-    use cubarium_voxel_flora::{Flora, FloraConfig, groundcover::drawn_stand, CoverStock, FieldCell};
+#[path = "tests/cover_wire_stands.rs"]
+mod cover_wire_stands;
 
-    fn stand_on(cfg: &FloraConfig, site: Site) -> Stand {
-        let stock = CoverStock {
-            species: Species::Springturf, cover: 1.0, wood: 0.5, foliage: 0.5, reserve: 0.0, mineral: 0.0,
-            aeration_stress: 0.0, cured: false, dry_s: 0.0, defence: 0.0, light: 0.0, moisture: 1.0,
-            water_m3: 0.0, parcel: 0.0,
-        };
-        drawn_stand(cfg, &FieldCell { site, faces: 1, stocks: vec![stock] }, &stock)
-    }
-
-    #[test]
-    fn listed_stands_add_their_faces_and_a_removal_reads_every_site() {
-        let cfg = FloraConfig::default();
-        let flora = Flora::new(cfg.clone());
-        let (a, b, g) = (Site { x: 1, y: 2, z: 0 }, Site { x: 4, y: 2, z: 0 }, Site { x: 9, y: 2, z: 0 });
-        let stands = [stand_on(&cfg, a), stand_on(&cfg, b)];
-        let fv = FloraView { stands: &stands, config: &cfg, ..flora.view() };
-        let only_ground = StandChanges { old_len: 2, new_len: 2, ground: vec![g], ..StandChanges::default() };
-        assert_eq!(mark_sites(&only_ground, fv).as_deref(), Some(&[g][..]));
-        let one_stand = StandChanges { stands: vec![1], ..only_ground.clone() };
-        assert_eq!(mark_sites(&one_stand, fv).as_deref(), Some(&[g, b][..]), "the listed stand's face, not the other's");
-        let removal = StandChanges { removed: vec![99], ..one_stand };
-        assert_eq!(mark_sites(&removal, fv), None, "a stand gone leaves no face to read: every site");
-    }
-}

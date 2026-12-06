@@ -12,6 +12,7 @@ publish = false
 # in this direction.
 [dependencies]
 anyhow = { workspace = true }
+rustc-hash = { workspace = true }
 bytemuck = { version = "1", features = ["derive"] }
 png = { workspace = true }
 # WATER-V2: the screen water's numbers are the app config's `[water]` knobs.
@@ -21,7 +22,7 @@ wgpu = { version = "=30.0.1", features = ["spirv", "naga-ir"] }
 # FRAME-HANDOFF: the Vulkan bindings wgpu-hal 30 uses (the same version, so its raw handles
 # and tables are ours); `loaded` opens the loader Godot already has open.
 ash = { version = "=0.38.0", optional = true }
-naga = { version = "=30.0.1", features = ["glsl-in", "msl-out", "hlsl-out", "wgsl-out"] }
+naga = { version = "=30.0.1", features = ["glsl-in", "msl-out", "hlsl-out", "wgsl-out", "spv-out"] }
 pollster = "0.4"
 sha2 = "0.10"
 

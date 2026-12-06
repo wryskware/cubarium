@@ -52,7 +52,7 @@ import sys
 import threading
 import tomllib
 
-from ..core import Abort, Kind, Spawn, SpecError, Task, GPU_DEVICES
+from ..core import Abort, Kind, Spawn, SpecError, Task, GPU_DEVICES, basic_lane, basic_lane_refusal
 from .. import library
 from ..stops import BAND_STOP
 
@@ -99,6 +99,8 @@ class AB(Kind):
                 raise SpecError(f"arm name {name!r} is unsafe or reserved")
             if not isinstance(arm, dict) or "tree" not in arm:
                 raise SpecError(f"arm {name} needs a tree")
+            if isinstance(arm.get("gpu"), str) and basic_lane(arm["gpu"]):
+                raise SpecError(basic_lane_refusal(arm["gpu"], f"A/B arm {name}"))
             if arm.get("gpu", False) not in (False, "5090"):
                 raise SpecError(f'arm {name}: gpu must be "5090" or false')
             if arm.get("pinned"):
@@ -218,6 +220,7 @@ class AB(Kind):
                                   mem_gb=spec["mem_gb"], l3=True, arch=job.state.get("arch", ctx.arch),
                                   hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), files=files,
                                   gpu="5090" if gpu else False, gpu_share=gpu,
+                                  gpu_fallback=False,  # both arms on one card: never moved to the 5080
                                   vram_gb=1 if gpu else None,
                                   env={"MESA_VK_DEVICE_SELECT": GPU_DEVICES["5090"], "CUBARIUM_GPU": "5090",
                                        "CUBARIUM_WATER_GPU": "on"} if gpu else {},

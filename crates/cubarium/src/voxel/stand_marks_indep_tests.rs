@@ -93,9 +93,7 @@ struct Rig {
 
 impl Rig {
     fn new(w: u32, d: u32) -> Rig {
-        // A seed mark lasts 10 ticks after its landing (a short window, so expiries fall due
-        // inside the runs).
-        let cfg = FloraConfig { seed_mark_recent_s: 0.5, ..FloraConfig::default() };
+        let cfg = FloraConfig::default();
         Rig {
             world: world(w, d),
             flora: Flora::new(cfg.clone()),
@@ -144,7 +142,7 @@ impl Rig {
         self.journal.push(at);
     }
 
-    /// A seed landing now: its mark shows for `seed_mark_recent_s`, then goes with no journal.
+    /// A seed landing now, listed: it draws nothing (seed marks are gone, Wrysk 2026-12-05).
     fn land_seed(&mut self, at: Site, species: Species) {
         let tick = self.tick;
         let g = self.entry(at);
@@ -235,7 +233,7 @@ fn k_of(r: &Rig, dt: f64) -> f32 {
 
 /// **A seeded run of 700 versions** over a 24 × 4 plot: film set to any strength (on a level
 /// boundary, 0 and past the capacity too), dried (the stock 0, the entry gone), litter, logs and
-/// carrion beside it, seed landings on film sites whose marks then expire with no journal,
+/// carrion beside it, seed landings on film sites (which draw nothing),
 /// journals unsorted with repeats and sites that hold nothing, versions folding several ticks,
 /// film steps of 0, a tenth of a microsecond, uneven, and `k = 1`, terrain flipped over a mark
 /// and back, config changes no journal lists (one reverted before the next version), a load (no
@@ -289,8 +287,7 @@ fn the_schedule_is_mains_walk_and_a_fresh_reading_over_a_seeded_run() {
                     _ => r.entry(at).carrion = on,
                 }
             }
-            // A seed landing, mostly on a site with film (a moving mark there is visited by
-            // main's walk every version; its expiry is the only thing that lists it again).
+            // A seed landing on a site with film: it must leave the film mark as it was.
             if rng.below(3) == 0 {
                 let film_sites: Vec<Site> = r.ground.iter().filter(|g| g.film > 0.0).map(|g| g.site).collect();
                 if !film_sites.is_empty() {

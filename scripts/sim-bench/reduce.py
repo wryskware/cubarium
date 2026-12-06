@@ -28,13 +28,14 @@ def summary(path):
     return start, warm, end, windows
 
 
-def check_gpu_summary(path, end, ticks):
+def check_gpu_summary(path, end, ticks, card="RTX 5090"):
     if not end:
         raise ValueError(f"{path}: missing summary")
     device = end.get("device") or ""
     gpu = end.get("gpu", {})
-    if not device.partition(" (")[0].endswith("RTX 5090") or end.get("gpu_off") is not False:
-        raise ValueError(f"{path}: expected an active RTX 5090, got {device!r}, gpu_off={end.get('gpu_off')}")
+    # Case-blind: a labd lane names its card as CUBARIUM_GPU does ("3080 ti", core.GPU_ADAPTER_NAMES).
+    if card.lower() not in device.partition(" (")[0].lower() or end.get("gpu_off") is not False:
+        raise ValueError(f"{path}: expected an active {card}, got {device!r}, gpu_off={end.get('gpu_off')}")
     if (ticks <= 0 or end.get("measured_ticks") != ticks or gpu.get("gpu_ticks") != ticks
             or gpu.get("cpu_ticks") != 0):
         raise ValueError(f"{path}: expected {ticks} measured GPU ticks, got {end.get('measured_ticks')} "
@@ -53,7 +54,8 @@ def main():
         path = out / "arms" / f"{arm['name']}.jsonl"
         start, warm, end, windows = summary(path)
         if gpu:
-            check_gpu_summary(path, end, manifest["probe"]["ticks"])
+            check_gpu_summary(path, end, manifest["probe"]["ticks"],
+                              (manifest.get("remote_gpu") or {}).get("device", "RTX 5090"))
         if end is None:
             raise SystemExit(f"{arm['name']}: no summary line")
         order = order or [name for name, _ in end.get("phase_order", [])]
@@ -73,7 +75,9 @@ def main():
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
         f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
-        f"each arm on run-study slot 0 (one L3 group), sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
+        ("each arm on run-study slot 0 (one L3 group)" if manifest.get("pin", True) else
+         f"no CPU pinning (macOS): each arm floats over all {host['nproc']} cores (P and E)")
+        + f", sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
         f"{host.get('loadavg_end')}",
         ("RTX 5090 exclusive timing phase, shared desktop CPU. "
          "WaterLeg includes the readback wait and excludes biology; device work can overlap biology."

@@ -30,11 +30,14 @@ import tempfile
 import time
 import traceback
 
-from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
+from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
+from .core import gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
-                    RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
-                    unprobed_benefit)
+                    RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, timing_host_ok,
+                    toolchain_note, unprobed_benefit)
+from . import hostos
+from . import reserve
 from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_threads, paused_info
@@ -42,8 +45,9 @@ from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
-from .gpuguard import GpuGuard, apply_spec, task_signals
+from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
+from .kinds.cargo_test import resume_skip
 from .learn import Learner, task_out
 from . import providers
 from . import transfer
@@ -53,6 +57,7 @@ ACTIVE = ("submitted", "inputs", "preflight", "running", "aborting")
 QUICK_LIMIT = "exceeded the quick limit"
 QUICK_SLACK_S = 5    # an end this close to the cap counts as the cap (systemd RuntimeMaxSec vs our tick)
 UNCERTAIN_START = "start uncertain:"
+VRAM_WATCHDOG = "VRAM watchdog:"   # a lane's free-VRAM watchdog stopped the task (labkit/gpuguard.py, taskwrap.py)
 
 
 def quick_limit_reason(task, elapsed_s):
@@ -81,16 +86,27 @@ def running_phase_reason(task):
         return f"timing phase: exclusive GPU; {task.timeout_h * 60:g} min cap"
     if task.meta.get("timing"):
         return "GPU phase: running shared work before timing"
+    moved = moved_note(task)   # the GPU fallback (labkit/gpuguard.py): where it runs and why
     if task.meta.get("prebuild"):
-        return "GPU phase: running"
-    return None
+        return "GPU phase: running" + (f"; {moved}" if moved else "")
+    return moved
+
+
+def gpu_watch_card(task, host):
+    """An AMD lane's card for the task-local VRAM watchdog (labkit/taskwrap.py): its sysfs path and
+    vendor:device id; None for NVIDIA lanes (nvidia-smi) and CPU tasks."""
+    lane = gpu_lane(task.gpu)
+    if not lane or gpu_vendor(lane) != "amd":
+        return None
+    from .gpuguard import amd_sysfs
+    return dict(path=amd_sysfs(host, lane), device=":".join(gpu_device_id(lane)))
 
 
 def timing_limit_reason(task):
     return f"timing phase exceeded its {task.timeout_h * 60:g} min cap (timing_max_min / timeout_h)"
 
 
-TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py")
+TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py", "portrun.py")
 
 
 def parse_probe(text):
@@ -199,7 +215,7 @@ class Daemon:
         budget.migrate(self.store, paths.events)  # past ec2 spend from the event log, once
         self.ec2 = Ec2Pool(self)
         self.preempt = Preemption(self)
-        self.gpu = GpuGuard(self)   # GPU faults: stop GPU work, hold the lane (labkit/gpuguard.py)
+        self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
         self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())
@@ -227,7 +243,9 @@ class Daemon:
         self.transports[host.name] = transport
         python = self.ctx.python if host.kind == "local" else host.python
         choice = host.launcher if host.launcher != "auto" else "setsid"
-        self.launchers[host.name] = LAUNCHERS[choice](transport, python)
+        # Only a Darwin launcher keeps its host awake (hosts.toml caffeinate; Inventory checks the pair).
+        extra = dict(caffeinate=host.caffeinate) if choice == "darwin" else {}
+        self.launchers[host.name] = LAUNCHERS[choice](transport, python, **extra)
 
     def _due(self, name, interval):
         now = self.clock()
@@ -240,17 +258,9 @@ class Daemon:
         """Seconds-long: reachability, home, load, L3 groups (this host's own sysfs), linger, and
         labd's own toolchain under the host's root (labkit/toolchain.py probe_lines)."""
         transport = self.transports[host.name]
-        # Busy CPU over PROBE_CPU_S (user nice system irq softirq steal, as `external_cpu`): loadavg
-        # also counts threads asleep in the kernel, so a device poller read as 2.5 busy threads and
-        # held every 12-thread task off an idle eidolon for hours (openrgb, 2026-10-23).
-        busy = "awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat"
-        script = ('echo "home $HOME"; echo "nproc $(nproc)"; '
-                  'echo "load $(cut -d" " -f1 /proc/loadavg)"; '
-                  'echo "mem $(awk \'/MemAvailable/ {print $2}\' /proc/meminfo)"; '
-                  f'a=$({busy}); sleep {self.PROBE_CPU_S}; b=$({busy}); '
-                  f'echo "busy $((b - a)) $(getconf CLK_TCK) {self.PROBE_CPU_S}"; '
-                  + (toolchain.probe_lines(host.root) if getattr(host, "root", None) else "") +
-                  'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
+        # Linux reads /proc and sysfs, a Darwin host sysctl, vm_stat and top (labkit/hostos.py).
+        script = hostos.probe_script(host, self.PROBE_CPU_S,
+                                     toolchain.probe_lines(host.root) if getattr(host, "root", None) else "")
         sampled_at = time.time()
         done = transport.run(script, timeout=20)
         if done.returncode:
@@ -713,7 +723,11 @@ class Daemon:
         before labd requeued such kills (`recorded_shutdown_kills`; 2026-10-29: a reboot of
         eidolon recorded 8 runs "exit -15"). A lost or killed one goes on its resume path, so it
         starts from its newest checkpoint at home or in S3 as a spot-loss requeue does; finished
-        tasks and real failures stay as they are."""
+        tasks and real failures stay as they are.
+        A task a VRAM watchdog stopped (LAB-UNBLOCK 2026-12-06: the render suite, twice in a day) is no
+        failure of its own either: an aborted job's such tasks requeue too, on whichever lane is open
+        (a moved one asks for its own lane again), and a cargo-test nextest run leaves out the tests
+        its earlier attempts passed (`resume_skip`)."""
         row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
         if not row:
             raise ValueError(f"no job {job_id}")
@@ -723,6 +737,10 @@ class Daemon:
             if row["state"] == "aborted" else []
         killed = {r["name"] for r in self.recorded_shutdown_kills(job_id)}
         rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in killed]
+        watchdog = {r["name"] for r in self.store.q("SELECT name, reason FROM tasks WHERE job=? AND state='failed'",
+                                                   job_id)
+                    if row["state"] == "aborted" and VRAM_WATCHDOG in (r["reason"] or "") and r["name"] not in killed}
+        rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in watchdog]
         if not rows:
             raise ValueError(f"{job_id} has no lost, skipped or shutdown-killed task to run again")
         for task_row in rows:
@@ -730,6 +748,9 @@ class Daemon:
             if (task_row["state"] == "lost" or task_row["name"] in killed) and task.resume_argv:
                 task.argv = task.resume_argv
             why = "revived (host-reboot)" if task_row["name"] in killed else "revived"
+            if task_row["name"] in watchdog:
+                left_out = resume_skip(task, Path(task.outputs) if task.outputs else Path(row["out"]) / task.name)
+                why = "revived (VRAM watchdog stop)" + (f": {left_out} tests that passed are left out" if left_out else "")
             self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {why}", attempts=0,
                               finished=None, rc=None)
@@ -1358,8 +1379,7 @@ class Daemon:
                 return
             live["fetch"] = seen[0][3]
         if host and host.kind != "local" and not spec.get("minute_file"):
-            script = (f"find {shlex.quote(self.remote_out(host, job, view))} -type f -printf '%s %T@\\n' 2>/dev/null"
-                      " | awk '{n++; s+=$1; if ($2>m) m=$2} END {print n+0, s+0, m+0}'\n")
+            script = hostos.output_signature_script(host, self.remote_out(host, job, view))
             done = self.transports[host.name].run(script, timeout=30)
             signature = done.stdout.split() if done.returncode == 0 else None
         elif spec.get("minute_file"):
@@ -1383,6 +1403,10 @@ class Daemon:
             self.after_task(job.id, view.name)
 
     def remote_out(self, host, job, view):
+        if not view.out.is_relative_to(job.out):
+            # A tree job writes to a literal local folder (kinds/command.py): elsewhere it writes
+            # under the job's folder there and is mirrored home into that folder.
+            return f"{host.root}/jobs/{job.id}/{view.name}"
         relative = view.out.relative_to(job.out)
         return f"{host.root}/jobs/{job.id}/{relative.as_posix()}"
 
@@ -1692,6 +1716,15 @@ class Daemon:
             "WHERE t.state='pending' AND j.state='running' ORDER BY j.submitted, t.seq, j.id")
         # Stable sorting preserves FIFO when job + task priorities are equal.
         rows = [(row, Task.from_dict(json.loads(row["spec"]))) for row in rows]
+        for index, (row, task) in enumerate(rows):
+            # A task moved to the 5080 that is pending again (a retry) asks for its own lane again.
+            if (task.meta.get("gpu_moved") or task.meta.get("gpu_given")) and (row["job"], row["name"]) not in self.staging \
+                    and not (row["reason"] or "").startswith(UNCERTAIN_START):
+                if task.meta.get("gpu_moved"):
+                    task = unmoved_task(task)
+                task.meta.pop("gpu_given", None)
+                self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
+                rows[index] = (row, task)
         # Tasks planned before kinds marked themselves (build lane) take their job's kind.
         quick_min = self.inv.get("quick_timeout_min", 15)
         specs = {}
@@ -1719,6 +1752,7 @@ class Daemon:
         self.preempt.begin()
         self.history.dep_wait.clear()
         claimed = self.ec2.claimed()
+        reserve_hosts, gpu_for, waiters, l3_waiters = self.gpu_reserve_waiters(rows, specs, states, usage, claimed)
         for row, task in rows:
             if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
                 continue
@@ -1765,23 +1799,46 @@ class Daemon:
                 bound = same_host_bind(task, self.job_places(row["job"], row["name"]), self.inv.hosts)
                 if bound:
                     candidates = [h for h in candidates if h.name == bound]
+                # A timing job lands on a reference host (hosts.toml timing_named_only) only by name.
+                candidates = [h for h in candidates if timing_host_ok(task, h)]
             closed = []
             guard_reasons = {}
             idle_reasons = {}
             causes = {}  # host -> why a thread wait was refused there (the reason only; nothing reads it)
+            moved = moved_host = moved_from = None   # the GPU fallback: this pass's moved task, its host, the refuser
+            requested = task
             if task.gpu:
+                # LAB-ANY-GPU: a task that asked for any card (gpu = true) takes the 5090 only while it is
+                # really free; otherwise the first other card that can run it now (labkit/gpuguard.py).
+                anywhere = any_card(task, specs[row["job"]])
                 for h in candidates:
                     if could_ever_fit(task, h):
                         lane_key = (h.name, gpu_lane(task.gpu))
                         reason = (self.gpu.idle_reason(task, h) or f"waiting for an earlier exclusive GPU task on {h.name}"
                                   if task.gpu_share and lane_key in exclusive_waiters
+                                  else self.gpu.any_card_refusal(task, h, usage[h.name]) if anywhere
                                   else self.gpu.admission(task, h, usage[h.name]))
-                        if not task.gpu_share:
-                            exclusive_waiters.add(lane_key)
+                        if reason and moved is None:
+                            # The 5090 refused it for VRAM: another open lane may take it (labkit/gpuguard.py).
+                            room = lambda option, target: fits(  # noqa: E731
+                                option, target, usage[target.name],
+                                live_mem if target.kind == "local" else None) is not None
+                            option, target, note = self.gpu.fallback(task, h, usage, reason, specs[row["job"]], room,
+                                                                     owner=f"{row['job']}/{row['name']}")
+                            if option is not None:
+                                moved, moved_host, moved_from = option, target, h
+                            elif note:
+                                reason = f"{reason}; {note}"
+                        if not task.gpu_share and moved is None:
+                            exclusive_waiters.add(lane_key)   # a moved exclusive task waits on no 5090
                         if reason:
                             closed.append(h)
                             guard_reasons[h.name] = reason
                 candidates = [h for h in candidates if h not in closed]
+                if moved is not None:
+                    task, candidates = moved, [moved_host]
+                elif anywhere and candidates:
+                    task.meta["gpu_given"] = gpu_lane(task.gpu)   # the 5090, free: shown as given
             # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
             # a slot). With every slot taken by other commits it waits here, holding no reservation,
             # rather than waiting inside snaprun on threads it was charged for.
@@ -1792,6 +1849,27 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for a build slot ({len(slot_commits)}/{slot_cap} "
                                       "in use by other commits)")
                     continue
+            # Desktop GPU reserve (labkit/reserve.py): a CPU task that can run elsewhere tries the other
+            # hosts first; none starts there into the reserve, or reserves it, while one of its GPU tasks
+            # waits. A task that can run only there is never held: priority and reservations decide.
+            owner = f"{row['job']}/{row['name']}"
+            gpu_here = {h.name for h in reserve_hosts if reserve.gpu_task_of(task, h, gpu_for.get(owner))}
+            had_note = task.meta.pop("placement_note", None) is not None
+            away = None   # (reserve host, why, the order before) when it was moved last
+            mobile = set()   # reserve hosts this CPU task could leave for another host
+            if reserve_hosts and not same_host(task, specs[row["job"]]):
+                for h in reserve_hosts:
+                    if h.name in gpu_here or not any(c.name == h.name for c in candidates) \
+                            or not reserve.can_leave(task, h, candidates):
+                        continue
+                    mobile.add(h.name)
+                    why = reserve.busy_reason(task, h, usage[h.name], live_mem, waiters[h.name],
+                                              reserve.running_gpu(h, usage[h.name]),
+                                              any(o in l3_waiters for o in waiters[h.name]))
+                    if why:
+                        away = (h, why, [c.name for c in candidates])
+                        candidates = [c for c in candidates if c.name != h.name] + [h]
+            held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name in mobile}
             for host in candidates:
                 if host.kind != "local" and self.backing_off(host.name):
                     continue  # repeated transport failures: treated as down until the backoff ends
@@ -1821,6 +1899,10 @@ class Daemon:
                     # One upload at a time per remote host; the task keeps its choice of host.
                     self.store.update("tasks", key, reason=f"waiting for the upload slot on {host.name}")
                     break
+                if host.name in held_on and not reserve.keeps_reserve(
+                        task, host, view, group, live_mem if host.kind == "local" else None,
+                        any(o in l3_waiters for o in waiters[host.name])):
+                    continue   # a GPU task waits here: the reserve stays free (the reason is set below)
                 # A quick task never waits behind a reservation (its own pool is above usable).
                 # Other backfill, including equal priority, may start on a reserved host only where
                 # it cannot delay any reserved start (EASY backfill): it ends by that start, or the
@@ -1856,11 +1938,22 @@ class Daemon:
                 barred = toolchain_note(task, self.hosts()) if host.kind == "local" and task_toolchain(task) else None
                 if barred:
                     task.meta["toolchain_note"] = f"on {host.name}: {barred}"
+                # A task sent past the reserve host says why (lab status), when that host came first before.
+                sent = (away is not None and host.name != away[0].name and host.name in away[2]
+                        and away[2].index(away[0].name) < away[2].index(host.name))
+                if sent:
+                    task.meta["placement_note"] = f"sent to {host.name}: {away[1]}"
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
                     idle_spent[host.name] += task.threads
-                    if idle_reason or barred:
+                    if idle_reason or barred or sent or had_note:
                         self.store.update("tasks", key, spec=json.dumps(task.to_dict()))
+                    if sent:
+                        self.events.emit("sent-away", job=row["job"], task=row["name"], host=host.name,
+                                         instead_of=away[0].name, why=away[1])
+                    for h in reserve_hosts:
+                        if h.name in gpu_here and owner in waiters[h.name]:
+                            waiters[h.name].remove(owner)
                     if slot and host.kind == "local":
                         slot_commits.add(slot)
                     if host.kind == "local":
@@ -1869,6 +1962,13 @@ class Daemon:
                         self.preempt.adopt(host, priority, (row["job"], row["name"]))
                 break
             else:
+                if moved is not None:
+                    # A move holds no reservation: unplaced this pass, it waits for the 5090 as before.
+                    reason = (f"{guard_reasons[moved_from.name]}; not moved to the {gpu_lane(moved.gpu)}: "
+                              f"no room for it on {moved_host.name} now")
+                    self.store.update("tasks", key, reason=reason + self.gpu_evict_note(
+                        row, requested, moved_from, usage[moved_from.name], live_mem, reason))
+                    continue
                 note = refusal or None
                 if idle_reasons:
                     note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
@@ -1877,8 +1977,12 @@ class Daemon:
                 barred = toolchain_note(task, self.hosts()) if task_toolchain(task) else None
                 if barred:
                     note = "; ".join(n for n in (note, barred) if n)
+                if away is not None:
+                    note = "; ".join(n for n in (note, f"not on {away[0].name}: {away[1]}") if n)
                 if refusal is None:
-                    placed, preempt_note = self.preempt.place(row, task, priority, candidates, usage, reservations, live_mem)
+                    # A preemptor never freezes its way into a reserve kept for a waiting GPU task.
+                    open_hosts = [h for h in candidates if h.name not in held_on]
+                    placed, preempt_note = self.preempt.place(row, task, priority, open_hosts, usage, reservations, live_mem)
                     note = "; ".join(n for n in (note, preempt_note) if n) or None
                     if placed:
                         idle_spent[placed[0].name] += task.threads
@@ -1888,6 +1992,12 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
+                # While a GPU task waits on a reserve host, a CPU task neither waits in line there nor
+                # reserves it (its reservation would hold the GPU task's start back): it is held.
+                held = [h for h in eligible if h.name in held_on]
+                if held and len(held) < len(eligible):
+                    eligible = [h for h in eligible if h.name not in held_on]
+                    held = []
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
                     reason = guard_reasons[host.name]
@@ -1896,6 +2006,10 @@ class Daemon:
                 elif not eligible and barred:
                     # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
+                elif held:
+                    host = held[0]
+                    self.store.update("tasks", key, reason=reserve.hold_reason(host, waiters[host.name])
+                                      + (f"; {note}" if note else ""))
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
                     host = eligible[0]
@@ -2120,6 +2234,40 @@ class Daemon:
             memory -= task.mem_gb
         return fits(reserved, host, then, memory) is not None
 
+    def gpu_reserve_waiters(self, rows, specs, states, usage, claimed):
+        """For the desktop GPU reserve (labkit/reserve.py), once per pass: the hosts that keep one, the
+        GPU value of the task each pending prebuild serves ("job/name" -> gpu), and per reserve host the
+        "job/name" of its GPU tasks that wait to start: deps done, not paused, staging or claimed, a
+        free GPU slot of their lane there and able ever to fit the host; and the set of those that need
+        one L3 group (the reserve is then kept inside one group). Fills `states` as the pass does."""
+        reserve_hosts = [h for h in self.hosts() if reserve.reserve_of(h)]
+        gpu_for, waiters, l3_waiters = {}, {h.name: [] for h in reserve_hosts}, set()
+        if not reserve_hosts:
+            return reserve_hosts, gpu_for, waiters, l3_waiters
+        for row, task in rows:
+            owner = f"{row['job']}/{row['name']}"
+            if task.meta.get("prebuild_for"):
+                target = self.store.one("SELECT spec FROM tasks WHERE job=? AND name=?",
+                                        row["job"], task.meta["prebuild_for"])
+                gpu_for[owner] = json.loads(target["spec"]).get("gpu") if target else None
+            if not (task.gpu or gpu_for.get(owner)):
+                continue
+            if ((row["job"], row["name"]) in self.staging or (row["job"], row["name"]) in claimed
+                    or (row["reason"] or "").startswith(UNCERTAIN_START) or specs[row["job"]].get("paused")):
+                continue
+            if row["job"] not in states:
+                states[row["job"]] = {r["name"]: r["state"] for r in self.store.q(
+                    "SELECT name, state FROM tasks WHERE job=?", row["job"])}
+            if any(states[row["job"]].get(d) != "done" for d in task.deps):
+                continue
+            for h in reserve_hosts:
+                if (reserve.gpu_task_of(task, h, gpu_for.get(owner)) and h.up and could_ever_fit(task, h)
+                        and not (task.gpu and gpu_waiting(task, h, usage[h.name]))):
+                    waiters[h.name].append(owner)
+                    if task.l3:
+                        l3_waiters.add(owner)
+        return reserve_hosts, gpu_for, waiters, l3_waiters
+
     def reservation_start(self, task, host, live_mem, now):
         """Earliest estimated fit; overdue estimates slide, unknown ends stay charged."""
         running, paused = self.running_ends(host, now)
@@ -2300,6 +2448,10 @@ class Daemon:
                           launcher=launcher.name, started=now, attempts=attempts + 1,
                           reason=running_phase_reason(task), exec_id=exec_id, wait=None,
                           live=json.dumps(dict(since=now)), spec=json.dumps(task.to_dict()))
+        if task.meta.get("gpu_moved"):
+            self.events.emit("gpu-moved", job=job_id, task=task.name, host=host.name,
+                             lane=gpu_lane(task.gpu), why=task.meta["gpu_moved"]["why"])
+            self.log(f"{job_id}/{task.name}: {moved_note(task)}")
         if task.gpu and host.kind == "local":
             job_out = self.store.one("SELECT out FROM jobs WHERE id=?", job_id)["out"]
             self.gpu.launched(job_id, task.name, spec, task.outputs or f"{job_out}/{task.name}")
@@ -2444,6 +2596,23 @@ class Daemon:
                     transport.put_dir(source, remote)
                 else:
                     transport.put(source, remote)
+        port = task.meta.get("portable")
+        if port and host.kind != "local":
+            # A tree job elsewhere (kinds/command.py, labkit/portrun.py): its outputs folder is the
+            # remote out, and portrun gets every local path it must rewrite in the job's scripts.
+            replacements[port["outputs"]] = out
+            mapping = {port["outputs"]: out, port["tree"]: "{TREE}"}
+            for source, destination in task.files.items():
+                mapping[str(source)] = os.path.normpath(subst(destination))
+            scripts = []
+            for script in port.get("scripts", []):
+                if script in task.files:
+                    scripts.append(mapping[script])
+                elif Path(script).is_relative_to(port["outputs"]):
+                    scripts.append(f"{out}/{Path(script).relative_to(port['outputs']).as_posix()}")
+            links = {rel: os.path.normpath(subst(dest)) for rel, dest in port.get("links", {}).items()}
+            write_file(transport, f"{jobdir}/.portable/{task.name}.json",
+                       json.dumps(dict(map=mapping, scripts=scripts, links=links, out=out), indent=1))
         # Saved batch commands/identities contain absolute paths from the previous host.
         manifest_path = local_out / "batch/batch.json"
         current_paths = dict(replacements)
@@ -2498,9 +2667,12 @@ class Daemon:
             # whatever the spec names (a spec naming the display card on the 5090 lane would
             # otherwise open the 5080). The display card's lane keeps the water on the CPU unless
             # the spec asks for it (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
-            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on":
+            # A task moved off the 5090 (gpu_moved) keeps that lane's water: its vram_gb was declared
+            # for the 5090, where the water opens, and the merge checks' water job tests that device.
+            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on" \
+                    and not task.meta.get("gpu_moved"):
                 env["CUBARIUM_WATER_GPU"] = "off"
-            env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
+            env["CUBARIUM_GPU"] = gpu_adapter(gpu_lane(task.gpu))   # "3080 ti" for the 3080ti lane
         else:
             # Off a GPU lane the water steps on the CPU, whatever the spec asks: no device opens.
             env["CUBARIUM_WATER_GPU"] = "off"
@@ -2516,6 +2688,8 @@ class Daemon:
         cwd = task.cwd
         if host.kind != "local" and cwd == str(self.ctx.repo) and not task.meta.get("local_inputs"):
             cwd = None   # the command kind's default cwd; a task naming local paths never gets here
+        if host.kind != "local" and port:
+            cwd = None   # snaprun runs the command in the commit's tree there
         spec = dict(argv=[subst(a) for a in argv], cwd=subst(cwd) if cwd else out,
                     env=env, stdout=subst(task.stdout or "{out}/stdout.log"),
                     stderr=subst(task.stderr or "{out}/stderr.log"), lab_dir=lab,
@@ -2531,6 +2705,7 @@ class Daemon:
                     gpu_watch_lane=gpu_lane(task.gpu),
                     gpu_watch_launcher=(launcher.name
                                         if gpu_lane(task.gpu) == "5080" or task.gpu_share else None),
+                    gpu_watch_card=gpu_watch_card(task, host),
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")

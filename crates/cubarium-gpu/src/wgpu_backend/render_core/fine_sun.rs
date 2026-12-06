@@ -216,8 +216,8 @@ impl FineSun {
     pub(crate) fn new(gpu: &Gpu, world: [u32; 3]) -> FineSun {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun"),
-            size: HEIGHTS_AT + u64::from(MAP) * u64::from(MAP) * 2 + super::fine::MAX_ENTRIES as u64 * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            size: super::meadow::WORDS_AT,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let map = gpu.texture(
@@ -233,6 +233,72 @@ impl FineSun {
         sun.header[2] = MAP;
         sun.header[3] = (HEIGHTS_AT / 4) as u32;
         sun
+    }
+
+    pub(super) fn set_meadow(&mut self, gpu: &Gpu, words: &[u32], wind: f32, layered: bool) -> anyhow::Result<bool> {
+        if words.is_empty() && self.header[26] == 0 { return Ok(false); }
+        let base = super::meadow::WORDS_AT;
+        let bytes = std::mem::size_of_val(words) as u64;
+        let resize = base + bytes > self.buffer.size();
+        if resize {
+            let limit = u64::from(gpu.device.limits().max_storage_buffer_binding_size);
+            anyhow::ensure!(base + bytes <= limit, "painted meadow exceeds the scene storage limit");
+            // FINE-SPIKE: an eighth to spare, so a cover build whose paint grew a little writes
+            // in place (a new buffer is bound afresh in three groups, on the presenter).
+            let size = (base + bytes + bytes / 8).next_multiple_of(1 << 16).min(limit).max(base + bytes);
+            let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("core scene words with meadow"),
+                size, usage: self.buffer.usage(), mapped_at_creation: false,
+            });
+            let mut copy = gpu.encoder("extend core scene words");
+            copy.copy_buffer_to_buffer(&self.buffer, 0, &buffer, 0, base);
+            gpu.queue.submit([copy.finish()]);
+            self.buffer = buffer;
+        }
+        if !words.is_empty() { gpu.queue.write_buffer(&self.buffer, base, bytemuck::cast_slice(words)); }
+        self.header[26] = if words.is_empty() { 0 } else { (base / 4) as u32 };
+        self.header[28] = wind.clamp(0.0, 4.0).to_bits();
+        self.header[29] = self.world[0];
+        self.header[30] = self.world[2];
+        self.header[31] = u32::from(layered);
+        self.header_written = false;
+        Ok(resize)
+    }
+
+    /// GRASS-5: this frame's meadow wind strength and sheen knobs (words 28, 32..36).
+    pub(super) fn set_meadow_wind(&mut self, strength: f32, look: &super::meadow::MeadowLook) {
+        if self.header[26] == 0 { return; }
+        let words = [look.sheen.max(0.0), look.sheen_lift.max(0.0), look.sheen_desaturate.clamp(0.0, 1.0),
+            look.sheen_ceiling.clamp(0.0, 1.0)]
+            .map(f32::to_bits);
+        let strength = strength.clamp(0.0, 4.0).to_bits();
+        if self.header[28] != strength || self.header[32..36] != words {
+            self.header[28] = strength;
+            self.header[32..36].copy_from_slice(&words);
+            self.header_written = false;
+        }
+    }
+
+    /// ROCK-LOOK: how bare rock is drawn (words 36..50, all zero for today's look).
+    pub(super) fn set_rock_look(&mut self, look: super::rock_look::RockDraw) {
+        let words = look.words();
+        let at = super::rock_look::WORD..super::rock_look::WORD + super::rock_look::WORDS;
+        if self.header[at.clone()] != words {
+            self.header[at].copy_from_slice(&words);
+            self.header_written = false;
+        }
+    }
+
+    pub(super) fn layered_wind(&self) -> bool {
+        self.header[26] != 0 && self.header[28] != 0 && self.header[31] != 0
+    }
+
+    pub(super) fn meadow_clock(&mut self, seconds: f64) {
+        if self.header[26] != 0 && self.header[28] != 0 {
+            // GRASS-6: the gust field turns whole times in this period (`MEADOW_CLOCK_S`).
+            let time = (seconds.rem_euclid(super::meadow::CLOCK_S) as f32).to_bits();
+            if self.header[27] != time { self.header[27] = time; self.header_written = false; }
+        }
     }
 
     pub(crate) fn resize_map(&mut self, gpu: &Gpu, side: u32) {

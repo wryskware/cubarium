@@ -32,13 +32,7 @@
 //! solid terrain is dropped, so a stand whose support has been buried does not paint
 //! inside rock.
 //!
-//! A site whose [`cubarium_voxel_flora::Ground`] shows a **seed mark** — a seed landed in
-//! the last two minutes, or the bank is about to sprout ([`Ground::seed_mark`], package
-//! SM) — is a single **sprout** cell just above its support. A bank that is only waiting
-//! draws nothing. A site can hold a bank *and* a living stand, and the stand's own cells
-//! outrank the sprout, so the mark shows only where the gap is open.
-//!
-//! [`Ground::seed_mark`]: cubarium_voxel_flora::Ground::seed_mark
+//! A seed bank draws nothing (Wrysk, 2026-12-05: "get rid of seeds").
 //!
 //! Whole voxels are the picture's own quantisation. The model's crown top is a float and
 //! its disc a float radius; the drawing rounds both, so a stand's drawn top can sit half
@@ -314,8 +308,6 @@ pub enum Part {
     Trunk(u16),
     /// A crown cell. `heart` is the disc's centre column, over the trunk's top.
     Crown { style: u16, heart: bool },
-    /// A site holding a seed cohort: a mark, not a block.
-    Sprout(u16),
     /// A fallen log: horizontal dead wood cylinder on the support face.
     Log(u16),
     /// Leaf litter and organic detritus: a subtle textured mark on the floor.
@@ -327,7 +319,7 @@ pub enum Part {
 }
 
 impl Part {
-    /// Does this part fill its voxel's faces? Sprouts, litter and carrion do not — they
+    /// Does this part fill its voxel's faces? Litter, carrion and film do not — they
     /// are marks on the floor of an otherwise empty cell.
     pub fn is_block(self) -> bool {
         matches!(self, Part::Trunk(_) | Part::Crown { .. } | Part::Log(_))
@@ -338,7 +330,6 @@ impl Part {
         match self {
             Part::None => None,
             Part::Trunk(s)
-            | Part::Sprout(s)
             | Part::Log(s)
             | Part::Litter(s)
             | Part::Carrion(s)
@@ -1148,27 +1139,6 @@ impl Stands {
                 );
             }
         }
-        // Then the seed banks, also in site order: one sprout mark per site whose seed
-        // landed recently or is about to sprout (package SM), in that species' colours. A
-        // bank that is only waiting draws nothing, nor does a face ground cover holds
-        // ([`FloraView::seed_mark_shown`]).
-        for g in flora.ground {
-            let Some(species) = flora.seed_mark_shown(g) else {
-                continue;
-            };
-            let Some(style) = self.new_style(StyleId::Seed(species.index() as u8), seed_style(species)) else {
-                break;
-            };
-            self.place(
-                view,
-                Cell {
-                    x: i64::from(g.site.x),
-                    y: g.site.y + 1,
-                    z: g.site.z,
-                },
-                Part::Sprout(style),
-            );
-        }
         if self.vine_cells {
             self.place_vines(view, flora);
         }
@@ -1570,7 +1540,6 @@ impl Stands {
         let rank = |p: Part| match p {
             Part::None => 0u8,
             Part::Litter(_) | Part::Carrion(_) | Part::Film(_) => 1,
-            Part::Sprout(_) => 2,
             Part::Log(_) => 3,
             Part::Crown { .. } => 4,
             Part::Trunk(_) => 5,
@@ -1902,18 +1871,6 @@ fn palette(species: Species) -> (u32, u32, u32) {
     }
 }
 
-/// A seed cohort's colours: its species' palette, unmoved. A dormant cohort has no
-/// foliage to fill a crown with and no `μ` to wilt by — the sprout mark is drawn in
-/// `crown`, so what it says is only which species is waiting there.
-pub fn seed_style(species: Species) -> Style {
-    let (wood, crown, heart) = palette(species);
-    Style {
-        wood: srgb_linear(wood),
-        crown: srgb_linear(crown),
-        heart: srgb_linear(heart),
-    }
-}
-
 /// One stand's colours: species palette, then crown fill, then wilt.
 pub fn style_of(flora: FloraView<'_>, stand: &Stand) -> Style {
     let sc = flora.config.species(stand.species);
@@ -1983,6 +1940,11 @@ mod tests {
     use cubarium_voxel::{Command as VoxelCommand, Config, Material, World};
     use cubarium_voxel_flora::{Command, Flora, FloraConfig, Site, Stage};
 
+    /// A species' palette crown, linear: the unmoved palette entry.
+    fn palette_crown(species: Species) -> [f32; 3] {
+        srgb_linear(palette(species).1)
+    }
+
     fn world() -> World {
         let mut world = World::empty(Config {
             width: 32,
@@ -2023,13 +1985,13 @@ mod tests {
         s.place(&view, cell(-1, 5, 0), Part::Trunk(1));
         s.place(&view, cell(i64::from(w), 6, 0), Part::Crown { style: 2, heart: false });
         s.place(&view, cell(i64::from(w - 1), h - 1, d - 1), Part::Litter(4));
-        s.place(&view, cell(0, h - 1, d - 1), Part::Sprout(5));
+        s.place(&view, cell(0, h - 1, d - 1), Part::Carrion(5));
         assert_eq!(s.at(i64::from(w - 1), 5, 0), Part::Trunk(1), "x = -1 is the last column");
         assert_eq!(s.at(-1, 5, 0), Part::Trunk(1));
         assert_eq!(s.at(0, 6, 0), Part::Crown { style: 2, heart: false }, "x = width is column 0");
         assert_eq!(s.at(i64::from(2 * w), 6, 0), Part::Crown { style: 2, heart: false });
         assert_eq!(s.at(-1, i64::from(h) - 1, d - 1), Part::Litter(4));
-        assert_eq!(s.at(0, i64::from(h) - 1, d - 1), Part::Sprout(5));
+        assert_eq!(s.at(0, i64::from(h) - 1, d - 1), Part::Carrion(5));
         assert_eq!(s.at(1, 6, 0), Part::None, "the seam's neighbour is empty");
         assert_eq!(s.at(0, i64::from(h), 0), Part::None, "above the world is empty");
         assert_eq!(s.at(0, -1, 0), Part::None, "below the world is empty");
@@ -2164,126 +2126,49 @@ mod tests {
         assert_eq!(stands.at(10, 99, 2), Part::None);
     }
 
-    /// A site holding a seed cohort draws a sprout: one cell just above its support, and
-    /// not a block, so the sky above it stays open and what is behind it still shows.
-    /// Round 3 moved this glyph off the deleted `Stage::Establishing` and onto the bank.
-    ///
-    /// The cohort is made the way the model makes them — a donor's paid package — so the
-    /// test reads the presenter against the layer's own state and not a hand-built one.
-    /// Voxel round 3b: a donor **saves** for one recipient and sends it a whole package,
-    /// so at the placeholder `propagule_rate` the first one leaves after 300 s and not on
-    /// the first tick. This fixture raises that rate to 3.0 /s so the package is away in
-    /// one tick, which is what the presenter is being asked about.
+    /// A landed seed draws nothing (Wrysk, 2026-12-05: "get rid of seeds"). A full-grown
+    /// donor sends its packages through the layer's own landing path, so every bank site
+    /// holds a landing of this very tick, and one more site is armed to sprout at its next
+    /// check: no cell above any of them holds a part, on the full rebuild and on the
+    /// incremental one alike. The donor's own trunk and crown still draw.
     #[test]
-    fn a_site_holding_a_seed_cohort_is_a_single_sprout_cell() {
+    fn a_landed_seed_draws_nothing() {
         let mut world = world();
         let mut config = FloraConfig::default();
         config.bloomcrown.propagule_rate = 3.0;
         let mut flora = Flora::new(config);
         let sp = Species::Bloomcrown;
         let wood = flora.config().species(sp).wood_max;
-        assert!(flora.apply(
-            &world,
-            Command::Seed {
-                x: 6,
-                z: 1,
-                species: sp,
-                wood
-            }
-        ));
+        assert!(flora.apply(&world, Command::Seed { x: 6, z: 1, species: sp, wood }));
         flora.step(&mut world);
-
-        let banks: Vec<Site> = flora
-            .view()
-            .ground
-            .iter()
-            .filter(|g| g.seed_species().is_some())
-            .map(|g| g.site)
-            .collect();
-        assert!(
-            !banks.is_empty(),
-            "one tick of a full-grown donor should have seeded a bank"
-        );
-        assert!(
-            !banks.contains(&Site { x: 6, y: 3, z: 1 }),
-            "a donor does not seed itself"
-        );
-
+        let mut ground = flora.view().ground.to_vec();
+        let banks: Vec<Site> = ground.iter().filter(|g| g.seed_species().is_some()).map(|g| g.site).collect();
+        assert!(!banks.is_empty(), "fixture: one tick of a full-grown donor seeds a bank");
+        let tick = flora.view().tick;
+        for g in ground.iter().filter(|g| banks.contains(&g.site)) {
+            assert_eq!(g.last_landing.map(|(_, at)| at + 1 >= tick), Some(true), "fixture: a landing just now at {:?}", g.site);
+        }
+        // One bank also armed to sprout at its next check.
+        let armed = banks[0];
+        ground.iter_mut().find(|g| g.site == armed).expect("the bank").sprouting = Some(sp);
+        let fv = flora.view();
+        let fv = FloraView { ground: &ground, ..fv };
         let view = world.view();
-        let mut stands = Stands::empty(32, 16, 4);
-        stands.rebuild(&view, flora.view());
-        for site in banks {
-            let part = stands.at(i64::from(site.x), i64::from(site.y) + 1, site.z);
+        for incremental in [false, true] {
+            let mut stands = Stands::empty(32, 16, 4);
+            stands.set_incremental(incremental);
+            stands.rebuild(&view, fv);
+            for &site in &banks {
+                for up in 1..=2 {
+                    let part = stands.at(i64::from(site.x), i64::from(site.y) + up, site.z);
+                    assert_eq!(part, Part::None, "a seed bank drew {part:?} at {site:?} + {up} (incremental: {incremental})");
+                }
+            }
             assert!(
-                matches!(part, Part::Sprout(_)),
-                "no sprout at {site:?}: {part:?}"
-            );
-            assert!(!part.is_block(), "a sprout is a mark, not a block");
-            // Two cells up is empty: a bank is one cell and never a stem.
-            assert_eq!(
-                stands.at(i64::from(site.x), i64::from(site.y) + 2, site.z),
-                Part::None
-            );
-            let style = stands.style(part).expect("a sprout paints");
-            assert_eq!(
-                style,
-                seed_style(Species::Bloomcrown),
-                "the bank's own species"
+                (4..16).any(|y| matches!(stands.at(6, y, 1), Part::Trunk(_) | Part::Crown { .. })),
+                "the donor still draws (incremental: {incremental})"
             );
         }
-    }
-
-    /// Package SM: the seed mark draws only a **recent** landing or a site **about to
-    /// sprout**. A bank that is merely waiting — an old landing, gates not yet passing —
-    /// draws nothing, however much seed it holds.
-    #[test]
-    fn only_a_recent_landing_or_a_site_about_to_sprout_draws_a_seed_mark() {
-        use cubarium_voxel_flora::{FloraLedger, Ground, SeedCohort};
-        let world = world();
-        let config = FloraConfig::default();
-        let tick = 100_000u64;
-        let recent = (config.seed_mark_recent_s * f64::from(cubarium_voxel::TICK_HZ)) as u64;
-        let bank = |x: u32, landed: u64, sprouting: Option<Species>| {
-            let mut g = Ground::new(Site { x, y: 3, z: 1 }, 1.0);
-            g.seeds.push(SeedCohort {
-                species: Species::Bloomcrown,
-                organic: 0.05,
-                mineral: 0.001,
-                bin_start_tick: 0,
-            });
-            g.last_landing = Some((Species::Bloomcrown, landed));
-            g.sprouting = sprouting;
-            g
-        };
-        let ground = vec![
-            bank(4, tick - 10, None),               // recent
-            bank(8, tick - recent - 1, None),       // waiting
-            bank(12, 0, Some(Species::Bloomcrown)), // about to sprout
-        ];
-        let ledger = FloraLedger::default();
-        let fv = FloraView {
-            config: &config,
-            tick,
-            stands: &[],
-            ground: &ground,
-            ledger: &ledger,
-            cover: &cubarium_voxel_flora::Cover::default(),
-            cover_journal: None,
-            crowns: cubarium_voxel_flora::CrownCache::none(),
-            burrs: &[],
-            field: cubarium_voxel_flora::GroundCover::none(),
-        };
-        let view = world.view();
-        let mut stands = Stands::empty(32, 16, 4);
-        stands.rebuild(&view, fv);
-        let at = |x: i64| stands.at(x, 4, 1);
-        assert!(matches!(at(4), Part::Sprout(_)), "recent: {:?}", at(4));
-        assert_eq!(at(8), Part::None, "a waiting bank draws nothing");
-        assert!(
-            matches!(at(12), Part::Sprout(_)),
-            "about to sprout: {:?}",
-            at(12)
-        );
     }
 
     /// Two species' cohorts can share one site now, and the picture has one glyph per
@@ -2700,14 +2585,14 @@ mod tests {
         }
 
         // The palettes: every pair of the five crowns apart in linear light, and the same
-        // for the sprout marks, which are the unmoved palette. The six this test was
+        // for the unmoved palette. The six this test was
         // written over; package N's three carry **interim** dossier colours, which are
         // not a look decision and are not held to this spacing (vaulttree's lobe blue is
         // 0.30 from velvetpad's violet).
         let crowns: Vec<(Species, [f32; 3])> = Species::ALL[..6]
             .iter()
             .copied()
-            .map(|s| (s, seed_style(s).crown))
+            .map(|s| (s, palette_crown(s)))
             .collect();
         let dist = |a: [f32; 3], b: [f32; 3]| {
             ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
@@ -2741,9 +2626,9 @@ mod tests {
                 .fold((f32::MAX, 0.0f32), |(l, h), &v| (l.min(v), h.max(v)));
             hi - lo
         };
-        let turf = seed_style(Species::Springturf).crown;
-        let cushion = seed_style(Species::Stonecushion).crown;
-        let pad = seed_style(Species::Velvetpad).crown;
+        let turf = palette_crown(Species::Springturf);
+        let cushion = palette_crown(Species::Stonecushion);
+        let pad = palette_crown(Species::Velvetpad);
         assert!(
             turf[2] > turf[0] && turf[2] > turf[1],
             "springturf is blue: {turf:?}"
@@ -2759,8 +2644,8 @@ mod tests {
         for other in [
             turf,
             pad,
-            seed_style(Species::Bloomcrown).crown,
-            seed_style(Species::Umbrellafrond).crown,
+            palette_crown(Species::Bloomcrown),
+            palette_crown(Species::Umbrellafrond),
         ] {
             assert!(
                 chroma(cushion) < chroma(other),
@@ -2878,9 +2763,9 @@ mod tests {
         );
         // A founder is planted with `moisture` 0 until its first tick, so the *drawn*
         // colour is the interim cap wilted; the palette entry itself is the constant, which
-        // is what `seed_style` reads and what the distance below is measured on.
+        // is what `palette_crown` reads and what the distance below is measured on.
         assert_eq!(
-            seed_style(Species::Glowcap).crown,
+            palette_crown(Species::Glowcap),
             srgb_linear(GLOWCAP_INTERIM_CAP_SRGB)
         );
 
@@ -2888,13 +2773,13 @@ mod tests {
         let dist = |a: [f32; 3], b: [f32; 3]| {
             ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
         };
-        let cap = seed_style(Species::Glowcap).crown;
+        let cap = palette_crown(Species::Glowcap);
         let mut nearest = f32::MAX;
         for species in Species::ALL {
             if species == Species::Glowcap {
                 continue;
             }
-            let d = dist(cap, seed_style(species).crown);
+            let d = dist(cap, palette_crown(species));
             assert!(d > 0.4, "the interim cap is {d} from {}", species.name());
             nearest = nearest.min(d);
         }

@@ -114,23 +114,20 @@ class EidolonGpuTests(guard.GuardCase):
         self.d.schedule()
         self.assertIn("kernel journal unavailable", self.row("gpu", "t")["reason"])
 
-    def test_xid_holds_remote_lane_and_survives_restart_without_touching_desktop(self):
+    def test_xid_is_noted_on_the_remote_lane_and_stops_nothing(self):
         self.remote_running("remote")
         self.running("desktop", "t", 1, gpu=True)
         self.running("cpu", "t", 1)
         self.lines = [guard.XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(self.state("remote", "t"), "failed")
+        self.assertEqual(self.state("remote", "t"), "running")
         self.assertEqual(self.state("desktop", "t"), "running")
         self.assertEqual(self.state("cpu", "t"), "running")
         self.assertFalse(self.freezer.calls)
-        self.assertEqual(self.remote_launcher.calls, [("kill", ["u-remote-t"], 10.0)])
+        self.assertEqual(self.remote_launcher.calls, [])
+        self.assertEqual(self.d.gpu.noted_lanes(), {"eidolon-3070"})
         self.d.gpu = GpuGuard(self.d, kernel=self.kernel)
-        self.queued("next")
-        self.d.schedule()
-        self.assertIn("lab gpu resume", self.row("next", "t")["reason"])
         self.assertEqual(self.d.store.kv_get("gpu-cursor:eidolon"), "test-cursor")
-        self.d.gpu.resume("eidolon-3070")
         self.assertFalse(self.d.gpu.held("eidolon-3070"))
 
     def test_remote_daemon_watchdog_stops_only_its_lane(self):

@@ -50,7 +50,7 @@ struct Params {
     // Records in `upserts`; bricks in `brickList`.
     upserts: u32,
     listed: u32,
-    // Shape headers before the first cell in `lib`.
+    // Shape headers in `lib` (its cells start at `cells_base`).
     shapes: u32,
     // `LifeTiming`: the window a change's cells start in (`fade_s − grow_s`), and the share
     // of each cell's moment drawn at random rather than by its grow rank.
@@ -67,7 +67,8 @@ struct Params {
     captures: u32,
     // `LifeTiming::grow_s`: how long one cell takes to arrive or leave.
     grow: f32,
-    _pad1: u32,
+    // PIC-SHAPES: the library's first cell word (`GpuLib`: room for heads before it).
+    cells_base: u32,
 }
 
 // `GpuInstance`, 128 bytes.
@@ -345,7 +346,7 @@ fn holds(side: Side, idmix: vec2<u32>, off: vec3<i32>) -> i32 {
             break;
         }
         let mid = (lo + hi) / 2u;
-        let c = lib[p.shapes + side.head.x + mid];
+        let c = lib[p.cells_base + side.head.x + mid];
         if (c.x == key) {
             if (kept(side.fill, idmix, c.y & 0xFFu, off)) {
                 found = i32(mid);
@@ -647,7 +648,7 @@ fn walk(s: u32, base: u32) -> u32 {
     var n = 0u;
     if (!leavingAll) {
         for (var k = 0u; k < cur.head.y; k += 1u) {
-            let c = lib[p.shapes + cur.head.x + k];
+            let c = lib[p.cells_base + cur.head.x + k];
             let off = offsetOf(c);
             let cell = place(inst.anchor, quarter, off);
             let tag = c.y & 0xFFu;
@@ -679,7 +680,7 @@ fn walk(s: u32, base: u32) -> u32 {
                 if (pj >= 0 && fromRow != 0u) {
                     d.prevKey = FROM_BIT | u32(pj);
                 } else if (pj >= 0) {
-                    let pc = lib[p.shapes + prv.head.x + u32(pj)];
+                    let pc = lib[p.cells_base + prv.head.x + u32(pj)];
                     d.prevKey = keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key;
                 }
             }
@@ -695,7 +696,7 @@ fn walk(s: u32, base: u32) -> u32 {
     }
     if (leavingAll || !settled) {
         for (var k = 0u; k < prv.head.y; k += 1u) {
-            let c = lib[p.shapes + prv.head.x + k];
+            let c = lib[p.cells_base + prv.head.x + k];
             let off = offsetOf(c);
             let cell = place(inst.anchor, quarter, off);
             let tag = c.y & 0xFFu;
@@ -827,7 +828,7 @@ fn finish_count() {
 }
 
 fn modelKey(species: u32, side: Side, idmix: vec2<u32>, k: u32) -> u32 {
-    let c = lib[p.shapes + side.head.x + k];
+    let c = lib[p.cells_base + side.head.x + k];
     return keyOf(species, side, idmix, c.y & 255u, (c.y >> 8u) & 255u, offsetOf(c)).key;
 }
 
@@ -1215,7 +1216,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     let v = RowView(p.row_base, p.rows_len, p.keys_len, p.colour_fade);
     let share = fadeShare(at, inst.t0, p.colour_fade);
     for (var k = li; k < cur.head.y; k += WG) {
-        let c = lib[p.shapes + cur.head.x + k];
+        let c = lib[p.cells_base + cur.head.x + k];
         let off = offsetOf(c);
         let tag = c.y & 0xFFu;
         let key = keyOf(species, cur, idmix, tag, (c.y >> 8u) & 0xFFu, off).key;
@@ -1227,7 +1228,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
                 if (job.y != 0u) {
                     start = rows[job.y - 1u + u32(pj)];
                 } else {
-                    let pc = lib[p.shapes + prv.head.x + u32(pj)];
+                    let pc = lib[p.cells_base + prv.head.x + u32(pj)];
                     start = rowAt(v, keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key);
                 }
                 shown = blendRows(start, shown, share);
@@ -1248,7 +1249,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
             if (k >= ncur.head.y) {
                 break;
             }
-            let c = lib[p.shapes + ncur.head.x + k];
+            let c = lib[p.cells_base + ncur.head.x + k];
             let off = offsetOf(c);
             if (!kept(ncur.fill, nidmix, c.y & 0xFFu, off)) {
                 continue;
@@ -1259,7 +1260,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
             } else if (!settled) {
                 let ka = holds(prv, idmix, off);
                 if (ka >= 0) {
-                    let pc = lib[p.shapes + prv.head.x + u32(ka)];
+                    let pc = lib[p.cells_base + prv.head.x + u32(ka)];
                     var s = -1.0;
                     if (job.y != 0u) {
                         s = capturedPrevSize(job.y, u32(ka));
@@ -1288,7 +1289,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     let changing = !settled && (inst.bits & LEAVING) == 0u;
     if (changing) {
         for (var k = li; k < prv.head.y; k += WG) {
-            let c = lib[p.shapes + prv.head.x + k];
+            let c = lib[p.cells_base + prv.head.x + k];
             let off = offsetOf(c);
             let tag = c.y & 0xFFu;
             let cell = place(inst.anchor, quarter, off);
@@ -1363,7 +1364,7 @@ fn heldBy(prv: Side, same: bool, k: u32, idmix: vec2<u32>, tag: u32, off: vec3<i
 // The size cell `k` of an instance's current shape shows at `t` (0 where it draws nothing),
 // with `fromRow` its captured region (0: none), as `walk` times it.
 fn shownSize(inst: Instance, cur: Side, prv: Side, settled: bool, same: bool, idmix: vec2<u32>, fromRow: u32, k: u32, t: f32) -> f32 {
-    let c = lib[p.shapes + cur.head.x + k];
+    let c = lib[p.cells_base + cur.head.x + k];
     let off = offsetOf(c);
     let tag = c.y & 0xFFu;
     let cell = place(inst.anchor, inst.bits & 3u, off);
@@ -1383,7 +1384,7 @@ fn shownSize(inst: Instance, cur: Side, prv: Side, settled: bool, same: bool, id
         if (fromRow != 0u) {
             sp = capturedPrevSize(fromRow, k);
         }
-        let pc = lib[p.shapes + prv.head.x + k];
+        let pc = lib[p.cells_base + prv.head.x + k];
         let pcell = place(inst.anchor, inst.bits & 3u, offsetOf(pc));
         if (pcell.x == OUTSIDE || !kept(prv.fill, idmix, pc.y & 0xFFu, offsetOf(pc))) {
             return 0.0;

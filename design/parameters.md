@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (794 rows)
+**`world.*`** (798 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -152,6 +152,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.raised_lakes.*.at.*` | (absent) | voxel index | [0, inf) |  | - | structural | a raised lake's declared cell, x then y then z: a void cell inside its bowl, written by the generator |
 | `world.raised_lakes.*.level_y` | (absent) | row | [0, inf) |  | - | structural | a raised lake's level: its water stands in the rows below this one, never past its bowl's spill |
 | `world.raised_lakes.*.feed_m3_per_s` | (absent) | m3/s | [0, inf) |  | - | placeholder | a raised lake's own spring, out of the aquifer above the stream's floor; what tops the lake runs out over its lip (0: rain and the lakes above feed it) |
+| `world.exposed_rock.crests` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare crests and summits: ground nothing within 2 m stands more than 0 (a little) to 0.5 m (1) above, itself 1 m (a little) to 0.25 m (1) over the mean ground within 2 m, loses its soil; 0 none |
+| `world.exposed_rock.ledges` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare cliff-top ledges: ground within one voxel (a little) to 0.375 m (1) of a drop of 1.5 m (a little) to 0.75 m (1) loses its soil; 0 none |
+| `world.exposed_rock.scree` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare scree at cliff feet: ground within one voxel (a little) to 0.5 m (1) of a wall 1.5 m (a little) to 0.75 m (1) higher loses its soil; 0 none |
+| `world.exposed_rock.outcrops` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | rock outcrops: this times a quarter of the open ground, picked by a patchy field favouring rises, loses its soil, a third of it one voxel proud; 0 none |
 | `world.materials.rock.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] | 0.01–0.03 | - | placeholder ('provisional crevice number') | the share of a voxel that holds pore water |
 | `world.materials.rock.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.0001–0.01 log | - | placeholder ('provisional crevice number') | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.rock.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] | 0.3–0.7 | - | placeholder ('provisional crevice number') | the share of the pores the material holds against gravity |
@@ -803,7 +807,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1273 rows)
+**`flora.*`** (1272 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2048,7 +2052,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
 | `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
 | `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
-| `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
@@ -8895,6 +8898,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
 
+**`light.*`** (HORIZON: where a torus's copies stop and the free camera's lowest tilt; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.camera_pitch_min_deg` | -10.0 | degrees | [-30, 90) | free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON) |
+| `light.horizon_band_worlds` | 0.5 | larger world-widths | [0, inf) | haze: the fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_curve_worlds` | 2.0 | larger world-widths | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
+| `light.horizon_deep_curve_worlds` | 0.75 | larger world-widths | (0, inf) | curve-deep: radius of the smaller world |
+| `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
+| `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
+| `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
+
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
 | path | value | unit | range | what |
@@ -8996,3 +9012,25 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `water.weather.wind_gain` | 1.0 | factor | [0, inf) | gain on sustained weather wind plus plant gusts |
 | `water.weather.wind_lake` | 0.5 | dry peak | (0, inf) | lake anchor breeze strength |
 | `water.weather.wind_lively` | 1.0 | dry peak | (0, inf) | lively anchor breeze strength; clamp above this |
+
+**`render.meadow.*`** (the painted meadow's wind and sheen, free camera)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
+| `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
+| `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |
+| `render.meadow.sheen_lift` | 0.5 | fraction | [0, inf) | the sheen's tone: the grass colour this much lighter |
+| `render.meadow.strength_breezy` | 1.0 | x gust | [0, inf) | grass wind strength at the lake (breezy) weather anchor |
+| `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
+| `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
+| `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+
+**`render.rock.*`** (bare rock's cap-grain amounts and strata strength, free camera)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.rock.cap` | 0.4000000059604645 | fraction | [0, 1] | cap-grain: how far bare rock tops go from rock's indigo to the pale lilac-grey cap (1 = the old pale-cap look) |
+| `render.rock.flecks` | 0.125 | fraction | [0, 1] | cap-grain: the share of bare rock voxels drawn as a pale fleck |
+| `render.rock.grain` | 0.2800000011920929 | fraction | [0, 1] | cap-grain: each bare rock voxel's tone within +-this share |
+| `render.rock.strata` | 0.5 | fraction | [0, 1] | strength of the strata on rock's sides (render.rock_strata) |

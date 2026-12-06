@@ -1,0 +1,486 @@
+extends PanelContainer
+## **Dev panel** (DEV-PANEL, Wrysk 2026-12-05: "it would be useful in dev to be able to toggle
+## game settings and see how they affect the output in real time. its very hard to see with
+## how much space the settings window takes up and with the halftone background fade"). A
+## narrow strip on one edge of the screen (right by default; its button moves it to the
+## other), opened and closed by the apostrophe (main.gd `shell_dev_panel`). No fade, no scrim
+## and no pause: the world keeps running, stays in view and takes the pointer everywhere but
+## over this strip; the strip's controls never take the keyboard focus, so the camera's keys
+## keep working while it is open. The dev theme as it is (`ui/theme.tres`), plain rows.
+##
+## At the top, what the view costs: the world's camera pictures a second and the time per
+## picture (`WorldRenderer.stats()`'s `free_frames`, as `--print-world-fps` counts them), the
+## GPU's time per picture (its `free_gpu_ms` over them), the pictures the view put on screen a
+## second (its `frames_shown`) and Godot's loop.
+##
+## The rows come from one list, `declare_rows()`: a row is one Dictionary, so adding one is
+## one entry there. Keys:
+##   section  "Settings" (mirrors a Settings tab row) or "Dev" (no Settings counterpart)
+##   name     the row's words
+##   type     "toggle" (a switch), "stops" (a stepped slider, as the Settings tab's dot
+##            sliders), "options" (an option list) or "slider" (`range`: [min, max, step])
+##   options  for "stops" and "options": [[value, words], ...]
+##   get      Callable -> the value in force; null when not known (an option list then shows
+##            no choice until one is made)
+##   set      Callable(value): applies it
+##   mode     "live" (from the next frame) or "restart" (when the renderer starts again);
+##            a "restart" row is marked so
+##   enabled  optional Callable -> bool (greyed while false)
+##   tip      optional tooltip
+## A Settings row's `set` is the very handler main.gd connects to the Settings tab's signal,
+## and its `get` the shell's `current_*` the tab reads, so the two never disagree: a change
+## here is stored in the shell's settings file as the tab stores it, the tab shows it when
+## opened (or at once, if it is open), and the tab's changes show here. Dev rows store
+## nothing, except where the shell's settings file already holds the switch and reads it at
+## start ([view] ray_queries, frame_handoff).
+
+const SettingsPage := preload("res://ui/settings.gd")
+
+## The strip's width and its gap to the screen's edges, in UI pixels (the UI is 1:1 at
+## 1920×1080 and above, `ui/window_fit.gd`).
+const WIDTH := 340.0
+const EDGE := 12.0
+## Seconds between readouts, and between re-reading the rows while open.
+const READOUT_S := 0.5
+
+## The shell (main.gd).
+var shell
+## "right" or "left".
+var dock := "right"
+## The declared rows (`declare_rows()`), in order.
+var rows: Array = []
+## Dev rows with no getter in the renderer: the value last set here (this run only).
+var dev_values := {}
+
+## Row name -> {"row": Dictionary, "control": Control, "words": Label or null, "line": Control}
+var _controls := {}
+var _updating := false
+var _readout: Label
+var _scroll: ScrollContainer
+var _list: VBoxContainer
+var _dock_button: Button
+var _readout_left := 0.0
+var _stats_prev := {}
+var _stats_at := 0
+var _shown_prev := -1
+
+
+func _ready() -> void:
+	visible = false
+	focus_mode = Control.FOCUS_NONE
+	var box := VBoxContainer.new()
+	add_child(box)
+	var head := HBoxContainer.new()
+	box.add_child(head)
+	var title := Label.new()
+	title.text = "Dev panel"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_dock_button = Button.new()
+	_dock_button.focus_mode = Control.FOCUS_NONE
+	_dock_button.pressed.connect(func(): set_dock("left" if dock == "right" else "right"))
+	head.add_child(_dock_button)
+	_readout = Label.new()
+	_readout.theme_type_variation = &"Small"
+	box.add_child(_readout)
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = false
+	box.add_child(_scroll)
+	_list = VBoxContainer.new()
+	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_list)
+	rows = declare_rows()
+	var section := ""
+	for row in rows:
+		if row["section"] != section:
+			section = row["section"]
+			var header := Label.new()
+			header.text = section
+			_list.add_child(header)
+		_add_row(row)
+	_dock_button.text = _dock_words()
+	if shell != null and shell.settings_page != null:
+		# After the shell's own handler (connected first), so the rows show the stored value.
+		for s in ["changed", "scope_changed", "particles_changed", "fine_changed", "fine_detail_changed",
+				"render_scale_changed", "antialiasing_changed", "vine_fine_changed", "sun_shadows_changed",
+				"fine_draw_changed", "fixed_camera_changed"]:
+			shell.settings_page.connect(s, _refresh_if_open.unbind(2 if s == "changed" else 1))
+	var parent := get_parent() as Control
+	if parent != null:
+		parent.resized.connect(_fit)
+
+
+## The rows: the Settings tab's, in its order, then the Dev ones.
+func declare_rows() -> Array:
+	var view = shell.world_view if shell != null else null
+	var motion := func() -> Dictionary: return shell.current_motion()
+	return [
+		{"section": "Settings", "name": "Movement", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.MOVEMENTS, ["Smooth", "Stepped"]),
+			"get": func(): return motion.call()["movement"],
+			"set": func(v): shell._on_motion_changed(v, motion.call()["subpixel"])},
+		{"section": "Settings", "name": "Subpixel", "type": "toggle", "mode": "live",
+			"get": func(): return motion.call()["subpixel"],
+			"set": func(v): shell._on_motion_changed(motion.call()["movement"], v),
+			"enabled": func(): return motion.call()["movement"] != "stepped"},
+		{"section": "Settings", "name": "Zoom scope", "type": "toggle", "mode": "live",
+			"get": shell.current_scope_enabled, "set": shell._on_scope_changed},
+		{"section": "Settings", "name": "Particle effects", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.PARTICLE_LEVELS, ["Off", "Low", "Medium", "High"]),
+			"get": shell.current_particle_level, "set": shell._on_particles_changed},
+		{"section": "Settings", "name": "Fine models", "type": "toggle", "mode": "live",
+			"get": shell.current_fine_enabled, "set": shell._on_fine_changed},
+		{"section": "Settings", "name": "Fine detail", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.FINE_DETAILS, ["Normal", "Fine"]),
+			"get": shell.current_fine_detail, "set": shell._on_fine_detail_changed},
+		{"section": "Settings", "name": "Animal style", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.FINE_DRAWS, ["Skin", "Live"]),
+			"get": shell.current_fine_animal_draw, "set": shell._on_fine_draw_changed},
+		{"section": "Settings", "name": "Sun shadows", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.SUN_SHADOWS, ["Map", "Traced"]),
+			"get": shell.current_sun_shadows, "set": shell._on_sun_shadows_changed},
+		{"section": "Settings", "name": "Antialiasing", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.ANTIALIASING, ["Smooth", "4 samples"]),
+			"get": shell.current_antialiasing, "set": shell._on_antialiasing_changed},
+		{"section": "Settings", "name": "Render scale", "type": "stops", "mode": "live",
+			"options": _zip(SettingsPage.RENDER_SCALES, ["100 %", "67 %", "50 %"]),
+			"get": shell.current_render_scale, "set": shell._on_render_scale_changed,
+			"enabled": func(): return shell.current_antialiasing() != "four_samples"},
+		{"section": "Settings", "name": "Latticevine", "type": "stops", "mode": "live",
+			"options": [[false, "Plain"], [true, "Fine"]],
+			"get": shell.current_vine_fine, "set": shell._on_vine_fine_changed},
+		{"section": "Settings", "name": "Fixed Camera", "type": "toggle", "mode": "live",
+			"get": shell.current_fixed_camera, "set": shell._on_fixed_camera_changed},
+
+		{"section": "Dev", "name": "Falling water", "type": "options", "mode": "live",
+			"options": [["sheet", "Sheet"], ["flat", "Flat"], ["noedges", "No edges"], ["smooth", "Smooth"]],
+			"get": func(): return view.free_stream if view != null and "free_stream" in view else null,
+			"set": func(v): view.set_free_stream(v),
+			"enabled": func(): return view != null and view.has_method("set_free_stream"),
+			"tip": "The free camera's falling water (B toggles Sheet and Flat). This run only."},
+		{"section": "Dev", "name": "Water look", "type": "options", "mode": "live",
+			"options": [["weather", "Weather"], ["today", "Today"], ["calm", "Calm"], ["lake", "Lake"], ["lively", "Lively"]],
+			"get": func(): return dev_values.get("Water look"),
+			"set": func(v): _renderer_call("Water look", "free_set_water", v),
+			"enabled": func(): return _renderer_has("free_set_water"),
+			"tip": "The free camera's water. Blank until chosen: the renderer has no getter. This run only."},
+		{"section": "Dev", "name": "Edges", "type": "options", "mode": "live",
+			"options": [["fixed", "Fixed"], ["facing", "Facing"], ["off", "Off"]],
+			"get": func(): return dev_values.get("Edges"),
+			"set": func(v): _renderer_call("Edges", "free_set_edges", v),
+			"enabled": func(): return _renderer_has("free_set_edges"),
+			"tip": "The render core's edge rules. Blank until chosen: the renderer has no getter. This run only."},
+		{"section": "Dev", "name": "Surface", "type": "options", "mode": "live",
+			"options": [["mesh", "Mesh 4x"], ["mesh8", "Mesh 8x"], ["ray", "Ray"]],
+			"get": func(): return dev_values.get("Surface"),
+			"set": func(v): _renderer_call("Surface", "free_set_primary", v),
+			"enabled": func(): return _renderer_has("free_set_primary"),
+			"tip": "What finds each pixel's surface: chunk meshes at 4x or 8x MSAA, or the ray core. Blank until chosen. This run only."},
+		{"section": "Dev", "name": "Readback", "type": "options", "mode": "live",
+			"options": [[false, "Async"], [true, "Sync"]],
+			"get": func(): return dev_values.get("Readback"),
+			"set": func(v): _renderer_call("Readback", "free_set_sync", v),
+			"enabled": func(): return _renderer_has("free_set_sync"),
+			"tip": "The free camera's frames read back through the ring (Async) or at once (Sync). Blank until chosen. This run only."},
+		{"section": "Dev", "name": "Building models", "type": "toggle", "mode": "live",
+			"get": func(): return _renderer().buildings_enabled() if _renderer_has("buildings_enabled") else null,
+			"set": func(v): _renderer().set_buildings_enabled(v),
+			"enabled": func(): return _renderer_has("set_buildings_enabled"),
+			"tip": "The colony's buildings drawn as models. This run only."},
+		{"section": "Dev", "name": "Ray queries", "type": "toggle", "mode": "restart",
+			"get": func(): return bool(shell.settings.get_value("view", "ray_queries", true)),
+			"set": func(v): _store_view("ray_queries", v, "set_ray_queries"),
+			"tip": "The sun traced in hardware where the GPU can (the same picture). Off is live; on needs the app started with it on. Stored in [view] ray_queries."},
+		{"section": "Dev", "name": "GPU frame handoff", "type": "toggle", "mode": "restart",
+			"get": func(): return bool(shell.settings.get_value("view", "frame_handoff", true)),
+			"set": func(v): _store_view("frame_handoff", v, "set_frame_handoff"),
+			"tip": "Frames handed to the view on the GPU (off: the CPU path). Read when the renderer starts: load a world or restart. Stored in [view] frame_handoff."},
+	]
+
+
+static func _zip(values: Array, words: Array) -> Array:
+	var out := []
+	for i in values.size():
+		out.append([values[i], words[i]])
+	return out
+
+
+func _renderer():
+	if shell == null or shell.world_view == null or not "renderer" in shell.world_view:
+		return null
+	return shell.world_view.renderer
+
+
+func _renderer_has(method: String) -> bool:
+	var r = _renderer()
+	return r != null and r.has_method(method)
+
+
+## A Dev row's renderer setter with no getter: call it and keep the value (this run only).
+func _renderer_call(name: String, method: String, value) -> void:
+	if not _renderer_has(method):
+		return
+	var why = _renderer().call(method, value)
+	if why is String and why != "":
+		push_warning("dev panel: %s: %s" % [name, why])
+		return
+	dev_values[name] = value
+
+
+## A Dev row whose switch the shell's settings file already holds and reads at start.
+func _store_view(key: String, value, view_method: String) -> void:
+	shell.settings.set_value("view", key, value)
+	shell.settings.save(shell.settings_path)
+	if shell.world_view != null and shell.world_view.has_method(view_method):
+		shell.world_view.call(view_method, value)
+
+
+func _add_row(row: Dictionary) -> void:
+	var line := HBoxContainer.new()
+	_list.add_child(line)
+	var label := Label.new()
+	label.theme_type_variation = &"Small"
+	label.text = row["name"]
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.clip_text = true
+	if row.get("tip", "") != "":
+		label.tooltip_text = row["tip"]
+		label.mouse_filter = Control.MOUSE_FILTER_PASS
+	line.add_child(label)
+	if row["mode"] == "restart":
+		var mark := Label.new()
+		mark.theme_type_variation = &"Warn"
+		mark.text = "restart"
+		mark.tooltip_text = row.get("tip", "")
+		mark.mouse_filter = Control.MOUSE_FILTER_PASS
+		line.add_child(mark)
+	var control: Control
+	var words: Label = null
+	match row["type"]:
+		"toggle":
+			var box := CheckButton.new()
+			box.toggled.connect(func(on: bool): _apply(row, on))
+			control = box
+		"stops", "slider":
+			var slider := HSlider.new()
+			if row["type"] == "stops":
+				slider.min_value = 0
+				slider.max_value = row["options"].size() - 1
+				slider.step = 1
+				slider.tick_count = row["options"].size()
+				slider.ticks_on_borders = true
+				slider.value_changed.connect(func(v: float): _apply(row, row["options"][int(v)][0]))
+			else:
+				var r: Array = row["range"]
+				slider.min_value = r[0]
+				slider.max_value = r[1]
+				slider.step = r[2]
+				slider.value_changed.connect(func(v: float): _apply(row, v))
+			slider.scrollable = false
+			slider.custom_minimum_size.x = 64
+			slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			control = slider
+			words = Label.new()
+			words.theme_type_variation = &"Small"
+			words.custom_minimum_size.x = 76
+		"options":
+			var pick := OptionButton.new()
+			for o in row["options"]:
+				pick.add_item(o[1])
+			pick.custom_minimum_size.x = 120
+			pick.item_selected.connect(func(i: int): _apply(row, row["options"][i][0]))
+			control = pick
+	control.focus_mode = Control.FOCUS_NONE
+	line.add_child(control)
+	if words != null:
+		line.add_child(words)
+	_controls[row["name"]] = {"row": row, "control": control, "words": words, "line": line}
+
+
+## A row changed here: apply it through the row's setter, show what is in force now.
+func _apply(row: Dictionary, value) -> void:
+	if _updating:
+		return
+	row["set"].call(value)
+	refresh()
+	var page = shell.settings_page if shell != null else null
+	if page != null and page.is_visible_in_tree() and page.has_method("sync_from_shell"):
+		page.sync_from_shell()
+
+
+func _refresh_if_open() -> void:
+	if visible:
+		refresh()
+
+
+## Show every row's value in force, without applying anything.
+func refresh() -> void:
+	_updating = true
+	for name in _controls:
+		var c: Dictionary = _controls[name]
+		var row: Dictionary = c["row"]
+		var value = row["get"].call()
+		var on: bool = row["enabled"].call() if row.has("enabled") else true
+		var control: Control = c["control"]
+		match row["type"]:
+			"toggle":
+				(control as CheckButton).set_pressed_no_signal(value == true)
+				(control as CheckButton).disabled = not on or value == null
+			"stops":
+				var i := _index_of(row["options"], value)
+				(control as HSlider).set_value_no_signal(maxi(i, 0))
+				(control as HSlider).editable = on
+				c["words"].text = row["options"][i][1] if i >= 0 else "?"
+			"slider":
+				if value != null:
+					(control as HSlider).set_value_no_signal(float(value))
+				(control as HSlider).editable = on
+				c["words"].text = "?" if value == null else str(snappedf(float(value), (control as HSlider).step))
+			"options":
+				(control as OptionButton).select(_index_of(row["options"], value))
+				(control as OptionButton).disabled = not on
+		c["line"].modulate.a = 1.0 if on else 0.5
+	_updating = false
+
+
+## The option whose value is `value` (the nearest, for numbers); -1 when none or null.
+static func _index_of(options: Array, value) -> int:
+	if value == null:
+		return -1
+	var nearest := -1
+	for i in options.size():
+		var o = options[i][0]
+		if typeof(o) == typeof(value) and o == value:
+			return i
+		if typeof(o) in [TYPE_INT, TYPE_FLOAT] and typeof(value) in [TYPE_INT, TYPE_FLOAT]:
+			if nearest < 0 or absf(float(o) - float(value)) < absf(float(options[nearest][0]) - float(value)):
+				nearest = i
+	return nearest
+
+
+func toggle() -> void:
+	if visible:
+		close()
+	else:
+		open()
+
+
+func open() -> void:
+	refresh()
+	_stats_prev = {}
+	_shown_prev = -1
+	_readout_left = 0.0
+	_update_readout()
+	visible = true
+	_fit()
+	# Sizes settle once the rows are laid out in the tree.
+	_fit.call_deferred()
+
+
+func close() -> void:
+	visible = false
+
+
+func set_dock(side: String) -> void:
+	dock = "left" if side == "left" else "right"
+	_dock_button.text = _dock_words()
+	_fit()
+
+
+func _dock_words() -> String:
+	return "Dock left" if dock == "right" else "Dock right"
+
+
+## The row's control (tests read and drive it).
+func control_of(name: String) -> Control:
+	return _controls[name]["control"] if _controls.has(name) else null
+
+
+## Change row `name` to `value` as a pointer would: through the control's own signal.
+func choose(name: String, value) -> void:
+	var c: Dictionary = _controls[name]
+	var row: Dictionary = c["row"]
+	var control: Control = c["control"]
+	match row["type"]:
+		"toggle":
+			(control as CheckButton).button_pressed = bool(value)
+		"stops":
+			(control as HSlider).value = _index_of(row["options"], value)
+		"slider":
+			(control as HSlider).value = float(value)
+		"options":
+			var i := _index_of(row["options"], value)
+			(control as OptionButton).select(i)
+			(control as OptionButton).item_selected.emit(i)
+
+
+## The value row `name` shows (null when it shows none).
+func shown(name: String):
+	var c: Dictionary = _controls[name]
+	var row: Dictionary = c["row"]
+	var control: Control = c["control"]
+	match row["type"]:
+		"toggle":
+			return (control as CheckButton).button_pressed
+		"stops":
+			return row["options"][int((control as HSlider).value)][0]
+		"slider":
+			return (control as HSlider).value
+		"options":
+			var i := (control as OptionButton).selected
+			return row["options"][i][0] if i >= 0 else null
+	return null
+
+
+func _fit() -> void:
+	var parent := get_parent() as Control
+	if parent == null or not visible:
+		return
+	var room := maxf(120.0, parent.size.y - 2.0 * EDGE)
+	var list_h := _list.get_combined_minimum_size().y
+	_scroll.custom_minimum_size = Vector2(0, 0)
+	var rest := get_combined_minimum_size().y
+	_scroll.custom_minimum_size = Vector2(0, clampf(list_h, 0.0, maxf(0.0, room - rest)))
+	size = Vector2(WIDTH, 0)
+	size = Vector2(WIDTH, get_combined_minimum_size().y)
+	position = Vector2(parent.size.x - WIDTH - EDGE if dock == "right" else EDGE, EDGE)
+
+
+func _process(delta: float) -> void:
+	if not visible:
+		return
+	_readout_left -= delta
+	if _readout_left > 0.0:
+		return
+	_readout_left = READOUT_S
+	_update_readout()
+	refresh()
+
+
+## Pictures a second and the time per picture, from the renderer's own counts.
+func _update_readout() -> void:
+	var loop := Engine.get_frames_per_second()
+	var r = _renderer()
+	if r == null or not r.has_method("stats"):
+		_readout.text = "No world drawn.  Godot loop %d fps" % loop
+		return
+	var s: Dictionary = r.stats()
+	var now := Time.get_ticks_msec()
+	var prev := _stats_prev
+	_stats_prev = s
+	var shown: int = shell.world_view.frames_shown if "frames_shown" in shell.world_view else 0
+	var shown_prev := _shown_prev
+	_shown_prev = shown
+	var seconds := (now - _stats_at) / 1000.0
+	_stats_at = now
+	var d := func(k: String) -> float: return float(s.get(k, 0.0)) - float(prev.get(k, 0.0))
+	# A new renderer starts its counts again: no line until the next one.
+	if prev.is_empty() or seconds <= 0.0 or d.call("free_frames") < 0.0 or shown_prev < 0 or shown < shown_prev:
+		_readout.text = "Measuring…  Godot loop %d fps" % loop
+		return
+	var pictures: float = d.call("free_frames") / seconds
+	var text := "%.1f pictures/s  %s" % [pictures, ("%.1f ms each" % (1000.0 / pictures)) if pictures > 0.0 else "none new"]
+	text += "\nGPU %s" % [("%.2f ms a picture" % (d.call("free_gpu_ms") / d.call("free_frames"))) if pictures > 0.0 else "idle"]
+	text += "\nShown %.1f/s  Godot loop %d fps" % [(shown - shown_prev) / seconds, loop]
+	_readout.text = text

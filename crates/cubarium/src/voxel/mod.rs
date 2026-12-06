@@ -76,6 +76,10 @@ mod sparse_model_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
+/// LOOK-GRASS: ground-cover look candidates for the specimen (prototype, no app path).
+pub mod cover_looks;
+/// COVER-WIRE: the accepted ground cover fed to the game (`[render.meadow] cover_looks`).
+pub mod cover_feed;
 pub mod vine;
 pub mod vine_fine;
 
@@ -587,6 +591,52 @@ pub struct RenderConfig {
     /// REMAINS-DRAW: how a dead body's colour (and, switched on, its size) follows its decay
     /// (`[render.remains]`, [`remains_look::RemainsLook`]).
     pub remains: remains_look::RemainsLook,
+    /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
+    /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
+    pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+    /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
+    /// default (ROCK-BLEND, Wrysk's pick: a toned-down pale cap with grain on bare rock tops,
+    /// its amounts in `[render.rock]`); "today" is the picture before ROCK-LOOK; the other
+    /// options "lift", "lift-more", "pale-cap", "slate", "rose", "grain", "strata" (see
+    /// [`cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook`]).
+    pub rock_look: cubarium_gpu::wgpu_backend::render_core::rock_look::RockLook,
+    /// ROCK-BLEND: fine strata on rock's sides with any look: `rock_strata = "none"`, the
+    /// default, or "seams", "bands", "veins"
+    /// ([`cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata`]).
+    pub rock_strata: cubarium_gpu::wgpu_backend::render_core::rock_look::RockStrata,
+    /// ROCK-BLEND: bare rock's amounts (`[render.rock]`,
+    /// [`cubarium_voxel::registry::rock_look`]): cap-grain's cap, grain and fleck share, and
+    /// the strata's strength.
+    pub rock: cubarium_voxel::registry::RockLookConfig,
+}
+
+impl RenderConfig {
+    /// The painted meadow's wind and sheen knobs for the free camera's look.
+    pub fn apply_meadow(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Result<()> {
+        let k = self.meadow;
+        cubarium_voxel::registry::meadow_wind().check(&std::collections::BTreeMap::from([("meadow", k)])).map_err(anyhow::Error::msg)?;
+        look.meadow = cubarium_gpu::wgpu_backend::render_core::meadow::MeadowLook {
+            strength: [k.strength_calm, k.strength_breezy, k.strength_lively],
+            sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate,
+            sheen_ceiling: k.sheen_ceiling,
+        };
+        Ok(())
+    }
+}
+
+impl RenderConfig {
+    /// ROCK-BLEND: how the free camera draws bare rock (`rock_look`, `rock_strata` and the
+    /// `[render.rock]` amounts, checked against their registry rows).
+    pub fn rock_draw(&self) -> Result<cubarium_gpu::wgpu_backend::render_core::rock_look::RockDraw> {
+        use cubarium_gpu::wgpu_backend::render_core::rock_look::{RockAmounts, RockDraw};
+        let k = self.rock;
+        cubarium_voxel::registry::rock_look().check(&std::collections::BTreeMap::from([("rock", k)])).map_err(anyhow::Error::msg)?;
+        Ok(RockDraw {
+            look: self.rock_look,
+            strata: self.rock_strata,
+            amounts: RockAmounts { cap: k.cap, grain: k.grain, flecks: k.flecks, strata: k.strata },
+        })
+    }
 }
 
 impl Default for RenderConfig {
@@ -597,6 +647,10 @@ impl Default for RenderConfig {
             buildings: buildings::BuildingsConfig::default(),
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
+            meadow: Default::default(),
+            rock_look: Default::default(),
+            rock_strata: Default::default(),
+            rock: Default::default(),
         }
     }
 }
@@ -813,6 +867,24 @@ pub struct LightConfig {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
+    /// HORIZON: how a torus's land ends at the draw distance (`today`, `haze`, `curve`,
+    /// `curve-deep`, `curve-haze`; `today` is the picture before it).
+    pub horizon: cubarium_voxel::registry::Horizon,
+    /// HORIZON: the draw distance from the eye, larger map widths.
+    pub horizon_worlds: f32,
+    /// HORIZON `haze`: the fade's width before the draw distance, map widths.
+    pub horizon_band_worlds: f32,
+    /// HORIZON `curve-haze`: the thin fade's width, map widths.
+    pub horizon_limb_worlds: f32,
+    /// HORIZON `curve`, `curve-haze`: the small world's radius, map widths.
+    pub horizon_curve_worlds: f32,
+    /// HORIZON `curve-deep`: the smaller world's radius, map widths.
+    pub horizon_deep_curve_worlds: f32,
+    /// HORIZON curves: the play area round the camera's focus left unbent, map widths.
+    pub horizon_flat_worlds: f32,
+    /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
+    /// it; 5 before).
+    pub camera_pitch_min_deg: f32,
     /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
     /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
@@ -1089,6 +1161,20 @@ pub enum DaySky {
 }
 
 impl LightConfig {
+    /// HORIZON's knobs as their registry table, for [`cubarium_voxel::registry::HorizonConfig::check`].
+    pub fn horizon_config(&self) -> cubarium_voxel::registry::HorizonConfig {
+        cubarium_voxel::registry::HorizonConfig {
+            horizon: self.horizon,
+            horizon_worlds: self.horizon_worlds,
+            horizon_band_worlds: self.horizon_band_worlds,
+            horizon_limb_worlds: self.horizon_limb_worlds,
+            horizon_curve_worlds: self.horizon_curve_worlds,
+            horizon_deep_curve_worlds: self.horizon_deep_curve_worlds,
+            horizon_flat_worlds: self.horizon_flat_worlds,
+            camera_pitch_min_deg: self.camera_pitch_min_deg,
+        }
+    }
+
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
@@ -1140,6 +1226,14 @@ impl Default for LightConfig {
             torus_zoom_steep_pitch_deg: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_steep_pitch_deg,
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
+            horizon: cubarium_voxel::registry::HorizonConfig::default().horizon,
+            horizon_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_worlds,
+            horizon_band_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_band_worlds,
+            horizon_limb_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_worlds,
+            horizon_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_worlds,
+            horizon_deep_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_worlds,
+            horizon_flat_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_worlds,
+            camera_pitch_min_deg: cubarium_voxel::registry::HorizonConfig::default().camera_pitch_min_deg,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,
             one_light_full_px: cubarium_voxel::registry::ShadeCapConfig::default().one_light_full_px,
@@ -1432,9 +1526,15 @@ pub fn load_models(cfg: &VoxelConfig) -> Option<std::sync::Arc<model::ModelLibra
 /// ([`cubarium_session::params::config_table`]).
 pub fn load_config(path: &Path) -> Result<VoxelConfig> {
     let table = config_table(path)?;
-    table
+    let cfg: VoxelConfig = table
         .try_into()
-        .with_context(|| format!("parsing the voxel config {}", path.display()))
+        .with_context(|| format!("parsing the voxel config {}", path.display()))?;
+    cfg.light
+        .horizon_config()
+        .check()
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+    Ok(cfg)
 }
 
 // --- The run -------------------------------------------------------------------------

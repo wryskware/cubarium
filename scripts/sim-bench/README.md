@@ -61,6 +61,22 @@ tick, or a device other than the RTX 5090 fails the run. The table reports the f
 device time, readback wait and each measured water CPU phase. Device time overlaps biology.
 Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
 
+On another host's card: `--water gpu --host vesper` runs on that host's labd lane (`"3080ti"`,
+config/lab/hosts.toml `gpu_lanes`) as one job that owns the host's threads, like the CPU bench: a
+shared lane task declaring `--vram-gb` (default 6) that labd admits while that plus 3 GiB is free,
+so it is not exclusive the way the 5090's timing phase is. The runner fails unless labd set the lane's
+`CUBARIUM_GPU` and selector and every arm reports that card. A host with no lane needs
+`--remote-gpu CARD:DEVICE` (outside labd's GPU guard); naming it for a host with a lane is refused.
+A basic-renders lane (eidolon's `"5600xt"`, labd's `BASIC_GPU_LANES`) is refused: `--water gpu --host
+eidolon` stops with an error, with or without `--remote-gpu`. `--water cpu` on eidolon is unchanged.
+
+On the MacBook: `--water cpu --host space-puter` builds the probe there (labd's toolchain, the macOS
+SDK environment, no release debug info) and runs every arm **unpinned** (macOS has no CPU affinity:
+no run-study slot; `table.txt` says "no CPU pinning (macOS)") at the host's 8 threads, with the job's
+memory capped at the host's `max_mem_gb`. Its numbers are a macOS reference, not comparable with a
+pinned Linux run's. `--water gpu --host space-puter` is refused: the renderer and the water need Metal
+work first.
+
 ## What it runs
 
 - **Probe:** `crates/cubarium/examples/gpu_water_probe.rs` (GPU-WATER-D's, extended here with

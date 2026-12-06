@@ -38,7 +38,8 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
             .then(x.1.x.total_cmp(&y.1.x))
             .then(x.1.z.total_cmp(&y.1.z))
     });
-    let route = fauna.lane(|cx| route_from(cx, i, view));
+    // HOUND-COST: `Route` no longer carries its start node and steps (no rule read them).
+    let route = fauna.lane(|cx| route_start(cx, i, view)).map(|s| (s.from, s.steps, s.route()));
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
             {
@@ -55,7 +56,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
                 feed: 1.0,
             });
         }
-        let goal = if let Some(r) = &route {
+        let goal = if let Some((_, _, r)) = &route {
             r.field
                 .keys()
                 .copied()
@@ -76,7 +77,7 @@ fn flower_ambush_eager(fauna: &mut Fauna, i: usize, view: &VoxelView<'_>) -> Opt
         };
         let Some((patch, node)) = goal else { continue };
         let go = match (&route, node) {
-            (Some(r), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, r.from, j, r.steps)),
+            (Some((from, steps, r)), Some(j)) => fauna.lane(|cx| waypoint(cx, i, &r.graph, *from, j, *steps)),
             _ => patch,
         };
         {
@@ -104,24 +105,24 @@ const H: u32 = 24;
 const D: u32 = 16;
 const SURFACE_Y: u32 = 3;
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 33
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n.max(1)
     }
-    fn unit(&mut self) -> f64 {
+    pub(super) fn unit(&mut self) -> f64 {
         self.next() as f64 / f64::from(1u32 << 31)
     }
 }
 
 /// A plain by day with a raised shelf (ground off some routes), bloomcrowns in flower,
 /// and lanternjaws among them.
-fn scene(seed: u64) -> (World, Flora, Fauna) {
+pub(super) fn scene(seed: u64) -> (World, Flora, Fauna) {
     let mut rng = Rng(seed);
     let mut world = World::empty(VoxelConfig {
         width: W,
@@ -167,7 +168,7 @@ fn scene(seed: u64) -> (World, Flora, Fauna) {
 }
 
 /// Everything the ambush may write, as text.
-fn state(fauna: &Fauna) -> String {
+pub(super) fn state(fauna: &Fauna) -> String {
     let mut routes: Vec<_> = fauna.pack_routes.iter().map(|(k, c)| (*k, c.checked, c.graph.faces.len())).collect();
     routes.sort();
     format!("{:?}\n{:?}\n{routes:?}", fauna.animals(), fauna.ledger)

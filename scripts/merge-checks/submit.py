@@ -2,6 +2,7 @@
 """Submit the merge checks for one commit to labd (scripts/merge-checks/README.md).
 
     scripts/merge-checks/submit.py <sha> [--name LABEL] [--base REF] [--render auto|yes|no]
+                                         [--gpu auto|5090|5080|3080ti|3070]
                                          [--godot-tree DIR] [--only JOB,...] [--dry-run]
 
 Prints one line per job: its name and labd's job id. Never waits: `lab wait <id>` (or one waiter
@@ -22,10 +23,17 @@ Jobs (LABEL defaults to mc-<sha8>):
 
 "Changed" is `git diff --name-only BASE SHA`, BASE defaulting to SHA's first parent (the previous
 main for a merge commit).
+
+The GPU jobs' card (--gpu). `auto` (the default, LAB-ANY-GPU 2026-12-06: "they shouldnt even be asking
+for a specific card.. the jobs should just be assigned"): the jobs ask labd for any card (gpu = true,
+shared, their VRAM peak) and labd gives each the first card that can run it when it starts
+(scripts/lab/README.md "Any card"); the card that looks open now is printed for information only. A card
+given by name (5090, 5080, 3080ti, 3070) is kept: such jobs never move.
 """
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -34,6 +42,14 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lab"))
+from labkit.core import GPU_DEVICES  # noqa: E402  (the lanes' selectors, one table for labd and here)
+
+GPU_VRAM_GB = 4        # the render and water jobs' declared VRAM
+RESERVE_GB = 3         # labd keeps this free on a card beside the declared peaks (labkit/gpuguard.py)
+# The fallback order (labkit/gpuguard.py FALLBACK_LANES): lane -> (host, card memory GB).
+FALLBACK = {"5080": ("desktop", 16), "3080ti": ("vesper", 16), "3070": ("wardian", 8)}
+ALLOW_5080 = Path("/build/cubarium-tools/allow-5080")
 
 # Crates whose tests are covered by another job, never the CPU suite: the renderer and the GPU
 # water (their tests open a device; the render and water jobs run them on the 5090), and the
@@ -78,8 +94,86 @@ def changed(repo, base, sha, paths):
     return [f for f in files if f.startswith(tuple(paths))]
 
 
-def specs(repo, sha, label, base, render, godot_tree, out):
+def free_gib(lane, address=None, run=subprocess.run):
+    """GiB free on a lane's card now (nvidia-smi; over ssh for a remote host), or None if unreadable."""
+    query = ["nvidia-smi", "--query-gpu=memory.free", "-i", "1" if lane == "5080" else "0",
+             "--format=csv,noheader,nounits"]
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", address, " ".join(query)] if address else query
+    try:
+        done = run(argv, capture_output=True, text=True, timeout=10)
+        return float(done.stdout.strip()) / 1024 if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def app_running(run=subprocess.run):
+    """The Godot app (run-game.sh: godot ... --path <repo>/game) is open: the 5080 is Wrysk's then."""
+    pattern = r"(^|/)(godot[^ /]*|Godot[^ /]*)([[:space:]]|$).*--path[ =]([^ ]*/)?game([[:space:]]|$)"
+    try:
+        return run(["pgrep", "-f", pattern], capture_output=True, text=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True   # unknown: keep off the display card
+
+
+def host_addresses():
+    """ssh address per host from labd's hosts.toml (LABD_HOSTS, else the repo's)."""
+    path = Path(os.environ.get("LABD_HOSTS") or main_checkout() / "config/lab/hosts.toml")
+    try:
+        hosts = tomllib.loads(path.read_text()).get("hosts", {})
+    except (OSError, ValueError):
+        return {}
+    return {name: h.get("address") or f"{name}.local" for name, h in hosts.items()}
+
+
+def choose_lane(vram=GPU_VRAM_GB, free=free_gib, app=app_running, allow=ALLOW_5080, addresses=None):
+    """(lane, why) for the GPU jobs at submit time (module docstring)."""
+    need = vram + RESERVE_GB
+    have = free("5090")
+    if have is not None and have >= need:
+        return "5090", f"the 5090 has {have:.1f} GiB free (needs {need:g})"
+    notes = [f"5090 {'unreadable' if have is None else f'{have:.1f} GiB free'}"]
+    addresses = host_addresses() if addresses is None else addresses
+    for lane, (host, size) in FALLBACK.items():
+        if need > size:
+            notes.append(f"{lane}: {need:g} GiB does not fit its {size} GB")
+            continue
+        if lane == "5080":
+            if not Path(allow).exists():
+                notes.append("5080: closed to agents (no allow-5080)")
+                continue
+            if app():
+                notes.append("5080: the Godot app is open")
+                continue
+        left = free(lane, None if lane == "5080" else addresses.get(host, f"{host}.local"))
+        if left is not None and left >= need:
+            return lane, f"{'; '.join(notes)}; the {lane} ({host}) has {left:.1f} GiB free"
+        notes.append(f"{lane}: {'unreachable' if left is None else f'{left:.1f} GiB free'}")
+    return "5090", f"{'; '.join(notes)}: no card has it now; labd waits on the 5090 and moves it when one does"
+
+
+def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=False):
     gpu = gpu_filter(repo, sha)
+    # The device jobs' lane. The RTX 5080 (Wrysk's display card) is for when ComfyUI fills the 5090:
+    # labd admits a 5080 task only while the Godot app is closed and the card has the declared memory
+    # plus 3 GiB free, one task at a time (no sharing on that lane).
+    # "3080ti" is vesper's card (Wrysk's laptop, an ssh host): for the cargo device jobs when the desktop
+    # is full. The godot job builds in one shared tree on the desktop, so it stays on the 5090.
+    # "3070" is wardian's card (the display PC, an ssh host), the same way (8 GB).
+    remote = card in ("3080ti", "3070")
+    # `any`: labd places each job on a card (no selector here: labd sets the card's). A card the
+    # caller named stays named (gpu_fallback = false: labd never moves it).
+    if card == "any":
+        lane = {"gpu": True, "gpu_share": True}
+    elif card == "5090":
+        lane = {"gpu": "5090", "gpu_share": True, "gpu_fallback": not named}
+    else:
+        lane = {"gpu": card}
+    if remote:
+        lane["hosts"] = [FALLBACK[card][0]]
+    godot_lane = {"gpu": "5090", "gpu_share": True} if remote else lane
+    # Hosted device fixtures refuse the display card unless the test lane is named as well.
+    lane_env = {} if card == "any" else {
+        "MESA_VK_DEVICE_SELECT": GPU_DEVICES[card], **({"CUBARIUM_TEST_GPU_LANE": card} if card != "5090" else {})}
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -97,15 +191,15 @@ def specs(repo, sha, label, base, render, godot_tree, out):
         "cargo", "check", "--workspace", "--release", "--lib", "--bins", "--examples"])
     script = out / "godot-shell.sh"
     s["godot"] = {
-        "kind": "command", "gpu": "5090", "gpu_share": True, "vram_gb": 4,
+        "kind": "command", **godot_lane, "vram_gb": 4,
         "threads": 8, "mem_gb": 16, "l3": True, "local_only": True, "cwd": str(godot_tree),
         "timeout_h": 1, "est_h": 0.4, "priority": 10, "done_marker": "DONE", "fail_marker": "FAILED",
-        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8", "MESA_VK_DEVICE_SELECT": "10de:2b85!"},
+        "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8",
+                **({"MESA_VK_DEVICE_SELECT": "10de:2b85!"} if remote else lane_env)},
         "prebuild": ["bash", str(script), "build", sha, "{out}"],
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
-    gpu_test = dict(cargo_test, gpu="5090", gpu_share=True, vram_gb=4, mem_gb=24,
-                    env={"MESA_VK_DEVICE_SELECT": "10de:2b85!"})
+    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env=lane_env)
     render_hits = changed(repo, base, sha, RENDER_PATHS)
     water_hits = changed(repo, base, sha, WATER_PATHS)
     notes = {}
@@ -137,6 +231,9 @@ def main():
     ap.add_argument("--render", choices=["auto", "yes", "no"], default="auto",
                     help="the render and water jobs: by changed paths (auto), always, or never")
     ap.add_argument("--godot-tree", help="the Godot job's worktree (default <main>/.claude/worktrees/pm-shell)")
+    ap.add_argument("--gpu", choices=["auto", "5090", "5080", "3080ti", "3070"], default="auto",
+                    help="the card for the godot, render and water jobs: auto (default) asks labd for any card "
+                         "(labd places each job when it starts); a named card is kept (benches, a feature)")
     ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS))
     ap.add_argument("--dry-run", action="store_true", help="write and print the specs, submit nothing")
     a = ap.parse_args()
@@ -157,8 +254,14 @@ def main():
     # The Godot job runs this copy: the tree that submitted may be gone by the time it starts.
     shutil.copy2(HERE / "godot-shell.sh", out / "godot-shell.sh")
 
-    s, notes = specs(repo, sha, label, base, a.render, tree, out)
+    card, named = a.gpu, a.gpu != "auto"
     only = set(a.only.split(",")) if a.only else None
+    if not named:
+        card = "any"
+        if only is None or only & {"godot", "render", "water"}:
+            looks, why = choose_lane()
+            print(f"{label}: GPU jobs ask labd for any card (open now: the {looks}; {why})")
+    s, notes = specs(repo, sha, label, base, a.render, tree, out, card, named)
     if only and not only <= set(JOBS):
         sys.exit(f"submit.py: --only takes {','.join(JOBS)}")
     lab = HERE.parent / "lab" / "lab"

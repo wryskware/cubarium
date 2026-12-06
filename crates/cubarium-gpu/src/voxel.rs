@@ -1089,6 +1089,12 @@ pub struct VoxelParams {
     pub torus_zoom_haze_fraction: f32,
     /// Enable torus distance haze; off also disables the old base haze.
     pub torus_haze_enabled: bool,
+    /// HORIZON: where a torus's copies stop and how the land ends
+    /// ([`crate::wgpu_backend::render_core::horizon`]); `Today` keeps the torus haze alone.
+    pub horizon: crate::wgpu_backend::render_core::horizon::Horizon,
+    /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
+    /// it). 5 was the only limit before.
+    pub camera_pitch_min_deg: f32,
     /// Terrain cap threshold, zero to disable. A one-light budget uses target pixels up
     /// to one pixel. Other budgets scale the threshold from a 1080p reference height.
     pub shade_cap_under_px: f32,
@@ -1251,6 +1257,29 @@ impl VoxelParams {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        use crate::wgpu_backend::render_core::camera::{PITCH_FLOOR, PITCH_MAX};
+        let h = &self.horizon;
+        if ![h.distance_worlds, h.band_worlds, h.limb_worlds, h.curve_worlds, h.deep_curve_worlds, h.flat_worlds]
+            .iter().all(|v| v.is_finite() && *v >= 0.0) || h.distance_worlds <= 0.0 {
+            bail!("the horizon's distances must be finite and nonnegative, its draw distance positive");
+        }
+        // A fade wider than the draw distance would start behind the eye
+        // (`Horizon::haze_depths` clamps its start to 0): the land would fade from the eye out.
+        use crate::wgpu_backend::render_core::horizon::LandEnd;
+        let fade = match h.end {
+            LandEnd::Haze => Some(("haze band", h.band_worlds)),
+            LandEnd::CurveHaze => Some(("limb fade", h.limb_worlds)),
+            LandEnd::Today | LandEnd::Curve | LandEnd::CurveDeep => None,
+        };
+        if let Some((what, worlds)) = fade {
+            if worlds > h.distance_worlds {
+                bail!("the horizon's {what} ({worlds} map widths) is longer than its draw distance ({} map widths)",
+                    h.distance_worlds);
+            }
+        }
+        if !self.camera_pitch_min_deg.is_finite() || !(PITCH_FLOOR..PITCH_MAX).contains(&self.camera_pitch_min_deg) {
+            bail!("camera_pitch_min_deg must be in [{PITCH_FLOOR}, {PITCH_MAX})");
+        }
         if !self.torus_haze_start_worlds.is_finite() || self.torus_haze_start_worlds < 0.0 {
             bail!("torus_haze_start_worlds must be finite and nonnegative");
         }
@@ -2732,6 +2761,8 @@ pub(crate) mod tests {
             torus_zoom_steep_pitch_deg: 75.0,
             torus_zoom_haze_fraction: 0.9,
             torus_haze_enabled: true,
+            horizon: crate::wgpu_backend::render_core::horizon::Horizon::default(),
+            camera_pitch_min_deg: crate::wgpu_backend::render_core::camera::PITCH_MIN,
             shade_cap_under_px: 1.0,
             shade_cap_texels: 3, // Reference fixture for the legacy three-texel cap.
             one_light_full_px: 0.8,

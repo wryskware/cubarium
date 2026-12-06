@@ -189,7 +189,8 @@ fn vanish_running_a_removal_while_the_world_runs_still_fades() {
 }
 
 /// **Many removals in one edit, the world paused** (a brush or a clear): four more stands
-/// (velvetpads on the floor) beside the vaulttree, and the browser, all in the picture; then
+/// (bloomcrowns on the floor: stands drawn as plants, not a ground cover the cover looks
+/// draw) beside the vaulttree, and the browser, all in the picture; then
 /// every stand and the animal are removed and posted in one paused period. Within the
 /// frame bound no texel of the whole picture is a plant (kind 2) or a figure (kind 3).
 #[test]
@@ -201,7 +202,7 @@ fn vanish_paused_many_removed_in_one_edit_leave_the_whole_picture() {
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let Some((host, mut s)) = live_scene("vanish-many") else { return };
     for x in [16, 20, 24, 28] {
-        s.flora.place_plant(&s.world, Species::Velvetpad, Site { x, y: 1, z: 8 }, PlantStage::Mature).expect("fixture: a velvetpad");
+        s.flora.place_plant(&s.world, Species::Bloomcrown, Site { x, y: 1, z: 8 }, PlantStage::Mature).expect("fixture: a bloomcrown");
     }
     s.moved();
     host.free_set_focus([22.0, 2.0, 8.0]);
@@ -216,7 +217,7 @@ fn vanish_paused_many_removed_in_one_edit_leave_the_whole_picture() {
         (p > 0 && f > 0).then_some(())
     });
     let ids: Vec<u64> = s.flora.view().stands.iter().map(|st| st.id).collect();
-    assert!(ids.len() >= 5, "fixture: the vaulttree and four velvetpads: {ids:?}");
+    assert!(ids.len() >= 5, "fixture: the vaulttree and four bloomcrowns: {ids:?}");
     for id in ids {
         s.flora.remove_stand(&s.world, id).expect("fixture: a stand removed");
     }

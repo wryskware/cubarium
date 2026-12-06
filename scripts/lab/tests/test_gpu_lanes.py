@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -108,41 +109,39 @@ class NamedLaneTests(guard.GuardCase):
         self.assertEqual(self.kills(), [("kill", ["u-display-t"], 10.0)])
         self.assertIn("cannot sample", self.row("display", "t")["reason"])
 
-    def test_gpu1_xid_persists_hold_until_explicit_resume_and_compute_keeps_running(self):
+    def test_gpu1_xid_is_a_note_on_the_display_lane_in_both_status_views(self):
+        self.now[0] = time.time()   # the status notes cover the last day by the wall clock
         self.running("compute", "t", 1, gpu=True)
         self.running("display", "t", 1, gpu="5080", vram_gb=2)
         self.kernel.lines = [guard.XID_LINE.replace("0000:01:00", "0000:03:00")]
         self.d.gpu.tick()
         self.assertEqual(self.state("compute", "t"), "running")
-        self.assertEqual(self.state("display", "t"), "failed")
-        self.assertEqual(list(self.d.gpu.holds()), ["desktop-5080"])
-        self.d.gpu = GpuGuard(self.d, kernel=self.kernel)  # hold restored from sqlite
-        self.pending_gpu("display-next", "5080")
-        self.d.schedule()
-        self.assertIn("lab gpu resume", self.row("display-next", "t")["reason"])
+        self.assertEqual(self.state("display", "t"), "running")
+        self.assertEqual(self.d.gpu.noted_lanes(), {"desktop-5080"})
+        self.assertEqual(self.d.gpu.holds(), {})
         argv = ["--state", str(self.paths.state), "--cache", str(self.paths.cache), "--runs", str(self.paths.runs),
                 "--hosts", str(self.paths.hosts)]
         for command in (["gpu", "status"], ["status"]):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(argv + command), 0)
-            self.assertIn("desktop-5080: HELD", out.getvalue())
+            self.assertIn("note: GPU fault", out.getvalue())
+            self.assertIn("on desktop-5080 (kernel)", out.getvalue())
+            self.assertNotIn("HELD", out.getvalue())
             self.assertIn("desktop-5090: open; running compute/t", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(argv + ["gpu", "resume", "desktop-5080"]), 0)
-        self.d.controls()
-        self.d.schedule()
-        self.assertEqual(self.state("display-next", "t"), "running")
 
-    def test_gpu0_xid_leaves_display_lane_running(self):
+    def test_gpu0_xid_is_noted_on_the_compute_lane_and_both_lanes_run_on(self):
         self.running("compute", "t", 1, gpu="5090")
         self.running("display", "t", 1, gpu="5080", vram_gb=2)
         self.kernel.lines = [guard.XID_LINE]
         self.d.gpu.tick()
         self.assertEqual(self.state("display", "t"), "running")
-        self.assertEqual(self.state("compute", "t"), "failed")
-        self.assertEqual(list(self.d.gpu.holds()), ["desktop"])
-        self.d.gpu.resume("desktop-5090")
+        self.assertEqual(self.state("compute", "t"), "running")
+        self.assertEqual(self.d.gpu.noted_lanes(), {"desktop"})
+        self.assertEqual(self.d.gpu.holds(), {})
+        self.d.gpu.resume("desktop-5090")   # a harmless no-op
         self.assertEqual(self.d.gpu.holds(), {})
 
     def test_old_true_and_named_specs_plan_and_prepare_exact_device_env(self):

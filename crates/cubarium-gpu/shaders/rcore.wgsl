@@ -67,6 +67,9 @@ struct CoreCam {
                          // (0 today's by world z, 1 by view distance); torus x/z are ground thresholds, y the fade exponent,
                          // w the ray cutoff (0 keeps unculled work for timing)
     opts2: vec4<u32>,    // RC-WATER: water on; its surface smooth (1) or by texel (0); RC-STREAM: falling water look (0 flat, 1 A, 2 B, 3 C); -
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (a point d voxels from the
+                         // focus over the ground is drawn k max(0, d - flat)^2 lower; k 0 flat)
+    bendPrev: vec4<f32>, // the same, last frame (in this frame's coordinates)
 }
 
 @group(1) @binding(0) var<uniform> cam: CoreCam;
@@ -338,6 +341,16 @@ fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, radius: f32) -> f32 
     let discriminant = b * b - a * c;
     if (discriminant < 0.0) { return 0.0; }
     return max(0.0, (-b + sqrt(discriminant)) / a);
+}
+// HORIZON: how far bend `b` (`CoreCam::bend`'s layout) draws world point `p` below itself.
+fn rcBendDrop(b: vec4<f32>, p: vec3<f32>) -> f32 {
+    let e = max(length(p.xz - b.xy) - b.w, 0.0);
+    return b.z * e * e;
+}
+// HORIZON: where world point `p` is drawn this frame (`horizon::Bend::bent`). Every depth a
+// pass writes and every picture point it projects is the drawn point's, as the raster's.
+fn rcBent(p: vec3<f32>) -> vec3<f32> {
+    return vec3(p.x, p.y - rcBendDrop(cam.bend, p), p.z);
 }
 fn rcFullHaze(distance: f32) -> f32 {
     if (!WRAP_Z || !HAZE_ON || cam.haze.z <= 0.0 || distance <= cam.haze.x) { return 0.0; }
@@ -857,6 +870,266 @@ struct Shade {
     bands: u32,
 }
 
+// GRASS-6: the meadow's wind (Wrysk, 2026-12-04: "the motion being uniform looks weird.. if
+// the motion is not quite uniform, and sheen folows from how much displacement is made, then
+// it falls out naturally"). Layers of gradient noise drifting downwind (+x) at different
+// speeds. Each layer's lattice makes whole cells around both wrapped axes and its drift whole
+// laps of the world in the clock word's MEADOW_CLOCK_S (word 27 wraps there), so the field is
+// continuous across the world's and the clock's seams and repeats only after 68 minutes.
+const MEADOW_CLOCK_S = 4096.0;
+
+// A lattice point's gradient, each component -1..1 from one hash (no trigonometry: the
+// field runs on every meadow vertex).
+fn rcMeadowHash(i: vec2u, seed: u32) -> vec2f {
+    var h = i.x*0x8da6b343u ^ i.y*0xd8163841u ^ seed*0xcb1ab31fu;
+    h = (h ^ (h >> 15u))*0x2c1b3c6du;
+    h = (h ^ (h >> 12u))*0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return vec2f(vec2u(h & 0xffffu, h >> 16u)) * (2.0/65535.0) - 1.0;
+}
+
+// One periodic gradient-noise layer, about -1..1 (spread 0.29): lattice cells about `cell`
+// world cells (x along the wind, y across), drifting `velocity` cells a second. The lattice
+// wraps in integers, exactly at the world's seams, with one remainder per axis.
+fn rcMeadowNoise(p: vec2f, extent: vec2f, t: f32, cell: vec2f, velocity: vec2f, seed: u32) -> f32 {
+    let n = max(vec2(1.0), round(extent/cell));
+    let laps = round(velocity*MEADOW_CLOCK_S/extent);
+    let q = p*n/extent - n*fract(laps*(t/MEADOW_CLOCK_S));
+    let i = floor(q);
+    let f = q - i;
+    let m = vec2i(n);
+    let r = vec2i(i) % m;
+    let i0 = vec2u(select(r, r + m, r < vec2(0)));
+    let i1 = select(i0 + 1u, vec2(0u), i0 + 1u >= vec2u(m));
+    let u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
+    let a = mix(dot(rcMeadowHash(i0, seed), f), dot(rcMeadowHash(vec2(i1.x, i0.y), seed), f - vec2(1.0, 0.0)), u.x);
+    let b = mix(dot(rcMeadowHash(vec2(i0.x, i1.y), seed), f - vec2(0.0, 1.0)), dot(rcMeadowHash(i1, seed), f - 1.0), u.x);
+    return 1.63*mix(a, b, u.y);
+}
+
+// The lean at unit strength, a vector in the ground plane (x downwind), 0 (still) to 1. Gust
+// patches: two layers of different size and speed (lattice longer across the wind, so a
+// patch reads as a broken front) whose sum forms, drifts and fades patches at uneven
+// intervals; a broad slow layer decides where gusts run strong and adds a little steady lean
+// there; a fine layer is the idle sway between gusts; the broad layers turn the lean up to
+// about 15 degrees off downwind.
+fn rcMeadowField(p: vec2f, extent: vec2f, t: f32) -> vec2f {
+    let front = rcMeadowNoise(p, extent, t, vec2(26.0, 44.0), vec2(7.0, 0.75), 1u);
+    let quick = rcMeadowNoise(p, extent, t, vec2(14.0, 23.0), vec2(9.5, -1.0), 2u);
+    let broad = rcMeadowNoise(p, extent, t, vec2(71.0, 97.0), vec2(4.0, 0.5), 3u);
+    let idle = rcMeadowNoise(p, extent, t, vec2(6.0, 7.0), vec2(3.0, 0.0), 4u);
+    let gust = smoothstep(-0.22, 0.42, 0.65*front + 0.35*quick) * smoothstep(-0.7, 0.3, broad);
+    let s = 0.10*clamp(0.5 + 0.5*idle, 0.0, 1.0) + 0.15*smoothstep(-0.6, 0.6, broad) + 0.75*gust;
+    return s*normalize(vec2(1.0, 0.18*broad - 0.12*quick));
+}
+
+// This frame's lean at `p`: the field times the weather's strength (word 28). The painted
+// specimens before AG-8 (word 31 clear) keep their single regular wave along +x.
+fn rcMeadowWind(p: vec2<f32>) -> vec2<f32> {
+    var w = vec2(0.0);
+    if (rcExtra[28] != 0u) {
+        // The fine vertex stage also samples this field, before terrain's rcSetup.
+        let extent = vec2<f32>(vec2u(rcExtra[29], rcExtra[30]));
+        if (rcExtra[31] != 0u) {
+            w = rcMeadowField(p, extent, rxF(27u)) * rxF(28u);
+        } else {
+            let cycles = max(vec2(1.0), round(extent / vec2(29.0, 71.0)));
+            let phase = dot(p / extent, cycles) + 0.24*sin(6.2831853*p.y/extent.y*3.0) - rxF(27u)*0.125;
+            w = vec2(smoothstep(-0.45, 0.85, cos(6.2831853*phase)) * rxF(28u), 0.0);
+        }
+    }
+    return w;
+}
+
+// GRASS-6: the sheen falls out of the displacement. A blade's lean (tip travel per unit of
+// height) is MEADOW_TIP_TRAVEL times |wind|, so |wind| measures how far it is bent; the sheen
+// is that times the gain `sheen` (word 32): none where the grass stands upright, most where a
+// gust bends it furthest, and more in livelier weather with no other term. COVER-MERGE: up to
+// a unit lean (a breezy gust crest) it is exactly the gain's; beyond, it eases toward the
+// ceiling `sheen_ceiling` (word 35) with a continuous slope, so lively gusts saturate softly
+// instead of clipping to white.
+fn rcMeadowSheen(wind: vec2<f32>) -> f32 {
+    let gain = rxF(32u);
+    let ceiling = rxF(35u);
+    let x = gain * length(wind);
+    let knee = min(gain, ceiling);
+    let room = max(ceiling - knee, 1e-4);
+    let soft = knee + (ceiling - knee) * (1.0 - exp(-(x - knee) / room));
+    return clamp(select(soft, x, x <= knee), 0.0, 1.0);
+}
+
+// The lean shows the blade's lighter side: its OWN colour lifted (word 33) and paled a little
+// toward its own grey (word 34) by the sheen, so differently coloured patches keep their hues.
+fn rcMeadowSheenColour(rgb: vec3<f32>, s: f32) -> vec3<f32> {
+    let grey = vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(rgb, mix(rgb, grey, rxF(34u)) * (1.0 + rxF(33u)), s);
+}
+
+fn rcMeadowGround(body: vec3<f32>, c: vec3<i32>, surface: vec2<f32>) -> vec3<f32> {
+    let base = rcExtra[26];
+    let col = u32(wrapZ(c.z)*W + wrapX(c.x));
+    let last = base + rcExtra[base + col + 1u];
+    var rgba = 0u;
+    var quarters = false;
+    for (var i = base + rcExtra[base + col]; i < last; i += 2u) {
+        let y = rcExtra[i];
+        if ((y & 0x7fffffffu) == u32(c.y)) {
+            rgba = rcExtra[i+1u];
+            // LOOK-MOSS: a quarter-painted support points at its sixteen samples.
+            if ((y >> 31u) != 0u) {
+                quarters = true;
+                let at = vec2u(clamp((surface - vec2f(c.xz)) * 4.0, vec2f(0.0), vec2f(3.0)));
+                rgba = rcExtra[base + rgba + at.y * 4u + at.x];
+            }
+            break;
+        }
+    }
+    var result = body;
+    if (rgba != 0u) {
+        let rgb = vec3<f32>(vec3(rgba >> 16u, rgba >> 8u, rgba) & vec3u(255u)) / 255.0;
+        let layered = rcExtra[31] != 0u;
+        let at = select(vec2<f32>(c.xz) + 0.5, surface, layered);
+        // Moss (quarter paint) does not move in the wind: no lean, no sheen.
+        var wind = vec2(0.0);
+        if (!quarters) { wind = rcMeadowWind(at); }
+        let paint = rcMeadowSheenColour(rcLinear(rgb) * (1.0 + select(0.19, 0.10, layered)*length(wind)), rcMeadowSheen(wind));
+        result = mix(body, paint, f32(rgba >> 24u)/255.0);
+    }
+    return result;
+}
+
+// ROCK-LOOK (`render_core/rock_look.rs`): bare rock's look, scene words 36..50. Word 36 zero
+// (today's look, no strata) leaves rock as it is. `sky`: a rock top with no solid cell over
+// it; `side`: a side face. `q`: the face texel's centre in wrapped world coordinates; `pc`:
+// the same in the camera's (for the strata's fade). Every pattern is a function of world
+// position at the texel's centre, so it is anchored to the world and cannot crawl. One exit.
+fn rcRockLook(base: vec3<f32>, x: i32, y: i32, z: i32, sky: bool, side: bool, q: vec3<f32>,
+              pc: vec3<f32>) -> vec3<f32> {
+    let mode = rcExtra[36];
+    var out = base;
+    let strata = (mode & 4u) != 0u;
+    let beds = (mode >> 8u) & 7u;
+    if ((mode & 1u) != 0u && (sky || strata || (side && beds != 0u))) {
+        let cap = vec3(rxF(37u), rxF(38u), rxF(39u));
+        let second = vec3(rxF(41u), rxF(42u), rxF(43u));
+        let amp = rxF(44u);
+        var rock = base;
+        if (strata) {
+            // Bands by world height: a band is three voxels thick, its floor stepped by one
+            // voxel in blocks of 8 x 8 columns (faulted beds), and each band one of three
+            // tones between rock and the light bands' colour.
+            let shift = i32(cellHash(x >> 3, 0, z >> 3, 7) & 1u);
+            let bed = (y + shift) / 3;
+            let tone = f32(cellHash(0, bed, 0, 11) % 3u) * 0.5;
+            rock = mix(base, second, tone * amp);
+        }
+        if (sky) {
+            rock = mix(rock, cap, rxF(40u));
+            if ((mode & 2u) != 0u) {
+                // Grain: each voxel its own tone within +-amp, and a share (word 45) a pale
+                // fleck. The fleck draw takes the hash's byte with its low three bits on top,
+                // so a share of 1/8 flecks exactly the voxels the grain look always did.
+                let h = cellHash(x, y, z, 5);
+                let t = f32(h & 255u) / 255.0 * 2.0 - 1.0;
+                let k = (h >> 8u) & 255u;
+                let draw = ((k & 7u) << 5u) | (k >> 3u);
+                rock = select(rock * (1.0 + amp * t), second, f32(draw) < rxF(45u) * 256.0);
+            }
+        }
+        if (side && beds != 0u) {
+            rock = rcRockBeds(rock, beds, q, pc);
+        }
+        out = rock;
+    }
+    return out;
+}
+
+// ROCK-BLEND: a hash as a number in [-1, 1].
+fn rcUnit(h: u32) -> f32 {
+    return f32(h & 65535u) / 32767.5 - 1.0;
+}
+
+// ROCK-BLEND: smooth value noise in [-1, 1] over the ground plane, a lattice about `cell`
+// voxels apart. Seamless on any map: along an axis that wraps, the lattice is a whole number
+// of steps round the world (the step nearest `cell` that divides the lap, at least one step a
+// lap), and a corner is keyed on its step round the lap. Where `cell` divides the lap the step
+// is `cell` and a corner's key its wrapped cell, as before.
+fn rcBedNoise(x: f32, z: f32, cell: i32, salt: i32) -> f32 {
+    let nx = max(1, i32(round(f32(W) / f32(cell))));
+    let sx = f32(W) / f32(nx);
+    let nz = max(1, i32(round(f32(D) / f32(cell))));
+    let sz = select(f32(cell), f32(D) / f32(nz), WRAP_Z);
+    let gx = floor(x / sx);
+    let gz = floor(z / sz);
+    let fx = x / sx - gx;
+    let fz = z / sz - gz;
+    let x0 = wrapMod(i32(gx), nx) * cell;
+    let x1 = wrapMod(i32(gx) + 1, nx) * cell;
+    let z0 = select(i32(gz), wrapMod(i32(gz), nz), WRAP_Z) * cell;
+    let z1 = select(i32(gz) + 1, wrapMod(i32(gz) + 1, nz), WRAP_Z) * cell;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let a = mix(rcUnit(cellHash(x0, 0, z0, salt)), rcUnit(cellHash(x1, 0, z0, salt)), ux);
+    let b = mix(rcUnit(cellHash(x0, 0, z1, salt)), rcUnit(cellHash(x1, 0, z1, salt)), ux);
+    return mix(a, b, uz);
+}
+
+// ROCK-BLEND: where bed `k`'s floor lies on the wandered height axis, beds `t` voxels apart
+// on average: within 0.35 t of k t, so the floors stay in order and beds run 0.3 t to 1.7 t.
+fn rcBedFloor(k: i32, t: f32, salt: i32) -> f32 {
+    return (f32(k) + 0.35 * rcUnit(cellHash(0, k, 0, salt))) * t;
+}
+
+// ROCK-BLEND: fine strata on a rock side (`RockStrata`; `beds` 1 seams, 2 bands, 3 veins),
+// one face texel thick, at the texel centre `q` (wrapped world coordinates). The beds lie on
+// a height axis that wanders up to about 2.4 voxels across the map, so no line runs ruler
+// straight; a seam or vein is the texel row its bed's floor falls in; some floors draw none,
+// and a drawn one pinches out along its length. Faded out by `pc`'s distance where a texel,
+// as a side is seen, is under two pixels tall, so it never flickers below a pixel. One exit.
+fn rcRockBeds(rock: vec3<f32>, beds: u32, q: vec3<f32>, pc: vec3<f32>) -> vec3<f32> {
+    let depth = max(dot(pc - rcEye(), cam.fwd.xyz), 0.0);
+    let foot = length(cam.originY.xyz)
+        + length(cam.dirY.xyz) * depth / max(abs(dot(cam.dir.xyz, cam.fwd.xyz)), 1e-6);
+    let tall = sqrt(max(1.0 - cam.fwd.y * cam.fwd.y, 0.0)) / f32(S);
+    let fade = smoothstep(1.0, 2.0, tall / max(foot, 1e-6));
+    let strength = rxF(46u) * fade;
+    var out = rock;
+    if (strength > 0.0) {
+        let yb = q.y + 2.0 * rcBedNoise(q.x, q.z, 64, 31) + 0.45 * rcBedNoise(q.x, q.z, 16, 32);
+        let halfTexel = 0.5 / f32(S);
+        let colour = vec3(rxF(47u), rxF(48u), rxF(49u));
+        if (beds == 2u) {
+            // Bands: beds about 0.9 voxels thick, each its own tone, drifting along it; one in
+            // four a bed of rock's own tone.
+            let t = 0.9;
+            let k = i32(floor(yb / t));
+            let bed = select(k, k - 1, yb < rcBedFloor(k, t, 33));
+            let id = select(bed, bed + 1, yb >= rcBedFloor(k + 1, t, 33));
+            let h = cellHash(0, id, 0, 34);
+            let drift = 0.6 * rcBedNoise(q.x, q.z, 32, 35 + (id & 7));
+            let tone = select(clamp(rcUnit(h) + drift, -1.0, 1.0), 0.0, (h >> 16u) % 4u == 0u);
+            out = rock * (1.0 + 0.4 * strength * tone);
+        } else {
+            // Seams (dark, a floor every 2.6 voxels, half drawn) or veins (pale, every 3.6,
+            // 4 in 10): the texel row a drawn floor falls in, where the floor's own noise
+            // along it is above zero (about half its length).
+            let vein = beds == 3u;
+            let t = select(2.6, 3.6, vein);
+            let share = select(0.5, 0.4, vein);
+            let k = i32(floor(yb / t));
+            let lo = rcBedFloor(k, t, 36);
+            let hi = rcBedFloor(k + 1, t, 36);
+            let id = select(k + 1, k, abs(yb - lo) <= abs(yb - hi));
+            let floorY = select(hi, lo, id == k);
+            let drawn = rcUnit(cellHash(0, id, 0, 37)) * 0.5 + 0.5 < share;
+            let on = drawn && abs(yb - floorY) < halfTexel
+                && rcBedNoise(q.x, q.z, 16, 38 + (id & 7)) > 0.0;
+            out = select(rock, mix(rock, colour, strength), on);
+        }
+    }
+    return out;
+}
+
 fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: bool) -> vec3<f32> {
     let xw = wrapX(c.x);
     let zw = wrapZ(c.z);
@@ -870,7 +1143,13 @@ fn rcFaceMaterial(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, openUp: b
     } else {
         tdv = f.dv * RISE / S;   // a top slot holds RISE rows
     }
-    var body = blockBody(v, faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv));
+    var base = faceBase(v, m, slot, xw, c.y, zw, select(0, 1, !side), f.du, tdv);
+    if (m == 2 && builtOf(v) == 0) {
+        let q = vec3(f32(xw), f32(c.y), f32(zw)) + (f.pc - vec3<f32>(c));
+        base = rcRockLook(base, xw, c.y, zw, n.y > 0 && openUp, side, q, f.pc);
+    }
+    var body = blockBody(v, base);
+    if (n.y > 0 && rcExtra[26] != 0u) { body = rcMeadowGround(body, c, f.pc.xz); }
     if (n.y > 0) { body *= rcThin(c + up).y; }   // a film over the top (RC-WATER)
     if (EDGE_MODE != 0u && m != 0 && u.roofK.z > 0.0) {
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));

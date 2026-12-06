@@ -90,7 +90,7 @@ const FLOOR_Y: i32 = 3;
 /// original one below, unchanged; [`Landform::Staged`] is [`staged`], relief in metres.
 /// A terrarium's build report comes back; the other generators report nothing.
 pub fn landform(world: &mut World) -> Option<crate::terrarium::Report> {
-    match world.config.landform.clone() {
+    let report = match world.config.landform.clone() {
         Landform::Ridge => {
             ridge(world);
             None
@@ -101,7 +101,11 @@ pub fn landform(world: &mut World) -> Option<crate::terrarium::Report> {
         }
         Landform::Terrarium(t) => Some(crate::terrarium::build(world, &t)),
         Landform::Planned(p) => { crate::terrain_plan::finish::install(world, &p); None },
-    }
+    };
+    // Whatever the generator, the bare rock `[world.exposed_rock]` asks for (none by
+    // default, and then nothing is touched).
+    crate::exposed_rock::expose(world);
+    report
 }
 
 /// The original feature-guided generator: one broad ridge, one receiving basin, the

@@ -40,6 +40,8 @@ pub mod fine;
 pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;
+pub mod meadow;
+pub mod rock_look;
 pub mod life;
 mod layer_b;
 mod vine_bounds;
@@ -54,6 +56,7 @@ pub mod plan_marks;
 pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
+pub mod horizon;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -181,6 +184,9 @@ pub struct CoreLook {
     pub far_cover: Option<life::plant_far::FarSettings>,
     /// Today's haze by world z.
     pub haze: bool,
+    /// HORIZON: where a torus's copies stop and how the land ends there ([`horizon`]);
+    /// `Today` (the default) is the torus haze alone, as before. Rings ignore it.
+    pub horizon: horizon::Horizon,
     pub aa: Antialias,
     /// Skip empty bricks (off walks every cell: a check that skipping changes nothing).
     pub skip: bool,
@@ -222,6 +228,11 @@ pub struct CoreLook {
     pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
+    /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
+    pub meadow: meadow::MeadowLook,
+    /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockDraw`]): Wrysk's cap-grain by
+    /// default (ROCK-BLEND); [`rock_look::RockDraw::TODAY`] is the picture before it.
+    pub rock: rock_look::RockDraw,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -354,6 +365,7 @@ impl CoreLook {
             vine_limits: None,
             far_cover: None,
             haze: true,
+            horizon: horizon::Horizon::TODAY,
             aa: Antialias::Adaptive { threshold: DEFAULT_THRESHOLD },
             skip: true,
             water: true,
@@ -375,6 +387,8 @@ impl CoreLook {
             shadow_hold_tiles: true,
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
+            meadow: meadow::MeadowLook::DEFAULT,
+            rock: rock_look::RockDraw::DEFAULT,
         }
     }
 }
@@ -850,6 +864,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
+    prev_bend: Option<horizon::Bend>,
     temporal_pipes: temporal::Pipelines,
     fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
@@ -860,9 +876,12 @@ pub struct RenderCore {
     /// so the atmosphere, particles and bloom draw from the centred camera.
     cam_centred: wgpu::Buffer,
     /// TAA-2: the frame clock and fine clock the last temporal frame drew at (the life clock),
-    /// and its figures' version (RESOLVE-DEFAULT).
-    life_clock: Option<(crate::voxel::FrameClock, f64, u64)>,
+    /// and its figures' version (RESOLVE-DEFAULT); WIND-PAUSE: and the meadow's wind clock.
+    life_clock: Option<(crate::voxel::FrameClock, f64, u64, f64)>,
     fine_clock: f64,
+    /// WIND-PAUSE: the meadow wind's clock (seconds), apart from the fine pass's: the app
+    /// holds it while the world is paused ([`Self::set_meadow_clock`]).
+    meadow_clock: f64,
     /// RESOLVE-LEVELS: pick fine levels by the render target's pixels, as before the fix
     /// (`CUBARIUM_LEVELS_BY=render`; the bench's `app_default_render_levels` arm). Off: by the
     /// output picture's.
@@ -933,6 +952,11 @@ pub struct RenderCore {
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
     presentation_clock: screen_water::weather::PresentationClock,
+    /// GRASS-5: the meadow's own eased weather, its fixed strength when a capture gives one
+    /// ([`RenderCore::set_meadow`]), and the strength the last frame drew.
+    meadow_weather: screen_water::weather::WeatherState,
+    meadow_wind: Option<f32>,
+    meadow_strength: f32,
 }
 
 /// RTX-APP: the hardware sun's pipelines once handed in, the acceleration structures over
@@ -952,6 +976,9 @@ struct HardwareSun {
     /// WARM-KEY: the terrain quads a frame of the first build makes (`None`:
     /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]; 0: all at once).
     first_quads: Option<u64>,
+    /// TRACED-PACE: the CPU time of the last mesh frame's hardware sun step (the structures'
+    /// sync and the shade passes' swap, [`RenderCore::hardware_sun_frame`]), ms.
+    frame_ms: f64,
 }
 
 #[cfg(feature = "rtx")]
@@ -990,7 +1017,7 @@ enum MeshStale {
 /// `rcore.wgsl`'s `CoreCam` block, bytes: the one size every primary binds and writes (the
 /// mesh primary's own camera buffer too; `core_cam_matches_the_shader` checks it against the
 /// shader's struct).
-pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16;
+pub(crate) const CAM_BYTES: u64 = 7 * 16 + 64 + 16 + 16 + 16 + 2 * 16;
 const REGION_STRIDE: u64 = 256;
 const MAX_REGIONS: usize = 64;
 
@@ -1777,6 +1804,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            prev_bend: None,
             temporal_pipes,
             fit_plant_cap: None,
             temporal: None,
@@ -1790,6 +1818,7 @@ impl RenderCore {
             }),
             life_clock: None,
             fine_clock: 0.0,
+            meadow_clock: 0.0,
             levels_by_render_px: std::env::var("CUBARIUM_LEVELS_BY").is_ok_and(|v| v == "render"),
             scene_draws: 0,
             motion: false,
@@ -1837,6 +1866,9 @@ impl RenderCore {
             water_weather: Default::default(),
             water_weather_wind: None,
             presentation_clock: Default::default(),
+            meadow_weather: Default::default(),
+            meadow_wind: None,
+            meadow_strength: 0.0,
         };
         core.rebuild_bricks(gpu)?;
         Ok(core)
@@ -2162,9 +2194,30 @@ impl RenderCore {
         self.cull_haze_laps = on;
     }
 
-    fn haze_full(&self) -> f32 {
-        sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds).1
+    /// The torus fade's start and full ground distances from the eye (voxels) under
+    /// `horizon` (`CoreLook::horizon`); zeros on a ring (and with the torus haze off, under
+    /// `Today`).
+    pub fn torus_depths(&self, horizon: horizon::Horizon) -> (f32, f32) {
+        let today = sky::torus_haze_depths(self.wrap_z, self.world_size, self.torus_haze_enabled,
+            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds);
+        if !self.wrap_z {
+            return today;
+        }
+        horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
+    }
+
+    /// HORIZON's bend under `horizon`, measured from the ground point `at` (x, z: the
+    /// camera's focus, `CoreView::bend`'s): a torus only (flat on a ring).
+    pub fn bend(&self, horizon: horizon::Horizon, at: [f32; 2]) -> horizon::Bend {
+        if self.wrap_z {
+            horizon.bend(self.world_size.0.max(self.world_size.2) as f32, at)
+        } else {
+            horizon::Bend { at, ..horizon::Bend::default() }
+        }
+    }
+
+    fn haze_full(&self, look: &CoreLook) -> f32 {
+        self.torus_depths(look.horizon).1
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
@@ -2176,7 +2229,7 @@ impl RenderCore {
             ..*view
         };
         let culled = CoreView {
-            haze_full: haze_cull_depth(look, self.cull_haze_laps && self.sky_look.on, self.haze_full()),
+            haze_full: haze_cull_depth(look, self.cull_haze_laps && self.sky_look.on, self.haze_full(&look)),
             ..bare
         };
         let laps = self.laps(&bare, 0.0);
@@ -2262,6 +2315,12 @@ impl RenderCore {
         self.hw.last
     }
 
+    /// TRACED-PACE: the CPU time of the last mesh frame's hardware sun step, ms.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_frame_ms(&self) -> f64 {
+        self.hw.frame_ms
+    }
+
     /// The acceleration structures brought up to the meshes now (after
     /// [`Self::sync_meshes`]), waited on and timed: a measurement of what a frame's sync
     /// costs. `None` before a frame drew with the hardware sun.
@@ -2292,8 +2351,8 @@ impl RenderCore {
     /// march, the device has no ray queries or the pipelines for its mode are not here yet,
     /// the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
-        use super::mesh_core::rtx::MeshRtx;
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook, reflect_cells: u32) -> Result<()> {
+        use super::mesh_core::rtx::{MeshRtx, Tracing};
         let mode = look.hardware_sun_mode();
         // STEP4-MEASURE: the timing-only terrain sun's modes compile on the first frame that
         // asks, on the frame path, into the set here (the app never asks; with no set here
@@ -2315,14 +2374,26 @@ impl RenderCore {
             self.hw.drawn = false;
             return Ok(());
         };
+        // TRACED-PACE: the structures hold what this frame's passes trace: the stop faces only
+        // where a pass queries them, lap copies only within the longest ray (the sun's, or the
+        // water's mirror ray where that is longer).
+        let sun = mode.map_or(super::mesh_core::rtx::MeshSun::Hardware, |m| m.sun);
+        let plants = !self.hw.plants_off && pipes.plant_shade().is_some();
+        let tracing = Tracing {
+            stops: super::mesh_core::rtx::stops_traced(sun, plants, pipes.plants_feed_life()),
+            reach: super::mesh_core::rtx::REACH.max(reflect_cells as f32),
+        };
         let built = match self.hw.rtx.as_mut() {
             None => {
                 let quads = self.hw.first_quads.unwrap_or(super::mesh_core::rtx::FIRST_BUILD_QUADS);
-                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads)?;
+                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads, tracing)?;
                 self.hw.rtx = Some(rtx);
                 built
             }
-            Some(rtx) => rtx.sync_frame(gpu, mesh)?,
+            Some(rtx) => {
+                rtx.set_tracing(mesh, tracing);
+                rtx.sync_frame(gpu, mesh)?
+            }
         };
         self.hw.remember_build(built);
         // WARM-KEY: traced only against whole structures; the march until then. WARM-KEY-FIX:
@@ -2632,9 +2703,34 @@ impl RenderCore {
         }
     }
 
+    /// COVER-WIRE: [`Self::set_fine_models`] with `room` bytes of faces to spare for
+    /// [`Self::put_fine_model`].
+    pub fn set_fine_models_with_room(&mut self, gpu: &Gpu, models: Vec<crate::fine::Model>, room: u64) -> Result<()> {
+        match &mut self.fine {
+            Some(f) => f.set_models_with_room(gpu, models, room),
+            None => Ok(()),
+        }
+    }
+
+    /// COVER-WIRE: fine model `index` replaced (or, at the count, added) in place, only its
+    /// own bytes uploaded (`fine::FinePass::put_model`). `false`: it did not fit; set the
+    /// whole list again. Nothing without a fine pass.
+    pub fn put_fine_model(&mut self, gpu: &Gpu, index: usize, model: crate::fine::Model) -> Result<bool> {
+        match &mut self.fine {
+            Some(f) => f.put_model(gpu, index, model),
+            None => Ok(false),
+        }
+    }
+
     /// The fine pass's models (`None`: no fine pass).
     pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
         self.fine.as_ref().map(|f| f.models())
+    }
+
+    /// The fine pass's instances and look as last set (`None`: no fine pass). LOOK-GRASS: a
+    /// specimen adds its own instances to the app's and puts them back.
+    pub fn fine_instances(&self) -> Option<(&[FineInstance], crate::fine::LodLook)> {
+        self.fine.as_ref().map(|f| f.instances())
     }
 
     /// MODELS-SHADOW: whether fine plants cast into the fine sun map too (off by default: the
@@ -2742,11 +2838,26 @@ impl RenderCore {
     }
 
     /// FINE-VOXEL trial: the frame clock (seconds) the next frame's level picks and fades run on.
+    /// The meadow's wind clock moves with it ([`Self::set_meadow_clock`] after it sets that one
+    /// alone).
     pub fn set_fine_clock(&mut self, seconds: f64) {
         self.fine_clock = seconds;
+        self.set_meadow_clock(seconds);
         if let Some(f) = &mut self.fine {
             f.set_clock(seconds);
         }
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock (seconds) alone: the gust field, the old single wave
+    /// and the sheen that follows them (scene word 27). The fine pass's clock is untouched.
+    pub fn set_meadow_clock(&mut self, seconds: f64) {
+        self.meadow_clock = seconds;
+        self.fine_sun.meadow_clock(seconds);
+    }
+
+    /// WIND-PAUSE: the meadow wind's clock the last frame was given (diagnostics, tests).
+    pub fn meadow_clock(&self) -> f64 {
+        self.meadow_clock
     }
 
     /// FINE-SKIN-APP: draw each fine face as an indexed quad (four vertex invocations, so
@@ -2879,6 +2990,7 @@ impl RenderCore {
     /// Capture-only: start an independent weather arm without inheriting the last arm.
     pub fn reset_water_weather(&mut self) {
         self.water_weather = Default::default();
+        self.meadow_weather = Default::default();
     }
 
     /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
@@ -2900,6 +3012,7 @@ impl RenderCore {
     pub fn reset_history(&mut self) {
         self.temporal = None;
         self.prev_view_proj = None;
+        self.prev_bend = None;
     }
 
     /// The camera's focus moved by `-shift` voxels in x (`CoreCamera::wrap`): carry last
@@ -2907,6 +3020,9 @@ impl RenderCore {
     pub fn shift_history(&mut self, shift: f32) {
         if let Some(m) = &mut self.prev_view_proj {
             *m = camera::shifted_x(m, shift);
+        }
+        if let Some(b) = &mut self.prev_bend {
+            b.at[0] -= shift;
         }
     }
 
@@ -3097,6 +3213,8 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let look = self.ready_look(look);
+        self.meadow_frame(renderer, view, &look);
+        self.fine_sun.set_rock_look(look.rock);
         self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
@@ -3116,13 +3234,15 @@ impl RenderCore {
         // sample alone each frame and its edges flickered (RESOLVE-DEFAULT).
         // A change of the figures drawn (a body posed, highlighted, come or gone) moves the
         // animals as the clock does: their pixels start afresh and learn their range again.
-        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version());
+        let clock = (renderer.frame_clock(), self.fine_clock, renderer.figures_version(), self.meadow_clock);
         let fine_moves = self.fine.as_mut().is_some_and(|f| f.take_moved());
-        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures)|
+        let life_moves = self.life_clock.is_some_and(|(frame, fine, figures, _)|
             frame != clock.0 || figures != clock.2 || (fine != clock.1 && fine_moves));
+        let meadow_moves = self.fine_sun.layered_wind()
+            && self.life_clock.is_some_and(|(_, _, _, meadow)| meadow != clock.3);
         self.life_clock = Some(clock);
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
-        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, life_drawn: look.life };
+        let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
         self.temporal = drawn.is_ok().then_some(taa);
@@ -3149,10 +3269,7 @@ impl RenderCore {
         let normal_sky = sky.on && !plan_only;
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
-        let (torus_start, torus_full) = sky::torus_haze_depths(
-            self.wrap_z, self.world_size, self.torus_haze_enabled,
-            self.torus_haze_start_worlds, self.torus_haze_ramp_worlds,
-        );
+        let (torus_start, torus_full) = self.torus_depths(look.horizon);
         let full_haze = if look.haze && self.sky_look.on {
             torus_full
         } else {
@@ -3160,6 +3277,7 @@ impl RenderCore {
         };
         let haze_view = CoreView {
             haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
+            bend: self.bend(look.horizon, view.bend.at),
             ..*view
         };
         let view = &haze_view;
@@ -3179,7 +3297,11 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, &look)?;
+            {
+                let at = std::time::Instant::now();
+                self.hardware_sun_frame(gpu, &look, renderer.params().reflect_cells)?;
+                self.hw.frame_ms = at.elapsed().as_secs_f64() * 1e3;
+            }
         }
         if let Some(mesh) = self.mesh.as_mut() {
             mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
@@ -3251,6 +3373,11 @@ impl RenderCore {
         for x in [look.water as u32, look.water_smooth as u32, look.stream.code(), self.water_far] {
             block.extend_from_slice(&x.to_le_bytes());
         }
+        // HORIZON: this frame's bend and last frame's, for the motion (`CoreCam::bend`).
+        let prev_bend = self.prev_bend.unwrap_or(view.bend);
+        for x in view.bend.row().into_iter().chain(prev_bend.row()) {
+            block.extend_from_slice(&x.to_le_bytes());
+        }
         debug_assert_eq!(block.len() as u64, CAM_BYTES, "the camera block is CoreCam's size");
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         if let Some((_, c)) = &temporal {
@@ -3283,6 +3410,7 @@ impl RenderCore {
             gpu.queue.write_buffer(&ray.list, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
         }
         self.prev_view_proj = Some(view.view_proj);
+        self.prev_bend = Some(view.bend);
 
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(f) = timing {

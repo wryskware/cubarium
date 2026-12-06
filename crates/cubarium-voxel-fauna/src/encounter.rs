@@ -1930,6 +1930,53 @@ impl RouteGraph {
         best.map(|(_, j)| j)
     }
 
+    /// **HOUND-COST: the route distances of `nodes` alone** from node `from`, out to
+    /// `max_steps`: for each listed node what [`RouteGraph::distances`] holds for it (`None`:
+    /// not within `max_steps`), by the same breadth-first search on this thread's scratch,
+    /// stopped once every listed node of `from`'s component is found (a node's distance is
+    /// final when it is found; a node of another component is never found, so it is not
+    /// waited for). No field is kept: a caller that reads a few nodes' distances does not pay
+    /// for the whole field out to `max_steps` (World 5: 8-24 ms for one hungry hunter's walk
+    /// to a carcass, every decision).
+    pub fn distances_of(&self, from: usize, max_steps: u32, nodes: &[usize]) -> Vec<Option<u32>> {
+        let home = self.components[from];
+        // Each listed entry still to find (a node listed twice counts twice).
+        let mut left = nodes.iter().filter(|&&j| self.components[j] == home).count();
+        let out = search::with(|s| {
+            let e = s.begin(self.faces.len());
+            s.seen[from] = e;
+            s.dist[from] = 0;
+            s.queue.push(from as u32);
+            left -= nodes.iter().filter(|&&n| n == from).count().min(left);
+            let mut head = 0;
+            while left > 0 && let Some(&i) = s.queue.get(head) {
+                head += 1;
+                let i = i as usize;
+                let d = s.dist[i];
+                if d >= max_steps {
+                    continue;
+                }
+                for j in self.row(i) {
+                    if s.seen[j] != e {
+                        s.seen[j] = e;
+                        s.dist[j] = d + 1;
+                        s.queue.push(j as u32);
+                        left -= nodes.iter().filter(|&&n| n == j).count().min(left);
+                    }
+                }
+            }
+            nodes.iter().map(|&j| (s.seen[j] == e).then(|| s.dist[j])).collect::<Vec<_>>()
+        });
+        debug_assert!(
+            {
+                let whole = self.distances(from, max_steps);
+                nodes.iter().zip(&out).all(|(j, d)| whole.get(j).copied() == *d)
+            },
+            "HOUND-COST: the listed nodes' distances differ from the whole field's"
+        );
+        out
+    }
+
     /// Route distances in steps from node `from`, out to `max_steps`: a step is one node
     /// to a neighbouring column (one voxel across).
     ///
@@ -3625,6 +3672,10 @@ mod path_s5_tests;
 #[cfg(test)]
 #[path = "path_s67_tests.rs"]
 mod path_s67_tests;
+
+#[cfg(test)]
+#[path = "distances_of_tests.rs"]
+mod distances_of_tests;
 
 #[cfg(test)]
 #[path = "path_export_tests.rs"]

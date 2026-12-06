@@ -667,3 +667,7 @@ fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_i
     drop(guard);
     host.set_free(false);
 }
+
+// COVER-PAUSED: the accepted ground cover follows a paused world (these fixtures).
+#[path = "hosted_cover_paused_tests.rs"]
+mod cover_paused;
