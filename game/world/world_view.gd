@@ -1976,6 +1976,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## DEV-PANEL: the free camera's falling water look, as STREAM_KEY toggles it ("sheet",
+## "flat", "noedges" or "smooth"; `WorldRenderer.free_set_stream`). Kept for this run only;
+## a renderer started later gets it from `_apply_free`. "" or why not.
+func set_free_stream(look: String) -> String:
+	if not look in ["sheet", "flat", "noedges", "smooth"]:
+		return "no stream look \"%s\"" % look
+	free_stream = look
+	if free_camera and renderer != null:
+		renderer.free_set_stream(free_stream)
+	return ""
+
+
 ## Set an eased zoom with the world point under the cursor held still, except at y bounds.
 func zoom_at(value: float, p: Vector2) -> void:
 	if baseline_size.x <= 0:
