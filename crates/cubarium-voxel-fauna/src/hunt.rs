@@ -454,6 +454,10 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     }
     // The layer as its base has it, read until the pick.
     let lay = fauna.layer();
+    // BONDS-BATCH3 (Wrysk 2026-12-05: "1, keep off unless in real need like wolves do"): a
+    // hound that minds other packs' ground (`Some(its den)`) chooses no place that reads
+    // foreign to it; one in real need chooses as before. Read once per candidate, at a choice.
+    let keep_off = crate::pack::tactics::patrol_keeps_off(&lay, view, &a);
     // Which foods mark which prey lineage's habitat. COLONIST-BODY: only a lineage the world
     // founds or holds now: a prey neither founded nor placed (the colonist in an ambient
     // world, placed only by a god tool) is no reason to patrol its foods.
@@ -595,6 +599,16 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             unreachable += 1;
             continue;
         }
+        // BONDS-BATCH3: the place it would walk to (the node, on its route; else the square).
+        if keep_off.is_some() {
+            let place = match (sq.node, &route) {
+                (Some((_, j)), Some(r)) => r.graph.centre(j),
+                _ => (x.rem_euclid(ring.x_m), z),
+            };
+            if crate::pack::foreign_at(&lay, &a, place, view) {
+                continue;
+            }
+        }
         let productive = a.hunt.is_productive(&cfg, x, z, tick, ring);
         if productive {
             score *= 1.0 + cfg.success_boost.max(0.0);
@@ -658,6 +672,11 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
                         d >= cfg.patch_min_hop_m && d <= scan.max(cfg.patch_min_hop_m)
                     })
                     .collect();
+                // BONDS-BATCH3: none on foreign ground (read only for the nodes in the hop band).
+                if keep_off.is_some() {
+                    let lay = fauna.layer();
+                    far.retain(|&j| !crate::pack::foreign_at(&lay, &a, r.graph.centre(j), view));
+                }
                 if !far.is_empty() {
                     // PATH-S0: in key order, not index order (the same order today).
                     far.sort_unstable_by_key(|&j| r.graph.node_key(j));
@@ -670,10 +689,20 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             let angle = draw(DOMAIN_EXPLORE, a.id, tick, 2) * std::f64::consts::TAU;
             let r = 0.5 * scan.max(cfg.patch_min_hop_m);
             let depth_m = f64::from(view.config.depth) * v;
-            (
+            let drawn = (
                 (a.pose.x + r * angle.sin()).rem_euclid(ring.x_m),
                 if view.config.topology.wraps_z() { ring.canon(a.pose.x, a.pose.z + r * angle.cos()).unwrap().1 } else { (a.pose.z + r * angle.cos()).clamp(0.5 * v, (depth_m - 0.5 * v).max(0.5 * v)) },
-            )
+            );
+            // BONDS-BATCH3 (OPEN: how a hound with every place foreign "rests"): nothing but
+            // foreign ground in reach, it goes home and waits at its den (the patrol's wait),
+            // choosing again when the wait runs out.
+            match keep_off {
+                Some(den) if crate::pack::foreign_at(&fauna.layer(), &a, drawn, view) => {
+                    fauna.me_mut(i).hunt.patch_face = Some((den.x, den.y, den.z));
+                    ((f64::from(den.x) + 0.5) * v, (f64::from(den.z) + 0.5) * v)
+                }
+                _ => drawn,
+            }
         }
     }
 }

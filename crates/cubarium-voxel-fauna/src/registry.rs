@@ -752,7 +752,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.chase_speed", "fraction", fraction, "BONDS-CHASE: ...at this fraction of the way from its cruise (0) to its sprint (1); a placeholder: the higher, the more dangerous the chase (0: an unhurt hound breaking off at its sprint is not caught)").optional(),
         r("pack.tactics.resolve_den", "resolve", nonneg, "BONDS P4: resolve added with its den within 2 x den_radius_m").optional(),
         r("pack.tactics.resolve_young", "resolve", nonneg, "BONDS P4: resolve added with its own dependent young sensed").optional(),
-        r("pack.tactics.resolve_ally", "resolve", nonneg, "BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed; also each grown opponent's weight in the other side's apparent strength (where it stands does not count)").optional(),
+        r("pack.tactics.resolve_ally", "resolve", nonneg, "BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count)").optional(),
         r("pack.tactics.resolve_old", "resolve", nonneg, "BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side").optional(),
         r("pack.tactics.old_age", "x independence age", nonneg, "BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival)").optional(),
         r("pack.tactics.resolve_wound_half", "wound", Range::positive(), "BONDS P4: resolve x 0.5^(own wound / this)").optional(),

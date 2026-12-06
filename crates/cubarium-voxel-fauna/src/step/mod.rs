@@ -549,6 +549,10 @@ mod bonds_p4_tests;
 #[cfg(test)]
 #[path = "../bonds_resolve_tests.rs"]
 mod bonds_resolve_tests;
+// BONDS-BATCH3: size counts on both sides of a meeting.
+#[cfg(test)]
+#[path = "../bonds_batch3_size_tests.rs"]
+mod bonds_batch3_size_tests;
 // BONDS-CHASE: the chase starts the moment the loser breaks off, at a knob's pace.
 #[cfg(test)]
 #[path = "../bonds_chase_tests.rs"]
