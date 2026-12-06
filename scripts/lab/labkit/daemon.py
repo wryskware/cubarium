@@ -17,6 +17,7 @@ import glob
 import hashlib
 import json
 import math
+import errno
 import os
 from pathlib import Path
 import queue
@@ -1596,6 +1597,21 @@ class Daemon:
                                                              args["remote"], items), timeout=args["timeout"])
         return transfer.parse_pushed(done.stdout)
 
+    @staticmethod
+    def put_file(path, destination):
+        """Move a staged file into place. The stage sits beside the outputs folder, so a target
+        on another drive (the job's records under the checkout, outputs under /build) cannot be
+        renamed into: copy it beside the target first, then rename, so the target is never half
+        written."""
+        try:
+            os.replace(path, destination)
+        except OSError as failure:
+            if failure.errno != errno.EXDEV:
+                raise
+            part = destination.with_name(destination.name + ".lab-part")
+            shutil.copy2(path, part)
+            os.replace(part, destination)
+
     def finish_fetch(self, key, token, host, error, pushed, stage, publish, moved=None):
         valid = self.fetches.get(key) == token and self.fetch_epoch.get(key, 0) == token[4]
         if self.fetches.get(key) == token:
@@ -1618,7 +1634,7 @@ class Daemon:
                         if path.is_dir():
                             destination.mkdir(parents=True, exist_ok=True)
                         else:
-                            os.replace(path, destination)
+                            self.put_file(path, destination)
                 self.fetch_seen[key] = (token, self.clock())
         except Exception as failure:  # noqa: BLE001
             error = f"publish: {type(failure).__name__}: {failure}"

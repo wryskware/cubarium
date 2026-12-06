@@ -172,7 +172,7 @@ impl FigureWhy {
     /// The edits to the fine models' source (`rcore_fine.wgsl` composed).
     fn fine_edits(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Tiny => &[(FINE_POSITION, "    out.position = life.viewProj * vec4(fc.mid + (q - fc.mid) * 0.1, 1.0);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(e.k.z")],
+            Self::Tiny => &[(FINE_POSITION, "    out.position = lifeCamClip(fc.mid + (q - fc.mid) * 0.1);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(e.k.z")],
             Self::NoSun => &[(FINE_SUN, "        sun = 0.0;\n")],
             Self::SunDormant => &[(FINE_SUN, "        if ((u32(pc.k.y) >> 16u) != 0u) { sun = rcSun(p + n * FINE_LIFT, c); }\n")],
             Self::SunTwice => &[(
@@ -194,7 +194,7 @@ impl FigureWhy {
     /// The edits to the LIVE faces' source (`rcore_fine_live.wgsl` composed).
     fn live_edits(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Tiny => &[(LIVE_POSITION, "    out.position = life.viewProj * vec4(mid + (q - mid) * 0.1, 1.0);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(w.z")],
+            Self::Tiny => &[(LIVE_POSITION, "    out.position = lifeCamClip(mid + (q - mid) * 0.1);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(w.z")],
             Self::NoSun => &[(LIVE_SUN, "        sun = 0.0;\n")],
             Self::SunDormant => &[(LIVE_SUN, "        if ((u32(lv.k.x) >> 16u) != 0u) { sun = rcSun(p + n * LIVE_LIFT, c); }\n")],
             Self::SunTwice => &[(
@@ -279,11 +279,11 @@ const FIG_POSITION: &str = "    out.position = lifeProject(q);\n";
 /// `rcFigLit`'s march.
 const FIG_SUN: &str = "            if (SHADOWS) { figSuns += 1u; }\n            sun = rcSun(p + n * 0.01, c);\n";
 /// `rcFineVert`'s clip position (and what follows it, which only the camera's vertex stage has).
-const FINE_POSITION: &str = "    out.position = life.viewProj * vec4(q, 1.0);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(e.k.z";
+const FINE_POSITION: &str = "    out.position = lifeCamClip(q);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(e.k.z";
 /// `fineLit`'s march.
 const FINE_SUN: &str = "        sun = rcSun(p + n * FINE_LIFT, c);\n";
 /// `rcLiveVert`'s clip position.
-const LIVE_POSITION: &str = "    out.position = life.viewProj * vec4(q, 1.0);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(w.z";
+const LIVE_POSITION: &str = "    out.position = lifeCamClip(q);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(w.z";
 /// `liveLit`'s march.
 const LIVE_SUN: &str = "        sun = rcSun(p + n * LIVE_LIFT, c);\n";
 
