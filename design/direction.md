@@ -782,6 +782,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   knows no unrelated grown hound. Wrysk: "1, siblings and parent-young never pair". Wolf framing given with the
   question, from the wolf note: wolves avoid incest (16 mated pairs in two populations were unrelated or distant
   kin), yet breed with close kin where no unrelated mate exists (Isle Royale).
+- **The Veilhound pack read-out groups by shared odour** (Wrysk 2026-12-06, a leaning; decision 7 of
+  `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) hounds whose odours match are one
+  pack in the census and tools, breeding pairs still from the mate memory, so the read-out counts the groups the
+  hounds act on; (2) keep it by memory ties as today. Wrysk: "1, by shared odour".
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
