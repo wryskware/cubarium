@@ -1161,6 +1161,20 @@ pub enum DaySky {
 }
 
 impl LightConfig {
+    /// HORIZON's knobs as their registry table, for [`cubarium_voxel::registry::HorizonConfig::check`].
+    pub fn horizon_config(&self) -> cubarium_voxel::registry::HorizonConfig {
+        cubarium_voxel::registry::HorizonConfig {
+            horizon: self.horizon,
+            horizon_worlds: self.horizon_worlds,
+            horizon_band_worlds: self.horizon_band_worlds,
+            horizon_limb_worlds: self.horizon_limb_worlds,
+            horizon_curve_worlds: self.horizon_curve_worlds,
+            horizon_deep_curve_worlds: self.horizon_deep_curve_worlds,
+            horizon_flat_worlds: self.horizon_flat_worlds,
+            camera_pitch_min_deg: self.camera_pitch_min_deg,
+        }
+    }
+
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
@@ -1512,9 +1526,15 @@ pub fn load_models(cfg: &VoxelConfig) -> Option<std::sync::Arc<model::ModelLibra
 /// ([`cubarium_session::params::config_table`]).
 pub fn load_config(path: &Path) -> Result<VoxelConfig> {
     let table = config_table(path)?;
-    table
+    let cfg: VoxelConfig = table
         .try_into()
-        .with_context(|| format!("parsing the voxel config {}", path.display()))
+        .with_context(|| format!("parsing the voxel config {}", path.display()))?;
+    cfg.light
+        .horizon_config()
+        .check()
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+    Ok(cfg)
 }
 
 // --- The run -------------------------------------------------------------------------

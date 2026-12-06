@@ -1339,6 +1339,30 @@ impl Default for HorizonConfig {
     }
 }
 
+impl HorizonConfig {
+    /// Every knob in its registry range, and the fade the chosen land's end uses
+    /// (`horizon_band_worlds` for `haze`, `horizon_limb_worlds` for `curve-haze`) no longer
+    /// than the draw distance `horizon_worlds`: a longer one would start behind the eye, so
+    /// the land would fade from the eye outward.
+    pub fn check(&self) -> Result<(), String> {
+        horizon().check(self)?;
+        let fade = match self.horizon {
+            Horizon::Haze => Some(("light.horizon_band_worlds", self.horizon_band_worlds)),
+            Horizon::CurveHaze => Some(("light.horizon_limb_worlds", self.horizon_limb_worlds)),
+            Horizon::Today | Horizon::Curve | Horizon::CurveDeep => None,
+        };
+        match fade {
+            Some((key, worlds)) if worlds > self.horizon_worlds => Err(format!(
+                "`{key}` = {worlds} is longer than the draw distance `light.horizon_worlds` = {} (horizon = \"{}\"); \
+                 the fade must end at the draw distance, not start behind the eye",
+                self.horizon_worlds,
+                self.horizon.name()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// HORIZON's knobs in `[light]`.
 pub fn horizon() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
@@ -1348,9 +1372,9 @@ pub fn horizon() -> &'static Registry {
         Row::new("light.horizon_worlds", "larger world-widths", Range::positive(),
             "torus: draw distance from the camera eye; nothing past it is drawn (not today)"),
         Row::new("light.horizon_band_worlds", "larger world-widths", Range::nonneg(),
-            "haze: the fade's width, ending at the draw distance"),
+            "haze: the fade's width, ending at the draw distance; no longer than horizon_worlds"),
         Row::new("light.horizon_limb_worlds", "larger world-widths", Range::nonneg(),
-            "curve-haze: the thin fade's width, ending at the draw distance"),
+            "curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds"),
         Row::new("light.horizon_curve_worlds", "larger world-widths", Range::positive(),
             "curve, curve-haze: radius of the small world the ground bends round"),
         Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),
