@@ -111,6 +111,15 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("rcMeadowHash", shader!("rcore"), None),
     ("rcMeadowSheen", shader!("rcore"), None),
     ("rcMeadowSheenColour", shader!("rcore"), None),
+    // ROCK-LOOK (7fe2e5f61), MAT-BUILT: rcFaceMaterial draws bare rock through rcRockLook
+    // unless the texel is a built wall (pure functions of rcExtra, the cell and the position).
+    ("builtOf", shader!("world"), None),
+    ("rcRockLook", shader!("rcore"), None),
+    ("rcRockBeds", shader!("rcore"), None),
+    ("rcUnit", shader!("rcore"), None),
+    ("rcBedNoise", shader!("rcore"), None),
+    ("rcBedFloor", shader!("rcore"), None),
+    ("cellHash", shader!("world"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
