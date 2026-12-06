@@ -791,8 +791,10 @@ mod tests {
     ///   is perched on (on its siphon);
     /// - `folded` and `idle` landed set the bell's lip on it (within a fine voxel, nothing
     ///   under it), the siphon's tip no lower than the lip;
-    /// - `folded`'s vanes lie closer to the bell's axis than hovering ones (every vane's mean
-    ///   and furthest reach from the axis), and hold still;
+    /// - `folded`'s vanes lie along the bell: every vane's mean and furthest gap off the bell's
+    ///   outer surface under 0.8 of the hovering vane's, its reach from the axis less than
+    ///   hovering (the lower pair hangs close to the axis already while hovering, and a vane
+    ///   folded onto a bell that widens to the rim cannot come much nearer it), and hold still;
     /// - `idle`'s vanes stay spread (as far out as hovering ones, within a tenth) and move
     ///   over the period: half a period apart the pose differs, a whole period apart it is
     ///   the same;
@@ -815,14 +817,23 @@ mod tests {
             let (a, half, whole) = (&rows[60], &rows[120], &rows[180]);
             let at = posed(&l, a);
             let low = |bones: std::ops::RangeInclusive<usize>| at.iter().filter(|(b, _)| bones.contains(b)).map(|(_, p)| p[1]).fold(f32::INFINITY, f32::min);
-            let reach = |bone: usize| {
-                let r: Vec<f32> = at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| p[0].hypot(p[2])).collect();
-                (r.iter().sum::<f32>() / r.len() as f32, r.iter().copied().fold(0.0, f32::max))
-            };
+            // The bell's outer surface: its widest reach from the axis in each height band (a
+            // sixteenth of a world voxel); a vane voxel's gap to the bell is its reach from the
+            // axis less the bell's at its height (all of its reach above or below the bell).
+            let band = |y: f32| (y * 16.0).floor() as i32;
+            let mut bell_r: std::collections::HashMap<i32, f32> = Default::default();
+            for (_, p) in at.iter().filter(|(b, _)| *b == 0) {
+                let r = bell_r.entry(band(p[1])).or_insert(0.0);
+                *r = r.max(p[0].hypot(p[2]));
+            }
+            let stats = |r: Vec<f32>| (r.iter().sum::<f32>() / r.len() as f32, r.iter().copied().fold(0.0, f32::max));
+            let reach = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| p[0].hypot(p[2])).collect());
+            let gap = |bone: usize| stats(at.iter().filter(|(b, _)| *b == bone).map(|(_, p)| (p[0].hypot(p[2]) - bell_r.get(&band(p[1])).copied().unwrap_or(0.0)).max(0.0)).collect());
             let vanes: Vec<(f32, f32)> = (1..=4).map(reach).collect();
-            eprintln!("{}: bell's lowest {:.3}, siphon's lowest {:.3}, whole body's lowest {:.3} voxels; vanes (mean, furthest from the axis) {vanes:?}; half a period on {:.4}, a period on {:.4}",
+            let gaps: Vec<(f32, f32)> = (1..=4).map(gap).collect();
+            eprintln!("{}: bell's lowest {:.3}, siphon's lowest {:.3}, whole body's lowest {:.3} voxels; vanes (mean, furthest from the axis) {vanes:?}; (mean, furthest off the bell) {gaps:?}; half a period on {:.4}, a period on {:.4}",
                 perch.name(), low(0..=0), low(5..=7), low(0..=7), row_gap(a, half), row_gap(a, whole));
-            landed.insert(perch.name(), (low(0..=0), low(5..=7), low(0..=7), vanes, row_gap(a, half), row_gap(a, whole)));
+            landed.insert(perch.name(), (low(0..=0), low(5..=7), low(0..=7), vanes, row_gap(a, half), row_gap(a, whole), gaps));
         }
         assert!(flown[1] == flown[0] && flown[2] == flown[0], "flying is the same under every landed look");
         assert!(row_gap(&flown[0][10], &flown[0][22]) > 0.05, "and it beats");
@@ -834,7 +845,8 @@ mod tests {
             assert!(l.1 >= l.0 - fine, "{name}: the siphon's tip {} under the lip {}", l.1, l.0);
         }
         for k in 0..4 {
-            assert!(folded.3[k].0 < 0.8 * hover.3[k].0 && folded.3[k].1 < 0.8 * hover.3[k].1, "vane {k}: folded {:?}, hovering {:?}", folded.3[k], hover.3[k]);
+            assert!(folded.3[k].0 < hover.3[k].0 && folded.3[k].1 < hover.3[k].1, "vane {k}: folded {:?}, hovering {:?} from the axis", folded.3[k], hover.3[k]);
+            assert!(folded.6[k].0 < 0.8 * hover.6[k].0 && folded.6[k].1 < 0.8 * hover.6[k].1, "vane {k}: folded {:?}, hovering {:?} off the bell", folded.6[k], hover.6[k]);
             assert!(idle.3[k].1 > 0.9 * hover.3[k].1, "vane {k}: idle {:?} stays spread (hovering {:?})", idle.3[k], hover.3[k]);
         }
         assert!(folded.4 == 0.0 && folded.5 == 0.0, "folded holds still");
