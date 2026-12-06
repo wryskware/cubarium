@@ -775,6 +775,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   "1, the mark carries the pack's odour". Wolf framing given with the question: the wolf note says the breeding
   pair marks and marks last two to three weeks; it does not say how own and foreign marks are told apart. Open,
   to be asked on its own: today every grown den-holding hound marks, in wolves only the breeders.
+- **Veilhound siblings and parent-young never pair; lesser kin only after the waiting time** (Wrysk 2026-12-06, a
+  leaning; decision 6 of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) no pairing
+  at relatedness 0.5 or more, ever; lesser kin (0.25: half-siblings, aunts, uncles, grandparents) pair only after
+  the kin waiting time, as today; (2) no pairing with any close kin, ever; (3) siblings may pair only when a hound
+  knows no unrelated grown hound. Wrysk: "1, siblings and parent-young never pair". Wolf framing given with the
+  question, from the wolf note: wolves avoid incest (16 mated pairs in two populations were unrelated or distant
+  kin), yet breed with close kin where no unrelated mate exists (Isle Royale).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
