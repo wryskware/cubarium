@@ -159,41 +159,49 @@ fn nursery() -> (World, Flora, Fauna, u64, u64, (f64, f64)) {
     (w, flora, f, m, pup, den)
 }
 
-/// **The mother goes to a carcass inside the ring, her hungry young pup comes to her there, and
-/// fed she walks home** (whole ticks). A dead body 2.5 m east of the den (inside the 3 m ring,
-/// beyond the 1 m den radius). Over 30 s: the mother comes within 1 m of it and her stomach
-/// takes meat; the pup (under the travel age) comes within 1 m of it and never farther than the
-/// ring + 0.5 m from the den. Then the mother made fed (full stomach, latch off, full reserve,
-/// held so) for 30 s: she ends within the den radius.
+/// **The mother goes to a carcass inside the ring, eats her fill there, her hungry young pup
+/// comes to her there, and fed she walks home** (whole ticks, nothing forced). A dead body
+/// 2.5 m east of the den (inside the 3 m ring, beyond the 1 m den radius). Stepped until her
+/// eating latch goes off (at most 600 s; her bite at the full rate fills her stomach to
+/// `full_tolerance` of its capacity in about 4-5 minutes against digestion): her mouth reached
+/// the carcass, the latch went off with her mouth on it and her stomach at `full_tolerance`
+/// of its capacity, less 0.01 for the digestion of the tick it is read after (she did not
+/// leave it hungry); her young pup (under the travel age) got
+/// its mouth on it and never went farther than the ring + 0.5 m from the den. Then over 30 s
+/// she ends within the den radius. "At the carcass" is the mouth's reach ([`mouth_on`], the
+/// rule's own reading), not a distance from the carcass centre: a grown body's mouth reaches it
+/// from about 1.1 m.
 #[test]
 fn bonds_batch2_the_mother_eats_inside_the_ring_her_young_pup_comes_and_she_walks_home() {
     let (w, mut flora, mut f, m, pup, den) = nursery();
     let c = lay(&mut f, face_east(den, 2.5));
     let at = crate::pack::centre(f.view().remains.iter().find(|r| r.id == c).expect("laid").site, VOXEL_M);
-    let (mut m_near, mut pup_near, mut pup_far, mut ate) = (f64::INFINITY, f64::INFINITY, 0.0f64, 0.0f64);
-    for _ in 0..ticks_s(30.0) {
+    let gut = f.config.founder(CH).gut;
+    let (mut m_near, mut pup_far) = (f64::INFINITY, 0.0f64);
+    let (mut m_mouth, mut pup_mouth) = (false, false);
+    let mut fed: Option<(bool, f64, f64)> = None;
+    for _ in 0..ticks_s(600.0) {
         f.step_with(&w, &mut flora, 1);
+        let view = w.view();
         m_near = m_near.min(from(&f, m, at));
-        pup_near = pup_near.min(from(&f, pup, at));
         pup_far = pup_far.max(from(&f, pup, den));
-        ate = ate.max(animal(&f, m).stomach.organic());
-        assert!(!animal(&f, m).emergency, "fixture: not her emergency");
+        m_mouth |= mouth_on(&f, &view, &animal(&f, m), c);
+        pup_mouth |= mouth_on(&f, &view, &animal(&f, pup), c);
+        let a = animal(&f, m);
+        assert!(!a.emergency, "fixture: not her emergency");
+        if !a.eating {
+            fed = Some((mouth_on(&f, &view, &a, c), a.stomach.organic(), gut.capacity(a.body)));
+            break;
+        }
     }
-    assert!(m_near <= 1.0 && ate > 0.0, "the mother went to the carcass and ate (nearest {m_near:.2} m, stomach peak {ate})");
-    assert!(pup_near <= 1.0, "her young pup came to her at the carcass (nearest {pup_near:.2} m)");
+    let left = f.view().remains.iter().find(|r| r.id == c).map(|r| r.remaining_fraction());
+    assert!(m_mouth, "the mother got her mouth on the carcass (nearest {m_near:.2} m)");
+    let (on, stomach, cap) = fed.unwrap_or_else(|| panic!("she ate her fill within 600 s (stomach {:.3} of {:.3}, carcass left {left:?})", animal(&f, m).stomach.organic(), gut.capacity(animal(&f, m).body)));
+    assert!(on && stomach >= (gut.full_tolerance - 0.01) * cap, "she ate her fill at the carcass (mouth on it {on}, stomach {stomach:.3} of {cap:.3})");
+    assert!(pup_mouth, "her young pup came to her at the carcass");
     assert!(pup_far <= FEAST_M + 0.5, "the young pup stayed inside its ring ({pup_far:.2} m out)");
 
-    let gut = f.config.founder(CH).gut;
-    let fill = |f: &mut Fauna| {
-        let cap = crate::body::effective_config(&f.config, &animal(f, m)).reserve_of(animal(f, m).body);
-        let mut a = animal_mut(f, m);
-        a.eating = false;
-        a.reserve = cap;
-        a.stomach = crate::Stomach::default();
-        a.stomach.pools[crate::Food::Carrion.index()].organic = gut.full_tolerance * gut.capacity(a.body);
-    };
     for _ in 0..ticks_s(30.0) {
-        fill(&mut f);
         f.step_with(&w, &mut flora, 1);
     }
     assert!(from(&f, m, den) <= DEN_R, "fed, she walked home ({:.2} m from the den)", from(&f, m, den));
@@ -257,23 +265,53 @@ fn patch_fruitless(f: &Fauna, h: u64) -> bool {
     a.hunt.is_fruitless(&f.config.hunt, a.hunt.patch.0, a.hunt.patch.1, f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY))
 }
 
-/// **On a stranger's fresh mark, well stocked, it turns back.** The patroller at 0.6 of its
-/// reserve (under the 0.7 search line, at or over the 0.3 border line) on a cell a stranger
-/// marked now: labelled `den`, it walks (forward) turning toward its den, its patrol is idle
-/// and the patch it travelled to is remembered fruitless.
+/// **On a stranger's fresh marks, well stocked, it turns back and gets off them** (the first
+/// decision, then whole ticks). The patroller at 0.6 of its reserve (under the 0.7 search line,
+/// at or over the 0.3 border line), facing east away from its den, inside a band of ground a
+/// stranger marked now (the 2 m mark cells from x = 4 m to 22 m, z = 4 m to 12 m; the hound at
+/// x ≈ 6.1 m, its den at x ≈ 1.1 m): its first decision is labelled `den`, its patrol is idle
+/// and the patch it travelled to is remembered fruitless. Stepped whole ticks: it never goes
+/// more than 0.5 m farther east (it turns back, not on), and within 10 s it stands off the
+/// marked ground (west of x = 4 m, 2.1 m nearer home). Facing away from home it first turns
+/// in place (the shared steer, [`crate::pack`]'s `head`, turns on the spot while more than 60°
+/// off, at `yaw_cap_rad_per_s`, about a second for a half turn), so one sample's `forward` is
+/// not the test; getting off the marks is.
 #[test]
 fn bonds_batch2_a_patroller_on_fresh_foreign_marks_turns_back_home() {
-    let (w, flora, mut f, hs, den) = patroller(1, 0.6);
+    let (w, mut flora, mut f, hs, den) = patroller(1, 0.6);
     let h = hs[0];
-    let site = animal(&f, h).site;
-    mark_at(&mut f, &w, site, STRANGER);
+    for cx in 0..9 {
+        for cz in 0..4 {
+            let (x, z) = (5.0 + 2.0 * f64::from(cx), 5.0 + 2.0 * f64::from(cz));
+            mark_at(&mut f, &w, Site { x: (x / VOXEL_M) as u32, y: SURFACE_Y, z: (z / VOXEL_M) as u32 }, STRANGER);
+        }
+    }
+    let start = (animal(&f, h).pose.x, animal(&f, h).pose.z);
+    assert!(start.0 > 6.0 && start.0 < 8.0 && den.0 < 2.0, "fixture: the hound in the band's second cell, its den west of the band ({start:?}, {den:?})");
+    assert!(crate::pack::foreign_to(&f, &animal(&f, h), animal(&f, h).site, &w.view()), "fixture: it stands on foreign ground");
     let patch = animal(&f, h).hunt.patch;
     let (act, label) = decide_walking(&mut f, &w, &flora, h);
     assert_eq!(label, "den", "it turns back ({act:?})");
-    assert!(act.forward > 0.0 && turns_toward(&f, h, act, den), "it walks toward its den ({act:?})");
+    assert!(turns_toward(&f, h, act, den), "it turns toward its den ({act:?})");
     let a = animal(&f, h);
     assert_eq!(a.hunt.mode, crate::hunt::HuntMode::Idle, "its patrol chooses again");
     assert!(a.hunt.is_fruitless(&f.config.hunt, patch.0, patch.1, f.tick, cubarium_voxel::WrapM::ring(RING, f64::INFINITY)), "the patch beyond is remembered fruitless");
+
+    let ring = cubarium_voxel::WrapM::ring(RING, f64::INFINITY);
+    let (mut east, mut off_s) = (0.0f64, None);
+    for t in 0..ticks_s(10.0) {
+        f.step_with(&w, &mut flora, 1);
+        let a = animal(&f, h);
+        east = east.max(ring.delta(start, (a.pose.x, a.pose.z)).0);
+        if !crate::pack::foreign_to(&f, &a, a.site, &w.view()) {
+            off_s = Some(f64::from(t + 1) / f64::from(cubarium_voxel::TICK_HZ));
+            break;
+        }
+    }
+    let a = animal(&f, h);
+    assert!(east <= 0.5, "it turned back, not on ({east:.2} m farther east)");
+    assert!(off_s.is_some(), "within 10 s it got off the marked ground (at x {:.2} m, heading {:.2})", a.pose.x, a.pose.heading_rad);
+    assert!(a.pose.x < 4.0, "off the band to the west, toward home (x {:.2} m after {off_s:?} s)", a.pose.x);
 }
 
 /// **In real need it crosses**: the same, its reserve at 0.2 (under the 0.3 border line, not
