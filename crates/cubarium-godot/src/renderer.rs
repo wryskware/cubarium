@@ -671,6 +671,54 @@ impl WorldRenderer {
         GString::new()
     }
 
+    /// DEV-ROWS: set presentation option `key` (its dotted path in the config file, such as
+    /// "render.rock_look", "light.horizon" or "render.meadow.sheen") to `value` (a bool, a
+    /// number or a name), checked as the file's value would be. The free camera's rock,
+    /// meadow, horizon and torus haze take it from the next picture; any other option the
+    /// config has, the next world opened and every renderer started afterwards in this run.
+    /// Nothing is written to the file. Returns "" or why not.
+    #[func]
+    fn set_render_option(&self, key: GString, value: Variant) -> GString {
+        let Some(value) = toml_of(&value) else {
+            return GString::from(format!("{key}: a bool, a number or a name, not {value}").as_str());
+        };
+        let key = key.to_string();
+        let done = match &self.hosted {
+            Some(h) => h.set_option(&key, value).map(drop),
+            None => {
+                // No renderer yet: checked against the defaults, kept for the next one.
+                cubarium::voxel::live_option::set(&Default::default(), &key, value.clone())
+                    .map(|_| cubarium::voxel::live_option::remember(&key, value))
+            }
+        };
+        match done {
+            Ok(()) => GString::new(),
+            Err(e) => GString::from(format!("{e:#}").as_str()),
+        }
+    }
+
+    /// DEV-ROWS: presentation option `key`'s value in force (a bool, a number or a name);
+    /// null without a renderer or for a key the config does not have.
+    #[func]
+    fn render_option(&self, key: GString) -> Variant {
+        self.hosted.as_ref().and_then(|h| h.option(&key.to_string())).map_or(Variant::nil(), |v| variant_of(&v))
+    }
+
+    /// DEV-ROWS: draw at most `fps` pictures a second (1..=1000) from now on, in place of the
+    /// rate `start` was given.
+    #[func]
+    fn set_frame_cap(&self, fps: f64) {
+        if let Some(h) = &self.hosted {
+            h.set_fps_cap(fps);
+        }
+    }
+
+    /// DEV-ROWS: the most pictures a second the renderer draws (0 without one).
+    #[func]
+    fn frame_cap(&self) -> f64 {
+        self.hosted.as_ref().map_or(0.0, |h| h.fps_cap())
+    }
+
     /// Study choice (APP-FRAME): the free camera tilts up to keep its eye `margin` voxels
     /// above the terrain under it (1, the default); a negative margin turns that off.
     #[func]
@@ -1332,6 +1380,28 @@ impl WorldRenderer {
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+/// DEV-ROWS: a panel row's value as a config value (`None`: no bool, number or name).
+fn toml_of(v: &Variant) -> Option<toml::Value> {
+    match v.get_type() {
+        VariantType::BOOL => Some(toml::Value::Boolean(v.to::<bool>())),
+        VariantType::INT => Some(toml::Value::Integer(v.to::<i64>())),
+        VariantType::FLOAT => Some(toml::Value::Float(v.to::<f64>())),
+        VariantType::STRING | VariantType::STRING_NAME => Some(toml::Value::String(v.stringify().to_string())),
+        _ => None,
+    }
+}
+
+/// DEV-ROWS: a config value for a panel row (nil for tables, arrays and dates: no row's).
+fn variant_of(v: &toml::Value) -> Variant {
+    match v {
+        toml::Value::Boolean(b) => b.to_variant(),
+        toml::Value::Integer(i) => i.to_variant(),
+        toml::Value::Float(f) => f.to_variant(),
+        toml::Value::String(s) => GString::from(s.as_str()).to_variant(),
+        _ => Variant::nil(),
     }
 }
 

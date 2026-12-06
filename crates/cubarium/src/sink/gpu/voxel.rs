@@ -1905,6 +1905,24 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.plant_drawn()
     }
 
+    /// DEV-ROWS: a torus's distance haze and horizon from `light` (`[light] torus_haze_*`,
+    /// `horizon*`), in the renderer's numbers and the render core's haze, from the next
+    /// picture.
+    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.torus_haze_enabled = light.torus_haze_enabled;
+        params.torus_haze_start_worlds = light.torus_haze_start_worlds;
+        params.torus_haze_ramp_worlds = light.torus_haze_ramp_worlds;
+        params.torus_haze_curve = light.torus_haze_curve;
+        params.horizon = horizon_of(light);
+        self.renderer.set_params(params)?;
+        if let Some((core, _)) = &mut self.core {
+            core.set_torus_haze(light.torus_haze_enabled, light.torus_haze_start_worlds,
+                light.torus_haze_ramp_worlds, light.torus_haze_curve);
+        }
+        Ok(())
+    }
+
     /// Capture-only: draw the lit tier's derived water flow field over the water instead
     /// of the water (`VoxelParams::debug_flow`). Never set by the live display.
     pub fn set_debug_flow(&mut self, on: bool) -> Result<()> {

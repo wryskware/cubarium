@@ -71,6 +71,12 @@ impl Pace {
         Pace::new(Duration::from_secs_f64(1.0 / fps.clamp(1.0, 1000.0)))
     }
 
+    /// DEV-ROWS: at most `fps` pictures a second from now on (clamped as [`Self::of_fps`]),
+    /// the last start kept.
+    pub fn set_fps(&mut self, fps: f64) {
+        self.period = Duration::from_secs_f64(1.0 / fps.clamp(1.0, 1000.0));
+    }
+
     /// Whether a picture may begin at `now`: a period has passed since the last began.
     pub fn due(&self, now: Instant) -> bool {
         self.last.is_none_or(|l| now.saturating_duration_since(l) >= self.period)
