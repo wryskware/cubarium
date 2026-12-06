@@ -169,7 +169,7 @@ pub(super) fn year(args: &Args, live: &mut Live, out: &Path, start: Option<CoreC
     }
     let settings = json!({"world.year": serde_json::to_value(ys)?, "day_length_min": cfg.day.length_min,
         "daylight": cfg.day.daylight, "noon_elevation_deg": cfg.day.noon_elevation_deg,
-        "year_days": cfg.climate.dry_season_every_days, "year_real_hours": cfg.climate.year_s(&cfg.day) / 3600.0,
+        "year_days": cfg.climate.bio_year_days, "year_real_hours": cfg.climate.year_s(&cfg.day) / 3600.0,
         "camera_tilt_deg": sky.tilt, "low_deg": args.year_low_deg});
     std::fs::write(out.join("year.json"), serde_json::to_string_pretty(&json!({"settings": settings, "stills": shown, "clips": clips}))?)?;
     Ok(())

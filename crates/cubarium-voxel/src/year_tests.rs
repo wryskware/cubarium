@@ -122,8 +122,8 @@ fn the_precession_slips_the_tilt_season_by_its_setting_each_year_and_returns_aft
 fn world(year: YearSky) -> World {
     let mut c = Config { width: 8, height: 8, depth: 8, year, ..Config::default() };
     c.day.length_min = 20.0;
-    c.climate.dry_season_every_days = 3.0;
-    c.climate.dry_season_phase_days = 1.0;
+    // A 3-day year (the year is `bio_year_days` world days from tick 0, apart from the dry season).
+    c.climate.bio_year_days = 3.0;
     World::empty(c)
 }
 
@@ -174,8 +174,8 @@ fn at_a_life_effect_of_one_life_sees_the_drawn_sun() {
 #[test]
 fn the_drawn_sun_is_continuous_across_the_years_wrap() {
     let mut w = world(sky(1.0, 1.0, 0.2));
-    // Year 1 begins at day 1 + 3 = 4.
-    let wrap = (4.0 * 20.0 * 60.0 / DT) as u64;
+    // Year 1 begins at day 3: three 20-minute days.
+    let wrap = (3.0 * 20.0 * 60.0 / DT).ceil() as u64;
     let at = |w: &mut World, tick: u64| {
         w.tick = tick;
         let v = w.view().weather;
