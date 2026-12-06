@@ -1738,6 +1738,43 @@ pub(super) fn meets_capsule(
     in_strike_band(view, striker, geometry, h, prey, &pg) || lunge_start_band(config, view, striker, geometry, h, prey, &pg)
 }
 
+/// **Two lunges that cross** (BONDS-CARCASS): whether the jaw's sweep `jaw_from` → `jaw_to`
+/// met `prey` while the prey was itself lunging. [`meets_capsule`] tests the sweep against
+/// where the prey is at the lunge's end; a prey lunging the other way at the same time moves
+/// up to its own reach past the jaw meanwhile, so two Veilhounds lunging at each other from
+/// under about a body length apart each ended behind the other's jaw and both missed, every
+/// exchange. Here the sweep is taken relative to the prey's own lunge (its start
+/// `from_x`/`from_z`, its motion since): the jaw meets it if that relative sweep comes within
+/// reach of where its lunge began. Only a prey in its lunge, or whose lunge ended this tick or
+/// the last (the bodies act in id order), is read; any other prey: false.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lunge_meets_lunger(
+    config: &crate::FaunaConfig,
+    view: &VoxelView<'_>,
+    striker: &Animal,
+    geometry: &crate::Body,
+    h: &crate::Hunter,
+    jaw_from: (f64, f64),
+    jaw_to: (f64, f64),
+    prey: &Animal,
+) -> bool {
+    let Some(ps) = prey.strike else { return false };
+    let Some(ph) = prey.founder.and_then(|f| crate::settlement::strike_hunter(config, f)) else {
+        return false;
+    };
+    let lunging = match ps.phase {
+        StrikePhase::Lunge => true,
+        StrikePhase::Recovery => ps.ticks_left.saturating_add(1) >= crate::Hunter::ticks(ph.recovery_s),
+        StrikePhase::Windup => false,
+    };
+    if !lunging {
+        return false;
+    }
+    let (dx, dz) = view.config.wrap_m().delta((ps.from_x, ps.from_z), (prey.pose.x, prey.pose.z));
+    let began = Animal { pose: crate::Pose { x: ps.from_x, z: ps.from_z, ..prey.pose }, ..*prey };
+    meets_capsule(config, view, striker, geometry, h, jaw_from, (jaw_to.0 - dx, jaw_to.1 - dz), &began)
+}
+
 /// **The lunge sweeps its band** (LJ-HUNT, [`crate::HuntConfig::lunge_sweeps_band`]): a
 /// lanternjaw's lunge that stepped up or down a ledge on the way also meets a prey in the band
 /// over the face it began on — the support face of its start column nearest the one it stands
@@ -2117,7 +2154,8 @@ pub(super) fn strike_tick(
     };
     if let Some(p) = prey {
         let contact = !blocked
-            && meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p)
+            && (meets_capsule(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p)
+                || lunge_meets_lunger(&fauna.config, view, &a, &geometry, &h, jaw_from, jaw_to, &p))
             && (founder != crate::Founder::Seedporter || crate::is_prey_of(&fauna.config, &a, &p));
         if sp_miss_tap(&a, &p) {
             let pg = crate::body_of(&fauna.config, &p).unwrap();
