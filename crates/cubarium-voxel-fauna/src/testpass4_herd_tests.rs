@@ -406,7 +406,7 @@ fn pry_once(herd: bool, hungry: usize, sated: usize, emergency: usize, pups: usi
         a.eating = k < hungry || k >= hungry + sated + emergency;
         a.emergency = (hungry + sated..hungry + sated + emergency).contains(&k);
         if k >= hungry + sated + emergency {
-            a.pack = Some(crate::PackMember { pack: 99, pup: true, calling_ticks: 0 });
+            a.mother = Some(99); // BONDS stage 1: a dependent young (a real mother, newborn)
         }
     }
     f.tick += 1;

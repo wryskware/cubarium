@@ -537,7 +537,9 @@ fn cancel_stops_the_draws_and_the_founding() {
     let hopeless = WorldSpec {
         config: Some(tiny_config(&scratch.0)),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&hopeless, 2).expect("starts");
@@ -585,7 +587,9 @@ fn stopping_a_session_stops_its_draws_its_founding_and_its_loop() {
     let hopeless = WorldSpec {
         config: Some(tiny_config(&scratch.0)),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&hopeless, 2).expect("starts");
@@ -677,7 +681,9 @@ fn candidates_of_two_sizes_drawn_side_by_side_through_refusals() {
         config: Some(tiny_config(&scratch.0)),
         size: Some(size),
         seed: None,
-        sets: vec!["fauna.founders.frondgrazer.founding_count=100000".into()],
+        // The founders placed at founding (by name, ARRIVAL-2), so their count can refuse a
+        // draw: arrival by capacity places none and would refuse nothing.
+        sets: vec!["fauna.founding.arrival.mode=at_founding".into(), "fauna.founders.frondgrazer.founding_count=100000".into()],
         ..WorldSpec::default()
     };
     session.generate_candidates(&drawn([64, 24, 8]), 4).expect("starts");
@@ -816,16 +822,18 @@ fn the_wide_terrarium_founds_the_meat_and_veilhound_defaults() {
     let spec = WorldSpec { config: Some(file), ..WorldSpec::default() };
     let params = spec.sim_params().unwrap().resolve_sets(&[]).unwrap();
     let f = |w: Founder| params.fauna.founder(w);
+    let def = cubarium_voxel_fauna::FaunaConfig::default();
     let carrion = Food::Carrion.index();
     let vh = f(Founder::Chorister);
+    let def_vh = def.founder(Founder::Chorister);
     let checks = [
-        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, 0.5),
-        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, 8.83e-5),
-        ("veilhound carrion yield", vh.yield_by_food[carrion], 0.814),
-        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], 0.8),
-        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], 0.8),
-        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], 0.8),
-        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], 0.8),
+        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, def_vh.gut.mass_exponent),
+        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, def_vh.pack.as_ref().unwrap().provision_rate_per_s),
+        ("veilhound carrion yield", vh.yield_by_food[carrion], def_vh.yield_by_food[carrion]),
+        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], def.founder(Founder::Lanternjaw).yield_by_food[carrion]),
+        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], def.founder(Founder::Blind).yield_by_food[carrion]),
+        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], def.founder(Founder::Seedporter).yield_by_food[carrion]),
+        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], def.founder(Founder::Seedporter).yield_by_food[Food::Larva.index()]),
     ];
     for (name, got, want) in checks {
         assert!((got / want - 1.0).abs() < 0.01, "{name}: {got}, want {want} within 1%");

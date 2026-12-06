@@ -100,9 +100,9 @@ fn main() -> Result<(), String> {
             best.map_or("none".to_string(), |b| b.1)
         };
         let hound_desc = |h: &cubarium_voxel_fauna::Animal| {
-            let pup = h.pack.is_some_and(|m| m.pup);
-            let den = h.pack.and_then(|m| fauna.pack(m.pack)).map(|p| {
-                gap(h.pose.x, h.pose.z, (f64::from(p.den.x) + 0.5) * vm, (f64::from(p.den.z) + 0.5) * vm)
+            let pup = cubarium_voxel_fauna::social::dependent(fauna.config(), h);
+            let den = fauna.den_of(h.id).map(|den| {
+                gap(h.pose.x, h.pose.z, (f64::from(den.x) + 0.5) * vm, (f64::from(den.z) + 0.5) * vm)
             });
             let m = fauna.hound(h.id).copied().unwrap_or_default();
             let nl = ls.iter().map(|l| (l.id, gap(h.pose.x, h.pose.z, l.pose.x, l.pose.z))).min_by(|p, q| p.1.total_cmp(&q.1));
@@ -120,10 +120,9 @@ fn main() -> Result<(), String> {
                 .unwrap_or_default();
             let kicks: Vec<String> = m.kicks.iter().flatten().map(|(k, at)| format!("{k}@-{}", view.tick.saturating_sub(*at))).collect();
             format!(
-                "hound {} body {:.2} pup {pup} breeder {} gest {} intent {} eating {} emerg {} state {:?} wound {:.2} reserve {:.2} den_d {:.1} tgt {:?} com {} at ({:.1},{:.1}) hd {:.0} near_ls {:?} held {:?} steer {:?} carcass {} lstracks [{}] kickmem [{}]",
+                "hound {} body {:.2} pup {pup} gest {} intent {} eating {} emerg {} state {:?} wound {:.2} reserve {:.2} den_d {:.1} tgt {:?} com {} at ({:.1},{:.1}) hd {:.0} near_ls {:?} held {:?} steer {:?} carcass {} lstracks [{}] kickmem [{}]",
                 h.id,
                 h.body,
-                h.pack.and_then(|m| fauna.pack(m.pack)).is_some_and(|p| p.breeder == Some(h.id)),
                 h.reproduction.escrow.is_some(),
                 VEILHOUND.name(usize::from(h.intent.held)),
                 h.eating,

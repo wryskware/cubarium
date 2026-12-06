@@ -723,6 +723,8 @@ mod tests {
             layers.flora.species_mut(species).founder_cap = 0;
         }
         layers.fauna.founding.reference_land_m2 = 0.0;
+        // ARRIVAL: the fill judges founders placed at founding.
+        layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
         let mut world = World::dry(cfg).unwrap();
         let prepared = prepare_water(&mut world, &WaterInputs::default(), &()).unwrap();
         let y = world.view().surface_y(20, 2).unwrap();

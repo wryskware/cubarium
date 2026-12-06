@@ -3641,8 +3641,9 @@ mod tests {
         assert!((wood + foliage + reserve - package_of(&dry)).abs() <= 4e-18);
         // And a bank under `alive_min`, which the candidate filter cannot produce: the wood
         // takes all of it and the stand is born dying rather than born rich.
-        let (wood, foliage, reserve) = newborn_stocks(&dry, 0.01);
-        assert_eq!((wood, foliage, reserve), (0.01, 0.0, 0.0));
+        let tiny = 0.5 * dry.alive_min;
+        let (wood, foliage, reserve) = newborn_stocks(&dry, tiny);
+        assert_eq!((wood, foliage, reserve), (tiny, 0.0, 0.0));
     }
 
     /// The bank's size bound is by construction and not by a cap: a lifetime in bins of

@@ -369,6 +369,42 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   looks like." So the working number is a 12-minute day (a leaning, to adjust later; nights are
   meant to be worth watching), the first dry season 5 to 10 days in. Not built: today's clocks
   stand until the ecology is re-worked against these.
+  Same day, on the four-scenario test set (meeting the first dry season unprepared, felling too
+  many trees, killing off the Veilhounds, and hunting out the grazers): "your four suggestions
+  sound like a good set."
+  Same day, on biological year length and progressive dry/wet cycles: "well yeah bio year should
+  at least be visible to players after a few sessions. 12h might even be a bit long for that
+  assuming like veilhounds have a litter once a year at most. dry seasons should get longer and
+  wet seasons shorter as we progress." So: the biological year should be shorter than 12 real
+  hours (e.g. roughly 6–8 h at 1× so annual events like a Veilhound litter are visible within a
+  few sittings), and the Core dry/wet cycle is a progressive escalating schedule (longer dry
+  seasons, shorter wet seasons over time) — separate from the fixed biological year.
+  Same day, on fast-forward speed: "yes there will be 2x/3x although we're currently struggling
+  just to get 1x.." So 2×/3× speed is planned (design pacing should read cleanly at 1× and
+  benefit from 2×/3× once performance allows).
+  Same day, comparing the 8-hour (`P4`, 40 twelve-minute days) and 6-hour (`P5`, 30 days)
+  biological year rows in `design/handoffs/ecology-12m-pacing-blueprint-2026-12-02.md`: "i think
+  8h is fine". So the working biological year is **8 real hours** (40 twelve-minute days, matching
+  today's 24 h / 48 h mammal lifespans; still a working leaning until Stage C is authorised).
+  Same day, on saves across the `1 org = 1 kg dry` unit change (Decision 4): "what i dont want is
+  code that has to support both versions. if that means throwing out existing worlds, the only
+  real cost of that is that established worlds we use to test have to be regenerated. so
+  potentially converting is useful, but again, not code i want to maintain." So Stage C Package 1
+  will NOT carry dual-version save/sim support in the codebase; existing worlds can be
+  regenerated (or converted via a disposable one-off migration only if needed to fork a grown
+  test save, never maintained in runtime).
+- **Colony agriculture, domesticated grazers, pests, and invasive species** (2026-12-02, a leaning
+  while sizing colony pacing and scenarios, not yet fleshed out or built): "i was also just
+  thinking though colonists should have to set up agriculture so maybe thats part of having enough
+  food. maybe its not so much an early gate thing but like their crops have to survive a dry season
+  too and also not get eaten by pests (we dont really have any pests yet though). guess i havent
+  fully fleshed it out but theres defintiely something there, whether or not we use it for this
+  pass. agriculture needs to be super important for the colony. crops as well as domesticated
+  grazers (potentially others). and potentially introduced invasive species!" So: agriculture (crops
+  that must survive dry seasons and pests, plus domesticated grazers and potentially other
+  livestock) is meant to be central to colony food supply, and introduced invasive species are a
+  potential later ecosystem pressure. Not built; keep crop/pasture dry-season survival and wild
+  herbivores/larvae acting as proto-pests in mind when sizing clocks.
 - **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
   Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
   for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."

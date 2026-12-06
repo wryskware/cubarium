@@ -539,6 +539,45 @@ mod trim_indep_tests;
 #[path = "../diet_tests.rs"]
 mod diet_tests;
 #[cfg(test)]
+#[path = "../bonds_p2_tests.rs"]
+mod bonds_p2_tests;
+#[cfg(test)]
+#[path = "../bonds_p4_tests.rs"]
+mod bonds_p4_tests;
+// BONDS-RESOLVE: Veilhound meetings decided by numbers and old hounds; the chase anywhere; a
+// fight over food underfoot.
+#[cfg(test)]
+#[path = "../bonds_resolve_tests.rs"]
+mod bonds_resolve_tests;
+// BONDS-BATCH3: size counts on both sides of a meeting.
+#[cfg(test)]
+#[path = "../bonds_batch3_size_tests.rs"]
+mod bonds_batch3_size_tests;
+// BONDS-CHASE: the chase starts the moment the loser breaks off, at a knob's pace.
+#[cfg(test)]
+#[path = "../bonds_chase_tests.rs"]
+mod bonds_chase_tests;
+// BONDS-DENS: the mate rule and the litter rule for dens.
+#[cfg(test)]
+#[path = "../bonds_dens_tests.rs"]
+mod bonds_dens_tests;
+// BONDS-SECOND: a second pair breeds apart, only in abundance.
+#[cfg(test)]
+#[path = "../bonds_second_tests.rs"]
+mod bonds_second_tests;
+// BONDS-SECOND: the independent pass over a second pair breeding apart in abundance.
+#[cfg(test)]
+#[path = "../bonds_second_indep_tests.rs"]
+mod bonds_second_indep_tests;
+// BONDS-DENS: the independent pass over the mate rule and the litter rule for dens.
+#[cfg(test)]
+#[path = "../bonds_dens_indep_tests.rs"]
+mod bonds_dens_indep_tests;
+// BONDS-T3: the independent pass over Veilhound meetings.
+#[cfg(test)]
+#[path = "../bonds_meet_indep_tests.rs"]
+mod bonds_meet_indep_tests;
+#[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
 #[cfg(test)]
@@ -585,6 +624,14 @@ mod wrap_join_indep_tests;
 #[cfg(test)]
 #[path = "../hunt_meal_tests.rs"]
 mod hunt_meal_tests;
+// BONDS-T2: the independent pass over how Veilhounds live by bonds.
+#[cfg(test)]
+#[path = "../bonds_life_indep_tests.rs"]
+mod bonds_life_indep_tests;
+// BONDS-ODOUR: the pack odour on the sense pass.
+#[cfg(test)]
+#[path = "../bonds_odour_tests.rs"]
+mod bonds_odour_tests;
 // ECO-LJ-YOUNG: hostless lanternjaw young scavenge free (Wrysk 2026-11-30), on the stepped rules.
 #[cfg(test)]
 #[path = "../lj_young_tests.rs"]
@@ -592,9 +639,6 @@ mod lj_young_tests;
 #[cfg(test)]
 #[path = "../lj_hunt_tests.rs"]
 mod lj_hunt_tests;
-#[cfg(test)]
-#[path = "../pack_search_tests.rs"]
-mod pack_search_tests;
 #[cfg(test)]
 #[path = "../vh_bold_tests.rs"]
 mod vh_bold_tests;
@@ -688,26 +732,17 @@ mod door_route_tests;
 #[path = "../door_route_indep_tests.rs"]
 mod door_route_indep_tests;
 #[cfg(test)]
-#[path = "../testpass_pack_tests.rs"]
-mod testpass_pack_tests;
-#[cfg(test)]
-#[path = "../churn_tests.rs"]
-mod churn_tests;
-#[cfg(test)]
-#[path = "../strike_tests.rs"]
-mod strike_tests;
-#[cfg(test)]
 #[path = "../testpass_light_tests.rs"]
 mod testpass_light_tests;
 #[cfg(test)]
 #[path = "../testpass_snail_tests.rs"]
 mod testpass_snail_tests;
 #[cfg(test)]
-#[path = "../testpass2_pack_tests.rs"]
-mod testpass2_pack_tests;
-#[cfg(test)]
 #[path = "../testpass2_life_tests.rs"]
 mod testpass2_life_tests;
+#[cfg(test)]
+#[path = "../post_dry_breeding_indep_tests.rs"]
+mod post_dry_breeding_indep_tests;
 #[cfg(test)]
 #[path = "../testpass2_light_tests.rs"]
 mod testpass2_light_tests;

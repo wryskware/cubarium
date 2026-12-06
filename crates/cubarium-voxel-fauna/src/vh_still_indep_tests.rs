@@ -73,7 +73,6 @@ fn config(commit_value: f64) -> FaunaConfig {
     c.founders[LS.index()].agility = 0.0;
     c.founders[LS.index()].vigilance.mode = crate::VigilMode::None;
     let t = &mut c.founders[CH.index()].pack.as_mut().expect("the Veilhound's pack table").tactics;
-    t.enabled = true;
     t.test_m = TEST_M;
     t.arrive_m = ARRIVE_M;
     t.test_watch_s = WATCH_S;
@@ -89,11 +88,11 @@ fn config(commit_value: f64) -> FaunaConfig {
 /// A lone hound at `(x, MID_Z)` facing east under its heuristic, hungry, temperament neutral.
 fn hound(f: &mut Fauna, w: &World, x: f64) -> u64 {
     let den = Site { x: 4, y: SURFACE_Y, z: D / 2 };
-    f.found_pack_sized(w, den, CH, fixture::HUNTING, 0.0, 1).expect("a Veilhound pack");
+    f.found_group(w, den, CH, fixture::HUNTING, 0.0, 1).first().copied().expect("a Veilhound pack");
     f.set_births_enabled(false);
     f.world_geometry = Some((RING, VOXEL_M));
     let teachers = f.config.teachers;
-    let h = f.animals().iter().find(|a| a.founder == Some(CH) && a.pack.is_some_and(|m| !m.pup)).expect("the adult").id;
+    let h = f.animals().iter().find(|a| a.founder == Some(CH) && crate::test_social::founded_hound(a)).expect("the adult").id;
     f.controllers.set(h, crate::controller::heuristic(CH, teachers));
     {
         let mut a = animal_mut(f, h);

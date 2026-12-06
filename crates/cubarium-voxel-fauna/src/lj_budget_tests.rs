@@ -108,6 +108,7 @@ fn a_last_dusk_hatch_keeps_the_unspent_yolk_and_all_its_mineral() {
     c.hatch_chance_per_dusk = 1.0;
     c.predation.egg_upkeep_per_s = 0.125 / DT;
     let core = &mut c.founders[Founder::Lanternjaw.index()].core;
+    core.body_max = 2.5;
     core.reproduction.egg_organic = 1.0;
     core.body_min = 0.75;
     core.birth_body = 2.0;

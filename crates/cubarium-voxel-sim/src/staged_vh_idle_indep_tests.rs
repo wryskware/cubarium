@@ -12,7 +12,7 @@
 
 use cubarium_voxel::weather::DayMode;
 use cubarium_voxel::{Config, World};
-use cubarium_voxel_fauna::{Animal, Fauna, FaunaConfig, Founder, MobilityMode, PackMember, State, Steer};
+use cubarium_voxel_fauna::{Animal, Fauna, FaunaConfig, Founder, MobilityMode, State, Steer};
 use cubarium_voxel_flora::Flora;
 
 use super::{StageConfig, Window};
@@ -34,6 +34,7 @@ fn world(sizes: &[(Founder, usize)]) -> Sim {
     let mut flora = Flora::new(Default::default());
     let mut fauna_cfg = FaunaConfig::placeholder();
     fauna_cfg.founding.reference_land_m2 = 0.0;
+    fauna_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let mut fauna = Fauna::new(fauna_cfg);
     let mut counts = [0; Founder::COUNT];
     for &(f, n) in sizes {
@@ -86,14 +87,7 @@ fn body(sim: &Sim, id: u64, emergency: bool, eating: bool) -> Animal {
     a.mobility.retract_ticks = 0;
     a.eating = eating;
     a.emergency = emergency;
-    a.pack = None;
     a.still_ticks = 60 * u64::from(cubarium_voxel_fauna::TICK_HZ);
-    a
-}
-
-/// A pack adult (not a pup) of pack 1.
-fn in_pack(mut a: Animal) -> Animal {
-    a.pack = Some(PackMember { pack: 1, pup: false, calling_ticks: 0 });
     a
 }
 
@@ -143,14 +137,15 @@ fn vhi_the_digesting_excuse_needs_emergency_on_and_eating_off() {
         (true, false, true, (0, 1), 0, "a pack adult digesting at its carcass: excused (the new reason)"),
     ];
     for (emergency, eating, pack, (held, excused), hungry_rest, what) in cases {
-        let mut a = body(&sim, id, emergency, eating);
-        if pack {
-            a = in_pack(a);
-        }
+        let a = body(&sim, id, emergency, eating);
         let steer = if pack { Steer::Pack } else { Steer::Rest };
         let mut w = Window::open(&sim);
         for _ in 0..SAMPLES {
-            w.read(HOUND, &a, Some(steer), false, false);
+            if pack && !emergency && eating {
+                w.sample(HOUND, &a, Some("pack"));
+            } else {
+                w.read(sim.fauna().config(), HOUND, &a, Some(steer), false, false);
+            }
         }
         assert_eq!(
             w.held.get(&id).copied(),
@@ -178,16 +173,16 @@ fn vhi_the_shared_still_reason_still_reads_a_digesting_body_as_wanting_food() {
     let id = bodies_of(&sim, HOUND)[0];
     let digesting = body(&sim, id, true, false);
     for steer in [None, Some(Steer::Rest), Some(Steer::Heuristic)] {
-        assert_eq!(cubarium_voxel_fauna::still_reason_of(&digesting, steer, false, false), None, "steer {steer:?}");
+        assert_eq!(cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &digesting, steer, false, false), None, "steer {steer:?}");
     }
     assert_eq!(
-        cubarium_voxel_fauna::still_reason_of(&in_pack(digesting), Some(Steer::Pack), false, false),
+        cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &digesting, Some(Steer::Pack), false, false),
         None,
         "a pack adult in emergency is not held by its pack"
     );
     assert_eq!(cubarium_voxel_fauna::still_reason(sim.fauna(), &digesting), None, "the observatory's rule");
     // The fixture body is excusable in principle: with both latches off main calls it sated.
-    assert_eq!(cubarium_voxel_fauna::still_reason_of(&body(&sim, id, false, false), Some(Steer::Rest), false, false), Some("sated"));
+    assert_eq!(cubarium_voxel_fauna::still_reason_of(sim.fauna().config(), &body(&sim, id, false, false), Some(Steer::Rest), false, false), Some("sated"));
 }
 
 /// **A truly frozen pack still fails with digesting bodies among it.** Six Veilhounds on
@@ -206,8 +201,8 @@ fn vhi_a_frozen_pack_with_digesting_bodies_among_it_still_fails() {
         w.awake[HOUND.index()] = true;
         for _ in 0..SAMPLES {
             for (i, &id) in ids.iter().enumerate() {
-                let a = in_pack(body(&sim, id, true, i >= k));
-                w.read(HOUND, &a, Some(Steer::Pack), false, false);
+                let a = body(&sim, id, true, i >= k);
+                w.read(sim.fauna().config(), HOUND, &a, Some(Steer::Pack), false, false);
             }
         }
         assert_eq!(w.frozen_bodies(HOUND, &cfg), 6 - k, "{k} digesting: the others are frozen");
@@ -235,11 +230,11 @@ fn vhi_a_digesting_walker_moves_but_does_not_excuse_a_frozen_packmate() {
     for _ in 0..SAMPLES {
         for (i, &id) in ids.iter().enumerate() {
             let a = match i {
-                0..=3 => asleep(in_pack(body(&sim, id, false, false))),
-                4 => walking(in_pack(body(&sim, id, true, false))),
-                _ => in_pack(body(&sim, id, true, true)),
+                0..=3 => asleep(body(&sim, id, false, false)),
+                4 => walking(body(&sim, id, true, false)),
+                _ => body(&sim, id, true, true),
             };
-            w.read(HOUND, &a, Some(Steer::Pack), false, false);
+            w.read(sim.fauna().config(), HOUND, &a, Some(Steer::Pack), false, false);
         }
     }
     walked(&mut w, HOUND, ids[4], 4.0);
@@ -267,11 +262,11 @@ fn vhi_a_hound_that_stops_digesting_is_frozen_in_the_next_window() {
         for s in 0..SAMPLES {
             for (i, &id) in ids.iter().enumerate() {
                 let a = if i < 4 {
-                    asleep(in_pack(body(&sim, id, false, false)))
+                    asleep(body(&sim, id, false, false))
                 } else {
-                    in_pack(body(&sim, id, true, s >= eating_from))
+                    body(&sim, id, true, s >= eating_from)
                 };
-                w.read(HOUND, &a, Some(Steer::Pack), false, false);
+                w.read(sim.fauna().config(), HOUND, &a, Some(Steer::Pack), false, false);
             }
         }
         w
@@ -299,8 +294,8 @@ fn vhi_unread_bodies_after_a_load_are_never_counted_hungry() {
     let cfg = config();
     let mut w = Window::open(&sim);
     for _ in 0..SAMPLES {
-        w.read(HOUND, &in_pack(body(&sim, ids[0], true, true)), None, false, false);
-        w.read(HOUND, &in_pack(body(&sim, ids[1], true, false)), None, false, false);
+        w.read(sim.fauna().config(), HOUND, &body(&sim, ids[0], true, true), None, false, false);
+        w.read(sim.fauna().config(), HOUND, &body(&sim, ids[1], true, false), None, false, false);
     }
     assert!(!w.held.contains_key(&ids[0]), "a hungry body with no steer yet is not sampled");
     if let Some(&(_, n, held, excused)) = w.held.get(&ids[1]) {
@@ -312,8 +307,8 @@ fn vhi_unread_bodies_after_a_load_are_never_counted_hungry() {
 
 /// main's `Window::read` (6b70ab18d), verbatim: the reference for readings the change must
 /// not touch.
-fn main_read(w: &mut Window, f: Founder, a: &Animal, steer: Option<Steer>, freezes: bool, lying_up: bool) {
-    let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes, lying_up);
+fn main_read(config: &cubarium_voxel_fauna::FaunaConfig, w: &mut Window, f: Founder, a: &Animal, steer: Option<Steer>, freezes: bool, lying_up: bool) {
+    let reason = cubarium_voxel_fauna::still_reason_of(config, a, steer, freezes, lying_up);
     if steer.is_none() && reason.is_none() {
         return;
     }
@@ -337,31 +332,26 @@ fn vhi_grazer_and_glider_readings_match_main_outside_the_new_state() {
             for state in states {
                 for still in [0, 60 * u64::from(cubarium_voxel_fauna::TICK_HZ)] {
                     for steer in steers {
-                        for pack in [false, true] {
-                            for freezes in [false, true] {
-                                let mut a = body(&sim, id, emergency, eating);
-                                a.state = state;
-                                a.still_ticks = still;
-                                if pack {
-                                    a = in_pack(a);
-                                }
-                                let mut new = Window::open(&sim);
-                                let mut old = Window::open(&sim);
-                                for _ in 0..3 {
-                                    new.read(f, &a, steer, freezes, false);
-                                    main_read(&mut old, f, &a, steer, freezes, false);
-                                }
-                                let what = format!("{f:?} e{emergency} eat{eating} {state:?} still{still} {steer:?} pack{pack} freezes{freezes}");
-                                assert_eq!(new.held.get(&id), old.held.get(&id), "{what}: tally");
-                                assert_eq!(new.states[f.index()], old.states[f.index()], "{what}: states");
-                                assert_eq!(new.resting_hungry, old.resting_hungry, "{what}: hungry rest");
-                                compared += 1;
+                        for freezes in [false, true] {
+                            let mut a = body(&sim, id, emergency, eating);
+                            a.state = state;
+                            a.still_ticks = still;
+                            let mut new = Window::open(&sim);
+                            let mut old = Window::open(&sim);
+                            for _ in 0..3 {
+                                new.read(sim.fauna().config(), f, &a, steer, freezes, false);
+                                main_read(sim.fauna().config(), &mut old, f, &a, steer, freezes, false);
                             }
+                            let what = format!("{f:?} e{emergency} eat{eating} {state:?} still{still} {steer:?} freezes{freezes}");
+                            assert_eq!(new.held.get(&id), old.held.get(&id), "{what}: tally");
+                            assert_eq!(new.states[f.index()], old.states[f.index()], "{what}: states");
+                            assert_eq!(new.resting_hungry, old.resting_hungry, "{what}: hungry rest");
+                            compared += 1;
                         }
                     }
                 }
             }
         }
     }
-    assert_eq!(compared, 2 * 3 * 4 * 2 * 7 * 2 * 2, "every combination compared");
+    assert_eq!(compared, 2 * 3 * 4 * 2 * 7 * 2, "every combination compared");
 }

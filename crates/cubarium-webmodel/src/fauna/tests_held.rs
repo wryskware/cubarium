@@ -248,7 +248,6 @@ fn only_a_packs_breeder_litters_within_its_interval() {
 /// `frac` of its cap: (the adult's reserve lost, the pup's gained, the loss booked).
 fn provision_once(frac: f64) -> (f64, f64, f64, f64) {
     let mut p = Params::defaults();
-    p.world.day = DayClock::default();
     let vh = Founder::Chorister;
     // The on/off rhythm, so an hour has the adults asleep (RHYTHMS-CADENCE leans them).
     p.fauna.founders[vh.index()].active = cubarium_voxel_fauna::Activity::Diurnal;
@@ -418,6 +417,7 @@ fn a_seasonal_pack_conceives_inside_its_window_once_a_year() {
     let run = |reserve_fraction: f64| -> Vec<(i64, f64)> {
         let mut p = clock_off();
         p.world.day.length_min = 10.0;
+        p.world.climate.bio_year_days = 1.0;
         p.world.climate.dry_season_every_days = 1.0;
         p.world.climate.dry_season_phase_days = 0.0;
         {
@@ -549,7 +549,6 @@ fn seedporter_model_switch_off_keeps_fruit_and_refuses_carrion() {
 /// alive by rank, the reserve the pups received).
 fn pup_night(scramble: bool, excess: f64) -> (f64, Vec<(u32, f64)>, f64) {
     let mut p = Params::defaults();
-    p.world.day = DayClock::default();
     let vh = Founder::Chorister;
     {
         let t = p.fauna.founders[vh.index()].pack.as_mut().unwrap();

@@ -4,20 +4,15 @@
 //! - `renew_dens` and `litter_den` pick the den the scan of every face picked before PATH-S6
 //!   (the old pick, kept here as the oracle and compared explicitly), and the den worked out
 //!   by hand: a roofed face exactly at the radius (on a 3-4-5 diagonal) over a better roofed
-//!   face just past it, a roofed face across the ring's seam, and the flooded and trespass
-//!   filters on the faces within the radius.
-//! - The pack's prey choice (`choose`) takes the best-scored candidate whose strike node lies
-//!   within `reach_steps` by route: the first (by score) out of reach and the second decided
-//!   on the field; a candidate on another component skipped; a strike node exactly at
-//!   `reach_steps` taken and one step short not. Route distances come from the old search
-//!   (`distances_oracle`) on the graph the choice reads; the score order is checked as a
-//!   precondition through `score` (unchanged code).
+//!   face just past it, a roofed face across the ring's seam, and the flooded and foreign
+//!   ground filters on the faces within the radius (BONDS stage 1: another group's fresh marks
+//!   replace the old territory radius; the old prey choice's cases went with it).
 //!
 //! Worlds are small hand-built plains with roofs, walls and water; every radius and reach is
 //! set by the case, nothing tuned is pinned.
 
 use super::*;
-use crate::{Activity, Command, FaunaConfig, Founder, StartingStores};
+use crate::{Activity, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Species};
@@ -106,13 +101,14 @@ fn den_config(search_m: f64) -> FaunaConfig {
     pack.den_search_m = search_m;
     pack.den_cover_m = 3.0;
     pack.den_radius_m = 1.5;
-    pack.territory_radius_m = 1.0;
     pack.den_flood_wade_fraction = 0.5;
+    // BONDS stage 1: marks by the voxel, so a mark on one roof leaves the next unmarked.
+    phys.social.as_mut().expect("a social lineage").mark_cell_m = DV;
     config
 }
 
 fn found(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
-    fauna.found_pack_sized(world, den, VH, StartingStores::FULL, std::f64::consts::FRAC_PI_2, 1).expect("one adult")
+    fauna.found_group(world, den, VH, StartingStores::FULL, std::f64::consts::FRAC_PI_2, 1).first().copied().expect("one adult")
 }
 
 fn put(fauna: &mut Fauna, id: u64, s: Site) {
@@ -123,7 +119,7 @@ fn put(fauna: &mut Fauna, id: u64, s: Site) {
 }
 
 fn adult_of(fauna: &Fauna, pack: u64) -> Animal {
-    *fauna.animals().iter().find(|a| a.pack.is_some_and(|m| m.pack == pack && !m.pup)).expect("an adult")
+    *fauna.animals().iter().find(|a| a.id == pack).expect("an adult")
 }
 
 fn quality(world: &World, glowcap: &cubarium_voxel_flora::SpeciesConfig, fauna: &Fauna, s: Site) -> crate::DenQuality {
@@ -131,9 +127,9 @@ fn quality(world: &World, glowcap: &cubarium_voxel_flora::SpeciesConfig, fauna: 
 }
 
 /// **The den pick before PATH-S6** (the oracle): over every face of component `k`, dry,
-/// within `den_search_m` of `anchor`, outside other territories; best quality, then nearest,
+/// within `den_search_m` of `anchor`, not foreign ground to it; best quality, then nearest,
 /// then lowest site.
-fn old_den_pick(fauna: &Fauna, world: &World, glowcap: &cubarium_voxel_flora::SpeciesConfig, own: u64, anchor: &Animal) -> Option<Site> {
+fn old_den_pick(fauna: &Fauna, world: &World, glowcap: &cubarium_voxel_flora::SpeciesConfig, anchor: &Animal) -> Option<Site> {
     let view = world.view();
     let phys = *fauna.config.founder(VH);
     let t = phys.pack.unwrap();
@@ -150,7 +146,7 @@ fn old_den_pick(fauna: &Fauna, world: &World, glowcap: &cubarium_voxel_flora::Sp
             graph.components[*i] == k
                 && !flooded(&view, &phys, &t, **s)
                 && distance(anchor, centre(**s, v).0, centre(**s, v).1, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) <= t.den_search_m
-                && !trespass(fauna, own, centre(**s, v).0, centre(**s, v).1, &t, v, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))
+                && !foreign_to(fauna, anchor, **s, &view)
         })
         .min_by(|(_, a), (_, b)| {
             crate::den_quality(&view, glowcap, **a, &t)
@@ -183,10 +179,10 @@ fn renew(fauna: &mut Fauna, world: &World, pack: u64, what: &str) -> Site {
     let view = world.view();
     let _ = fauna.pack_routes(&view, VH);
     let anchor = adult_of(fauna, pack);
-    let want = old_den_pick(fauna, world, glowcap, pack, &anchor);
-    let before = fauna.pack(pack).unwrap().den;
+    let want = old_den_pick(fauna, world, glowcap, &anchor);
+    let before = fauna.den_of(pack).expect("a den");
     fauna.lane(|cx| renew_dens(cx, &view, glowcap));
-    let den = fauna.pack(pack).unwrap().den;
+    let den = fauna.den_of(pack).expect("a den");
     match want {
         Some(w) => assert_eq!(den, w, "{what}: renew_dens picked {den:?}, the scan of every face {w:?}"),
         None => assert_eq!(den, before, "{what}: no face for the scan, yet the den moved to {den:?}"),
@@ -255,12 +251,12 @@ fn renew_dens_takes_a_roof_across_the_seam() {
     assert_eq!(renew(&mut fauna, &world, pack, "seam"), across);
 }
 
-/// Bugs caught: the flooded filter or the trespass filter lost on the faces read off the
+/// Bugs caught: the flooded filter or the foreign-ground filter lost on the faces read off the
 /// columns. Two roofs within the radius; each in turn flooded (water past the flood share and
-/// under the wade, so still a graph node) or inside another pack's territory: the other
-/// is taken. A face exactly `territory_radius_m` from the other den is outside it.
+/// under the wade, so still a graph node) or freshly marked by another group's hound (BONDS
+/// stage 1 rewrite of the territory case): the other is taken.
 #[test]
-fn renew_dens_keeps_the_flooded_and_trespass_filters() {
+fn renew_dens_keeps_the_flooded_and_foreign_ground_filters() {
     let anchor = at(20, 10);
     let (r1, r2) = (at(23, 14), at(20, 13));
     for case in 0..4 {
@@ -278,11 +274,13 @@ fn renew_dens_keeps_the_flooded_and_trespass_filters() {
             assert!(flooded(&world.view(), &phys, &t, blocked), "fixture: flooded");
             assert!(g.face(blocked).is_some_and(|i| g.is_node(i)), "fixture: still a node (under the wade)");
         } else {
-            // Another pack's den one column diagonally off the blocked roof (0.71 m), and
-            // the other roof at least `territory_radius_m` from it.
+            // Another group's den one column diagonally off the blocked roof, its hound's
+            // fresh mark on the blocked roof.
             let other = Site { x: blocked.x + 1, z: blocked.z + 1, ..blocked };
-            found(&mut fauna, &world, other);
-            assert!(apart(centre(other, DV), want) >= t.territory_radius_m, "fixture: the other roof is outside the territory");
+            let stranger = found(&mut fauna, &world, other);
+            crate::test_social::mark(&mut fauna, &world.view(), blocked, stranger);
+            let me = adult_of(&fauna, pack);
+            assert!(foreign_to(&fauna, &me, blocked, &world.view()) && !foreign_to(&fauna, &me, want, &world.view()), "fixture: only the blocked roof is foreign");
         }
         let den = renew(&mut fauna, &world, pack, &format!("case {case}"));
         assert_eq!(den, want, "case {case}: {blocked:?} blocked, {want:?} expected");
@@ -291,17 +289,17 @@ fn renew_dens_keeps_the_flooded_and_trespass_filters() {
 
 /// **The litter pick before PATH-S6** (the oracle): over every node, the most pups within
 /// `den_radius_m`, then the best den, then the nearest to a pup, then the lowest site.
-fn old_litter_pick(fauna: &Fauna, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig, graph: &crate::encounter::RouteGraph, own: u64) -> Option<Site> {
+fn old_litter_pick(fauna: &Fauna, view: &VoxelView<'_>, glowcap: &cubarium_voxel_flora::SpeciesConfig, graph: &crate::encounter::RouteGraph, carer: &Animal) -> Option<Site> {
     let phys = *fauna.config.founder(VH);
     let t = phys.pack.unwrap();
     let v = DV;
     let ring = f64::from(DW) * v;
-    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == own && m.pup)).collect();
+    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| crate::test_social::born_hound(a)).collect();
     let mut best: Option<(usize, crate::DenQuality, f64, Site)> = None;
     for s in graph.nodes().map(|i| graph.faces[i]) {
         let (x, z) = centre(s, v);
         let near = pups.iter().map(|p| distance(p, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))).fold(f64::INFINITY, f64::min);
-        if !(near <= t.den_radius_m) || flooded(view, &phys, &t, s) || trespass(fauna, own, x, z, &t, v, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) {
+        if !(near <= t.den_radius_m) || flooded(view, &phys, &t, s) || foreign_to(fauna, carer, s, view) {
             continue;
         }
         let held = pups.iter().filter(|p| distance(p, x, z, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) <= t.den_radius_m).count();
@@ -338,13 +336,14 @@ fn litter_pick(fauna: &mut Fauna, world: &World, pack: u64, what: &str) -> Optio
     let glowcap = flora.config().species(Species::Glowcap);
     let view = world.view();
     let graph = fauna.pack_routes(&view, VH);
-    let rec = *fauna.pack(pack).unwrap();
+    let den = fauna.den_of(pack).expect("a den");
+    let carer = adult_of(fauna, pack);
     let phys = *fauna.config.founder(VH);
     let t = phys.pack.unwrap();
-    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| m.pack == pack && m.pup)).collect();
-    assert!(!litter_walks_home(&view, &graph, rec.den, &pups, &phys), "fixture: the litter cannot walk home");
-    let got = litter_den(fauna, &view, glowcap, &graph, &rec, &t, &phys);
-    let want = old_litter_pick(fauna, &view, glowcap, &graph, pack);
+    let pups: Vec<&Animal> = fauna.animals().iter().filter(|a| crate::test_social::born_hound(a)).collect();
+    assert!(!litter_walks_home(&view, &graph, den, &pups, &phys), "fixture: the litter cannot walk home");
+    let got = litter_den(fauna, &view, glowcap, &graph, &carer, den, &t, &phys);
+    let want = old_litter_pick(fauna, &view, glowcap, &graph, &carer);
     assert_eq!(got, want, "{what}: litter_den against the scan of every node");
     got
 }
@@ -387,9 +386,10 @@ fn litter_den_takes_the_roof_exactly_at_the_radius_across_the_seam() {
 
 /// Bugs caught: faces near two pups read twice or the union of the reads missing one pup's
 /// columns: the roofed face holding both pups (exactly at the radius of one) beats the roofs
-/// that hold one; another pack's den beside it makes it trespass, and the pick moves.
+/// that hold one; another group's fresh mark on it makes it foreign ground (BONDS stage 1
+/// rewrite of the territory case), and the pick moves.
 #[test]
-fn litter_den_holds_the_most_pups_and_keeps_the_trespass_filter() {
+fn litter_den_holds_the_most_pups_and_keeps_the_foreign_ground_filter() {
     let (p1, p2) = (at(50, 10), at(52, 10));
     let both = at(53, 10);
     for trespassed in [false, true] {
@@ -404,229 +404,15 @@ fn litter_den_holds_the_most_pups_and_keeps_the_trespass_filter() {
         assert_eq!(apart(centre(p1, DV), both), 1.5);
         assert!(apart(centre(p1, DV), at(55, 10)) > 1.5 && apart(centre(p2, DV), at(55, 10)) <= 1.5);
         if trespassed {
-            found(&mut fauna, &world, at(54, 11));
+            let stranger = found(&mut fauna, &world, at(54, 11));
+            crate::test_social::mark(&mut fauna, &world.view(), both, stranger);
         }
         let got = litter_pick(&mut fauna, &world, pack, &format!("trespassed {trespassed}")).expect("a face near the pups");
         if trespassed {
-            assert_ne!(got, both, "inside another pack's territory");
+            assert_ne!(got, both, "on another group's marked ground");
         } else {
             assert_eq!(got, both, "the roofed face holding both pups");
         }
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// The prey choice: a plain 70 × 16 at 0.25 m, soil to layer 2.
-
-const CV: f64 = 0.25;
-const CW: u32 = 70;
-const CD: u32 = 16;
-const CH: u32 = 10;
-
-fn choice_world() -> World {
-    let mut world = World::empty(VoxelConfig {
-        width: CW,
-        height: CH,
-        depth: CD,
-        voxel_m: CV,
-        seed: 6768,
-        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
-        ..VoxelConfig::default()
-    });
-    for z in 0..CD {
-        for x in 0..i64::from(CW) {
-            for y in 1..=FLOOR {
-                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
-            }
-        }
-    }
-    world
-}
-
-fn choice_wall(world: &mut World, x: u32) {
-    for z in 0..CD {
-        for y in FLOOR + 1..CH {
-            world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Soil });
-        }
-    }
-}
-
-fn place_at(fauna: &mut Fauna, id: u64, col: u32, row: u32) {
-    let mut a = fauna.body_mut(id);
-    a.site = Site { x: col, y: FLOOR, z: row };
-    a.pose.x = (f64::from(col) + 0.5) * CV;
-    a.pose.z = (f64::from(row) + 0.5) * CV;
-    a.pose.y_m = crate::surface_m(FLOOR, CV);
-    a.pose.heading_rad = std::f64::consts::FRAC_PI_2;
-}
-
-struct ChoiceCase {
-    world: World,
-    fauna: Fauna,
-    pack: u64,
-    member: usize,
-    prey: Vec<u64>,
-}
-
-/// A one-adult pack at column (12, 8) with sight all round, and a grown frondgrazer at each
-/// of `prey_cols` (row 8), sensed once on the open plain; `walls` (whole-depth columns) are
-/// built after the sensing, so the tracks stand and only the routes change.
-fn choice_case(prey_cols: &[u32], walls: &[u32]) -> ChoiceCase {
-    let mut world = choice_world();
-    let mut c = FaunaConfig::default();
-    for f in Founder::ALL {
-        c.founders[f.index()].active = Activity::Always;
-    }
-    c.founders[VH.index()].pack.as_mut().unwrap().pack_size = 1;
-    c.founders[VH.index()].senses = crate::SenseTable {
-        live: true,
-        sight_m: 7.0,
-        sight_night_m: 7.0,
-        sight_still_fraction: 1.0,
-        sight_half_angle_deg: 180.0,
-        ..crate::SenseTable::default()
-    };
-    c.perception.remote_hz = f64::from(crate::TICK_HZ);
-    let mut fauna = Fauna::new(c);
-    fauna.set_births_enabled(false);
-    assert!(fauna.apply(&world, Command::FoundPack { den: Site { x: 12, y: FLOOR, z: 8 }, founder: VH, stores: StartingStores::FULL, heading_rad: 0.0 }));
-    let pack = fauna.packs()[0].id;
-    let hound = adult_of(&fauna, pack).id;
-    place_at(&mut fauna, hound, 12, 8);
-    let mut prey = Vec::new();
-    for &col in prey_cols {
-        assert!(fauna.apply(&world, Command::IntroduceFounder { x: i64::from(col), z: 8, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
-        let id = fauna.animals().last().unwrap().id;
-        place_at(&mut fauna, id, col, 8);
-        prey.push(id);
-    }
-    fauna.tick += 1;
-    crate::perception::sense_pass_on(&mut fauna, &world.view(), false, 1.0, 1);
-    for &x in walls {
-        choice_wall(&mut world, x);
-    }
-    let member = fauna.animals().iter().position(|a| a.id == hound).unwrap();
-    ChoiceCase { world, fauna, pack, member, prey }
-}
-
-impl ChoiceCase {
-    fn ring(&self) -> f64 {
-        f64::from(CW) * CV
-    }
-
-    /// Each prey's strike node and its route distance from the member's node (the old search,
-    /// unbounded; `None` off its field), and the member's node.
-    fn routes(&mut self) -> (usize, Vec<(Option<usize>, Option<u32>)>) {
-        let view = self.world.view();
-        let routes = self.fauna.pack_routes(&view, VH);
-        let a = self.fauna.animals()[self.member];
-        let phys = *self.fauna.config.founder(VH);
-        let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
-        let (own_r, _) = node_radii(&geometry, &h, CV);
-        let from = routes.node_near(a.site, (a.pose.x, a.pose.z), own_r).expect("the member on its graph");
-        let field = routes.distances_oracle(from, u32::MAX);
-        let ring = self.ring();
-        let known = known(&self.fauna, self.member, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
-        let out = self
-            .prey
-            .iter()
-            .map(|&id| {
-                let k = known.iter().find(|k| k.id == id).expect("fixture: the prey sensed");
-                let j = strike_node(&routes, k, height_of(&self.fauna, id), &geometry, &h, CV);
-                (j, j.and_then(|j| field.get(&j).copied()))
-            })
-            .collect();
-        (from, out)
-    }
-
-    /// The scores of the prey, as the choice weighs them (`n` members at hand).
-    fn scores(&self, n: u32) -> Vec<f64> {
-        let ring = self.ring();
-        let t = self.fauna.config.founder(VH).pack.unwrap();
-        let known = known(&self.fauna, self.member, cubarium_voxel::WrapM::ring(ring, f64::INFINITY));
-        self.prey
-            .iter()
-            .map(|&id| {
-                let k = known.iter().find(|k| k.id == id).unwrap();
-                let o = *self.fauna.view().animal(id).unwrap();
-                assert!(prospect(&self.fauna, self.member, &o, k, n, cubarium_voxel::WrapM::ring(ring, f64::INFINITY)) > 0.0, "fixture: prey {id} has a prospect");
-                score(&self.fauna, self.member, &o, k, n, &t, cubarium_voxel::WrapM::ring(ring, f64::INFINITY))
-            })
-            .collect()
-    }
-
-    /// The choice with `reach_steps` exactly `steps`: the chosen prey's id.
-    fn choose_within(&mut self, steps: u32, n: u32) -> Option<u64> {
-        let phys = *self.fauna.config.founder(VH);
-        let cruise = self.fauna.config.manifest(VH).cruise_m_per_s;
-        let mut t = phys.pack.unwrap();
-        t.select_min_prospect = 0.0;
-        t.route_reach_fraction = (f64::from(steps) + 0.5) * CV / (cruise * t.chase_give_up_s);
-        assert_eq!(reach_steps(&t, cruise, CV), steps, "fixture: the reach set to {steps} steps");
-        let a = self.fauna.animals()[self.member];
-        let (geometry, h) = (phys.body_at(a.body), phys.active_hunter().unwrap());
-        let view = self.world.view();
-        let ring = self.ring();
-        let (best, _) = self.fauna.lane(|cx| choose(cx, self.member, &view, self.pack, VH, &t, &geometry, &h, cruise, n, cubarium_voxel::WrapM::ring(ring, f64::INFINITY), None, 0.0, Weigh::Choice));
-        best.map(|c| c.id)
-    }
-}
-
-const N: u32 = 6;
-
-/// Bugs caught: a later candidate judged by the first one's bounded search (or by a field
-/// from the wrong node or bound), the field's bound off by one. A wall at column 16 sends the
-/// route to the nearer prey A (column 20) the long way round the ring; B (column 2) is
-/// farther in a line and nearer by route. A ranks first by score: within A's route distance
-/// A is taken (the bounded search, at exactly that bound); one short of it B, on the field;
-/// exactly at B's distance B, one short of it nothing.
-#[test]
-fn choose_decides_a_second_candidate_on_the_field_when_the_first_is_out_of_reach() {
-    let mut case = choice_case(&[20, 2], &[16]);
-    let s = case.scores(N);
-    assert!(s[0] > s[1], "fixture: the nearer prey ranks first ({s:?})");
-    let (_, r) = case.routes();
-    let (da, db) = (r[0].1.expect("A on the field"), r[1].1.expect("B on the field"));
-    assert!(da > db + 2, "fixture: A ({da} steps) farther by route than B ({db})");
-    let (a, b) = (case.prey[0], case.prey[1]);
-    assert_eq!(case.choose_within(da, N), Some(a), "reach {da}: A, exactly at the bound");
-    assert_eq!(case.choose_within(da - 1, N), Some(b), "reach {}: A one step past, B on the field", da - 1);
-    assert_eq!(case.choose_within(db, N), Some(b), "reach {db}: B exactly at the bound");
-    assert_eq!(case.choose_within(db - 1, N), None, "reach {}: neither", db - 1);
-}
-
-/// Bugs caught: a strike node on another component answered yes (or the component test
-/// inverted, skipping every candidate on the member's own). Walls at columns 16 and 26 pen
-/// the first-ranked prey A in; B outside is taken at any reach that holds it.
-#[test]
-fn choose_skips_a_candidate_on_another_component() {
-    let mut case = choice_case(&[20, 2], &[16, 26]);
-    let s = case.scores(N);
-    assert!(s[0] > s[1], "fixture: the penned prey ranks first ({s:?})");
-    let (from, r) = case.routes();
-    let routes = case.fauna.pack_routes(&case.world.view(), VH);
-    let ja = r[0].0.expect("A has a strike node in its pen");
-    assert_ne!(routes.components[ja], routes.components[from], "fixture: A on another component");
-    assert_eq!(r[0].1, None);
-    let db = r[1].1.expect("B on the field");
-    let b = case.prey[1];
-    for steps in [db, db + 1, 4 * db, 100_000] {
-        assert_eq!(case.choose_within(steps, N), Some(b), "reach {steps}");
-    }
-    assert_eq!(case.choose_within(db - 1, N), None);
-}
-
-/// Bug caught: the bounded search stopping one short (or one past) the bound: one prey, its
-/// strike node exactly `reach_steps` away is taken, one step past it is not, on the open
-/// plain and the long way round a wall.
-#[test]
-fn choose_takes_a_strike_node_exactly_at_reach_steps() {
-    for walls in [&[][..], &[16][..]] {
-        let mut case = choice_case(&[20], walls);
-        let (_, r) = case.routes();
-        let d = r[0].1.expect("on the field");
-        assert_eq!(case.choose_within(d, N), Some(case.prey[0]), "walls {walls:?}: at {d}");
-        assert_eq!(case.choose_within(d - 1, N), None, "walls {walls:?}: at {}", d - 1);
     }
 }
 

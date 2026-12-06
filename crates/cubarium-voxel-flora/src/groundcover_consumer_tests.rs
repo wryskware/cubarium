@@ -197,11 +197,11 @@ fn a_stock_reaches_what_its_layers_in_the_band_hold_above_their_floors() {
                     let want = edible_by_hand(&c, &s, band.as_ref());
                     let full_want = edible_by_hand(&c, &CoverStock { foliage: c.species(species).alpha * s.wood, ..s }, band.as_ref());
                     assert!(
-                        close(edible, want, 1e-12),
+                        (edible - want).abs() <= 1e-12 * edible.abs().max(want.abs()).max(1e-6),
                         "{species:?} cover {cover} × {faces} faces, leaf {leaf}, band {band:?}: reach {edible}, by hand {want}"
                     );
                     assert!(
-                        close(full, full_want, 1e-12),
+                        (full - full_want).abs() <= 1e-12 * full.abs().max(full_want.abs()).max(1e-6),
                         "{species:?} leaf {leaf}, band {band:?}: full {full}, by hand {full_want}"
                     );
                     if want > 0.0 {

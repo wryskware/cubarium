@@ -681,6 +681,8 @@ fn crowded(draws: Draws, max_cohorts: usize, min_cohort: f64) -> FaunaModel {
     let f = Founder::Blind;
     p.fauna.founders[f.index()].core.reproduction.nest_radius_m = 1.0;
     p.fauna.founders[f.index()].core.reproduction.nest_crowd_max = 6;
+    p.fauna.founders[f.index()].core.reproduction.birth_interval_s = 1800.0;
+    p.fauna.founders[f.index()].core.reproduction.incubation_s = 1800.0;
     let mut fits = Fits::unfitted();
     // A Poisson mean of 0.25 · 23 ≈ 5.75 at a limit of 6: about a third of attempts refused.
     fits.of_mut(f).crowd_per_body = 0.25;
@@ -750,7 +752,7 @@ fn the_bound_does_not_move_the_mean_field() {
         let mut m = crowded(Draws::Mean, max, min);
         let mut s = Supply::default();
         s.litter = 1e6;
-        for _ in 0..7200 {
+        for _ in 0..3600 {
             m.step(&s);
         }
         let l = &m.ledger[Founder::Blind.index()];

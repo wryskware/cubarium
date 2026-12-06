@@ -223,13 +223,11 @@ pub fn construct_fauna(
             size,
             ..PackPlacement::default()
         };
+        let first = fauna.view().ledger.births;
         match habitat::introduce_packs_sized(world, flora, fauna, founder, 1, size) {
-            Ok(ids) => {
-                pack.placed = fauna
-                    .view()
-                    .animals
-                    .iter()
-                    .filter(|a| a.pack.is_some_and(|m| ids.contains(&m.pack)))
+            Ok(_) => {
+                pack.placed = fauna.animals().iter()
+                    .filter(|a| a.founder == Some(founder) && a.id >= first)
                     .count();
                 if pack.placed < size {
                     pack.failed = Some(format!("{} of {size} adults placed on the den", pack.placed));

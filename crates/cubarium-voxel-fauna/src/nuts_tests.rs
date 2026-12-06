@@ -697,15 +697,17 @@ fn other_lineages_and_other_fruit_behave_as_with_the_nuts_and_the_check_off() {
     let run = |on: bool| -> Fauna {
         let mut w = world();
         let mut c = nut_flora();
-        // An ample bush: its crop outlasts the run, so the body stays at it.
-        c.lanternberry.fruit_per_s = 1e-3;
+        // An ample bush: its reserve and crop outlast the run, so the body stays at it.
+        c.lanternberry.wood_max *= 10.0;
+        c.lanternberry.fruit_per_s = 1e-2;
         c.lanternberry.fruit_cap = 0.2;
         c.lanternberry.fruit_drop_s = 1e9;
         c.lanternberry.flower_s = 0.0;
         c.lanternberry.fruit_rest_s = 0.0;
-        if !on {
-            c.vaulttree.fruit_per_s = 0.0;
-        }
+        c.lanternberry.fruit_mineral_fraction = 0.04;
+        // Keep nut production small enough that vaulttree foliage/reserve is identical
+        // between the on/off arms for the unrelated ground browser beside it.
+        c.vaulttree.fruit_per_s = if on { 1e-6 } else { 0.0 };
         let mut flora = Flora::new(c);
         let tree = vaulttree(&mut flora, &w, 24);
         let bush = lanternberry(&mut flora, &w, 52, ROW);

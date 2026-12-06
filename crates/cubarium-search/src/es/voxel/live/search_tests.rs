@@ -296,7 +296,11 @@ fn the_lifespan_and_defence_parameters_reach_their_layers() {
 #[test]
 fn the_live_defaults_are_unchanged() {
     let e = EcologyParams::defaults();
-    assert_eq!(e.fauna(), FaunaConfig::default());
+    // The shipped animals, founded at once as every training world founds them (ARRIVAL-2,
+    // [`EcologyParams::world_params`]).
+    let mut shipped = FaunaConfig::default();
+    shipped.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+    assert_eq!(e.fauna(), shipped);
     assert_eq!(e.flora(0.25), base_flora());
     let g = EcologyParams::cotrain().genome().cloned().expect("a genome");
     let tuned = g.from_search(
@@ -305,7 +309,7 @@ fn the_live_defaults_are_unchanged() {
             .collect::<Vec<_>>(),
     );
     let _ = EcologyParams::Genome(tuned).fauna();
-    assert_eq!(FaunaConfig::default(), e.fauna());
+    assert_eq!(shipped, e.fauna());
     assert_eq!(g.from_search(&g.to_search()), g);
     let wild = g.from_search(&vec![9.0; g.genes.len()]);
     for gene in &wild.genes {

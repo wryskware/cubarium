@@ -2118,17 +2118,18 @@ fn grow_stock(
     }
 
     // ---- income and demands, linear in the totals; capacities from the occupied area
+    let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
     let (w0, p0, q0) = (s.wood, s.foliage, s.reserve);
     let area = s.cover * faces;
     let p_cap = sc.alpha * w0;
     let q_max = sc.reserve_cap * w0;
     let w_cap = sc.wood_max * area;
     let m = sc.maintenance * upkeep * night * w0 * dt;
-    let d_p = (p_cap - p0).max(0.0).min(sc.foliage_rate * w0 * dt);
-    let d_w = (w_cap - w0).max(0.0).min(sc.wood_rate * w0 * dt);
+    let d_p = (p_cap - p0).max(0.0).min(sc.foliage_rate * prod * w0 * dt);
+    let d_w = (w_cap - w0).max(0.0).min(sc.wood_rate * prod * w0 * dt);
     let d_q = (q_max - q0).max(0.0);
     let monod = if n_face + sc.nutrient_half > 0.0 { n_face / (n_face + sc.nutrient_half) } else { 0.0 };
-    let a = photosynthesis(sc.assimilation, l_eff * p0, daylight, mu, (1.0 - stress) * monod, dt)
+    let a = photosynthesis(sc.assimilation * prod, l_eff * p0, daylight, mu, (1.0 - stress) * monod, dt)
         .min(sc.nutrient_draw_max * n0 * dt)
         .min(tissue_funded(n0, sc.n_tissue))
         .max(0.0)

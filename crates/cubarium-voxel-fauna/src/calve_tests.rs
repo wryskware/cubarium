@@ -27,6 +27,7 @@ const MID_Z: f64 = D as f64 * VOXEL_M / 2.0;
 /// Cubarium year by the world's tick.
 fn arena() -> World {
     let mut climate = cubarium_voxel::weather::Climate::default();
+    climate.bio_year_days = 10.0;
     climate.dry_season = false;
     climate.dry_season_every_days = 10.0;
     climate.dry_season_phase_days = 0.0;
@@ -196,8 +197,11 @@ fn a_pack_mothers_calf_joins_her_pack_as_a_pup() {
     };
     assert_eq!(f.config.founder(CH).core.reproduction.mode, BirthMode::Gestation, "the Veilhound bears live young");
     let pup = f.place_calf(&w, &flora, mother, face_at(10.0, MID_Z), 0, None).expect("placed");
-    let p = animal(&f, pup).pack.expect("in a pack");
-    assert_eq!((p.pack, p.pup), (pack, true));
+    // BONDS stage 1: the calf joins her read-out group as her dependent young.
+    assert!(crate::social::dependent(f.config(), &animal(&f, pup)), "a dependent young");
+    let _ = pack;
+    assert_eq!(crate::social::group_of(&f, pup), crate::social::group_of(&f, mother), "in her group (or none, as she)");
+    assert_eq!(f.den_of(pup), f.den_of(mother), "at her den");
 }
 
 #[test]

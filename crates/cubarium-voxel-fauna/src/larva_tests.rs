@@ -1139,7 +1139,7 @@ fn seedporter_among_hosts(carcass: bool, ticks: u32) -> (World, Flora, Fauna, u6
             let site = Site { x: x.rem_euclid(i64::from(world.view().config.width)) as u32, y: a.site.y, z };
             fauna.lay_remains(site, Founder::Bellwing, 1.0, EAST, world.config().voxel_m);
         }
-        assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g), "fixture: its mouth is over the carcass");
+        assert!(crate::hunt::mouth_on_carcass(&fauna.view().remains, &world.view(), &a, &g, None), "fixture: its mouth is over the carcass");
     }
     let i = fauna.animals().iter().position(|a| a.id == id).expect("alive");
     fauna.body_mut(fauna.animals()[i].id).eating = true;

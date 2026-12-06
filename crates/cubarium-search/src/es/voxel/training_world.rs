@@ -21,7 +21,8 @@ static TRAINING: OnceLock<(EcologyParams, FaunaConfig)> = OnceLock::new();
 
 /// Set the process's training ecology. Refused once any fixture has read it.
 pub fn set_training_ecology(e: EcologyParams) -> Result<(), String> {
-    let fauna = e.params()?.fauna;
+    // The animals as a training world founds them ([`EcologyParams::world_params`]).
+    let fauna = e.world_params()?.fauna;
     fauna.validate()?;
     TRAINING
         .set((e, fauna))

@@ -42,6 +42,10 @@ fn last_dusk_stock_goes_wholly_to_litter_or_to_the_hatchling() {
         let mut c = hunting_config();
         c.hatch_chance_per_dusk = 1.0;
         c.hatch_quest = true;
+        c.founders[LJ.index()].core.body_max = 2.1;
+        c.founders[LJ.index()].core.birth_body = 0.6;
+        c.founders[LJ.index()].core.birth_cost = 0.3;
+        c.founders[LJ.index()].core.reproduction.egg_organic = 0.125;
         c.founders[LJ.index()].core.body_min = 0.105;
         let mut f = Fauna::new(c);
         bury(&mut f, &w);
@@ -144,6 +148,10 @@ fn a_hatchling_only_takes_a_host_that_can_fund_its_demand() {
         c.hatch_chance_per_dusk = 1.0;
         c.parasite_take_body_per_day = 1.0;
         c.parasite_host_bear_per_day = 0.35;
+        c.founders[LJ.index()].core.body_max = 2.1;
+        c.founders[LJ.index()].core.birth_body = 0.6;
+        c.founders[LJ.index()].core.birth_cost = 0.3;
+        c.founders[LJ.index()].core.reproduction.egg_organic = 0.125;
         c.founders[LJ.index()].core.body_min = 0.105;
         let mut f = Fauna::new(c);
         let host = introduce(&mut f, &w, Founder::Browser, StartingStores::FULL);
@@ -213,6 +221,7 @@ fn old_mother_finishes_saved_recovery_then_pays_the_current_egg_price() {
         let mut plants = Flora::new(FloraConfig::default());
         let mut c = mother_config();
         c.predation.egg_upkeep_per_s = saved_rate;
+        c.founders[LJ.index()].core.reserve_cap = 0.6;
         let rule = &mut c.founders[LJ.index()].core.reproduction;
         rule.egg_organic = 0.156;
         rule.birth_interval_s = 7200.0;
@@ -274,10 +283,12 @@ fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
         let host = introduce(&mut f, &w, Founder::Browser, StartingStores::FULL);
         let rider = introduce(&mut f, &w, LJ, StartingStores::FULL);
         let eater = introduce(&mut f, &w, LJ, StartingStores::FULL);
+        let lj_min = f.config().founder(LJ).core.body_min;
+        let lj_rcap = f.config().founder(LJ).core.reserve_cap;
         for id in [rider, eater] {
             let mut a = f.body_mut(id);
-            a.body = 0.105;
-            a.reserve = 0.01;
+            a.body = lj_min;
+            a.reserve = 0.5 * lj_rcap * lj_min;
         }
         f.body_mut(rider).attached = Some(Attachment { host });
         let meat = Food::Carrion.index();
@@ -324,6 +335,9 @@ fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
     c.hatchling_carrion_throughput_fraction = 0.5;
     let meat = Food::Carrion.index();
     let p = &mut c.founders[LJ.index()];
+    p.core.body_max = 2.1;
+    p.core.birth_cost = 0.3;
+    p.core.reproduction.egg_organic = 0.15;
     p.core.body_min = 0.125;
     p.core.birth_body = 0.625;
     p.gut.mass_exponent = 1.0; // no allometric scaling of throughput per unit of body
@@ -364,6 +378,9 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
         c.hatch_chance_per_dusk = 1.0;
         c.parasite_switch_give_up_s = DT;
         let p = &mut c.founders[LJ.index()];
+        p.core.body_max = 2.1;
+        p.core.birth_body = 0.6;
+        p.core.birth_cost = 0.3;
         p.core.body_min = 0.105;
         p.core.reproduction.egg_organic = 0.125;
         p.core.maintenance_per_s = 0.07 / c.life.ecological_day_s;
@@ -388,7 +405,7 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
             let g = f.config().founder(LJ).body_at(a.body);
             let (x, z) = crate::body::mouth_columns(&w.view(), &a.pose, &g)[0];
             carrion(&mut f, Site { x: x as u32, z, ..EGG }, w.config().voxel_m);
-            assert!(crate::hunt::mouth_on_carcass(&f.view().remains, &w.view(), &a, &g));
+            assert!(crate::hunt::mouth_on_carcass(&f.view().remains, &w.view(), &a, &g, None));
         }
         f.set_controller(id, crate::controller::heuristic(LJ, f.config().teachers));
         // 0.020 / (0.105 * 0.07) = 2.721 awake days. At 16 ticks/day, the
@@ -413,9 +430,10 @@ fn a_fresh_free_hatchling_lives_on_its_yolk_then_needs_a_meal() {
 
 #[test]
 fn last_dusk_after_a_long_dormancy_still_makes_a_living_young() {
-    // Use the desktop viability spread from the brief and take the actual egg stock,
+    // Use 0.5x, 1x and 2x the current median viability and take the actual egg stock,
     // body minimum and respiration from the table. Fold prior ticks analytically.
-    for seconds in [26350.0, 52700.0, 105400.0] {
+    let med = hunting_config().predation.egg_viability_median_s;
+    for seconds in [0.5 * med, med, 2.0 * med] {
         let w = clock_off(618);
         let mut plants = Flora::new(FloraConfig::default());
         let mut c = hunting_config();

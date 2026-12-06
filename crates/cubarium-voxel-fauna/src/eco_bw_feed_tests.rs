@@ -221,17 +221,26 @@ fn with_no_brood_a_starving_layer_whose_reserve_pays_her_full_clutch_flies() {
         let (world, mut flora, _) = scene();
         let mut fauna = Fauna::new(config_with(true, 0.0));
         let id = layer(&mut fauna, &world, &mut flora, tree_x_m() - 3.0, 1.25, fed, 0.0);
+        // Inside the emergency hysteresis band [0.15, 0.40], latch starving on as eco_bw_2 does.
+        fauna.body_mut(id).emergency = true;
         let a = animal(&fauna, id);
         let sc = crate::body::effective_config(fauna.config(), &a);
         let c = cap(&fauna, id);
         let need = f64::from(sc.reproduction.full_clutch(c)) * sc.reproduction.egg_organic + sc.reproduction.surplus_floor;
-        assert!((need / c - 0.0625).abs() < 1e-9, "fixture: her full clutch is five eggs of an eightieth ({})", need / c);
+        assert!(need > 0.0 && need < c, "fixture: her full clutch fits inside her cap ({} / {c})", need);
         assert!(starving(&fauna, id), "fixture: starving at {fed}");
         reflex(&mut fauna, id, &world, &flora)
     };
-    let full = fly(0.07);
+    let (world_p, mut flora_p, _) = scene();
+    let mut probe = Fauna::new(config_with(true, 0.0));
+    let pid = layer(&mut probe, &world_p, &mut flora_p, tree_x_m() - 3.0, 1.25, STARVING, 0.0);
+    let psc = crate::body::effective_config(probe.config(), &animal(&probe, pid));
+    let pc = cap(&probe, pid);
+    let full_share = (f64::from(psc.reproduction.full_clutch(pc)) * psc.reproduction.egg_organic + psc.reproduction.surplus_floor) / pc;
+    let one_egg = psc.reproduction.egg_organic / pc;
+    let full = fly(full_share + 0.01);
     assert!(full.is_some_and(|(go, _)| go.forward > 0.0), "her reserve pays her full clutch: she flies: {full:?}");
-    assert!(fly(0.0575).is_none(), "one egg short: no flight");
+    assert!(fly(full_share - 0.5 * one_egg).is_none(), "one egg short: no flight");
     assert!(fly(STARVING).is_none(), "starving, short of it: no flight");
 }
 

@@ -84,6 +84,7 @@ fn founding_glowcaps_use_shaded_faces_and_report_their_actual_light() {
     let mut flora = Flora::new(config);
     let mut fauna_config = FaunaConfig::placeholder();
     fauna_config.founding.reference_land_m2 = 0.0;
+    fauna_config.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     // This fixture checks shade and placement; stock thresholds have their own tests.
     fauna_config.founding.accept_founder_hours = 0.0;
     let mut fauna = Fauna::new(fauna_config);

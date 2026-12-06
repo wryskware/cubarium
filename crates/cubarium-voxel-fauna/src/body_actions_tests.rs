@@ -3,7 +3,7 @@
 use super::predation_fixture::*;
 use crate::{
     Actions, Activity, BodyActions, Controller, Fauna, FaunaConfig, Founder, Hunker, Layer,
-    MobilityMode, PackMember, Response, SenseTable, Sprint, StartingStores, State,
+    MobilityMode, Response, SenseTable, Sprint, StartingStores, State,
 };
 use cubarium_voxel::{DT, World};
 use cubarium_voxel_flora::{Flora, FloraConfig};
@@ -475,11 +475,10 @@ fn a_brain_pups_strike_is_refused_while_the_same_adult_can_strike() {
         );
         place(&mut fauna, prey, x, z, WEST);
         brain(&mut fauna, prey, Actions::REST, BodyActions::default());
-        animal_mut(&mut fauna, id).pack = Some(PackMember {
-            pack: 1,
-            pup,
-            calling_ticks: 0,
-        });
+        // BONDS stage 1: a pup is a dependent young (a real mother, under its independence age).
+        if pup {
+            animal_mut(&mut fauna, id).mother = Some(1);
+        }
         animal_mut(&mut fauna, id).eating = true;
         brain(
             &mut fauna,

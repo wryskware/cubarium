@@ -13,7 +13,7 @@ pub enum RuntimeRef {
     Animal(u64),
     Clutch(Site),
     Cover(Site),
-    /// A pack's den, by the pack's id. A brush never removes it (contract §2.3).
+    /// A remembered den, by the animal's id. A brush never removes it (contract §2.3).
     Den(u64),
 }
 
@@ -74,9 +74,9 @@ pub fn life_on_cells(world: &World, flora: &Flora, fauna: &Fauna, changed: &[Cel
             out.push(RuntimeRef::Animal(a.id));
         }
     }
-    for p in fauna.packs() {
-        if hit(p.den, 1) {
-            out.push(RuntimeRef::Den(p.id));
+    for a in fv.animals {
+        if fauna.den_of(a.id).is_some_and(|den| hit(den, 1)) {
+            out.push(RuntimeRef::Den(a.id));
         }
     }
     out

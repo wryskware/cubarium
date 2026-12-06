@@ -92,7 +92,7 @@ fn a_pick_waits_for_its_own_frame_and_each_frame_in_flight_keeps_its_own_pointer
 
 /// Draw frames until `ok` holds for the published pick, bounded; the pick seen last.
 fn pick_until(host: &Hosted, within: Duration, what: &str, ok: impl Fn(&Option<FreePick>) -> bool) {
-    let deadline = Instant::now() + within;
+    let mut deadline = Deadline::after(within);
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -102,7 +102,7 @@ fn pick_until(host: &Hosted, within: Duration, what: &str, ok: impl Fn(&Option<F
         if ok(&pick) {
             return;
         }
-        assert!(Instant::now() < deadline, "not within {within:?}: {what}; the pick published is {:?}", pick.map(|p| (p.at, p.hit.is_some())));
+        assert!(!deadline.passed(), "not within {within:?} (the core's compile not counted): {what}; the pick published is {:?}", pick.map(|p| (p.at, p.hit.is_some())));
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -174,7 +174,7 @@ fn defect_the_pointer_cleared_while_the_camera_turns_leaves_no_pick() {
 /// Draw frames until the published pick at `at` satisfies `ok`, bounded; panics with the
 /// whole pick seen last.
 fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl Fn(&FreePick) -> bool) -> FreePick {
-    let deadline = Instant::now() + within;
+    let mut deadline = Deadline::after(within);
     loop {
         if let Some(e) = host.error() {
             panic!("the renderer failed: {e}");
@@ -184,7 +184,7 @@ fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl
         if let Some(p) = pick.filter(|p| p.at == at && ok(p)) {
             return p;
         }
-        assert!(Instant::now() < deadline, "not within {within:?}: {what}; the pick published is {pick:?}");
+        assert!(!deadline.passed(), "not within {within:?} (the core's compile not counted): {what}; the pick published is {pick:?}");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -374,7 +374,7 @@ fn a_still_pointer_picks_what_the_camera_brings_under_it() {
 /// enough: a frame stalled past 300 ms mid-ease (the hardware sun compiling beside a cold
 /// render core) would hand back a camera still on its way.
 fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut deadline = Deadline::after(Duration::from_secs(30));
     let (mut last, mut since) = (None, Instant::now());
     let landed = |c: &CoreCamera| {
         host.free_camera().is_some_and(|t| {
@@ -397,7 +397,7 @@ fn settled(host: &Hosted, what: &str) -> (CoreCamera, (u32, u32)) {
         {
             return s;
         }
-        assert!(Instant::now() < deadline, "the camera never settled: {what}");
+        assert!(!deadline.passed(), "the camera never settled (the core's compile not counted): {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }

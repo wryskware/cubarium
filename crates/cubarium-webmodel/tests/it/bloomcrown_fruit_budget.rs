@@ -22,6 +22,7 @@ fn the_model_stand_law_meets_the_hand_worked_crop_budget() {
     const VISITS: f64 = 1.0;
     let mut fc = FloraConfig::default();
     let b = &mut fc.bloomcrown;
+    b.wood_max = 0.6;
     b.propagule_rate = 0.0;
     b.senescence = 0.0;
     b.fruit_per_s = 1e-3;

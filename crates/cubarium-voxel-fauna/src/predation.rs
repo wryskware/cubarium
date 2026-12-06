@@ -147,6 +147,11 @@ pub(crate) fn is_prey_in_window(
     if h.prey_ashore_only[pf.index()] && !prey.mobility.ashore {
         return false;
     }
+    // ARRIVAL-2: a prey body too small to be worth its while is not prey (the test
+    // arrival readiness counts prey yield by).
+    if !h.worth_hunting(config.founder(pf).size(prey.body), p.size(p.core.body_max)) {
+        return false;
+    }
     // TEMPERAMENT: a bold hunter takes on relatively bigger prey.
     let ratio = crate::temperament::Dials::of(config, hunter).hunter(&h).prey_max_ratio;
     h.hunts(pf) && window_size(config, prey) <= ratio * window_body

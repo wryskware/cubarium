@@ -17,7 +17,7 @@ const EVENTS_SHOWN := 40
 ## The gaps between the parts when framed in the colony HUD (round 5's 8 px; a little more
 ## before the life list and the Close button).
 const FRAMED_GAPS := {"Gap1": 8.0, "Gap2": 8.0, "Gap4": 8.0, "Gap5": 16.0, "Gap6": 8.0, "Gap7": 12.0}
-const FACTS := ["Age", "Energy", "Reserve", "Fullness", "Wound", "Size", "Where", "Gestating", "Pack", "Riding"]
+const FACTS := ["Age", "Energy", "Reserve", "Fullness", "Wound", "Size", "Where", "Gestating", "Group", "Mate", "Den", "Bonds", "Riding"]
 
 var shell  # main.gd
 var animal_id := -1
@@ -40,6 +40,23 @@ var _note_line: Label
 
 
 func _ready() -> void:
+	# Use the existing fact rows as templates for the social fields.
+	var template := _stats.get_node("PackCell")
+	var label_template := _stats.get_node("PackLabelCell")
+	var index := label_template.get_index()
+	for field in ["Group", "Mate", "Den", "Bonds"]:
+		var label := label_template.duplicate()
+		var cell := template.duplicate()
+		label.name = field + "LabelCell"
+		cell.name = field + "Cell"
+		label.get_node("Label").text = field
+		_stats.add_child(label)
+		_stats.move_child(label, index)
+		_stats.add_child(cell)
+		_stats.move_child(cell, index + 1)
+		index += 2
+	label_template.hide()
+	template.hide()
 	_close.pressed.connect(close)
 	for c in _life.get_children():
 		if _event_line == null and c.name.begins_with("Event"):
@@ -157,7 +174,28 @@ func _fill_stats(body) -> void:
 		if body.get("gestating", false):
 			values["Gestating"] = "yes"
 		if body.get("pack") != null:
-			values["Pack"] = str(body["pack"])
+			values["Group"] = "#%s" % body["pack"]
+		# BONDS-ODOUR: the pack odour the group is read by, founding label and share.
+		var odour := PackedStringArray()
+		for k in body.get("odour", []):
+			odour.append("#%s %d %%" % [k[0], int(round(100.0 * k[1]))])
+		if not odour.is_empty():
+			values["Group"] = (values.get("Group", "none") + "\nodour " + " ".join(odour))
+		if body.get("mate") != null:
+			values["Mate"] = "#%s" % body["mate"]
+			if body.get("mate_relatedness") != null:
+				values["Mate"] += " (r %.3f)" % body["mate_relatedness"]
+		var den = body.get("den")
+		if den is Array and den.size() == 3:
+			values["Den"] = "%d, %d, %d" % den
+		var bonds := PackedStringArray()
+		for bond in body.get("bonds", []):
+			var kind = bond["kind"]
+			if kind is Dictionary:
+				kind = "rival (won)" if kind.get("Rival", {}).get("won", false) else "rival (lost)"
+			bonds.append("#%s %s %.2f" % [bond["peer"], str(kind).to_lower(), bond["strength"]])
+		if not bonds.is_empty():
+			values["Bonds"] = "\n".join(bonds)
 		if body.get("riding") != null:
 			values["Riding"] = "#%s" % body["riding"]
 	for key in FACTS:

@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 #[path = "vh_feed_independent_tests.rs"]
 mod vh_feed_independent_tests;
-#[path = "vh_drag_tests.rs"]
-mod vh_drag_tests;
+#[path = "bonds_eat_tests.rs"]
+mod bonds_eat_tests;
 
 const C: Founder = Founder::Chorister;
 const V: f64 = 0.5;
@@ -79,10 +79,10 @@ fn config() -> FaunaConfig {
 
 /// One more pack of one adult with its den on `den`, in `fauna`.
 fn found_in(fauna: &mut Fauna, world: &World, den: Site) -> u64 {
-    let pack = fauna.found_pack_sized(world, den, C, StartingStores::FULL, FRAC_PI_2, 1).expect("one adult");
+    let pack = fauna.found_group(world, den, C, StartingStores::FULL, FRAC_PI_2, 1).first().copied().expect("one adult");
     let teachers = fauna.config.teachers;
     for a in fauna.animals().to_vec() {
-        if a.pack.is_some_and(|m| m.pack == pack) {
+        if crate::test_social::hound(&a) {
             fauna.controllers.set(a.id, crate::controller::heuristic(C, teachers));
         }
     }
@@ -276,7 +276,8 @@ fn a_pups_way_home_follows_its_den_when_the_den_moves() {
     step_home(&world, &mut fauna, pups[0], den, wade);
     let moved = away;
     put(&mut fauna, pups[0], site(10, 6));
-    fauna.pack_mut(pack).unwrap().den = moved;
+    crate::test_social::set_den(&mut fauna, pack, Some(moved));
+    crate::test_social::set_den(&mut fauna, pups[0], Some(moved));
     let stood = walk_home(&world, &mut fauna, pups[0], moved, wade, 400);
     assert_eq!(stood.last(), Some(&moved), "the pup walks to the den where it is now: ended at {:?}", stood.last());
 }
@@ -300,7 +301,7 @@ fn an_adults_way_home_is_the_same_with_pups_in_its_pack() {
     for &p in &pups {
         put(&mut fauna, p, away);
     }
-    let adult = |f: &Fauna| f.animals().iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
+    let adult = |f: &Fauna| f.animals().iter().find(|a| crate::test_social::founded_hound(a)).unwrap().id;
     let (id, lone_id) = (adult(&fauna), adult(&lone));
     put(&mut fauna, id, away);
     put(&mut lone, lone_id, away);
@@ -441,7 +442,7 @@ fn a_pup_in_water_it_drowns_in_wades_out_within_its_drown_clock() {
 fn pup_feast_keeps_to_home_wading_routes() {
     use crate::controller::Actions;
 
-    for tactics in [false, true] {
+    for tactics in [true] { // BONDS stage 1: the old comparison tactic is gone
         for water in ["blocked", "detour", "dry"] {
             let mut world = plain();
             let den = site(8, 6);
@@ -454,7 +455,7 @@ fn pup_feast_keeps_to_home_wading_routes() {
             let pk = phys.pack.as_mut().unwrap();
             pk.den_radius_m = 5.0;
             pk.provision_rate_per_s = 0.0;
-            pk.tactics.enabled = tactics;
+            let _ = tactics; // BONDS stage 1: the tactic layer is the only one
             let mut fauna = Fauna::new(cfg);
             fauna.set_births_enabled(false);
             let pack = found_in(&mut fauna, &world, den);
@@ -516,7 +517,7 @@ fn feast_scene(tactics: bool, den: Site, pup_at: Site, feast: Site) -> (World, F
     let pk = phys.pack.as_mut().unwrap();
     pk.den_radius_m = 6.0;
     pk.provision_rate_per_s = 0.0;
-    pk.tactics.enabled = tactics;
+    let _ = tactics; // BONDS stage 1: the tactic layer is the only one
     let mut fauna = Fauna::new(cfg);
     fauna.set_births_enabled(false);
     let pack = found_in(&mut fauna, &world, den);
@@ -533,7 +534,10 @@ fn feast_scene(tactics: bool, den: Site, pup_at: Site, feast: Site) -> (World, F
 /// feast: its remains id.
 fn lay_feast(world: &World, fauna: &mut Fauna, pack: u64, feast: Site) -> u64 {
     let kill = fauna.lay_remains(feast, Founder::Browser, 10.0, 0.0, world.config().voxel_m).expect("a body is laid");
-    fauna.pack_mut(pack).unwrap().feast = Some(kill);
+    let _ = pack;
+    for id in crate::test_social::grown_hounds(fauna) {
+        fauna.side_mut(|s| { s.hounds.entry(id).or_default().feast = Some(kill); });
+    }
     kill
 }
 
@@ -587,7 +591,7 @@ fn walk_to_feast(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pup: u
 /// is dry. It walks home and never feeds.
 #[test]
 fn a_pup_cut_off_from_its_feast_walks_home_instead() {
-    for tactics in [false, true] {
+    for tactics in [true] { // BONDS stage 1: the old comparison tactic is gone
         let what = format!("tactics={tactics}");
         let (den, pup_at, feast) = (site(8, 6), site(15, 6), site(18, 6));
         let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, pup_at, feast);
@@ -613,7 +617,7 @@ fn a_pup_cut_off_from_its_feast_walks_home_instead() {
 /// and at its den it does not set off for the feast (its den behaviour there is to stand).
 #[test]
 fn a_pup_does_not_set_off_for_a_feast_lying_in_deep_water() {
-    for tactics in [false, true] {
+    for tactics in [true] { // BONDS stage 1: the old comparison tactic is gone
         let what = format!("tactics={tactics}");
         let (den, feast) = (site(8, 6), site(16, 6));
         let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, den, feast);
@@ -632,7 +636,7 @@ fn a_pup_does_not_set_off_for_a_feast_lying_in_deep_water() {
 /// feast, dry, by the seam detour.
 #[test]
 fn a_pup_reaches_a_feast_across_the_ring_seam_by_a_dry_detour() {
-    for tactics in [false, true] {
+    for tactics in [true] { // BONDS stage 1: the old comparison tactic is gone
         let what = format!("tactics={tactics}");
         let (den, feast) = (site(2, 6), site(37, 6));
         let (mut world, mut flora, mut fauna, pup, wade, deep) = feast_scene(tactics, den, den, feast);
@@ -653,7 +657,7 @@ fn vh_feed_scene(feast_x: u32, escort: bool) -> (World, Flora, Fauna, u64, Site)
     let pk = Arc::make_mut(&mut fauna.config).founders[C.index()].pack.as_mut().unwrap();
     pk.den_radius_m = 4.0;
     pk.pup_feast_m = 10.0;
-    let adult = fauna.animals().iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
+    let adult = fauna.animals().iter().find(|a| crate::test_social::founded_hound(a)).unwrap().id;
     put(&mut fauna, adult, if escort { feast } else { den });
     fauna.body_mut(adult).founder_state.held = crate::controller::Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
     let b = body(&fauna, adult);

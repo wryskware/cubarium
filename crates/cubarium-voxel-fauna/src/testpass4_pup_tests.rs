@@ -36,8 +36,8 @@ fn config(edit: impl FnOnce(&mut crate::Pack)) -> FaunaConfig {
 /// One adult and `young` pups at the den, all standing still.
 fn den_scene(fauna: &mut Fauna, world: &World, young: u32) -> (u64, Vec<u64>) {
     assert!(fauna.apply(world, Command::FoundPack { den: den(), founder: C, stores: StartingStores::FULL, heading_rad: EAST }));
-    let pack = fauna.packs().last().unwrap().id;
-    let adult = fauna.animals().iter().find(|a| a.pack.is_some_and(|m| m.pack == pack)).unwrap().id;
+    let pack = crate::test_social::carrier(&fauna).expect("a carrier");
+    let adult = fauna.animals().iter().find(|a| crate::test_social::hound(a)).unwrap().id;
     let pups = fauna.whelp(&world.view(), pack, young).expect("the breeder pays");
     let (x, z) = ((f64::from(den().x) + 0.5) * VOXEL_M, (f64::from(den().z) + 0.5) * VOXEL_M);
     place(fauna, adult, x, z, EAST);
@@ -169,7 +169,6 @@ fn pup_switches_fraction_and_readouts_survive_a_postcard_round_trip() {
     assert!(t.provision_scramble && t.pup_starves_on_empty);
     assert_eq!(back.ledger, fauna.ledger);
     assert_eq!(back.animals(), fauna.animals());
-    assert_eq!(back.packs(), fauna.packs());
     // And off stays off.
     let mut off = Fauna::new(config(|p| {
         p.provision_scramble = false;

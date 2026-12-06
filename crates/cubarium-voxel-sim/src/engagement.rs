@@ -275,7 +275,6 @@ pub struct Episode {
     pub adults: Vec<u64>,
     pub calf: Option<u64>,
     pub hounds: Vec<u64>,
-    pub pack: u64,
     limit: u64,
     tick: u64,
     encounters: BTreeSet<(u64, u64)>,
@@ -371,17 +370,12 @@ pub fn found(cfg: &Config, seed: u64, arm: &Arm) -> Result<Episode, String> {
     }
     let flora = Flora::new(FloraConfig::for_voxel_size(cfg.voxel_m));
     // The arm's settings first, so bodies are placed at the sizes they will have.
-    let params = crate::params::Params::resolve_over(
-        crate::params::Params {
-            world: world.config().clone(),
-            flora: flora.config().clone(),
-            fauna: FaunaConfig::default(),
-        },
-        &crate::params::Layers {
-            sets: arm.sets.clone(),
-            ..Default::default()
-        },
-    )?;
+    let mut params = crate::params::Params {
+        world: world.config().clone(),
+        flora: flora.config().clone(),
+        fauna: FaunaConfig::default(),
+    };
+    params.apply_sets(&arm.sets)?;
     if params.world != *world.config() || params.flora != *flora.config() {
         return Err("engagement arms may override fauna only".into());
     }
@@ -451,8 +445,8 @@ pub fn found(cfg: &Config, seed: u64, arm: &Arm) -> Result<Episode, String> {
         }
         family.push(id);
     }
-    let pack = fauna
-        .found_pack_sized(
+    let all_hounds = fauna
+        .found_group(
             &world,
             face(px, pz),
             Founder::Chorister,
@@ -462,15 +456,10 @@ pub fn found(cfg: &Config, seed: u64, arm: &Arm) -> Result<Episode, String> {
             },
             angle + std::f64::consts::PI,
             4,
-        )
-        .ok_or("pack placement refused")?;
-    let all_hounds: Vec<_> = fauna
-        .view()
-        .animals
-        .iter()
-        .filter(|a| a.pack.is_some())
-        .map(|a| a.id)
-        .collect();
+        );
+    if all_hounds.len() != 4 {
+        return Err("pack placement refused".into());
+    }
     let hound_sides = row_offsets(
         &all_hounds
             .iter()
@@ -567,7 +556,6 @@ pub fn found(cfg: &Config, seed: u64, arm: &Arm) -> Result<Episode, String> {
         adults,
         calf,
         hounds: all_hounds[..arm.pack_size].to_vec(),
-        pack,
         limit: (cfg.duration_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).ceil() as u64,
         tick: 0,
         encounters: BTreeSet::new(),
@@ -601,6 +589,14 @@ pub struct RowOut {
     pub arm: String,
     pub composition: Composition,
     pub pack_size: usize,
+    #[serde(default)]
+    pub packs: usize,
+    #[serde(default)]
+    pub pairs: usize,
+    #[serde(default)]
+    pub loners: usize,
+    #[serde(default)]
+    pub dependants_by_group: Vec<(u64, usize)>,
     pub outcome: Outcome,
     pub time_s: f64,
     /// Peak wound stock per body, including 1 for a recorded kill; summed by roster.
@@ -771,8 +767,8 @@ impl Episode {
         }
         for event in self.sim.fauna_mut().take_pack_events() {
             match event {
-                PackEvent::ChaseStart { pack, target, .. }
-                    if pack == self.pack && family.contains(&target) =>
+                PackEvent::ChaseStart { taker, target, .. }
+                    if self.hounds.contains(&taker) && family.contains(&target) =>
                 {
                     self.chases += 1;
                     if self.calf == Some(target) {
@@ -788,8 +784,8 @@ impl Episode {
                     self.abandoned = false;
                 }
                 PackEvent::ChaseEnd {
-                    pack, target, why, ..
-                } if pack == self.pack && family.contains(&target) => {
+                    by, target, why, ..
+                } if self.hounds.contains(&by) && family.contains(&target) => {
                     if why == ChaseEnd::BrokeOff {
                         self.tests += 1;
                     }
@@ -800,7 +796,6 @@ impl Episode {
                             | ChaseEnd::Spent
                             | ChaseEnd::Lost
                             | ChaseEnd::BrokeOff
-                            | ChaseEnd::Trespass
                     );
                 }
                 _ => {}
@@ -857,11 +852,16 @@ impl Episode {
     }
     pub fn row(&self) -> RowOut {
         let wound = |id: &u64| self.wounds.get(id).copied().unwrap_or(0.0);
+        let groups = cubarium_voxel_fauna::social::groups(self.sim.fauna());
         RowOut {
             seed: self.seed,
             arm: self.arm.name.clone(),
             composition: self.arm.composition,
             pack_size: self.arm.pack_size,
+            packs: groups.groups.len(),
+            pairs: groups.pairs(),
+            loners: groups.loners.len(),
+            dependants_by_group: groups.groups.iter().map(|g| (g.label, g.dependants.len())).collect(),
             outcome: self.outcome.unwrap_or(Outcome::Timeout),
             time_s: self.tick as f64 / f64::from(cubarium_voxel_fauna::TICK_HZ),
             hound_wounds: self.hounds.iter().map(wound).sum(),
@@ -944,7 +944,7 @@ mod tests {
             .animal(episode.calf.unwrap())
             .unwrap();
         assert_eq!(calf.mother, episode.adults.first().copied());
-        assert_eq!(episode.sim.fauna().packs().len(), 1);
+        assert_eq!(cubarium_voxel_fauna::social::groups(episode.sim.fauna()).pairs(), 1);
         for &id in episode
             .adults
             .iter()

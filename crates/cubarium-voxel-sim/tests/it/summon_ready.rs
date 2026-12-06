@@ -11,7 +11,7 @@ use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::readiness::{self, Part};
 use cubarium_voxel_colony::{self as colony, BioFood, LotKey};
-use cubarium_voxel_fauna::{BodySpec, Command as FaunaCommand, Fauna, FaunaConfig, Food, Founder, Placed, StartingStores};
+use cubarium_voxel_fauna::{BodySpec, Fauna, FaunaConfig, Food, Founder, Placed, StartingStores};
 use cubarium_voxel_flora::{CropPhase, Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, PlantStage, Site, Species, SpurPhase, VineSeed};
 use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
@@ -375,10 +375,10 @@ fn no_site_near_a_pack_and_says_so_when_none_is_clear() {
     let den = Site { x: 4, y: TOP, z: 6 };
     let world = s.world().clone();
     assert!(
-        s.fauna_mut().apply(&world, FaunaCommand::FoundPack { den, founder: Founder::Chorister, stores: StartingStores::FULL, heading_rad: 0.0 }),
+        !s.fauna_mut().found_group(&world, den, Founder::Chorister, StartingStores::FULL, 0.0, 2).is_empty(),
         "fixture: a Veilhound pack"
     );
-    let members: Vec<(f64, f64)> = s.fauna().view().animals.iter().filter(|a| a.pack.is_some()).map(|a| (a.pose.x, a.pose.z)).collect();
+    let members: Vec<(f64, f64)> = s.fauna().view().animals.iter().filter(|a| a.founder == Some(Founder::Chorister)).map(|a| (a.pose.x, a.pose.z)).collect();
     assert!(!members.is_empty(), "fixture: the pack's members");
     let den_m = ((f64::from(den.x) + 0.5) * V, (f64::from(den.z) + 0.5) * V);
     let clear = 2.0;

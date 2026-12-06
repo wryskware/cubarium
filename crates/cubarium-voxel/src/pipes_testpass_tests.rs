@@ -200,6 +200,8 @@ fn core_world(tick: u64) -> World {
     c.climate.dry_season_every_days = 1.0;
     c.climate.dry_season_len_days = 0.5;
     c.climate.dry_season_phase_days = 0.0;
+    c.climate.dry_season_len_step_days = 0.0;
+    c.climate.dry_season_wet_step_days = 0.0;
     let mut w = World::empty(c);
     wall(&mut w, 5);
     for x in [1, 2, 3, 4, 6] {

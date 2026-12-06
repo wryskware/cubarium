@@ -490,6 +490,42 @@ impl FogMotion {
 /// bloom (0 skips it).
 pub const STAR_BLOOM_DEFAULT: f32 = 0.15;
 
+/// The lowest the ambient level goes (any night setting): the sun's (or the moon's) share
+/// is sent to the shader over that level and the ambient colour times it, so a level of
+/// exactly 0 would take the directional light with it. This far down the ambient itself is
+/// far under one step of an 8-bit picture.
+pub const AMBIENT_LEVEL_MIN: f32 = 1e-6;
+
+/// **The night's light from the sky** (`[light] night_direct`, `night_direct_colour`,
+/// `night_ambient`; NIGHT-LIGHT, 2026-12-05, knobs for the owner's previews of nights from
+/// truly dark to a faint glow). The defaults are today's night. None of these touches the
+/// glowing things (their texels, their light, their bloom), the stars or the sky's own
+/// colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NightLight {
+    /// The night's directional light (today a moon opposite the sun) as a share of the
+    /// sun's strength: [`MOON`] by default, `0` for none. Its cool lean scales with it
+    /// ([`MOON_LEAN`] at [`MOON`]).
+    pub direct: f32,
+    /// The hue a texel lit by it leans toward, linear light; `None` is today's (the
+    /// palette's light a share toward white). A hue given here is used at the luminance of
+    /// today's, so this changes its colour and not its strength.
+    pub colour: Option<[f32; 3]>,
+    /// The ambient light at night as a share of the day's: [`NIGHT_AMBIENT`] by default,
+    /// `0` for none (the emitters' light still adds as it does today).
+    pub ambient: f32,
+}
+
+impl Default for NightLight {
+    fn default() -> NightLight {
+        NightLight {
+            direct: MOON,
+            colour: None,
+            ambient: NIGHT_AMBIENT,
+        }
+    }
+}
+
 /// The lit tier's daytime sky (WX2 checkpoint 1b, `[light] day_sky`): interim variants
 /// for Wrysk to choose between. Every one reads as day by **value** (pale, high-key, the
 /// horizon lightest) and parts from the violet-blue terrain by **hue**; none is a blue
@@ -785,13 +821,28 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         )
     } else {
         let moon_el = -e.sun_elevation;
+        let night = &p.night;
+        let direct = night.direct.max(0.0);
         let fade_moon = fade(moon_el.to_degrees()) * clouded;
+        let today = lerp3(p.light, [1.0; 3], 0.4);
+        let lean = match night.colour {
+            Some(c) if luma(c) > 0.0 => scale3(unit(c), luma(today)),
+            _ => today,
+        };
         (
             place(e.day_phase + 0.5, moon_el),
-            MOON * fade_moon,
-            lerp3(p.light, [1.0; 3], 0.4),
-            MOON_LEAN * fade_moon,
+            direct * fade_moon,
+            lean,
+            MOON_LEAN * (direct / MOON) * fade_moon,
         )
+    };
+    // Which side the band leans to: the sun's own, above the horizon or under it, whatever
+    // the moon's strength (the moon is on the other side, and a sun of no strength still set
+    // where it set), so the lean moves smoothly through sunset and sunrise.
+    let sun_side = if have_sun {
+        place(e.day_phase, e.sun_elevation)[0].clamp(-1.0, 1.0)
+    } else {
+        0.0
     };
     // No strength, no sun: the walk skips the shadow march for a zero direction.
     let sun = if sun_strength > 0.0 { sun } else { [0.0; 3] };
@@ -804,8 +855,10 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
     };
 
     let storm = e.storm.clamp(0.0, 1.0);
-    let ambient_level =
-        lerp(NIGHT_AMBIENT, 1.0, dl) * (1.0 - OVERCAST_AMBIENT * c) * (1.0 - STORM_AMBIENT * storm);
+    let ambient_level = (lerp(p.night.ambient.max(0.0), 1.0, dl)
+        * (1.0 - OVERCAST_AMBIENT * c)
+        * (1.0 - STORM_AMBIENT * storm))
+        .max(AMBIENT_LEVEL_MIN);
 
     // --- the sky ---
     let sky = lerp3(scale3(p.sky, NIGHT_SKY), p.sky, dl);
@@ -928,7 +981,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         sun_strength,
         sun_lean,
         sun_tint,
-        sun_side: sun[0].clamp(-1.0, 1.0),
+        sun_side,
         stars,
         band,
         band_colours,
@@ -967,3 +1020,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod night_light_tests;
+#[cfg(test)]
+mod night_light_independent;

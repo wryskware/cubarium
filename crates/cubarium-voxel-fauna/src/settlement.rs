@@ -179,7 +179,7 @@ pub struct LatrineKnobs {
 
 impl Default for LatrineKnobs {
     fn default() -> LatrineKnobs {
-        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 600.0, hold_s: 300.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
+        LatrineKnobs { max_hold_days: 1.0, urgent_after_s: 60.0, hold_s: 30.0, use_s: 30.0, away_m: 10.0, users: 1, screen_cells: 2 }
     }
 }
 
@@ -275,7 +275,9 @@ pub struct StationKnobs {
 
 impl Default for StationKnobs {
     fn default() -> StationKnobs {
-        StationKnobs { rack_keep_days: 1.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
+        // ECO-C4a: 3.0 world days (36 real min on a 12-min day; working default for the
+        // colony thread to tune).
+        StationKnobs { rack_keep_days: 3.0, posts_per_level: 1, rack_cells: 1, party_max: 3, muster_s: 120.0 }
     }
 }
 
@@ -300,7 +302,9 @@ pub struct LandingKnobs {
 
 impl Default for LandingKnobs {
     fn default() -> LandingKnobs {
-        LandingKnobs { party: 3, provisions_days: 1.5, ready: ReadyKnobs::default() }
+        // ECO-C4a: 5.0 world days (60 real min on a 12-min day, ~1 colonist fasting window;
+        // working default for the colony thread to tune).
+        LandingKnobs { party: 3, provisions_days: 5.0, ready: ReadyKnobs::default() }
     }
 }
 
@@ -357,7 +361,9 @@ pub struct ReadyKnobs {
 
 impl Default for ReadyKnobs {
     fn default() -> ReadyKnobs {
-        ReadyKnobs { reach_m: 30.0, days: 3.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
+        // ECO-C4a: 5.0 world days (60 real min on a 12-min day; working default for the
+        // colony thread to tune).
+        ReadyKnobs { reach_m: 30.0, days: 5.0, prey_take: 0.25, prey_share: 0.5, fruit_share: 0.05, born_share: 0.5, site_step_m: 4.0, pack_clear_m: 10.0, prey_min_body_share: 0.1 }
     }
 }
 
@@ -383,7 +389,7 @@ pub struct ItemUnits {
 
 impl Default for ItemUnits {
     fn default() -> ItemUnits {
-        ItemUnits { fruit: 0.5, wood: 2.0, stone: 8.0, meat: 1.0, meal: 1.0, spoil: 8.0, water: 0.01 }
+        ItemUnits { fruit: 0.02, wood: 0.84, stone: 8.0, meat: 0.05, meal: 0.05, spoil: 8.0, water: 0.01 }
     }
 }
 
@@ -402,7 +408,9 @@ impl Default for SettlementConfig {
             yield_hold_s: 60.0,
             reach_m: 0.5,
             pursue_steps: 8,
-            store_organic: 500.0,
+            // ECO-C1 (1 org = 1 kg dry): 500 × 0.42 = 210 kg dry (~100 vaulttrees of wood,
+            // ~100 colonist-days of meat).
+            store_organic: 210.0,
             store_cells: 320.0,
             store_m3: 0.4,
             trip_margin: 2.0,
@@ -469,7 +477,7 @@ pub struct GatherKnobs {
 
 impl Default for GatherKnobs {
     fn default() -> GatherKnobs {
-        GatherKnobs { fruit_s_per_org: 20.0, wood_s_per_org: 10.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
+        GatherKnobs { fruit_s_per_org: 500.0, wood_s_per_org: 25.0, carry_body_fraction: 0.2, wood_yield: 1.0 }
     }
 }
 

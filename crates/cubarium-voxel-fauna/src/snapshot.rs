@@ -257,7 +257,29 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     field under the same schema, not a bump (the colony line's own positional 98 is gone).
 //     WALL-MATERIALS' `FounderState::sleep_cover` (a shelter's saving on its sleeper's upkeep)
 //     is a `#[serde(default)]` field under 98 too, not a bump.
-pub const SCHEMA: u32 = 98;
+// 99: ECO-C1 — 1 organic unit = 1 kg dry across every lineage, colony worker, and food
+//     interface stock. Schema-98 worlds carry incompatible pre-kg organic units and are
+//     refused cleanly: no dual-version loader code (Wrysk, 2026-12-02).
+// 100: ARRIVAL — arrival by capacity (Wrysk 2026-12-03): the layer carries the pending roster
+//     ([`crate::arrival::Arrivals`]: each lineage pending or arrived, its arrival time, the last
+//     check's supply and need, the production meter), and a fresh world founds no animal
+//     lineage until it arrives. A schema-99 world has every lineage placed at founding and no
+//     roster, so it is refused: no conversion, no dual-version code (no conversion: fauna
+//     schema 100 refuses 99 saves).
+// 101: BONDS stage 1 — bonds replace the stored Veilhound pack (the bond plan of 2026-12-04):
+//     no `Animal::pack` and no pack records; each body carries its bond table and pedigree
+//     (side kinds `bonds`, `kin`), its own den in its place memory, its last litter
+//     (`ReproductionState::last_litter_tick`); a gestation names its sire (`Escrow::sire`); a
+//     hound's own feast (`Hound::{feast, feast_eaten}`); a kill's first judgment
+//     (`Remains::judged`); the layer holds the identified scent marks. A schema-100 world's
+//     packs, breeders and pack dens have no reading here, so it is refused (no conversion:
+//     fauna schema 101 refuses 100 saves).
+// 102: BONDS-ODOUR — a Veilhound's pack is the odour it carries (Wrysk 2026-12-06): each hound
+//     carries the side kind `odour` (at most three weighted keys), a scent mark carries its
+//     pack's key where it named its marker, and a cell's ground reads own or foreign. A
+//     schema-101 world's hounds carry no odour and its marks name bodies, so it is refused (no
+//     conversion: fauna schema 102 refuses 101 saves).
+pub const SCHEMA: u32 = 102;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -445,10 +467,7 @@ pub(crate) fn decode_over(
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
             let mut table = crate::side::SideTable::default();
-            for (a, mut sides) in env.bodies {
-                if sides.lying_up.is_none() {
-                    crate::pack::tactics::seed_lying_up(&core.config, &a, &mut sides);
-                }
+            for (a, sides) in env.bodies {
                 table.put_saved(a.id, sides);
                 rows.push(a);
             }
@@ -473,6 +492,11 @@ pub(crate) fn decode_over(
             }
             fauna
         }
+        Some(Head::Named(100)) => bail!(
+            "voxel fauna snapshot schema 100 is not {SCHEMA}: it stores the Veilhound packs as records \
+             (a pack id on each body, one breeder and one den per pack), which bonds replaced in \
+             schema 101; it has no conversion: start a fresh world"
+        ),
         Some(Head::Named(found)) => bail!(
             "voxel fauna snapshot schema {found} is not {SCHEMA}: made by another version of \
              Cubarium whose animal state means something else; start a fresh world"
@@ -937,7 +961,6 @@ mod tests {
             attached: None,
             last_bloom: None,
             gut_seeds: crate::GutSeedLots::default(),
-            pack: None,
             homing_ticks: 0,
             rest_ticks: 0,
             doze: crate::sleep::Doze::default(),
@@ -1113,17 +1136,19 @@ mod tests {
 
             let bytes = with_doc(&fauna, cubarium_voxel::savedoc::to_doc(&saved));
             let loaded = decode(&bytes).expect("old fauna document");
+            let def = FaunaConfig::default();
+            let def_vh = def.founder(Founder::Chorister);
             let cfg = loaded.config();
             let veilhound = cfg.founder(Founder::Chorister);
-            assert_eq!(cfg.predation.wound_heal_per_s, 0.5 / 10_800.0);
-            assert_eq!(cfg.predation.heal_cost, 0.072);
-            assert_eq!(cfg.founder(Founder::Seedporter).nursing.nurse_rate_per_s, 2.2e-5);
-            assert_eq!(veilhound.pack.as_ref().unwrap().provision_rate_per_s, 8.8e-5);
-            assert_eq!(veilhound.gut.mass_exponent, 0.5);
-            assert_eq!(veilhound.yield_by_food[carrion], 0.81);
+            assert_eq!(cfg.predation.wound_heal_per_s, def.predation.wound_heal_per_s);
+            assert_eq!(cfg.predation.heal_cost, def.predation.heal_cost);
+            assert_eq!(cfg.founder(Founder::Seedporter).nursing.nurse_rate_per_s, def.founder(Founder::Seedporter).nursing.nurse_rate_per_s);
+            assert_eq!(veilhound.pack.as_ref().unwrap().provision_rate_per_s, def_vh.pack.as_ref().unwrap().provision_rate_per_s);
+            assert_eq!(veilhound.gut.mass_exponent, def_vh.gut.mass_exponent);
+            assert_eq!(veilhound.yield_by_food[carrion], def_vh.yield_by_food[carrion]);
             assert_eq!(veilhound.yield_by_food[Food::Litter.index()], 0.6);
             for (founder, food, _) in yields {
-                assert_eq!(cfg.founder(founder).yield_by_food[food], 0.8, "{}", founder.name());
+                assert_eq!(cfg.founder(founder).yield_by_food[food], def.founder(founder).yield_by_food[food], "{}", founder.name());
             }
         }
     }

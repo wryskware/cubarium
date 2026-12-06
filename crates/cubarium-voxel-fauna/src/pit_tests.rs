@@ -14,7 +14,7 @@
 //! relies on and takes its bounds and the trench's dimensions from it (the step, the cruise,
 //! the controller period); no shipped default, ratio or verdict is asserted.
 
-use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, PackMember, Pose, StartingStores};
+use crate::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, Pose, StartingStores};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Flora, FloraConfig, Site};
@@ -117,11 +117,21 @@ fn place(fauna: &mut Fauna, world: &World, id: u64, x_m: f64, z_m: f64, y: u32) 
     a.founder_state.held = crate::controller::Actions::REST;
 }
 
+/// BONDS-PATROL: the adult fed (its stomach full, its eating latch off): a hound with an empty
+/// stomach is hungry and hunts rather than walking home to rest.
+fn fed(fauna: &mut Fauna, id: u64) {
+    let gut = fauna.config.founder(CH).gut;
+    let mut a = animal_mut(fauna, id);
+    a.eating = false;
+    let full = gut.full_tolerance * gut.capacity(a.body);
+    a.stomach.pools[crate::Food::Carrion.index()].organic = full;
+}
+
 /// The pack's den on the plateau east of the trench, on its centre line; the one adult.
 fn pack(fauna: &mut Fauna, world: &World, c: &FaunaConfig) -> (Site, u64, u64) {
     let den = Site { x: X1 + 12, y: TOP, z: (lane_z(c) / V).floor() as u32 };
     assert!(fauna.apply(world, Command::FoundPack { den, founder: CH, stores: StartingStores::FULL, heading_rad: EAST }));
-    let p = fauna.packs()[0].id;
+    let p = crate::test_social::carrier(&fauna).expect("a carrier");
     let adult = fauna.animals().iter().find(|a| a.founder == Some(CH)).expect("founded").id;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(adult, crate::controller::heuristic(CH, teachers));
@@ -183,6 +193,7 @@ fn a_walker_beside_a_pit_it_cannot_climb_out_of_does_not_step_into_it() {
     let (den, _, adult) = pack(&mut fauna, &world, &c);
     let start = (f64::from(X0) - 6.0) * V;
     place(&mut fauna, &world, adult, start, lane_z(&c), TOP);
+    fed(&mut fauna, adult);
     let round = (f64::from(den.x) * V - start) + 2.0 * f64::from(trench_cols(&c)) * V + 2.0;
     let max = bound(&fauna, round);
     let (home, lowest) = walk_home(&mut fauna, &world, &mut flora, adult, den, max);
@@ -207,6 +218,7 @@ fn a_body_in_a_pit_walks_out_where_a_way_out_exists() {
     let step = c.founder(CH).step_limits(V);
     let x = (f64::from(X1) - 0.5) * V;
     place(&mut fauna, &world, adult, x, lane_z(&c), TOP - 2 * step.up);
+    fed(&mut fauna, adult);
     let out = 2.0 * (x - f64::from(X0) * V) + (f64::from(den.x) - f64::from(X1)) * V + 2.0 * f64::from(trench_cols(&c)) * V + 2.0;
     let max = bound(&fauna, out);
     let (home, _) = walk_home(&mut fauna, &world, &mut flora, adult, den, max);
@@ -241,7 +253,7 @@ fn a_pup_away_from_its_den_walks_home_round_a_pit() {
         }
     ));
     let pup = fauna.animals().last().expect("introduced").id;
-    animal_mut(&mut fauna, pup).pack = Some(PackMember { pack: p, pup: true, calling_ticks: 0 });
+    crate::test_social::make_dependent(&mut fauna, pup, p);
     let teachers = fauna.config.teachers;
     fauna.controllers.set(pup, crate::controller::heuristic(CH, teachers));
     let start = (f64::from(X0) - 6.0) * V;

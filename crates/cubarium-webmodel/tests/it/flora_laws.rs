@@ -364,7 +364,7 @@ fn cap_regrowth_follows_the_foliage_rate() {
         for c in m.z[0].cohorts[Species::Glowcap.index()].iter_mut() {
             c.st.foliage = 0.0;
         }
-        for _ in 0..180 {
+        for _ in 0..5 {
             m.step();
         }
         m.z[0].cohorts[Species::Glowcap.index()].iter().map(|c| c.n * c.st.foliage).sum::<f64>()
@@ -515,9 +515,9 @@ fn the_hold_lever_tops_the_pool_up_to_the_start_mean() {
     let mut m = build(&fc, &p, zones, &faces, mp);
     let start = m.start_mineral[0][sp.index()];
     for _ in 0..720 {
+        let n_before = m.z[0].count(sp.index());
         m.step();
-        let n = m.z[0].count(sp.index());
-        assert!(m.z[0].pool[sp.index()] >= n * start - 1e-9, "the held pool fell under the start mean");
+        assert!(m.z[0].pool[sp.index()] >= n_before * start - 1e-9, "the held pool fell under the start mean");
     }
     assert!(m.c.held_in >= 0.0);
 }

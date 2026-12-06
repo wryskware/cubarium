@@ -16,7 +16,7 @@
 //!   `legacy.toml`'s gene names.
 
 use cubarium_voxel::genome::{Genome, SearchFile};
-use cubarium_voxel_fauna::FaunaConfig;
+use cubarium_voxel_fauna::{ArrivalMode, FaunaConfig};
 use cubarium_voxel_flora::FloraConfig;
 use cubarium_voxel_sim::LayerConfig;
 use cubarium_voxel_sim::params::{Params, load_genome};
@@ -223,7 +223,19 @@ impl EcologyParams {
     }
 
     fn decoded(&self) -> Params {
-        self.params().expect("a loaded ecology decodes")
+        self.world_params().expect("a loaded ecology decodes")
+    }
+
+    /// **The configs a training or search world is founded with**: [`Self::params`] with
+    /// the animals founded at once (ARRIVAL-2). Training and search worlds found a fixed
+    /// community by design: an episode, a window or a score needs its bodies standing from
+    /// the first tick, so they select the at-founding mode by name
+    /// ([`ArrivalMode::AtFounding`]) whatever the ecology says; arrival by capacity is the
+    /// ambient world's. [`Self::params`] (what a search writes out) is left as decoded.
+    pub fn world_params(&self) -> Result<Params, String> {
+        let mut p = self.params()?;
+        p.fauna.founding.arrival.mode = ArrivalMode::AtFounding;
+        Ok(p)
     }
 
     /// The animal layer's config.
@@ -354,8 +366,11 @@ mod tests {
 
     #[test]
     fn the_defaults_build_the_shipped_configs() {
+        // ARRIVAL-2: a training world founds its animals at once; nothing else differs.
+        let mut shipped = FaunaConfig::default();
+        shipped.founding.arrival.mode = ArrivalMode::AtFounding;
         for e in [EcologyParams::defaults(), EcologyParams::legacy(), EcologyParams::cotrain()] {
-            assert_eq!(e.fauna(), FaunaConfig::default());
+            assert_eq!(e.fauna(), shipped);
             assert_eq!(e.flora(0.125), FloraConfig::for_voxel_size(0.125));
             assert!(e.is_shipped());
         }

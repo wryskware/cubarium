@@ -24,6 +24,9 @@ fn config() -> FloraConfig {
     let mut c = FloraConfig::default();
     c.upkeep_q10 = 1.0;
     let sc = c.species_mut(BC);
+    sc.wood_max = 0.6;
+    sc.nectar_per_s = 1e-4;
+    sc.nectar_cap = 0.005;
     sc.fruit_per_s = 1e-4;
     sc.fruit_cap = 0.02;
     sc.fruit_drop_s = 1e9;
@@ -258,18 +261,28 @@ fn a_rich_stand_spends_within_the_formula_and_keeps_its_floor_to_dawn() {
 /// gets the rest, and fruit nothing; with plenty, all three at their rates.
 #[test]
 fn the_reflush_is_paid_before_nectar_and_fruit() {
-    // A short night floor, so a reserve within the cap can fund a whole tick's reflush.
     let mut c = config();
-    c.species_mut(BC).night_min_s = 50.0;
-    let sc = c.species(BC).clone();
-    let to_dawn = 2.0 * sc.night_min_s;
     let (probe, _) = stand(&c, 1.0, Some(0.1));
+    let sc = c.species(BC).clone();
     let p_cap = sc.alpha * probe.wood;
     let reflush_amount = (sc.foliage_rate * probe.wood * DT).min(sc.reflush_below * p_cap - probe.foliage);
     let reflush_cost = (1.0 + sc.build) * reflush_amount;
     let night_nectar = sc.nectar_per_s * sc.night_bloom_scale * DT;
     let night_fruit = sc.fruit_per_s * sc.night_bloom_scale * DT;
     assert!(reflush_amount > 0.0 && night_nectar > 0.0 && night_fruit > 0.0);
+    // A short night floor, so a reserve within the cap can fund a whole tick's reflush:
+    // solved from the tick's reflush rather than fixed, so the scenario holds whatever the
+    // default growth rate. The largest metered case (the reflush and half the nectar)
+    // then needs a reserve halfway between the dawn floor and the cap, the night two
+    // floors long (`to_dawn` below).
+    let m = maintenance(&c, &probe, NIGHT);
+    let largest = reflush_cost + 0.5 * night_nectar;
+    let room = 0.5 * (1.0 - sc.night_floor) * sc.reserve_cap * probe.wood - m;
+    let night_min_s = room / (2.0 * (largest + m) / DT);
+    assert!(night_min_s > DT, "fixture: the night floor {night_min_s} s spans ticks");
+    c.species_mut(BC).night_min_s = night_min_s;
+    let sc = c.species(BC).clone();
+    let to_dawn = 2.0 * sc.night_min_s;
     // The reserve fraction whose allowance is `want` per tick.
     let reserve_for = |want: f64| {
         let m = maintenance(&c, &probe, NIGHT);

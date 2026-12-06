@@ -1863,7 +1863,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     fn make_core(&mut self) -> Result<()> {
         let mut core = match warm::core_for(&self.renderer) {
             warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
-            _ => RenderCore::new(&self.gpu, &self.renderer)?,
+            _ => warm::compiling(|| RenderCore::new(&self.gpu, &self.renderer))?,
         };
         core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
         // RF-SWITCH 3: the plants the GPU world last expanded, from its first frame.

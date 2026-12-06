@@ -177,7 +177,7 @@ fn the_same_tick_cuts_and_bites_and_overlapping_deaths_survive_a_checkpoint() {
             2,
             "both mouths bit on the cut tick"
         );
-        assert_eq!(cut.organic, 0.25);
+        assert!((cut.organic - 0.25).abs() < 1e-13, "cut organic {}", cut.organic);
         let bitten = view.ledger.eaten_remains_organic;
         assert!(bitten > 0.0);
         assert!((left.organic + cut.organic + bitten - 8.0).abs() < 1e-13);

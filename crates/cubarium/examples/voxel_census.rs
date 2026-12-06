@@ -445,12 +445,18 @@ fn main() {
             }
         }
     };
-    // The genome's `set=`s over a fresh arm: decoded over the `config=` file's tables.
+    // The genome's `set=`s over a fresh arm: decoded over the `config=` file's tables
+    // and any `set=world.*` clock/scaling overrides.
     let fresh_genome_sets = |world: cubarium_voxel::Config| -> Vec<String> {
         let Some((text, genes)) = &genome else { return Vec::new() };
+        let world_sets: Vec<String> = sets
+            .iter()
+            .filter(|s| s.trim_start().starts_with("world."))
+            .cloned()
+            .collect();
         let base = Params::resolve_over(
             Params { world, ..Params::defaults() },
-            &Layers { file: file_tables.clone(), ..Layers::default() },
+            &Layers { file: file_tables.clone(), sets: world_sets, ..Layers::default() },
         )
         .unwrap_or_else(|e| panic!("the parameter set: {e}"));
         genome_or_expand(&base, text, genes, expand.as_deref())
@@ -2521,11 +2527,6 @@ fn print_header() {
     // SCENT-CARRION (2026-10-22), cumulative since the load: hunters' samples on a carrion
     // trail, trails that found a carcass, trails given up.
     header.push_str(",carrion_trail_samples,carrion_trail_finds,carrion_trail_give_ups");
-    // VH-DRAG (2026-10-26), saved with the world: Veilhound kills judged in the den's drag
-    // radius, due a drag (and their carrion), left too big (and their carrion); then drags
-    // home, metres dragged and ticks from kill to home (`FaunaLedger::hound_kills_*`).
-    header.push_str(",hound_kills_home,hound_kills_drag,hound_kills_drag_organic,hound_kills_left,hound_kills_left_organic");
-    header.push_str(",hound_drags_home,hound_drag_m,hound_drag_ticks");
     // LARVA (2026-10-12, design/larva-nuts-plan-2026-10-12.md §7): larvae standing on vines
     // and vaulttrees now (eggs included) and their tissue; then cumulative: eggs laid into the
     // field, adults emerged, larvae dead in the background, eaten by seedporters (count and
@@ -2687,6 +2688,26 @@ fn print_header() {
     // a host (free scavengers from their quest's end), and of them the starved, the otherwise
     // dead (killed, drowned...) and the living.
     header.push_str(",lj_hostless_hatched,lj_hostless_starved,lj_hostless_died_other,lj_hostless_alive");
+    // ARRIVAL (2026-12-03), per lineage: on the roster or not (`off`: founded at founding,
+    // or not founded at all), `pending` or `arrived`; the world minute after founding it
+    // arrived at (`nan` while pending); and what its last readiness check compared, kg a
+    // year: the share of its foods' production (or its prey's yield) its group may take,
+    // and what its group must take (`nan` before the first check). ARRIVAL-3: the bodies
+    // that arrived (eggs, for an egg bank; 0 while pending).
+    for f in Founder::ALL {
+        let n = f.name();
+        header.push_str(&format!(",arrival_{n},arrival_min_{n},arrival_bodies_{n},arrival_supply_{n},arrival_need_{n}"));
+    }
+    header.push_str(",veilhound_packs,veilhound_pairs,veilhound_loners,veilhound_strays,veilhound_dependants_by_group");
+    // BONDS P4, saved with the world: Veilhound meetings begun, yields, chases begun and fights
+    // begun, each counted by the hound that took the step (`FaunaLedger::meeting_*`). A Veilhound
+    // killed by a hound's strike is `kills_chorister_chorister` above: no lineage's default prey
+    // table holds the Veilhound, so a meeting's fight is the only hound-on-hound strike.
+    header.push_str(",veilhound_meetings,veilhound_meeting_yields,veilhound_meeting_chases,veilhound_meeting_fights");
+    // BONDS-CARRIER, saved with the world: transfers into a carrying Veilhound by a packmate at
+    // the den (one per giver, carrier and tick) and the organic matter carriers received by them
+    // (`FaunaLedger::carrier_feeds`, `carrier_fed_organic`).
+    header.push_str(",veilhound_carrier_feeds,veilhound_carrier_fed_organic");
     // BELLWING-PIGMENT (2026-12-05): the mean amount of each nectar pigment over the living
     // bellwings at the sample, 0 to 1 (0 with none alive).
     for p in cubarium_voxel_fauna::pigment::Pigment::ALL {
@@ -3067,14 +3088,6 @@ fn print_row(
         row.push(l.carrion_trail_samples.to_string());
         row.push(l.carrion_trail_finds.to_string());
         row.push(l.carrion_trail_give_ups.to_string());
-        row.push(l.hound_kills_home.to_string());
-        row.push(l.hound_kills_drag.to_string());
-        row.push(format!("{:.6}", l.hound_kills_drag_organic));
-        row.push(l.hound_kills_left.to_string());
-        row.push(format!("{:.6}", l.hound_kills_left_organic));
-        row.push(l.hound_drags_home.to_string());
-        row.push(format!("{:.6}", l.hound_drag_m));
-        row.push(l.hound_drag_ticks.to_string());
     }
     {
         let av = sim.fauna().view();
@@ -3193,10 +3206,11 @@ fn print_row(
         }
         let voxel_m = sim.world().config().voxel_m;
         let dens: Vec<(f64, f64)> = fa
-            .packs()
+            .animals()
             .iter()
-            .filter(|p| p.lineage == Founder::Chorister)
-            .map(|p| ((f64::from(p.den.x) + 0.5) * voxel_m, (f64::from(p.den.z) + 0.5) * voxel_m))
+            .filter(|a| a.founder == Some(Founder::Chorister))
+            .filter_map(|a| fa.den_of(a.id))
+            .map(|den| ((f64::from(den.x) + 0.5) * voxel_m, (f64::from(den.z) + 0.5) * voxel_m))
             .collect();
         let (mut asleep, mut den_sum, mut den_min) = (0usize, 0.0f64, f64::INFINITY);
         for a in av.animals.iter().filter(|a| {
@@ -3418,6 +3432,30 @@ fn print_row(
         row.push(sim.fauna().hatch_seekers().to_string());
     }
     row.extend(lj.hostless().iter().map(|n| n.to_string()));
+    {
+        use cubarium_voxel_fauna::arrival::ArrivalState;
+        let roster = sim.fauna().arrivals();
+        for f in Founder::ALL {
+            let r = roster.of(f);
+            row.push(match r.state {
+                ArrivalState::Off => "off",
+                ArrivalState::Pending => "pending",
+                ArrivalState::Arrived => "arrived",
+            }.to_string());
+            row.push(roster.arrival_minute(f).map_or("nan".to_string(), |m| format!("{m:.2}")));
+            row.push(r.arrived_bodies.to_string());
+            let checked = r.checked_s.is_some();
+            row.push(if checked { format!("{:.3}", r.supply_kg_yr) } else { "nan".to_string() });
+            row.push(if checked { format!("{:.3}", r.need_kg_yr) } else { "nan".to_string() });
+        }
+    }
+    let groups = cubarium_voxel_fauna::social::groups(sim.fauna());
+    row.extend([groups.groups.len(), groups.pairs(), groups.loners.len(), groups.strays.len()].map(|n| n.to_string()));
+    row.push(groups.groups.iter().map(|g| format!("{}:{}", g.label, g.dependants.len())).collect::<Vec<_>>().join(";"));
+    let l = &sim.fauna().view().ledger;
+    row.extend([l.meetings, l.meeting_yields, l.meeting_chases, l.meeting_fights].map(|n| n.to_string()));
+    row.push(l.carrier_feeds.to_string());
+    row.push(format!("{:.6}", l.carrier_fed_organic));
     {
         let (mean, _) = cubarium_voxel_fauna::pigment::mean_of(a.animals.iter(), Founder::Bellwing);
         row.extend(mean.iter().map(|m| format!("{m:.4}")));
@@ -4725,7 +4763,7 @@ struct PupFeeds {
     out: std::io::BufWriter<std::fs::File>,
     before: std::collections::BTreeMap<u64, f64>,
     at: std::collections::BTreeMap<u64, cubarium_voxel_flora::Site>,
-    minute: std::collections::BTreeMap<u64, (u64, u64, f64)>,
+    minute: std::collections::BTreeMap<u64, (u64, f64)>,
 }
 
 impl PupFeeds {
@@ -4743,7 +4781,7 @@ impl PupFeeds {
     fn before(&mut self, sim: &Sim) {
         self.before.clear();
         for a in sim.fauna().view().animals {
-            if a.pack.is_some_and(|m| m.pup) {
+            if cubarium_voxel_fauna::social::dependent(sim.fauna().config(), a) {
                 self.before.insert(a.id, a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic);
             }
         }
@@ -4753,24 +4791,27 @@ impl PupFeeds {
         let fauna = sim.fauna();
         let mut here = std::collections::BTreeMap::new();
         for a in fauna.view().animals {
-            let Some(m) = a.pack.filter(|m| m.pup) else { continue };
-            // REMAINS: the pack's feast is a dead body; the pup is at it on the face it lies on.
-            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast).and_then(|c| fauna.view().remains.iter().find(|r| r.id == c).map(|r| r.site));
+            if !cubarium_voxel_fauna::social::dependent(fauna.config(), a) { continue; }
+            let kill = fauna.hound(a.id).and_then(|h| h.carcass)
+                .or_else(|| a.mother.and_then(|id| fauna.hound(id)).and_then(|h| h.carcass))
+                .and_then(|id| fauna.view().remains.iter().find(|r| r.id == id).map(|r| r.site));
             let at = kill == Some(a.site);
             let visit = at && self.at.get(&a.id) != Some(&a.site);
             if at { here.insert(a.id, a.site); }
             let stomach = a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic;
             let intake = self.before.get(&a.id).map_or(0.0, |old| (stomach - old).max(0.0));
             if visit || intake > 0.0 {
-                let row = self.minute.entry(a.id).or_insert((m.pack, 0, 0.0));
-                row.1 += u64::from(visit);
-                row.2 += intake;
+                let row = self.minute.entry(a.id).or_default();
+                row.0 += u64::from(visit);
+                row.1 += intake;
             }
         }
         self.at = here;
         if tick % TICKS_PER_MIN == 0 {
-            for (id, (pack, visits, intake)) in std::mem::take(&mut self.minute) {
-                writeln!(self.out, "{:.6},{},{},{},{:.9}", tick as f64 / TICKS_PER_MIN as f64, id, pack, visits, intake).unwrap();
+            let groups = cubarium_voxel_fauna::social::groups(fauna);
+            for (id, (visits, intake)) in std::mem::take(&mut self.minute) {
+                let group = groups.group_of(id).map_or(String::new(), |g| g.to_string());
+                writeln!(self.out, "{:.6},{id},{group},{visits},{intake:.9}", tick as f64 / TICKS_PER_MIN as f64).unwrap();
             }
             self.out.flush().unwrap();
         }

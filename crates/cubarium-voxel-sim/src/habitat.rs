@@ -31,7 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_voxel::{Material, Settle, VoxelView, World, WaterPreroll};
 use cubarium_voxel_fauna::{
-    Command as FaunaCommand, Controller, DenChoice, Fauna, Founder, FounderPhysiology, ComponentId, RouteGraph,
+    Command as FaunaCommand, Controller, Fauna, Founder, FounderPhysiology, ComponentId, RouteGraph,
     RouteMap, StartingStores, has_headroom,
 };
 use cubarium_voxel_flora::{
@@ -376,6 +376,10 @@ pub struct Seeded {
     pub land_scale: f64,
     /// The founder counts the seeder asked for after scaling, by [`Founder::index`].
     pub wanted: [usize; Founder::COUNT],
+    /// **Arrival by capacity**: the groups left pending on the roster
+    /// ([`crate::arrival`]), in `founding_count`'s units, by [`Founder::index`]; all zero
+    /// in the at-founding mode.
+    pub pending: [usize; Founder::COUNT],
 }
 
 /// Standing water deeper than this share of a voxel makes a support face water, not
@@ -1006,7 +1010,12 @@ impl Reserved {
         for c in fauna.view().clutches { r.faces.insert(c.site); }
         for g in flora.view().ground.iter().filter(|g| !g.seeds.is_empty()) { r.faces.insert(g.site); }
         for s in flora.view().field.seeds() { r.faces.insert(s.site); }
-        for p in fauna.packs() { r.faces.insert(p.den); r.packs[p.lineage.index()] += 1; }
+        r.faces.extend(fauna.animals().iter().filter_map(|a| fauna.den_of(a.id)));
+        for group in cubarium_voxel_fauna::social::groups(fauna).groups {
+            if let Some(f) = fauna.view().animal(group.label).and_then(|a| a.founder) {
+                r.packs[f.index()] += 1;
+            }
+        }
         r
     }
 }
@@ -1025,12 +1034,36 @@ pub(crate) fn seed_pre_rolled_reserved(
     let scale = land_scale(&fauna.config().founding, land);
     let founder_counts = scaled_founder_counts(fauna.config(), founder_counts, scale);
     let wanted = founder_counts;
-    let founder_counts = std::array::from_fn(|i| founder_counts[i].saturating_sub(
-        match fauna.config().founder(Founder::ALL[i]).founding {
-            cubarium_voxel_fauna::Founding::Pack => reserved.packs[i],
-            cubarium_voxel_fauna::Founding::Clutches => fauna.view().clutches.iter().filter(|c| c.lineage == Founder::ALL[i]).count(),
-            _ => reserved.bodies[i],
-        }));
+    let present: [usize; Founder::COUNT] = std::array::from_fn(|i| match fauna.config().founder(Founder::ALL[i]).founding {
+        cubarium_voxel_fauna::Founding::Pack => reserved.packs[i],
+        cubarium_voxel_fauna::Founding::Clutches => fauna.view().clutches.iter().filter(|c| c.lineage == Founder::ALL[i]).count(),
+        _ => reserved.bodies[i],
+    });
+    let mut founder_counts: [usize; Founder::COUNT] = std::array::from_fn(|i| founder_counts[i].saturating_sub(present[i]));
+    // **Arrival by capacity** (the default, [`crate::arrival`]): no animal lineage the
+    // founding would place is placed now. Each goes on the pending roster with its group,
+    // and the acceptance asks for none of it. Life authored onto the map counts as arrived.
+    let mut accept_wanted = wanted;
+    let mut roster = [(cubarium_voxel_fauna::arrival::ArrivalState::Off, 0usize); Founder::COUNT];
+    let by_capacity = fauna.config().founding.arrival.by_capacity();
+    if by_capacity {
+        for f in Founder::ALL {
+            let i = f.index();
+            let phys = fauna.config().founder(f);
+            if wanted[i] == 0 || !crate::arrival::on_roster(phys) {
+                continue;
+            }
+            let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
+            roster[i] = if present[i] > 0 {
+                (cubarium_voxel_fauna::arrival::ArrivalState::Arrived, group)
+            } else {
+                (cubarium_voxel_fauna::arrival::ArrivalState::Pending, group)
+            };
+            founder_counts[i] = 0;
+            accept_wanted[i] = present[i];
+        }
+    }
+    let founder_counts = founder_counts;
     let scaled_cap = |cap: u32| scaled_count(cap as usize, scale);
     let mut seeded = Seeded {
         settle: pre.settle,
@@ -1052,6 +1085,10 @@ pub(crate) fn seed_pre_rolled_reserved(
     let sites = &pre.sites;
     let wettest = &pre.wettest;
     let Some(highest_y) = sites.iter().map(|s| s.y).max() else {
+        if by_capacity {
+            crate::arrival::open(world, flora, fauna, roster, wanted);
+            seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
+        }
         watcher.accepting();
         stage.next("acceptance");
         seeded.acceptance = accept(world, flora, fauna, founder_counts);
@@ -1452,6 +1489,10 @@ pub(crate) fn seed_pre_rolled_reserved(
     // with an eating bout, the Veilhound pack with a hunt in minute 1.
     stage.next("arrival_and_ledger");
     arrive_fed(fauna);
+    if by_capacity {
+        crate::arrival::open(world, flora, fauna, roster, wanted);
+        seeded.pending = roster.map(|(state, group)| if state == cubarium_voxel_fauna::arrival::ArrivalState::Pending { group } else { 0 });
+    }
 
     seeded.imported_organic = flora.view().ledger.seeded_organic_in
         + flora.view().ledger.deposited_organic_in
@@ -1462,7 +1503,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     for i in 0..Founder::COUNT { seeded.founders[i] += reserved.bodies[i]; }
     for i in 0..Species::COUNT { seeded.stands_by_species[i] += reserved.stands[i]; }
     seeded.stands += reserved.stands.iter().sum::<usize>();
-    seeded.acceptance = accept_cached(world, flora, fauna, wanted, &mut routes);
+    seeded.acceptance = accept_cached(world, flora, fauna, accept_wanted, &mut routes);
     watcher.judged();
     seeded
 }
@@ -2954,15 +2995,8 @@ pub fn introduce_lanternjaws(
     Ok(ids)
 }
 
-/// **Packs** (roster R3, `--introduce chorister:N` and the founding of a
-/// [`cubarium_voxel_fauna::Founding::Pack`] lineage): `n` packs of `founder`, each through
-/// [`FaunaCommand::FoundPack`] — `pack_size` adults on a **covered den** (a support face
-/// with solid within `den_cover_m` over it) that the breeder picks near its founding
-/// point, with the lineage's controllers installed. The new packs' ids, or why none could
-/// be founded.
-///
-/// Adults arrive at the ordinary arrival stores, as `--introduce lanternjaw:N`'s do,
-/// wanting food from their `s0` stomachs, so an introduction shows a hunt soon.
+/// Introduce up to `n` bonded groups of the lineage, with the configured founding group
+/// size, on dry dens within reach of prey. Returns the founding members' lowest ids.
 pub fn introduce_packs(
     world: &World,
     flora: &Flora,
@@ -2979,6 +3013,63 @@ pub fn introduce_packs(
     found_packs(world, flora, fauna, founder, n, stores, None)
 }
 
+/// **A lineage's group arrives** (arrival by capacity, [`crate::arrival`]): `units` of it
+/// (bodies, packs or clutches) placed as the founding places them — bodies by the
+/// lineage's founding site rule on the support faces with the water standing now, packs on
+/// covered dens, an egg bank among its prey — arriving as founders do
+/// ([`founder_arrival`]) and fed ([`FoundingConfig::arrival_stomach`]). A family founded
+/// together is recorded as one, and a larva lineage's founding cohorts go on its hosts.
+/// Faces holding a stand or a body are kept clear as the founding keeps its plant founders'.
+/// The bodies placed (eggs, for an egg bank); 0 when the world had nowhere for them.
+///
+/// [`FoundingConfig::arrival_stomach`]: cubarium_voxel_fauna::FoundingConfig::arrival_stomach
+pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Founder, units: usize) -> usize {
+    use cubarium_voxel_fauna::Founding;
+    if units == 0 {
+        return 0;
+    }
+    let phys = *fauna.config().founder(founder);
+    // `ledger.births` is the id allocator (every body created takes it as its id, then it
+    // rises; ids are never reused and a load refuses a save that breaks this), so the bodies
+    // this call placed are exactly the lineage's living ids at or above its value now.
+    let births_before = fauna.view().ledger.births;
+    let placed = match phys.founding {
+        Founding::Pack => {
+            let stores = founder_arrival(&fauna.config().founding);
+            let _ = found_packs(world, flora, fauna, founder, units, stores, None);
+            fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
+        }
+        Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
+        Founding::PerHost => 0,
+        Founding::Bodies => {
+            let sites = support_sites(world);
+            let wettest: Vec<f64> = {
+                let view = world.view();
+                sites.iter().map(|s| view.water_depth_m(i64::from(s.x), s.y, s.z)).collect()
+            };
+            let mut taken: Vec<Site> = flora.view().stands.iter().map(|s| s.site).collect();
+            taken.extend(fauna.view().animals.iter().map(|a| a.site));
+            taken.sort_unstable();
+            taken.dedup();
+            let stores = vec![founder_arrival(&fauna.config().founding); units];
+            let placed = place_bodies(world, flora, fauna, founder, &stores, &sites, &wettest, &mut taken, usize::MAX);
+            if phys.founding_together && !placed.ids.is_empty() {
+                fauna.record_founding_family(&placed.ids, placed.ids[0]);
+            }
+            if phys.larva.is_some() && placed.placed > 0 {
+                let _ = fauna.found_larvae(world, flora, founder);
+            }
+            placed.placed
+        }
+    };
+    let share = fauna.config().founding.arrival_stomach;
+    let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).map(|a| a.id).collect();
+    for id in ids {
+        fauna.set_arrival_stomach(id, share);
+    }
+    placed
+}
+
 /// [`introduce_packs`] with every pack `size` adults instead of the table's `pack_size`
 /// (a constructed start's pack sized to its prey, `design/handoffs/assembly-step1-2026-10-03.md`).
 pub fn introduce_packs_sized(
@@ -2993,19 +3084,14 @@ pub fn introduce_packs_sized(
     found_packs(world, flora, fauna, founder, n, stores, Some(size))
 }
 
-/// How far apart two packs' dens are founded: twice the territory radius, so neither den
-/// is inside the other's territory and their ranges barely touch. A 32 m ring founds one.
-fn den_spacing_m(t: &cubarium_voxel_fauna::Pack) -> f64 {
-    2.0 * t.territory_radius_m
-}
-
 /// [`introduce_packs`]'s placement with the given arrival stores. The founding points are
 /// spread over the dry standable faces of the lineage's **prey components** (as the
 /// lanternjaw's introduction places adults); for each pack the breeder takes the first
 /// point (in that spread, from the pack's own offset) whose search finds a covered den and
-/// whose den is [`den_spacing_m`] from every standing den. With no covered den anywhere,
+/// whose den clears the spacing from each remembered den and lies off freshly marked ground
+/// ([`cubarium_voxel_fauna::Fauna::fresh_markers_at`]). With no covered den anywhere,
 /// the first spaced point's fallback (Fable): the face within `den_search_m` with the most
-/// solid over it, else the founding point. The den choice is recorded on the pack.
+/// solid over it, else the founding point.
 ///
 /// A den is a face of the route graph's founding component
 /// ([`cubarium_voxel_fauna::founding_faces`], PIT: where the pack can come and go, never a
@@ -3026,6 +3112,8 @@ fn found_packs(
     let Some(t) = phys.pack else {
         return Err(format!("the {} lineage has no pack table", founder.name()));
     };
+    let spacing = phys.social.ok_or_else(|| format!("the {} lineage has no social table", founder.name()))?
+        .found_den_spacing_m;
     if n == 0 {
         return Ok(Vec::new());
     }
@@ -3099,51 +3187,48 @@ fn found_packs(
         qualities.borrow_mut().insert(s, q);
         q
     };
-    let choose = |point: (Site, usize)| -> (Site, Site, DenChoice) {
-        let den = all.iter()
-            .filter(|(f, c)| *c == point.1 && dist(*f, point.0) <= t.den_search_m)
-            .min_by(|a, b| quality(a.0).compare(quality(b.0))
-                .then(dist(a.0, point.0).total_cmp(&dist(b.0, point.0)))
-                .then(a.0.cmp(&b.0)))
-            .map_or(point.0, |d| d.0);
-        (den, den, quality(den).choice)
-    };
+    let mut dens: FxHashSet<Site> = fauna.animals().iter()
+        .filter(|a| a.founder == Some(Founder::Chorister))
+        .filter_map(|a| fauna.den_of(a.id))
+        .collect();
     let points = strided(&faces, (16 * n).min(faces.len()));
     let mut ids = Vec::new();
     for k in 0..n {
-        let dens: Vec<Site> = fauna.packs().iter().map(|p| p.den).collect();
-        let spaced = |s: Site| dens.iter().all(|&d| dist(d, s) >= den_spacing_m(&t));
+        // Spaced from every remembered den, and off freshly marked ground (BONDS stage 1, the
+        // bond plan §2 "Founding": a new group knows no one, so any fresh mark is a stranger's).
+        let spaced = |s: Site| {
+            dens.iter().all(|&d| d != s && dist(d, s) >= spacing) && fauna.fresh_markers_at(founder, s, &view).is_empty()
+        };
         let offset = (k * points.len()) / n;
-        let mut chosen: Option<(Site, Site, DenChoice)> = None;
+        let mut chosen: Option<Site> = None;
         for j in 0..points.len() {
             let point = points[(offset + j) % points.len()];
             if !spaced(point.0) { continue; }
-            let candidate = choose(point);
-            if !spaced(candidate.0) { continue; }
-            if chosen.is_none_or(|old| quality(candidate.0).compare(quality(old.0)).is_lt()) {
-                chosen = Some(candidate);
+            let candidate = all.iter()
+                .filter(|(f, c)| *c == point.1 && spaced(*f) && dist(*f, point.0) <= t.den_search_m)
+                .min_by(|a, b| quality(a.0).compare(quality(b.0))
+                    .then(dist(a.0, point.0).total_cmp(&dist(b.0, point.0)))
+                    .then(a.0.cmp(&b.0)))
+                .map(|d| d.0);
+            if let Some(den) = candidate
+                && chosen.is_none_or(|old| quality(den).compare(quality(old)).is_lt())
+            {
+                chosen = Some(den);
             }
         }
-        let Some((den, stand, how)) = chosen else { break; };
-        let Ok(id) = found_pack_at_heading(world, flora, fauna, founder, stand, stores, size, spread_heading(k, n)) else { continue; };
-        fauna.set_den(id, den, how);
-        ids.push(id);
+        let Some(den) = chosen else { break; };
+        let Ok(members) = found_group_at(world, fauna, founder, den, stores, size, spread_heading(k, n)) else { continue; };
+        dens.insert(den);
+        ids.push(members[0]);
     }
     if ids.is_empty() {
         return Err(format!(
-            "no den for a {} pack: no dry face of a prey component {} m from every standing den",
+            "no den for a {} pack: no dry face of a prey component {} m from every standing den and off fresh marks",
             founder.name(),
-            den_spacing_m(&t)
+            spacing
         ));
     }
     Ok(ids)
-}
-
-/// Found a pack at an authored den without reading route graphs.
-pub fn found_pack_at(world: &World, flora: &Flora, fauna: &mut Fauna, founder: Founder, den: Site,
-    stores: StartingStores, size: Option<usize>) -> Result<u64, String> {
-    check_den_site(world, fauna, founder, den)?;
-    found_pack_at_heading(world, flora, fauna, founder, den, stores, size, 0.0)
 }
 
 /// Local den fit only. Route membership and prey are background expectations.
@@ -3151,7 +3236,7 @@ pub fn check_den_site(world: &World, fauna: &Fauna, founder: Founder, den: Site)
     let c = world.config();
     if den.x >= c.width || den.y >= c.height || c.wrap().z(i64::from(den.z)) != Some(den.z) { return Err("den is outside the world".into()); }
     let phys = fauna.config().founder(founder);
-    if phys.pack.is_none() { return Err("this lineage has no pack table".into()); }
+    if phys.social.is_none() { return Err("this lineage has no social table".into()); }
     fauna.check_spot(world, founder, phys.core.birth_body, cubarium_voxel_fauna::Spot::Face(den))?;
     let body = phys.adult_body();
     let room = body.headroom_voxels(c.voxel_m);
@@ -3167,56 +3252,21 @@ pub fn check_den_site(world: &World, fauna: &Fauna, founder: Founder, den: Site)
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn found_pack_at_heading(world: &World, flora: &Flora, fauna: &mut Fauna, founder: Founder, stand: Site,
-    stores: StartingStores, size: Option<usize>, heading: f64) -> Result<u64, String> {
-    let phys = *fauna.config().founder(founder);
-    let t = phys.pack.ok_or_else(|| "this lineage has no pack table".to_string())?;
-    let view = world.view();
-    let v = view.config.voxel_m;
-    let body = phys.adult_body();
-    let room = body.headroom_voxels(v);
-    let reach = ((body.footprint_radius() - 0.5 * v) / v).ceil().max(0.0) as i64;
-    if view.water_depth_m(i64::from(stand.x), stand.y, stand.z) > 0.0 ||
-        !(-reach..=reach).all(|dx| (-reach..=reach).all(|dz| {
-            view.config.wrap().z(i64::from(stand.z) + dz).is_none_or(|z|
-                has_headroom(&view, i64::from(stand.x) + dx, stand.y, z, room))
-        })) {
-        return Err("the den needs a dry footprint and headroom".into());
+/// Found the bonded adults at this den and install each lineage controller.
+pub fn found_group_at(
+    world: &World, fauna: &mut Fauna, founder: Founder, den: Site,
+    stores: StartingStores, size: Option<usize>, heading: f64,
+) -> Result<Vec<u64>, String> {
+    check_den_site(world, fauna, founder, den)?;
+    let table = fauna.config().founder(founder).pack.ok_or("this lineage has no pack table")?;
+    let members = fauna.found_group(world, den, founder, stores, heading, size.unwrap_or(table.pack_size));
+    if members.is_empty() {
+        return Err("the den placement was refused".into());
     }
-    let how = cubarium_voxel_fauna::den_quality(&view, flora.config().species(Species::Glowcap), stand, &t).choice;
-        let founded = match size {
-            Some(size) => fauna
-                .found_pack_sized(world, stand, founder, stores, heading, size)
-                .is_some(),
-            None => fauna.apply(
-                world,
-                FaunaCommand::FoundPack {
-                    den: stand,
-                    founder,
-                    stores,
-                    heading_rad: heading,
-                },
-            ),
-        };
-        if !founded {
-            return Err("the den placement was refused".into());
-        }
-        let Some(id) = fauna.packs().last().map(|p| p.id) else {
-            return Err("the den placement was refused".into());
-        };
-        fauna.set_den(id, stand, how);
-        let members: Vec<u64> = fauna
-            .view()
-            .animals
-            .iter()
-            .filter(|a| a.pack.is_some_and(|m| m.pack == id))
-            .map(|a| a.id)
-            .collect();
-        for m in members {
-            fauna.install_founder_controller(m, founder);
-        }
-    Ok(id)
+    for &id in &members {
+        fauna.install_founder_controller(id, founder);
+    }
+    Ok(members)
 }
 
 /// **The founding egg bank** (§2.9, §2.13): `clutches` clutches of `founder`'s own size
@@ -4196,7 +4246,7 @@ mod tests {
             }
         }
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let mut fauna = Fauna::new(at_founding(cubarium_voxel_fauna::FaunaConfig::placeholder()));
         let sc = flora.config().species(Species::Springturf).clone();
         assert!(flora.apply(
             &mut world,
@@ -4219,7 +4269,7 @@ mod tests {
         let mut cfg = *fauna.config();
         cfg.founding.reference_land_m2 = 0.0;
         cfg.founding.accept_founder_hours = if upkeep > 0.0 { stock / (2.0 * 4.0 * upkeep) } else { 1.0 };
-        fauna = Fauna::new(cfg);
+        fauna = Fauna::new(at_founding(cfg));
         let out = seed_with_founder_counts(
             &mut world,
             &mut flora,
@@ -4950,10 +5000,17 @@ mod tests {
         );
     }
 
+    /// ARRIVAL: these tests watch the founders the founding places, so they found in the
+    /// at-founding mode by name (arrival by capacity places none at founding).
+    fn at_founding(mut c: cubarium_voxel_fauna::FaunaConfig) -> cubarium_voxel_fauna::FaunaConfig {
+        c.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
+        c
+    }
+
     fn seeded(world: World) -> (World, Flora, Fauna, Seeded) {
         let mut world = world;
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        let mut fauna = Fauna::new(at_founding(cubarium_voxel_fauna::FaunaConfig::placeholder()));
         let summary = seed(&mut world, &mut flora, &mut fauna);
         (world, flora, fauna, summary)
     }
@@ -5024,7 +5081,7 @@ mod tests {
         }
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(fauna_cfg);
+        let mut fauna = Fauna::new(at_founding(fauna_cfg));
         let got = seed(&mut world, &mut flora, &mut fauna);
         assert_eq!(got.founders[Founder::Blind.index()], 0, "count 0 founds nothing: {got:?}");
         assert_eq!(got.litter_tiles, 0, "and lays no starter litter");
@@ -5068,7 +5125,7 @@ mod tests {
         flora_config.glowcap.sun_cap_loss_per_s = 0.0;
         flora_config.glowcap.sun_mycelium_loss_per_s = 0.0;
         let mut flora = Flora::new(flora_config);
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let pre = pre_roll(&mut world, true);
         // The authored scene's own glowcaps all sit in a 13-face pocket the capgnawer's
         // founding faces (crag fix 2: the largest walkable component) exclude. Stock two
@@ -5188,7 +5245,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[snail.index()], 8, "the preset's count");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(params.flora.clone());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         assert_eq!(flora.view().film_sites().count(), 0, "no film without the knob");
         assert_eq!(got.founders[snail.index()], 0, "no film, no snail: {got:?}");
@@ -5202,7 +5259,7 @@ mod tests {
         assert!(params.flora.seed_film_at_founding, "the preset sets the knob");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(params.flora.clone());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let fv = flora.view();
         assert!(fv.film_sites().count() > 0, "the founding seeded film");
@@ -5253,7 +5310,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[bw.index()], 6, "the preset's count is honoured");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[bw.index()];
         assert!((1..=6).contains(&placed), "up to the preset's six: {got:?}");
@@ -5333,7 +5390,7 @@ mod tests {
         );
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let placed = got.founders[sp.index()];
         assert!((1..=4).contains(&placed), "up to the preset's four: {got:?}");
@@ -5402,16 +5459,17 @@ mod tests {
     fn assert_one_founded_pack(world: &World, fauna: &Fauna) {
         let c = Founder::Chorister;
         let table = fauna.config().founder(c).pack.expect("a pack lineage");
-        assert_eq!(fauna.packs().len(), 1, "one pack: {:?}", fauna.packs());
-        let pack = fauna.packs()[0];
-        assert_eq!(pack.lineage, c);
+        let read = cubarium_voxel_fauna::social::groups(fauna);
+        assert_eq!(read.groups.len(), 1, "{read:?}");
+        let pack = &read.groups[0];
+        let den = fauna.den_of(pack.label).expect("a remembered den");
         let found = cubarium_voxel_fauna::founding_faces(&world.view(), fauna.config().founder(c), fauna.config().founding.clearance_margin_m);
-        assert!(found.contains(&pack.den), "the den {:?} is on the route graph", pack.den);
+        assert!(found.contains(&den), "the den {:?} is on the route graph", den);
         if found.iter().any(|&f| covered(world, f, table.den_cover_m)) {
             assert!(
-                covered(world, pack.den, table.den_cover_m),
+                covered(world, den, table.den_cover_m),
                 "the den {:?} has solid within {} m over it",
-                pack.den,
+                den,
                 table.den_cover_m
             );
         }
@@ -5424,14 +5482,44 @@ mod tests {
             .collect();
         assert_eq!(members.len(), table.pack_size, "pack_size choristers");
         for a in &members {
-            let m = a.pack.expect("every chorister is in the pack");
-            assert_eq!(m.pack, pack.id, "#{} is of the one pack", a.id);
-            assert!(!m.pup, "#{}: a founded adult is no pup", a.id);
-            let d = from_den(world, a, pack.den);
+            assert!(pack.grown.contains(&a.id));
+            assert_eq!(fauna.den_of(a.id), Some(den));
+            assert!(!cubarium_voxel_fauna::social::dependent(fauna.config(), a));
+            let d = from_den(world, a, den);
             assert!(d <= table.den_radius_m, "#{} is {d} m from its den", a.id);
         }
-        let breeder = pack.breeder.expect("a breeder");
-        assert!(members.iter().any(|a| a.id == breeder), "the breeder is one of them");
+        assert_eq!(pack.pairs.len(), 1);
+    }
+
+    #[test]
+    fn arriving_group_clears_the_den_remembered_by_a_loner() {
+        let world = plain(96, 24);
+        let mut flora = Flora::new(Default::default());
+        let founder = Founder::Chorister;
+        let mut config = cubarium_voxel_fauna::FaunaConfig::default();
+        let spacing = 4.0;
+        config.founders[founder.index()].social.as_mut().unwrap().found_den_spacing_m = spacing;
+        let mut fauna = Fauna::new(config);
+        let den = Site { x: 6, y: 2, z: 12 };
+        let resident = fauna.found_group(&world, den, founder, StartingStores::FULL, 0.0, 1)[0];
+        for x in [8, 32, 60, 80] {
+            introduce(&mut fauna, &world, Founder::Browser, Site { x, y: 2, z: 12 });
+        }
+        // Advance the fauna clock while keeping the founding fixture intact.
+        fauna.step(&world, &mut flora);
+        let n = arrive(&world, &mut flora, &mut fauna, founder, 1);
+        let social = cubarium_voxel_fauna::social::groups(&fauna);
+        assert_eq!(social.loners, [resident]);
+        assert_eq!(social.pairs(), 1);
+        let newcomers = &social.groups[0].grown;
+        assert_eq!(newcomers.len(), n);
+        assert!(n > 2);
+        let new_den = fauna.den_of(newcomers[0]).unwrap();
+        assert!(newcomers.iter().all(|&id| fauna.den_of(id) == Some(new_den)));
+        let c = world.config();
+        let center = |s| cubarium_voxel_fauna::pack_centre(s, c.voxel_m);
+        let (dx, dz) = c.wrap_m().delta(center(den), center(new_den));
+        assert!(dx.hypot(dz) >= spacing, "{den:?} -> {new_den:?}");
     }
 
     /// R3 (Brief R3, "Founding"): **a preset of one chorister pack founds `pack_size`
@@ -5451,7 +5539,7 @@ mod tests {
                 "the fixture: the authored scene has a covered face"
             );
             let (_, _, fauna, _) = seeded(world);
-            assert!(fauna.packs().is_empty(), "no pack by default");
+            assert!(cubarium_voxel_fauna::social::groups(&fauna).groups.is_empty(), "no pack by default");
             assert!(
                 fauna.view().animals.iter().all(|a| a.founder != Some(c)),
                 "no chorister by default"
@@ -5472,7 +5560,7 @@ mod tests {
         assert_eq!(params.fauna.founder_counts()[c.index()], 1, "the preset's one pack");
         let mut world = crate::scene::authored(config());
         let mut flora = Flora::new(Default::default());
-        let mut fauna = Fauna::new(params.fauna.clone());
+        let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let got = seed(&mut world, &mut flora, &mut fauna);
         let size = fauna.config().founder(c).pack.expect("a pack lineage").pack_size;
         assert_eq!(got.founders[c.index()], size, "bodies founded: {got:?}");
@@ -5508,7 +5596,7 @@ mod tests {
         let ids = introduce_packs(&world, &flora, &mut fauna, Founder::Chorister, 1)
             .expect("a pack is introduced");
         assert_eq!(ids.len(), 1, "one pack id");
-        assert_eq!(fauna.packs()[0].id, ids[0]);
+        assert_eq!(cubarium_voxel_fauna::social::groups(&fauna).groups[0].label, ids[0]);
         assert_one_founded_pack(&world, &fauna);
         let ids: Vec<u64> = fauna
             .view()
@@ -5587,7 +5675,7 @@ mod tests {
             let mut flora = Flora::new(Default::default());
             let mut fc = cubarium_voxel_fauna::FaunaConfig::placeholder();
             fc.founding.arrival_reserve = 0.05;
-            let mut fauna = Fauna::new(fc);
+            let mut fauna = Fauna::new(at_founding(fc));
             let summary = seed(&mut world, &mut flora, &mut fauna);
             (world, flora, fauna, summary)
         };
@@ -6027,8 +6115,8 @@ mod tests {
         ));
         let flora = Flora::new(cubarium_voxel_flora::FloraConfig::for_voxel_size(cfg.voxel_m));
         introduce_packs(&world, &flora, &mut fauna, Founder::Chorister, 1).expect("a pack is founded");
-        let den = fauna.packs()[0].den;
-        assert!(found.contains(&den), "the den {den:?} is off the route graph ({:?})", fauna.packs()[0].den_choice);
+        let den = fauna.animals().iter().find_map(|a| fauna.den_of(a.id)).unwrap();
+        assert!(found.contains(&den), "the den {den:?} is off the route graph");
     }
 
     /// Contract 5 (FOUNDING-TESTS, 2026-10-09): **founders stand where their food is
@@ -6058,6 +6146,7 @@ mod tests {
         let mut layers = crate::found::LayerConfig::new(&crate::params::Params::defaults(), cfg.voxel_m);
         // Counts at full scale on a small ring: the table's counts, not shrunk to zero.
         layers.fauna.founding.reference_land_m2 = 0.0;
+        layers.fauna.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
         let mut counts = [0; Founder::COUNT];
         for (founder, n) in [
             (Founder::Blind, 2),

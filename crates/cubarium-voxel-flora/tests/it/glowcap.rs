@@ -437,7 +437,8 @@ fn a_small_finite_log_empties_and_then_the_reserve_falls() {
     let mut world = pillars(4, &[1], 0.5);
     let mut flora = Flora::new(config());
     let site = plant_glowcap(&mut flora, &world, 1);
-    log_on(&mut flora, site, 0.002);
+    let log_mass = 0.02 * flora.config().species(Species::Glowcap).wood_max;
+    log_on(&mut flora, site, log_mass);
 
     let mut windows: Vec<(f64, f64, f64)> = Vec::new();
     let mut last_uptake = 0.0;
@@ -1502,7 +1503,7 @@ fn the_draw_splits_pro_rata_between_the_two_pools_and_sums_to_the_rate_bound() {
     let mut flora = Flora::new(uncapped);
     let site = plant_glowcap(&mut flora, &world, 1);
     let sc = flora.config().species(Species::Glowcap).clone();
-    let (wood, litter) = (0.03, 0.01);
+    let (wood, litter) = (0.3 * sc.wood_max, 0.1 * sc.wood_max);
     log_on(&mut flora, site, wood);
     litter_on(&mut flora, site, litter);
 
