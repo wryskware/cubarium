@@ -813,7 +813,88 @@ fn bonds_indep5_hounds_at_a_carcass_strike_each_other_across_it() {
         }
     }
     assert!(fought, "fixture: the two came to a fight");
-    assert!(hit_with_carcass, "a strike lands across the carcass (hits {}, wounds {} and {})", f.ledger.hits_by_founder[VH.index()] - h0, wound(&f, a), wound(&f, b));
+    assert!(
+        hit_with_carcass,
+        "a strike lands across the carcass (hits {}, wounds {} and {}; strikes begun {}, withheld over a carcass {}, fights {})",
+        f.ledger.hits_by_founder[VH.index()] - h0,
+        wound(&f, a),
+        wound(&f, b),
+        f.ledger.strikes_by_founder[VH.index()],
+        f.ledger.hunt_strikes_withheld,
+        f.ledger.meeting_fights
+    );
+}
+
+/// TEMPORARY PROBE (BONDS-INDEP5-FIX; remove once read): the carcass scene above traced, against
+/// the same scene with no carcass and with the hounds sated. Prints, on every change and every
+/// second: each hound's meeting phase, rival, the gap, strike phase, held actions, state,
+/// hunt commitment, and the ledger's fights, strikes begun, strikes withheld over a carcass and
+/// hits. Asserts nothing.
+#[test]
+fn bonds_indep5_probe_carcass_scene() {
+    for (name, carcass, hungry) in [("carcass hungry", true, true), ("no carcass hungry", false, true), ("carcass sated", true, false)] {
+        let w = clock_off(5621);
+        let mut f = fauna(meet_config(|_| {}));
+        let a = hound(&mut f, &w, 1.0, 5.525, EAST);
+        let b = hound(&mut f, &w, 1.0, 6.725, WEST);
+        let c = carcass.then(|| f.lay_remains(Site { x: (6.125 / VOXEL_M) as u32, y: SURFACE_Y, z: (LANE_Z / VOXEL_M) as u32 }, PREY, CARCASS_ORGANIC, 0.0, VOXEL_M).expect("a carcass"));
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut last = String::new();
+        eprintln!("PROBE {name}: a {a} b {b} carcass {c:?}");
+        for k in 0..ticks(20.0) {
+            if hungry {
+                hungry_at(&mut f, a, 0.5, 0.0);
+                hungry_at(&mut f, b, 0.5, 0.0);
+            } else {
+                sate(&mut f, a);
+                sate(&mut f, b);
+            }
+            f.step_with(&w, &mut flora, 1);
+            let one = |id: u64| {
+                let Some(x) = f.view().animal(id).copied() else { return format!("{id} gone") };
+                let m = meet(&f, id);
+                let h = f.side().hounds.get(&id).map(|h| (h.committed, h.target));
+                let held = x.founder_state.held;
+                format!(
+                    "{id}: {:?} rival {:?} fought {} chased {} away {} | strike {:?} held f{:.2} t{:.2} e{:.1} {:?} eat {} hunt {:?} wound {:.3} head {:.2}",
+                    m.phase,
+                    m.rival,
+                    m.fought,
+                    m.chased,
+                    m.away,
+                    x.strike.map(|s| (s.phase, s.prey)),
+                    held.forward,
+                    held.turn,
+                    held.feed,
+                    x.state,
+                    x.eating,
+                    h,
+                    x.wound,
+                    x.pose.heading_rad
+                )
+            };
+            let lies = c.is_some_and(|c| f.view().remains.iter().any(|r| r.id == c));
+            let l = &f.ledger;
+            let now = format!(
+                "gap {:.2} lies {lies} | {} | {} | fights {} strikes {} withheld {} hits {}",
+                if alive(&f, a) && alive(&f, b) { gap(&w, pos(&f, a), pos(&f, b)) } else { f64::NAN },
+                one(a),
+                one(b),
+                l.meeting_fights,
+                l.strikes_by_founder[VH.index()],
+                l.hunt_strikes_withheld,
+                l.hits_by_founder[VH.index()]
+            );
+            let key = {
+                let part = |id: u64| f.view().animal(id).copied().map(|x| (meet(&f, id).phase, x.strike.map(|s| s.phase), x.state, x.eating, x.founder_state.held.feed > 0.0));
+                format!("{lies} {:?} {:?} {} {} {} {}", part(a), part(b), l.meeting_fights, l.strikes_by_founder[VH.index()], l.hunt_strikes_withheld, l.hits_by_founder[VH.index()])
+            };
+            if key != last || k % 20 == 0 {
+                eprintln!("PROBE {name} t{k}: {now}");
+                last = key;
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ 5. CHASE (40 m plain)
@@ -831,13 +912,21 @@ struct ChaseSeen {
     caught: Option<(u64, MeetPhase, f64)>,
     stranger_wound: f64,
     stranger_alive: bool,
+    /// The nearest the resident came to the stranger after the stranger yielded, and the gap
+    /// between them at the end of the watch (m).
+    least_gap_after_yield: f64,
+    end_gap: f64,
 }
 
-/// A resident (its den where it stands: den 1 + itself 1 = 2) and a lone stranger 4.5 m east
-/// facing it (itself 1), both sated, on the 40 m plain; meetings from 5 m, a 10 s display, the
-/// chase up to 8 m at `speed`, touch 2.5 m; yields under 0.8 × the other side, so the stranger
-/// yields at once (1 < 1.6) and the resident holds, at its den or chasing away from it (1 ≥ 0.8).
-/// Senses all round to 12 m when `all_round`, else the Veilhound's own. Watched `secs`.
+/// An OLD resident (aged a tick past `old_age` 2 × the 1000 s independence age, `resolve_old`
+/// 1; its den where it stands) and a young lone stranger (age 0, no den) 4.5 m east facing it,
+/// both full size and sated, on the 40 m plain; meetings from 5 m, a 10 s display, the chase up
+/// to 8 m at `speed`, touch 2.5 m; yields under 0.8 × the other side. By requirement 4 the den
+/// counts on its own side's resolve only, never in the other's reading of it; age counts on
+/// both. So the stranger reads itself 1 against the old resident's 1 + 1 = 2 and yields at once
+/// (1 < 0.8 × 2 = 1.6); the resident reads den 1 + itself 2 = 3 at its den, 2 chasing away from
+/// it, against the stranger's 1, and holds (≥ 0.8). Senses all round to 12 m when `all_round`,
+/// else the Veilhound's own. Watched `secs`.
 fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen, f64, f64) {
     let mut c = FaunaConfig::default();
     c.founders[VH.index()].active = Activity::Always;
@@ -859,12 +948,15 @@ fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen,
         t.resolve_den = 1.0;
         t.resolve_young = 0.0;
         t.resolve_ally = 1.0;
-        t.resolve_old = 0.0;
+        t.resolve_old = 1.0;
+        t.old_age = 2.0;
         t.resolve_wound_half = 0.5;
         t.rival_factor = 0.5;
         t.young_length_fraction = 0.3;
         pk.den_radius_m = DEN_R;
         pk.close_in_m = 2.5;
+        pk.independence_age_s = INDEPENDENCE_S;
+        pk.founder_age_min = 0.0;
     }
     let mut s = Scene::new(c, seed);
     let res = s.f.found_group(&s.w, DEN, VH, FULL, EAST, 1)[0];
@@ -872,13 +964,21 @@ fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen,
     let (cx, cz) = den_centre();
     put(&mut s.f, res, (cx, cz), EAST);
     sate(&mut s.f, res);
+    {
+        let mut r = s.f.body_mut(res);
+        r.age_ticks = (2.0 * INDEPENDENCE_S / DT).ceil() as u64 + 1;
+        // No old-age departure inside the watch: the age is set only for its resolve.
+        r.lifespan_ticks = 0;
+    }
     let st = introduce(&mut s.f, &s.w, VH, FULL);
     own_heuristic(&mut s.f, st);
     put(&mut s.f, st, (cx + 4.5, cz), WEST);
     sate(&mut s.f, st);
+    s.f.body_mut(st).age_ticks = 0;
+    assert_eq!(s.f.den_of(st), None, "fixture: the stranger has no den");
+    let mut seen = ChaseSeen { least_gap_after_yield: f64::INFINITY, ..ChaseSeen::default() };
     let cruise = s.f.config().manifest(VH).cruise_m_per_s;
     let sprint = crate::gait::sprint_forward(s.f.config(), VH);
-    let mut seen = ChaseSeen::default();
     let mut prev: Option<(MeetPhase, (f64, f64))> = None;
     let mut w_prev = 0.0;
     for _ in 0..ticks(secs) {
@@ -909,9 +1009,16 @@ fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen,
         if wn.is_finite() {
             w_prev = wn;
         }
+        if seen.yield_at.is_some() && alive(&s.f, st) {
+            seen.least_gap_after_yield = seen.least_gap_after_yield.min(gap(&s.w, pos(&s.f, res), pos(&s.f, st)));
+        }
     }
     seen.stranger_alive = alive(&s.f, st);
     seen.stranger_wound = wound(&s.f, st);
+    if seen.stranger_alive {
+        seen.end_gap = gap(&s.w, pos(&s.f, res), pos(&s.f, st));
+    }
+    eprintln!("chase_watch seed {seed} speed {speed} all_round {all_round} {secs} s: {seen:?}");
     (seen, cruise, sprint)
 }
 
