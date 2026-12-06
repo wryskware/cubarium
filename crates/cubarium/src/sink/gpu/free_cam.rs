@@ -1013,6 +1013,10 @@ pub struct FreeCpu {
     /// the vines' being the rest.
     pub fine_models_ms: f64,
     pub record_ms: f64,
+    /// TRACED-PACE: within `record_ms`, the mesh inputs (remeshes queued, hidden cells) before
+    /// the core records, and the core's hardware sun step (its structures' sync) inside it.
+    pub inputs_ms: f64,
+    pub sun_ms: f64,
     pub submit_ms: f64,
     pub total_ms: f64,
     pub fine: Option<cubarium_gpu::wgpu_backend::render_core::FineCpu>,
@@ -2157,11 +2161,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // MODELS-WORLD/MODELS-SHADOW: the cells the drawn building models stand in for leave
         // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
         let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
+        out.cpu.inputs_ms = record_at.elapsed().as_secs_f64() * 1e3;
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
         });
         out.cpu.record_ms = record_at.elapsed().as_secs_f64() * 1e3;
+        #[cfg(feature = "rtx")]
+        { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
         let submit_at = Instant::now();
         // Its timing slot is taken once recorded whole (given back if it is not submitted).

@@ -44,6 +44,53 @@ pub(crate) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// (world.wgsl), and the probe's reflection ray.
 pub const REACH: f32 = 128.0;
 
+/// **TRACED-PACE: what the drawn passes trace against the structures**, so that nothing is
+/// built that no ray meets: `stops` whether any pass queries the stop faces (mask 2,
+/// [`stops_traced`]), `reach` the longest ray any pass casts, voxels (at least [`REACH`]; the
+/// water's mirror ray its `reflect_cells`). A lap copy of a chunk farther than `reach` from
+/// the first lap is never met and gets no instance ([`lap_reaches`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tracing {
+    pub stops: bool,
+    pub reach: f32,
+}
+
+impl Tracing {
+    /// Everything as before TRACED-PACE: both geometries, [`REACH`].
+    pub const ALL: Tracing = Tracing { stops: true, reach: REACH };
+}
+
+/// TRACED-PACE: whether a frame tracing `sun` queries the stop faces: the one-query sun
+/// (`MR_SUN` 1) does; the terrain-then-plant-march and the terrain-alone suns do not (their
+/// shade, water and probe rays ask for mask 1 alone), save the plants' hardware shade, which
+/// traces the stop faces where it is drawn (`plants`) and compiled without the render feed's
+/// plant march (`feed_life` false: `build_plant_hw_shade` leaves `MR_SUN` at 1 then).
+pub fn stops_traced(sun: MeshSun, plants: bool, feed_life: bool) -> bool {
+    match sun {
+        MeshSun::Hardware => true,
+        MeshSun::HardwarePlantMarch => plants && !feed_life,
+        MeshSun::HardwareTerrain | MeshSun::March => false,
+    }
+}
+
+/// TRACED-PACE: whether the copy of the chunk at chunk coordinates `c` on lap pair `lap`
+/// (x, z) can be met by a ray of at most `reach` voxels. Every ray starts on the first lap
+/// (`mrLap0`: x in `[0, width)`, z in `[0, depth)`), so it meets nothing outside
+/// `(-reach, width + reach)` in x (and likewise in z); a copy whose box (a voxel's margin
+/// each side) lies wholly outside that band is never met. The first lap is always reached.
+pub(crate) fn lap_reaches(c: [u32; 3], lap: (i32, i32), period: [u32; 2], reach: f32) -> bool {
+    let near = |cell: u32, lap: i32, period: u32| {
+        if lap == 0 {
+            return true;
+        }
+        let lo = f64::from(cell * mesher::CHUNK) + f64::from(lap) * f64::from(period);
+        let hi = lo + f64::from(mesher::CHUNK);
+        let r = f64::from(reach) + 1.0;
+        lo <= f64::from(period) + r && hi >= -r
+    };
+    near(c[0], lap.0, period[0]) && near(c[2], lap.1, period[1])
+}
+
 /// How the mesh path's sun ray finds what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MeshSun {
@@ -141,12 +188,21 @@ pub struct RtxBuild {
     /// reports the one before's); wall time of the whole rebuild on the CPU, ms.
     pub gpu_ms: f64,
     pub wall_ms: f64,
+    /// TRACED-PACE: within `wall_ms`, the CPU time of writing the TLAS slots, of recording the
+    /// builds (`build_acceleration_structures`: wgpu walks every instance) and of submitting
+    /// them, ms.
+    pub slots_ms: f64,
+    pub encode_ms: f64,
+    pub submit_ms: f64,
     /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
     pub built: bool,
     /// WARM-KEY: chunks the first build has still to make, a budget a frame
     /// ([`MeshRtx::with_pipelines_budgeted`]); 0 once the structures are whole (the TLAS
     /// built over every chunk), which a sun may then be traced against.
     pub pending: usize,
+    /// TRACED-PACE: remeshed chunks left for the next frames' syncs past [`FRAME_BLAS`] (their
+    /// old structures traced meanwhile).
+    pub deferred: usize,
     /// A new TLAS object was made (including the first build): cached bindings must follow.
     pub tlas_recreated: bool,
 }
@@ -163,11 +219,12 @@ struct TlasLayout {
 }
 
 impl TlasLayout {
-    fn of(mesh: &MeshCore) -> Self {
+    /// The layout over `mesh`'s chunks for rays of `reach` voxels ([`Tracing::reach`]).
+    fn of(mesh: &MeshCore, reach: f32) -> Self {
         Self {
             chunks: mesh.slots.len(), width: mesh.world[0], height: mesh.world[1], depth: mesh.world[2],
-            laps: (REACH / mesh.world[0] as f32).ceil() as u32,
-            laps_z: if mesh.pipes.wrap_z { (REACH / mesh.world[2] as f32).ceil() as u32 } else { 0 },
+            laps: (reach / mesh.world[0] as f32).ceil() as u32,
+            laps_z: if mesh.pipes.wrap_z { (reach / mesh.world[2] as f32).ceil() as u32 } else { 0 },
         }
     }
 
@@ -189,11 +246,77 @@ impl TlasLayout {
         [terrain, terrain + self.chunks]
     }
 
-    fn create(self, gpu: &Gpu) -> wgpu::Tlas {
-        gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("mesh rtx chunks x laps"), max_instances: self.slots() as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+}
+
+/// TRACED-PACE: a TLAS of `cap` instances (its slots packed, [`SlotPack`]); 1 for the
+/// placeholder made before the first TLAS write sizes the real one.
+fn create_tlas(gpu: &Gpu, cap: u32) -> wgpu::Tlas {
+    gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("mesh rtx chunks x laps"), max_instances: cap.max(1),
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    })
+}
+
+/// TRACED-PACE: the slots a TLAS of `need` instances is made with: room to grow by half
+/// before it is made again.
+fn packed_cap(need: usize) -> u32 {
+    (need + need / 2 + 64) as u32
+}
+
+/// **TRACED-PACE: the TLAS's instances packed.** wgpu walks every slot of a TLAS at each
+/// build (every slot of `2 x chunks x lap pairs` on World 5 was 294,912 for 4,828
+/// instances), so each key ([`TlasLayout::chunk_slots`]: a lap pair, a chunk, a geometry)
+/// holding an instance owns one slot of a TLAS sized to the instances; a removal frees its
+/// slot, reused first.
+#[derive(Default)]
+struct SlotPack {
+    of: Vec<u32>,
+    free: Vec<u32>,
+    next: u32,
+    cap: u32,
+}
+
+impl SlotPack {
+    const NONE: u32 = u32::MAX;
+
+    /// Nothing held, over `keys` keys and `cap` slots.
+    fn reset(&mut self, keys: usize, cap: u32) {
+        self.of.clear();
+        self.of.resize(keys, Self::NONE);
+        self.free.clear();
+        self.next = 0;
+        self.cap = cap;
+    }
+
+    /// Slots held.
+    fn live(&self) -> u32 {
+        self.next - self.free.len() as u32
+    }
+
+    /// The slot `key` holds, a free one given where it held none (`None`: no room).
+    fn put(&mut self, key: usize) -> Option<u32> {
+        if self.of[key] != Self::NONE {
+            return Some(self.of[key]);
+        }
+        let slot = match self.free.pop() {
+            Some(s) => s,
+            None if self.next < self.cap => {
+                self.next += 1;
+                self.next - 1
+            }
+            None => return None,
+        };
+        self.of[key] = slot;
+        Some(slot)
+    }
+
+    /// The slot `key` held, now free (`None`: it held none).
+    fn take(&mut self, key: usize) -> Option<u32> {
+        let slot = std::mem::replace(self.of.get_mut(key)?, Self::NONE);
+        (slot != Self::NONE).then(|| {
+            self.free.push(slot);
+            slot
         })
     }
 }
@@ -450,6 +573,12 @@ impl RtxPipelines {
     }
 
     /// FAR-512: the plant shade pass with its sun in hardware, where it compiled.
+    /// TRACED-PACE: whether the plants' hardware shade marches the plant bricks (compiled under
+    /// the render feed's `FEED_LIFE`: no stop faces traced) rather than tracing the stop faces.
+    pub(crate) fn plants_feed_life(&self) -> bool {
+        self.mesh.spec[crate::wgpu_backend::shader::FEED_LIFE]
+    }
+
     pub(crate) fn plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
         self.plants.as_ref()
     }
@@ -605,6 +734,17 @@ pub struct MeshRtx {
     pending: Vec<usize>,
     budget: u64,
     staging: Option<TlasLayout>,
+    /// TRACED-PACE: what the drawn passes trace ([`Self::set_tracing`]), and a whole rewrite
+    /// of the TLAS's slots owed by a change of it.
+    tracing: Tracing,
+    rewrite: bool,
+    /// TRACED-PACE: remeshed chunks a frame's sync left past [`FRAME_BLAS`], first in line for
+    /// the next.
+    deferred: Vec<usize>,
+    /// TRACED-PACE: the TLAS's packed slots, and each chunk's lap copies within reach (for
+    /// the layout and reach of the last whole write).
+    pack: SlotPack,
+    copies: Vec<u32>,
 }
 
 /// WARM-KEY: how many of `pending`'s chunks (in order) one frame of a budgeted first build
@@ -629,6 +769,32 @@ pub fn first_share(pending: &[usize], quads: impl Fn(usize) -> u64, budget: u64)
 /// ([`super::INSTALL_QUADS`]): the sun is marched until the structures are whole.
 pub const FIRST_BUILD_QUADS: u64 = super::INSTALL_QUADS;
 
+/// TRACED-PACE: the most chunks with geometry one frame's build looks at ([`blas_share`]): each
+/// may make a BLAS (a device allocation, about 35 us of the frame's CPU on the RTX 5090 with
+/// its build, 2026-12-05) and mesh its stop faces. A budgeted first build's step and a frame's
+/// sync both stop there; the rest wait for the next frames, the old structures (or, before the
+/// first build is whole, the march) drawn meanwhile.
+pub const FRAME_BLAS: usize = 64;
+
+/// TRACED-PACE: how many of `chunks` (in order) one frame's build takes so that at most `cap`
+/// of them have geometry (`costs`: a BLAS to make); chunks without any ride along free. At
+/// least one while any is given; all of them for a cap of 0.
+pub fn blas_share(chunks: &[usize], costs: impl Fn(usize) -> bool, cap: usize) -> usize {
+    if cap == 0 {
+        return chunks.len();
+    }
+    let mut taken = 0;
+    for (n, &i) in chunks.iter().enumerate() {
+        if costs(i) {
+            if taken == cap {
+                return n.max(1);
+            }
+            taken += 1;
+        }
+    }
+    chunks.len()
+}
+
 impl MeshRtx {
     /// The trial over `mesh`: its pipelines compiled here ([`RtxPipelines::build`]), and the
     /// acceleration structures built from every chunk's mesh (waited on, timed).
@@ -642,7 +808,7 @@ impl MeshRtx {
     /// (the frame path: queue order puts it before the frame that reads it). From now on
     /// `mesh` notes the chunks it remeshes for [`Self::sync`].
     pub fn with_pipelines(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, wait: bool) -> Result<(Self, RtxBuild)> {
-        Self::make(gpu, mesh, pipes, 0, wait)
+        Self::make(gpu, mesh, pipes, 0, wait, Tracing::ALL)
     }
 
     /// **The acceleration structures over `mesh` made over frames** (WARM-KEY, the frame
@@ -650,9 +816,33 @@ impl MeshRtx {
     /// to `quads` terrain quads ([`first_share`]; remeshed chunks join the queue), none
     /// waited on, and the TLAS over all of them with the last. Until then the structures are
     /// not [`Self::complete`] and no sun may be traced against them ([`Self::shade`] gives the
-    /// march). `quads` 0 makes them all now, as [`Self::with_pipelines`].
-    pub fn with_pipelines_budgeted(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, quads: u64) -> Result<(Self, RtxBuild)> {
-        Self::make(gpu, mesh, pipes, quads, false)
+    /// march). `quads` 0 makes them all now, as [`Self::with_pipelines`]. TRACED-PACE: made for
+    /// `tracing` (the stop faces only where a pass traces them, lap copies only within reach).
+    pub fn with_pipelines_budgeted(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, quads: u64, tracing: Tracing) -> Result<(Self, RtxBuild)> {
+        Self::make(gpu, mesh, pipes, quads, false, tracing)
+    }
+
+    /// **TRACED-PACE: what the drawn passes trace from now on.** Stop faces no pass traces are
+    /// dropped (and not meshed again until one does: then every chunk's are made at the next
+    /// sync); a new reach places the lap copies again. Either rewrites the TLAS once at the next
+    /// sync; the same `tracing` again costs nothing.
+    pub fn set_tracing(&mut self, mesh: &mut MeshCore, tracing: Tracing) {
+        if tracing == self.tracing {
+            return;
+        }
+        if tracing.stops && !self.tracing.stops {
+            mesh.rt_dirty.extend(0..mesh.slots.len());
+        }
+        if !tracing.stops {
+            self.stops.iter_mut().for_each(|s| *s = None);
+        }
+        self.tracing = tracing;
+        self.rewrite = true;
+    }
+
+    /// TRACED-PACE: what the structures are made for ([`Self::set_tracing`]).
+    pub fn tracing(&self) -> Tracing {
+        self.tracing
     }
 
     /// Whether the structures are whole: the TLAS built over every chunk's BLAS.
@@ -674,7 +864,7 @@ impl MeshRtx {
         Ok(())
     }
 
-    fn make(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, budget: u64, wait: bool) -> Result<(Self, RtxBuild)> {
+    fn make(gpu: &Gpu, mesh: &mut MeshCore, pipes: RtxPipelines, budget: u64, wait: bool, tracing: Tracing) -> Result<(Self, RtxBuild)> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries (Gpu::ray_queries)");
         ensure!(pipes.fits(gpu, &mesh.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
         ensure!(
@@ -682,12 +872,12 @@ impl MeshRtx {
             "the mesh pool was made without BLAS_INPUT"
         );
         let width = mesh.world[0];
-        let side_laps = (REACH / width as f32).ceil() as u32;
+        let side_laps = (tracing.reach / width as f32).ceil() as u32;
         let depth = mesh.world[2];
-        let side_laps_z = if mesh.pipes.wrap_z { (REACH / depth as f32).ceil() as u32 } else { 0 };
+        let side_laps_z = if mesh.pipes.wrap_z { (tracing.reach / depth as f32).ceil() as u32 } else { 0 };
         let n = mesh.slots.len();
         ensure!(n < 1 << 24, "the chunk index rides in 24 bits of instance data");
-        let tlas = TlasLayout::of(mesh).create(gpu);
+        let tlas = create_tlas(gpu, 1);
         let opts = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh rtx opts"),
             size: 32,
@@ -717,7 +907,12 @@ impl MeshRtx {
             probe_timing: Timing::default(),
             pending: if budget > 0 { (0..n).collect() } else { Vec::new() },
             budget,
-            staging: (budget > 0).then(|| TlasLayout::of(mesh)),
+            staging: (budget > 0).then(|| TlasLayout::of(mesh, tracing.reach)),
+            tracing,
+            rewrite: false,
+            deferred: Vec::new(),
+            pack: SlotPack::default(),
+            copies: Vec::new(),
         };
         mesh.rt_track = true;
         mesh.rt_dirty = if budget > 0 { Vec::new() } else { (0..n).collect() };
@@ -781,7 +976,7 @@ impl MeshRtx {
                 return self.first_step(gpu, mesh, wait);
             }
             // A waited build (a measurement) finishes a budgeted first build at once.
-            let layout = TlasLayout::of(mesh);
+            let layout = TlasLayout::of(mesh, self.tracing.reach);
             if self.staging != Some(layout) {
                 self.restart(gpu, layout);
             }
@@ -799,12 +994,13 @@ impl MeshRtx {
             return Ok(out);
         }
         let started = Instant::now();
-        let layout = TlasLayout::of(mesh);
+        let layout = TlasLayout::of(mesh, self.tracing.reach);
         let previous = self.layout;
-        let all = all || previous != Some(layout);
+        let all = all || previous != Some(layout) || std::mem::take(&mut self.rewrite);
         if previous.is_some_and(|p| p != layout) {
             // A new chunk stride or lap set invalidates every slot and custom chunk index.
-            self.tlas = layout.create(gpu);
+            self.tlas = create_tlas(gpu, 1);
+            self.pack = SlotPack::default();
             self.chunks = (0..layout.chunks).map(|_| None).collect();
             self.stops = (0..layout.chunks).map(|_| None).collect();
             self.width = layout.width;
@@ -814,15 +1010,38 @@ impl MeshRtx {
             self.write_opts(gpu, 0, 8.0, 0, REACH);
         }
         let mut dirty = std::mem::take(&mut mesh.rt_dirty);
-        if all { dirty = (0..layout.chunks).collect(); }
-        dirty.sort_unstable();
-        dirty.dedup();
-        self.build_set(gpu, mesh, layout, previous, dirty, all, wait, true, started)
+        if all {
+            dirty = (0..layout.chunks).collect();
+            self.deferred.clear();
+        } else if !self.deferred.is_empty() {
+            // TRACED-PACE: the chunks a frame before left come first, each once.
+            let mut seen = vec![false; layout.chunks];
+            let mut fresh = std::mem::take(&mut self.deferred);
+            fresh.extend(dirty);
+            fresh.retain(|&i| i < layout.chunks && !std::mem::replace(&mut seen[i], true));
+            dirty = fresh;
+        } else {
+            dirty.sort_unstable();
+            dirty.dedup();
+        }
+        // TRACED-PACE: a frame's sync makes at most FRAME_BLAS chunks' structures; a waited
+        // sync (a measurement) and a whole rewrite all of them.
+        if !wait && !all {
+            let stops = self.tracing.stops;
+            let m: &MeshCore = mesh;
+            let keep = blas_share(&dirty, |i| m.slots[i].quads > 0 || (stops && !m.cells[i].1.is_empty()), FRAME_BLAS);
+            self.deferred = dirty.split_off(keep);
+        }
+        let deferred = self.deferred.len();
+        let mut out = self.build_set(gpu, mesh, layout, previous, dirty, all, wait, true, started)?;
+        out.deferred = deferred;
+        Ok(out)
     }
 
     /// A first build's structures made anew for `layout`: nothing built yet.
     fn restart(&mut self, gpu: &Gpu, layout: TlasLayout) {
-        self.tlas = layout.create(gpu);
+        self.tlas = create_tlas(gpu, 1);
+        self.pack = SlotPack::default();
         self.chunks = (0..layout.chunks).map(|_| None).collect();
         self.stops = (0..layout.chunks).map(|_| None).collect();
         self.width = layout.width;
@@ -836,7 +1055,7 @@ impl MeshRtx {
     /// next chunks' BLASes, and with the last of them the TLAS over every chunk.
     fn first_step(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool) -> Result<RtxBuild> {
         let started = Instant::now();
-        let layout = TlasLayout::of(mesh);
+        let layout = TlasLayout::of(mesh, self.tracing.reach);
         if self.staging != Some(layout) {
             // The chunks moved under the build (a new stride or world): start it again.
             self.restart(gpu, layout);
@@ -849,12 +1068,17 @@ impl MeshRtx {
         self.pending.dedup();
         self.pending.retain(|&i| i < layout.chunks);
         let take = first_share(&self.pending, |i| u64::from(mesh.slots[i].quads), self.budget);
+        // TRACED-PACE: and at most FRAME_BLAS chunks with geometry (a frame's BLASes).
+        let stops = self.tracing.stops;
+        let take = take.min(blas_share(&self.pending, |i| mesh.slots[i].quads > 0 || (stops && !mesh.cells[i].1.is_empty()), FRAME_BLAS));
         let step: Vec<usize> = self.pending.drain(..take).collect();
         let last = self.pending.is_empty();
         let mut out = self.build_set(gpu, mesh, layout, None, step, last, wait, last, started)?;
         out.pending = self.pending.len();
         if last {
             self.staging = None;
+            // The last step wrote every slot for the tracing as it is now.
+            self.rewrite = false;
             self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
             if let Some(shade) = mesh.rt_shade.as_mut() {
                 shade.group = self.group.clone();
@@ -869,7 +1093,7 @@ impl MeshRtx {
     #[allow(clippy::too_many_arguments)]
     fn build_set(&mut self, gpu: &Gpu, mesh: &mut MeshCore, layout: TlasLayout, previous: Option<TlasLayout>, dirty: Vec<usize>, all: bool, wait: bool, tlas: bool, started: Instant) -> Result<RtxBuild> {
         let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances,
-            slots_total: layout.slots(), tlas_recreated: tlas && previous != Some(layout), ..Default::default() };
+            slots_total: self.pack.cap as usize, ..Default::default() };
         if dirty.is_empty() && !all {
             return Ok(out);
         }
@@ -878,7 +1102,10 @@ impl MeshRtx {
         // The stop faces of the remeshed chunks, from the CPU-side classes, over the threads.
         let t = Instant::now();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
-        let faces: Vec<Vec<[f32; 3]>> = {
+        let faces: Vec<Vec<[f32; 3]>> = if !self.tracing.stops {
+            // TRACED-PACE: no pass traces them: none meshed, none built.
+            vec![Vec::new(); dirty.len()]
+        } else {
             let m: &MeshCore = mesh;
             let one = |i: usize| mesher::stop_faces(&m.solid, m.chunk_at(i), &m.cells[i].1);
             let with_stops = dirty.iter().filter(|&&i| !m.cells[i].1.is_empty()).count();
@@ -953,23 +1180,72 @@ impl MeshRtx {
         // Keep the exact lap/chunk/mask ordering; untouched slots retain their BLAS handles.
         slot_dirty.sort_unstable();
         slot_dirty.dedup();
-        let writes = if tlas { layout.writes(previous, &slot_dirty, all) } else { Vec::new() };
-        for (lap_i, (lap, lap_z)) in layout.pairs().enumerate().filter(|_| tlas) {
-            let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
-            for &i in &writes {
-                let terrain = self.chunks[i].as_ref().map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
-                let stops = self.stops[i].as_ref().map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
-                let [a, b] = layout.chunk_slots(lap_i, i);
-                *self.tlas.get_mut_single(a).context("TLAS slot")? = terrain;
-                *self.tlas.get_mut_single(b).context("TLAS slot")? = stops;
-                out.slots_written += 2;
-            }
-        }
+        let slots_at = Instant::now();
+        let mut recreated = false;
         if tlas {
+            let (period, reach) = ([layout.width, layout.depth], self.tracing.reach);
+            let m: &MeshCore = mesh;
+            if all || self.copies.len() != layout.chunks {
+                self.copies = (0..layout.chunks).map(|i| layout.pairs().filter(|&p| lap_reaches(m.chunk_at(i), p, period, reach)).count() as u32).collect();
+            }
+            // The instances once written: each chunk's geometries times its copies in reach.
+            let need: usize = (0..layout.chunks)
+                .map(|i| (usize::from(self.chunks[i].is_some()) + usize::from(self.stops[i].is_some())) * self.copies[i] as usize)
+                .sum();
+            // A whole write (the first, a new layout or tracing, or no room left): every key
+            // packed afresh, into a TLAS made anew where it is too small or far too big.
+            let whole = all || previous != Some(layout) || need > self.pack.cap as usize;
+            if whole {
+                let cap = packed_cap(need);
+                if self.pack.cap == 0 || need > self.pack.cap as usize || self.pack.cap > 4 * cap {
+                    self.tlas = create_tlas(gpu, cap);
+                    recreated = true;
+                } else {
+                    for slot in 0..self.pack.cap as usize {
+                        self.tlas[slot] = None;
+                    }
+                }
+                let cap = if recreated { cap } else { self.pack.cap };
+                self.pack.reset(layout.slots(), cap);
+            }
+            let writes = layout.writes(previous, &slot_dirty, whole);
+            // Removals first, so that the additions find the slots they free.
+            let mut sets = Vec::new();
+            for (lap_i, (lap, lap_z)) in layout.pairs().enumerate() {
+                let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
+                for &i in &writes {
+                    // TRACED-PACE: a copy no ray reaches holds no instance.
+                    let near = lap_reaches(m.chunk_at(i), (lap, lap_z), period, reach);
+                    let terrain = self.chunks[i].as_ref().filter(|_| near).map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
+                    let stops = self.stops[i].as_ref().filter(|_| near).map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
+                    let [a, b] = layout.chunk_slots(lap_i, i);
+                    for (key, instance) in [(a, terrain), (b, stops)] {
+                        match instance {
+                            Some(instance) => sets.push((key, instance)),
+                            None => {
+                                if let Some(slot) = self.pack.take(key) {
+                                    self.tlas[slot as usize] = None;
+                                    out.slots_written += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (key, instance) in sets {
+                let slot = self.pack.put(key).context("TLAS slot: the packed TLAS has no room")?;
+                self.tlas[slot as usize] = Some(instance);
+                out.slots_written += 1;
+            }
+            debug_assert_eq!(self.pack.live() as usize, need, "the packed slots hold every instance once");
             self.layout = Some(layout);
-            self.instances = (self.chunks.iter().flatten().count() + self.stops.iter().flatten().count()) * layout.pairs().count();
+            self.instances = need;
+            out.slots_total = self.pack.cap as usize;
         }
+        out.tlas_recreated = recreated;
         out.instances = self.instances;
+        out.slots_ms = slots_at.elapsed().as_secs_f64() * 1e3;
+        let encode_at = Instant::now();
         let sizes: Vec<_> = built.iter().map(|&(_, q)| blas_sizes(q)).collect();
         let mut entries: Vec<_> = built
             .iter()
@@ -1023,13 +1299,19 @@ impl MeshRtx {
             t.stamp(&mut encoder, 1);
             self.build_timing.finish(&mut encoder, t);
         }
-        let submission = gpu.queue.submit([encoder.finish()]);
+        let finished = encoder.finish();
+        out.encode_ms = encode_at.elapsed().as_secs_f64() * 1e3;
+        let submit_at = Instant::now();
+        let submission = gpu.queue.submit([finished]);
+        out.submit_ms = submit_at.elapsed().as_secs_f64() * 1e3;
         if wait {
             gpu.wait(Some(submission), std::time::Duration::from_secs(60))?;
             self.build_timing.retire();
             gpu.check_alive()?;
         }
-        if previous.is_some_and(|p| p != layout) {
+        if recreated {
+            // TRACED-PACE: a TLAS made anew (a new layout, the first, or one grown): the
+            // structures' group follows it.
             self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
             if let Some(shade) = mesh.rt_shade.as_mut() {
                 shade.group = self.group.clone();
@@ -1312,6 +1594,89 @@ mod tests {
             }
             assert!(layout.writes(Some(layout), &[], false).is_empty());
         }
+    }
+
+    /// TRACED-PACE: a lap copy is kept where a ray from the first lap of at most `reach` can
+    /// meet it. Hand-worked on a 512-wide ring (32 chunks of 16) with a reach of 128: the copy
+    /// one lap east (+512) of chunk column cx spans [cx*16 + 512, cx*16 + 528); rays reach
+    /// x < 512 + 128 (+1 margin), so columns 0..=8 (x0 <= 129) are kept, 9.. are not. One lap
+    /// west mirrors it: hi = cx*16 + 16 - 512 >= -129 keeps columns 23.. (cx*16 >= 367).
+    #[test]
+    fn lap_copies_are_kept_only_within_reach_of_the_first_lap() {
+        use super::lap_reaches;
+        let period = [512, 512];
+        let kept = |lap: (i32, i32)| (0..32u32).filter(|&cx| lap_reaches([cx, 0, 0], lap, period, 128.0)).collect::<Vec<_>>();
+        assert_eq!(kept((0, 0)), (0..32).collect::<Vec<_>>(), "the first lap holds every chunk");
+        assert_eq!(kept((1, 0)), (0..=8).collect::<Vec<_>>());
+        assert_eq!(kept((-1, 0)), (23..32).collect::<Vec<_>>());
+        // Two laps out on a 512 ring is beyond any 128 ray.
+        assert!(kept((2, 0)).is_empty());
+        // In z the same rule, and a corner copy needs both.
+        assert!(lap_reaches([0, 0, 31], (1, -1), period, 128.0));
+        assert!(!lap_reaches([0, 0, 10], (1, -1), period, 128.0));
+        assert!(!lap_reaches([20, 0, 31], (1, -1), period, 128.0));
+        // A world narrower than the reach keeps every copy of its laps (64 wide, 2 laps).
+        for lap in -2..=2 {
+            for cx in 0..4 {
+                assert!(lap_reaches([cx, 0, 0], (lap, 0), [64, 64], 128.0), "lap {lap} chunk {cx}");
+            }
+        }
+        // A longer reach (the water's mirror cap) keeps more.
+        assert!(!lap_reaches([12, 0, 0], (1, 0), period, 128.0));
+        assert!(lap_reaches([12, 0, 0], (1, 0), period, 200.0));
+    }
+
+    /// TRACED-PACE: packed slots: every held key owns a distinct slot below the cap, a freed
+    /// slot is reused before a new one, a full pack refuses, and holding a key again keeps its
+    /// slot.
+    #[test]
+    fn packed_slots_are_distinct_reused_and_bounded() {
+        use super::SlotPack;
+        let mut p = SlotPack::default();
+        p.reset(10, 3);
+        assert_eq!(p.put(7), Some(0));
+        assert_eq!(p.put(2), Some(1));
+        assert_eq!(p.put(7), Some(0), "a held key keeps its slot");
+        assert_eq!(p.put(9), Some(2));
+        assert_eq!(p.put(4), None, "three slots, three held");
+        assert_eq!(p.live(), 3);
+        assert_eq!(p.take(2), Some(1));
+        assert_eq!(p.take(2), None, "freed once");
+        assert_eq!(p.take(5), None, "never held");
+        assert_eq!(p.put(4), Some(1), "the freed slot first");
+        assert_eq!(p.live(), 3);
+        let held: std::collections::BTreeSet<_> = [7, 4, 9].iter().map(|&k| p.put(k).unwrap()).collect();
+        assert_eq!(held.len(), 3, "distinct slots");
+        p.reset(10, 5);
+        assert_eq!(p.live(), 0);
+        assert_eq!(p.put(4), Some(0), "a reset packs from the first slot");
+    }
+
+    /// TRACED-PACE: the stop faces are built only where a drawn pass queries mask 2.
+    #[test]
+    fn stop_faces_are_traced_only_by_the_one_query_sun_or_its_plants() {
+        use super::{MeshSun, stops_traced};
+        for (plants, feed) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(stops_traced(MeshSun::Hardware, plants, feed), "the one-query sun traces them");
+            assert!(!stops_traced(MeshSun::HardwareTerrain, plants, feed), "the terrain sun never does");
+            assert_eq!(stops_traced(MeshSun::HardwarePlantMarch, plants, feed), plants && !feed,
+                "the plant-march sun only through a plant shade compiled outside the render feed");
+        }
+    }
+
+    /// TRACED-PACE: a frame's build takes chunks in order up to `cap` with geometry; empty
+    /// ones ride along; at least one; a cap of 0 takes all.
+    #[test]
+    fn a_frame_builds_at_most_its_cap_of_chunks_with_geometry() {
+        use super::blas_share;
+        let chunks = [4, 7, 9, 12, 15, 20];
+        let costs = |i: usize| i % 2 == 0; // 4, 12, 20 have geometry
+        assert_eq!(blas_share(&chunks, costs, 1), 3, "4, 7, 9: 12 would be the second");
+        assert_eq!(blas_share(&chunks, costs, 2), 5, "4, 7, 9, 12, 15: 20 would be the third");
+        assert_eq!(blas_share(&chunks, costs, 3), 6);
+        assert_eq!(blas_share(&chunks, costs, 0), 6);
+        assert_eq!(blas_share(&[], costs, 2), 0);
+        assert_eq!(blas_share(&[7, 9], costs, 1), 2, "no geometry: all free");
     }
 
     #[test]

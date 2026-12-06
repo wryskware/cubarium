@@ -969,6 +969,9 @@ struct HardwareSun {
     /// WARM-KEY: the terrain quads a frame of the first build makes (`None`:
     /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]; 0: all at once).
     first_quads: Option<u64>,
+    /// TRACED-PACE: the CPU time of the last mesh frame's hardware sun step (the structures'
+    /// sync and the shade passes' swap, [`RenderCore::hardware_sun_frame`]), ms.
+    frame_ms: f64,
 }
 
 #[cfg(feature = "rtx")]
@@ -2283,6 +2286,12 @@ impl RenderCore {
         self.hw.last
     }
 
+    /// TRACED-PACE: the CPU time of the last mesh frame's hardware sun step, ms.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_frame_ms(&self) -> f64 {
+        self.hw.frame_ms
+    }
+
     /// The acceleration structures brought up to the meshes now (after
     /// [`Self::sync_meshes`]), waited on and timed: a measurement of what a frame's sync
     /// costs. `None` before a frame drew with the hardware sun.
@@ -2313,8 +2322,8 @@ impl RenderCore {
     /// march, the device has no ray queries or the pipelines for its mode are not here yet,
     /// the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
-        use super::mesh_core::rtx::MeshRtx;
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook, reflect_cells: u32) -> Result<()> {
+        use super::mesh_core::rtx::{MeshRtx, Tracing};
         let mode = look.hardware_sun_mode();
         // STEP4-MEASURE: the timing-only terrain sun's modes compile on the first frame that
         // asks, on the frame path, into the set here (the app never asks; with no set here
@@ -2336,14 +2345,26 @@ impl RenderCore {
             self.hw.drawn = false;
             return Ok(());
         };
+        // TRACED-PACE: the structures hold what this frame's passes trace: the stop faces only
+        // where a pass queries them, lap copies only within the longest ray (the sun's, or the
+        // water's mirror ray where that is longer).
+        let sun = mode.map_or(super::mesh_core::rtx::MeshSun::Hardware, |m| m.sun);
+        let plants = !self.hw.plants_off && pipes.plant_shade().is_some();
+        let tracing = Tracing {
+            stops: super::mesh_core::rtx::stops_traced(sun, plants, pipes.plants_feed_life()),
+            reach: super::mesh_core::rtx::REACH.max(reflect_cells as f32),
+        };
         let built = match self.hw.rtx.as_mut() {
             None => {
                 let quads = self.hw.first_quads.unwrap_or(super::mesh_core::rtx::FIRST_BUILD_QUADS);
-                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads)?;
+                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads, tracing)?;
                 self.hw.rtx = Some(rtx);
                 built
             }
-            Some(rtx) => rtx.sync_frame(gpu, mesh)?,
+            Some(rtx) => {
+                rtx.set_tracing(mesh, tracing);
+                rtx.sync_frame(gpu, mesh)?
+            }
         };
         self.hw.remember_build(built);
         // WARM-KEY: traced only against whole structures; the march until then. WARM-KEY-FIX:
@@ -3245,7 +3266,11 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, &look)?;
+            {
+                let at = std::time::Instant::now();
+                self.hardware_sun_frame(gpu, &look, renderer.params().reflect_cells)?;
+                self.hw.frame_ms = at.elapsed().as_secs_f64() * 1e3;
+            }
         }
         if let Some(mesh) = self.mesh.as_mut() {
             mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
