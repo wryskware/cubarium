@@ -1768,6 +1768,45 @@ fn switching_fine_off_draws_no_fine_instances() {
     rig.no_errors();
 }
 
+/// FINE-DIM: a model 300 voxels long draws its far end where it lies. The far block (voxels
+/// 260..300 along the model's x) is drawn by a model whose box is only that block, which any
+/// layout holds: the long model (the same block, and one voxel at 0 that makes its box 300
+/// long) covers every pixel that reference covers. Under 8 bits a coordinate the far block
+/// would wrap to 4..44 and draw elsewhere.
+#[test]
+fn a_model_longer_than_256_voxels_draws_its_far_end_where_it_lies() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let block = |x0: i32| (x0..x0 + 40).flat_map(move |x| (0..12).flat_map(move |y| (0..12).map(move |z| ([x, y, z], 0u16, 0u8))));
+    let build = |cells: Vec<([i32; 3], u16, u8)>| Model::build(&ModelSpec { name: "bar".into(), finest: 0.25,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells(cells), vec![Colour { base: [1.0, 0.0, 0.0], emit: None }]).unwrap();
+    let long = build(std::iter::once(([0, 0, 0], 0, 0)).chain(block(260)).collect());
+    assert_eq!(long.levels[0].dims[0], 300);
+    let far = build(block(260).collect());
+    // Heading 0 lays the model's x along the world's +z: the bar runs 75 world voxels in z.
+    let pos = [12.0, 5.0, 2.0];
+    // Framed on the far block (z 67..77); its wrapped place (z 3..13) is out of the picture.
+    let view = CoreCamera::framing([13.5, 6.5, 72.0], 30.0, 45.0, 35.0, 30.0, PIC).view(PIC);
+    let shot = |model: Option<&Model>| {
+        let mut core = rig.core();
+        let scene = model.map(|m| FineScene { models: vec![m.clone()],
+            instances: vec![FineInstance { key: 1, model: 0, place: FinePlace::Free { pos, heading: 0.0 } }],
+            ..Default::default() });
+        core.set_fine(&rig.gpu, &rig.r, scene).unwrap();
+        rig.shot(&mut core, &view, CoreLook::default()).rgba
+    };
+    let (empty, want, got) = (shot(None), shot(Some(&far)), shot(Some(&long)));
+    let drawn = |rgba: &[u8]| -> Vec<usize> { (0..rgba.len() / 4).filter(|&p| rgba[4 * p..4 * p + 4] != empty[4 * p..4 * p + 4]).collect() };
+    let (want, got) = (drawn(&want), drawn(&got));
+    assert!(want.len() >= 20, "the far block is in view: {} pixels", want.len());
+    let missed: Vec<usize> = want.iter().copied().filter(|p| !got.contains(p)).collect();
+    assert!(missed.is_empty(), "the long model leaves {} of the far block's {} pixels undrawn", missed.len(), want.len());
+    rig.no_errors();
+}
+
 /// COVER-WIRE: models put in place (one replaced by a larger one, one added) draw exactly
 /// what a whole list holding them draws; PIC-FINE: a put past the pass's room grows the
 /// buffers on the device and still draws what the whole list draws.

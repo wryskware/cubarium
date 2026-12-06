@@ -44,8 +44,16 @@ const V: [[i32; 3]; 6] = [[0, 1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [0, 1, 0]
 /// The crease mask's bits: open-plane neighbours at (du, dv), as `figures::crease_masks`.
 const EDGES: [[i32; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
 
-/// The most a face word holds: 8 bits a coordinate, 12 of colour, 6 of bone.
-pub const MAX_DIM: u32 = 256;
+/// Bits a coordinate takes in a face's first word ([`Grid::faces`]): three coordinates, then
+/// the face (3 bits) above them, 30 bits in all, so two bits are spare to widen again.
+pub const COORD_BITS: u32 = 9;
+/// The most voxels a level's box is along any axis: what [`COORD_BITS`] holds.
+pub const MAX_DIM: u32 = 1 << COORD_BITS;
+/// Where the face (`figure.wgsl`'s order, 0..6) sits in a face's first word.
+pub const FACE_SHIFT: u32 = 3 * COORD_BITS;
+/// The first word's voxel bits (the three coordinates, without the face).
+pub const VOXEL_MASK: u32 = (1 << FACE_SHIFT) - 1;
+/// The most a face's second word holds: 12 bits of colour, 6 of bone (8 of crease above).
 pub const MAX_COLOURS: usize = 4096;
 pub const MAX_BONES: u8 = 64;
 
@@ -223,8 +231,9 @@ impl Grid {
     /// not drawn or, with `by_bone`, is on another bone (a bending joint shows the voxel
     /// behind it, as the figure pass's rigged cells do). Each face is two words:
     ///
-    /// - `x | y << 8 | z << 16 | face << 24`, the voxel in the box (`min` at 0) and the face
-    ///   in `figure.wgsl`'s order;
+    /// - `x | y << 9 | z << 18 | face << 27` ([`pack_voxel`]), the voxel in the box (`min` at
+    ///   0, [`COORD_BITS`] a coordinate, so a box up to [`MAX_DIM`] long) and the face in
+    ///   `figure.wgsl`'s order;
     /// - `colour | bone << 12 | crease << 18`: its palette index, bone, and the occluders in
     ///   its open plane as `figures::crease_masks` gives them (the AO crease).
     ///
@@ -278,7 +287,7 @@ impl Grid {
                 });
                 let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
                 out.push([
-                    local[0] | local[1] << 8 | local[2] << 16 | (f as u32) << 24,
+                    pack_voxel(local, f as u32),
                     u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
                 ]);
                 slots.push(i as u32);
@@ -291,6 +300,22 @@ impl Grid {
     pub fn voxel(&self, slot: usize) -> [i32; 3] {
         self.at(slot)
     }
+}
+
+/// A face's first word: voxel `local` in its level's box (each coordinate under [`MAX_DIM`])
+/// and its face `face` (0..6), as [`Grid::faces`] lays them out.
+pub fn pack_voxel(local: [u32; 3], face: u32) -> u32 {
+    local[0] | local[1] << COORD_BITS | local[2] << (2 * COORD_BITS) | face << FACE_SHIFT
+}
+
+/// The voxel in its level's box a face's first word names ([`pack_voxel`]).
+pub fn word_voxel(word: u32) -> [u32; 3] {
+    [0, 1, 2].map(|a| (word >> (a * COORD_BITS)) & (MAX_DIM - 1))
+}
+
+/// The face (`figure.wgsl`'s order) a face's first word names ([`pack_voxel`]).
+pub fn word_face(word: u32) -> u32 {
+    (word >> FACE_SHIFT) & 7
 }
 
 /// One palette entry, linear light, and its glow if it emits.
@@ -800,7 +825,7 @@ mod tests {
         let faces = g.faces(0.5, false).unwrap();
         let top = faces
             .iter()
-            .find(|w| w[0] & 255 == 1 && (w[0] >> 8) & 255 == 0 && (w[0] >> 24) & 7 == 3)
+            .find(|w| word_voxel(w[0]) == [1, 0, 0] && word_face(w[0]) == 3)
             .expect("the second voxel's top is open");
         assert_eq!(top[1] & 4095, 5);
         assert_eq!((top[1] >> 12) & 63, 2);
@@ -809,8 +834,70 @@ mod tests {
 
     #[test]
     fn a_box_past_a_face_word_is_refused() {
-        let g = Grid::from_cells([([0, 0, 0], 1, 0), ([300, 0, 0], 1, 0)]);
-        assert!(g.faces(0.5, false).is_err());
+        // 9 bits a coordinate: a box 512 long (0..=511) fits, 513 does not, on every axis.
+        for a in 0..3 {
+            let far = |d: i32| std::array::from_fn::<i32, 3, _>(|k| if k == a { d } else { 0 });
+            let fits = Grid::from_cells([([0, 0, 0], 1, 0), (far(511), 1, 0)]);
+            assert!(fits.faces(0.5, false).is_ok(), "axis {a}: a 512 box fits");
+            let past = Grid::from_cells([([0, 0, 0], 1, 0), (far(512), 1, 0)]);
+            let err = past.faces(0.5, false).expect_err("a 513 box is past a face word");
+            assert!(err.contains("past 512 voxels"), "axis {a}: {err}");
+        }
+    }
+
+    /// FINE-DIM: a box longer than 256 (the old 8 bits) builds its faces, and a face whose
+    /// voxel is past 255 names that voxel, its face, colour, bone and crease, by the layout
+    /// `x | y << 9 | z << 18 | face << 27` and `colour | bone << 12 | crease << 18`.
+    #[test]
+    fn a_box_longer_than_256_builds_faces_that_name_their_far_voxels() {
+        for a in 0..3 {
+            let at = |d: i32, up: i32| {
+                let mut p = [0; 3];
+                p[a] = d;
+                // "Up" is the next axis round, so the crease neighbour is off the long axis.
+                p[(a + 1) % 3] = up;
+                p
+            };
+            // A long axis of 400 voxels: voxel 0, and at 398 a voxel with one standing on
+            // its +up neighbour's side at 399 (the crease) and its last neighbour along a.
+            let g = Grid::from_cells([(at(0, 0), 1, 0), (at(398, 0), 4095, 63), (at(399, 1), 2, 1)]);
+            assert_eq!(g.dims[a], 400);
+            let faces = g.faces(0.5, false).expect("a 400 box builds its faces");
+            assert_eq!(faces.len(), 18, "three lone voxels, six faces each");
+            // The far voxel's +up face: up axis (a+1)%3, positive, is face 2 * ((a+1)%3) + 1.
+            let up_face = 2 * ((a + 1) % 3) as u32 + 1;
+            let mut want = [0u32; 3];
+            want[a] = 398;
+            let word = faces.iter().find(|w| word_voxel(w[0]) == want && word_face(w[0]) == up_face).expect("the far voxel's up face");
+            // By hand: 398 in the coordinate's 9 bits, the face at bit 27.
+            assert_eq!(word[0], 398 << (9 * a as u32) | up_face << 27);
+            assert_eq!(word[1] & 4095, 4095, "colour");
+            assert_eq!((word[1] >> 12) & 63, 63, "bone");
+            // Its open plane's neighbour at 399 one step up is the standing voxel: one of the
+            // crease's four side bits (du or dv = +-1), and no corner bit.
+            let crease = word[1] >> 18;
+            assert_eq!(crease.count_ones(), 1, "one neighbour in the open plane: {crease:08b}");
+            assert!(crease & 0x0F != 0, "an edge neighbour, not a corner: {crease:08b}");
+            // The same voxel's other faces decode to the same place; nothing wraps to 398 - 256.
+            assert_eq!(faces.iter().filter(|w| word_voxel(w[0]) == want).count(), 6);
+            let mut wrapped = [0u32; 3];
+            wrapped[a] = 398 - 256;
+            assert!(faces.iter().all(|w| word_voxel(w[0]) != wrapped));
+        }
+    }
+
+    #[test]
+    fn the_shader_reads_the_face_word_as_fine_rs_packs_it() {
+        let wgsl = include_str!("../shaders/rcore_fine.wgsl");
+        for line in [
+            format!("const FINE_COORD_BITS = {COORD_BITS}u;"),
+            format!("const FINE_COORD_MASK = {}u;", MAX_DIM - 1),
+            format!("const FINE_FACE_SHIFT = {FACE_SHIFT}u;"),
+        ] {
+            assert!(wgsl.contains(&line), "rcore_fine.wgsl lacks `{line}`");
+        }
+        assert_eq!(pack_voxel([MAX_DIM - 1; 3], 5) & !VOXEL_MASK, 5 << FACE_SHIFT);
+        assert_eq!(word_voxel(pack_voxel([511, 300, 7], 4)), [511, 300, 7]);
     }
 
     #[test]

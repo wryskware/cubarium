@@ -178,6 +178,13 @@ fn finePlace(e: FineEntry, row: i32, local: vec3<f32>) -> vec3<f32> {
     return e.pos.xyz + e.ax.xyz * l.x + e.ay.xyz * l.y + e.az.xyz * l.z;
 }
 
+// A face's first word (`fine::pack_voxel`): `x | y << 9 | z << 18 | face << 27`, the voxel in
+// its level's box (`fine::COORD_BITS` a coordinate) and the face. Kept equal to `fine.rs`'s
+// constants by the test `the_shader_reads_the_face_word_as_fine_rs_packs_it`.
+const FINE_COORD_BITS = 9u;
+const FINE_COORD_MASK = 511u;
+const FINE_FACE_SHIFT = 27u;
+
 // A face corner of an entry: where it lies in the world (`q`), its face's middle and
 // normal, and its face word.
 struct FineCorner {
@@ -194,8 +201,9 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     let per = select(6u, 4u, pc.k.w == 1);
     let faceIndex = vertexIndex / per;
     let w = fineFaces[u32(pc.k.x) + faceIndex];
-    let face = i32((w.x >> 24u) & 7u);
-    let c = vec3(f32(w.x & 255u), f32((w.x >> 8u) & 255u), f32((w.x >> 16u) & 255u));
+    let face = i32((w.x >> FINE_FACE_SHIFT) & 7u);
+    let c = vec3(f32(w.x & FINE_COORD_MASK), f32((w.x >> FINE_COORD_BITS) & FINE_COORD_MASK),
+        f32((w.x >> (2u * FINE_COORD_BITS)) & FINE_COORD_MASK));
     let size = e.pos.w;
     var shift = vec3(0.0);
     if (e.sway.z > 0.5) {
