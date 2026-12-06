@@ -12,7 +12,7 @@ Signals:
     `--exclude cubarium-gpu`), nothing in a virtual workspace root that has a GPU member, or with
     `--features rtx`;
     `cargo run -p cubarium-gpu`; `cargo run --example E` whose source uses the GPU. Checks, builds and
-    clippy compile only: never a signal;
+    clippy compile only: never a signal, nor is a test run with `--no-run` (it only compiles);
   - the flags `--gpu`, `gpu=on` (true/1/yes), `--sink gpu`, `--gpu-target`, `--gpu-capture`, `--gpu-index`,
     `CUBARIUM_GPU=` and `CUBARIUM_GODOT_GPU=`;
   - `godot` (any `godot`, `godot4`, `godot.sh`, `Godot_v*` command) unless every godot command in that
@@ -28,25 +28,41 @@ Signals:
 
 Watchdog (`GpuGuard.tick`, every daemon step): the local kernel log (`journalctl -k -f -n 0`, else
 `/dev/kmsg`; `[lab] gpu_watch` = auto | journal | kmsg | off, env LABD_GPU_WATCH overrides) for
-`NVRM: Xid`, and every running local GPU task's stdout, stderr and top-level `{out}/*.log` for
-device-loss lines. Faults stop tasks on the affected named device and hold that lane until
-`lab gpu resume HOST-DEVICE`. Unidentified kernel faults close all host lanes. CPU tasks keep
-running. Holds live in the store (kv `gpu-hold`), so they survive a labd restart. The display
-5080 also has admission probes (Godot app absent, declared VRAM plus 3 GiB free) and a 2 s
-free-VRAM watchdog that kills its unit below 1.5 GiB. A remote lane (an ssh host's own card,
+`NVRM: Xid`, every up ssh host's own card's kernel journal, and every running local GPU task's stdout,
+stderr and top-level `{out}/*.log` for device-loss lines. A fault is RECORDED, nothing more (Wrysk,
+2026-12-06: "we need to ignore these faults. not once has any of these faults amounted to something we
+care about"; the 2026-12-05 ComfyUI MMU fault held the 5090 lane for two hours with nothing of ours on
+it): a `gpu-fault` event, a log line and a note in `lab status` / `lab gpu status` (kv `gpu-faults`,
+the newest FAULT_NOTES). No task is stopped, delayed or refused for it; a task that itself fails fails
+on its own exit code. Holds from older labd versions (kv `gpu-hold`) are cleared when labd starts, and
+`lab gpu resume` stays a harmless no-op. The display 5080 has admission probes (Godot app absent,
+declared VRAM plus 3 GiB free); every shared or 5080 lane has a 2 s free-VRAM watchdog that kills its
+units below 1.5 GiB. A remote lane (an ssh host's own card,
 core.REMOTE_GPU_LANES: wardian's 3070, vesper's 3080 Ti, eidolon's RX 5600 XT) admits shared tasks against
-that host's free VRAM over ssh and only while its kernel journal is read (`remote_tick`); a fault there holds
-that lane. Both probes follow the card's vendor (core.gpu_vendor): nvidia-smi and NVRM Xid for NVIDIA,
+that host's free VRAM over ssh and only while its kernel journal is read (`remote_tick`). Both probes
+follow the card's vendor (core.gpu_vendor): nvidia-smi and NVRM Xid for NVIDIA,
 amdgpu's sysfs VRAM files (`amd_free_vram`) and amdgpu kernel faults (`AMDGPU_FAULT`) for AMD.
 
-5080 fallback (`GpuGuard.fallback`, Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
+GPU fallback (`GpuGuard.fallback`). Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
 some bs from comfyui"; asked whether labd should move GPU tests there by itself: "yes, as long as the
-app is closed"). A shared 5090 task the 5090 refuses for VRAM while ComfyUI holds that card (its queue
-is busy, or it keeps at least the missing memory) starts on the 5080 instead, if the Godot app is
-closed, nothing else holds the 5080 lane and the 5080 admits it like any named 5080 task (declared
-VRAM plus 3 GiB free, no hold). Never moved: exclusive tasks, anything in a timing job, tasks that opt
-out with `gpu_fallback = false`. The moved task's spec says `gpu = "5080"` from launch on, so every
-5080 guard applies to it unchanged; `meta.gpu_moved` records where it came from and why.
+app is closed". LAB-UNBLOCK 2026-12-06: "we really need to stop blocking everything because the 5090 is
+in use": work that needs a GPU goes to another card when the 5090 cannot take it.
+A shared 5090 task the 5090 refuses for VRAM (whoever holds it: ComfyUI, our own shared peers' budgets)
+starts on the first open lane of FALLBACK_LANES that admits it like any task naming that lane:
+  - desktop 5080, the refusing (local) host's own display card: only while the allow marker exists
+    ([lab] gpu_5080_allow_file, default /build/cubarium-tools/allow-5080, the file cargo-slot.sh
+    checks: Wrysk plays on that card), the Godot app is closed, nothing else runs on that lane and it
+    has the declared VRAM plus 3 GiB free. Exclusive there (`gpu_share = false`), as before;
+  - vesper's 3080 Ti (16 GB), then wardian's 3070 (8 GB): an up ssh host whose lane admits it (its
+    free VRAM over ssh, combined shared peaks plus 3 GiB), when the task can run there at all
+    (could_ever_fit: no local files, local_only or host pin; the cargo-test kind stages the source).
+    A task whose declared VRAM plus the 3 GiB reserve exceeds the card (LANE_VRAM_GB) is never tried.
+  eidolon's RX 5600 XT is for basic renders only: never a fallback.
+Never moved: exclusive tasks, anything in a timing job (a timing never falls back), tasks that named
+their card (`gpu_fallback = false`: `cargo-slot.sh` with SLOT_GPU=5090, benches, merge checks given
+--gpu). The moved task's spec names the new lane from launch on (selector, CUBARIUM_TEST_GPU_LANE), so
+every guard of that lane applies unchanged; `meta.gpu_moved` records where it came from and why, and a
+retry asks for the 5090 again.
 """
 
 from collections import deque
@@ -63,6 +79,7 @@ import time
 
 from .core import (GPU_DEVICES, Task, gpu_device_id, gpu_lane, gpu_vendor, refuse_basic_timing, remote_lane,
                    validate_gpu)
+from .hosts import could_ever_fit
 
 DEFAULT_GPU_PACKAGES = ("cubarium-gpu", "cubarium", "cubarium-godot")  # the latter two run GPU tests when a device is present
 XID = re.compile(r"NVRM: Xid")
@@ -258,6 +275,8 @@ class Scan:
             return   # check, build, clippy, doc, fmt...: compiles only
         if "--" in args:
             args = args[:args.index("--")]
+        if mode == "test" and "--no-run" in args:
+            return   # `cargo test --no-run`, `cargo nextest run --no-run`: compiles only (LAB-UNBLOCK)
         packages, excludes, workspace, manifest, example, features = [], [], False, None, None, []
         for i, arg in enumerate(args):
             value = args[i + 1] if i + 1 < len(args) else None
@@ -643,7 +662,10 @@ class KernelWatch:
 
 # ----------------------------------------------------------------------------- the guard
 
-HOLD_KEY = "gpu-hold"
+HOLD_KEY = "gpu-hold"       # lane holds of older labd versions: cleared at start, never set again
+FAULTS_KEY = "gpu-faults"   # the newest recorded faults (notes only)
+FAULT_NOTES = 20            # how many are kept
+FAULT_NOTE_H = 24           # `lab status` shows those of the last day
 SAMPLE_MISS_S = 120  # how long a remote card may stay unreadable before its tasks are stopped
 WATCH_KEY = "gpu-watch"
 SCAN_KEY = "gpu-logscan"
@@ -655,7 +677,11 @@ IDLE_SAMPLE_S = 30
 IDLE_WINDOW_S = 10 * 60
 
 
-FALLBACK_FROM, FALLBACK_TO = "5090", "5080"
+FALLBACK_FROM = "5090"
+FALLBACK_LANES = ("5080", "3080ti", "3070")   # in this order; eidolon's 5600xt never
+LANE_VRAM_GB = {"5080": 16, "3080ti": 16, "3070": 8}   # the cards' memory: a declared peak beyond it never moves
+REMOTE_AFTER_S = 90   # [lab] gpu_fallback_remote_after_s
+ALLOW_5080 = "/build/cubarium-tools/allow-5080"   # [lab] gpu_5080_allow_file: the 5080 is open to agents
 
 
 def may_move(task, job_spec=None):
@@ -667,13 +693,15 @@ def may_move(task, job_spec=None):
                 and "timing" not in (job_spec or {}) and "timing" not in kind)
 
 
-def moved_task(task, why):
-    """The task as the 5080 runs it: that lane's exclusive contract and selector, the original kept."""
+def moved_task(task, why, lane="5080"):
+    """The task as `lane` runs it: that lane's contract (the 5080 exclusive, a remote lane shared) and
+    selector, the original kept."""
     select = task.env.get("MESA_VK_DEVICE_SELECT")
-    # Hosted device fixtures refuse the display card unless the test lane is named as well.
-    env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[FALLBACK_TO], CUBARIUM_TEST_GPU_LANE=FALLBACK_TO)
-    record = dict(gpu=task.gpu, gpu_share=task.gpu_share, select=select, why=why)
-    return replace(task, gpu=FALLBACK_TO, gpu_share=False, env=env, meta=dict(task.meta, gpu_moved=record))
+    # Hosted device fixtures refuse another card unless the test lane is named as well.
+    env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[lane], CUBARIUM_TEST_GPU_LANE=lane)
+    record = dict(gpu=task.gpu, gpu_share=task.gpu_share, select=select, why=why, lane=lane,
+                  test_lane=task.env.get("CUBARIUM_TEST_GPU_LANE"))
+    return replace(task, gpu=lane, gpu_share=remote_lane(lane), env=env, meta=dict(task.meta, gpu_moved=record))
 
 
 def unmoved_task(task):
@@ -684,13 +712,16 @@ def unmoved_task(task):
     env.pop("CUBARIUM_TEST_GPU_LANE", None)
     if record.get("select") is not None:
         env["MESA_VK_DEVICE_SELECT"] = record["select"]
+    if record.get("test_lane") is not None:
+        env["CUBARIUM_TEST_GPU_LANE"] = record["test_lane"]
     meta = {k: v for k, v in task.meta.items() if k != "gpu_moved"}
     return replace(task, gpu=record["gpu"], gpu_share=record["gpu_share"], env=env, meta=meta)
 
 
 def moved_note(task):
     moved = task.meta.get("gpu_moved")
-    return f"moved from the {FALLBACK_FROM} to the {FALLBACK_TO}: {moved['why']}" if moved else None
+    return (f"moved from the {FALLBACK_FROM} to the {moved.get('lane', '5080')}: {moved['why']}"
+            if moved else None)
 
 
 def idle_exclusive_reason(store, host, lane, now):
@@ -770,6 +801,18 @@ class GpuGuard:
         self.idle_samples = {}
         self.last_idle = None
         self.vram_short = {}   # (host, lane) -> GiB the last VRAM refusal there lacked
+        self.refused_since = {}   # "job/name" -> (first, last) 5090 VRAM refusal of its current streak
+        self.clear_holds()
+
+    def clear_holds(self):
+        """A fault no longer holds a lane: a hold an older labd left in the store is dropped at start."""
+        holds = self.d.store.kv_get(HOLD_KEY, {})
+        if not holds:
+            return
+        for name, hold in holds.items():
+            self.d.events.emit("gpu-resumed", host=name, held_s=round(self.d.clock() - hold.get("at", self.d.clock()), 1),
+                               reason=hold.get("line"), why="faults no longer hold a lane (cleared at start)")
+        self.d.store.kv_set(HOLD_KEY, {})
 
     def idle_reason(self, task, host):
         return idle_exclusive_reason(self.d.store, host.name, gpu_lane(task.gpu), self.d.clock())
@@ -910,11 +953,9 @@ class GpuGuard:
     def held(self, host_name):
         return self.holds().get(host_name)
 
-    def reason(self, host_name):
-        hold = self.held(host_name)
-        if not hold:
-            return None
-        return f"GPU lane held on {host_name} since a GPU fault ({hold['source']}: {hold['line'][:120]}); lab gpu resume"
+    def noted_lanes(self):
+        """The lane keys GPU faults were recorded on (notes only; nothing is held)."""
+        return {fault["lane"] for fault in self.d.store.kv_get(FAULTS_KEY, [])}
 
     @staticmethod
     def lane_key(host_name, lane):
@@ -973,9 +1014,6 @@ class GpuGuard:
     def admission(self, task, host, usage=None):
         if not task.gpu:
             return None
-        key = self.task_key(host.name, task)
-        if self.held(key):
-            return self.reason(key)
         lane = gpu_lane(task.gpu)
         if lane != "5080" and not task.gpu_share:
             return None
@@ -1005,24 +1043,71 @@ class GpuGuard:
             return f"waiting for {lane} guard probes: {error}"
         return None
 
-    def fallback(self, task, host, usage, refusal, job_spec=None):
-        """May a shared 5090 task the 5090 just refused (`refusal`, from `admission`) start on the 5080?
-        Returns (moved task or None, note). A note without a task says why a move ComfyUI made
-        worth trying did not happen; (None, None) when the rule does not apply at all."""
-        if not (refusal or "").startswith(f"waiting for {FALLBACK_FROM} VRAM:") or not may_move(task, job_spec) \
-                or host.kind != "local" or FALLBACK_TO not in host.gpu_names:
-            return None, None
+    def allow_5080(self):
+        """The 5080 is open to agents' GPU work only while the allow marker exists (Wrysk plays on it)."""
+        return Path(str(self.d.inv.get("gpu_5080_allow_file", ALLOW_5080))).expanduser().exists()
+
+    def fallback_hosts(self, host, lane):
+        """Where `lane` is for a task the 5090 on `host` refused: the 5080 only on that same local host,
+        a remote lane on any up ssh host that lists it."""
+        if lane == "5080":
+            return [host] if host.kind == "local" and lane in host.gpu_names else []
+        return [h for h in self.d.hosts() if h.kind == "ssh" and h.up and h.enabled and lane in h.gpu_names]
+
+    def fallback(self, task, host, usage, refusal, job_spec=None, room=None, owner=None):
+        """May a shared 5090 task the 5090 on `host` just refused (`refusal`, from `admission`) start on
+        another lane (FALLBACK_LANES, module docstring)? `usage`: every host's usage; `room(task, host)`:
+        does it fit that host's threads and memory now; `owner`: "job/name", for how long the 5090 has
+        refused it. Returns (moved task, its host, note): a note without a task says why no lane took
+        it; (None, None, None) when the rule does not apply."""
+        now = self.d.clock()
+        if not (refusal or "").startswith(f"waiting for {FALLBACK_FROM} VRAM:") or not may_move(task, job_spec):
+            self.refused_since.pop(owner, None)
+            return None, None, None
+        # (first, last) refusal: a refusal streak broken for over a minute (it was admitted, or labd
+        # was not asking) starts again.
+        first, last = self.refused_since.get(owner, (now, now))
+        since = first if now - last <= 60 else now
+        self.refused_since[owner] = (since, now)
+        if len(self.refused_since) > 1000:
+            self.refused_since = {k: v for k, v in self.refused_since.items() if now - v[1] <= 3600}
+        # A remote lane costs an upload and a slower card: it waits until the 5090 has refused for
+        # gpu_fallback_remote_after_s, so a release labd asks of an idle ComfyUI (labkit/evict.py) or a
+        # peer ending gets its chance first. The local 5080 takes it at once.
+        remote_after = float(self.d.inv.get("gpu_fallback_remote_after_s", REMOTE_AFTER_S))
         holder = self.d.evictions.holder(host.name, FALLBACK_FROM,
                                          self.vram_short.get((host.name, FALLBACK_FROM), 0))
-        if not holder:
-            return None, None
-        if any(gpu_lane(t.gpu) == FALLBACK_TO for t, _ in usage.gpu_tasks):
-            return None, f"not moved to the {FALLBACK_TO}: its lane is busy"
-        moved = moved_task(task, f"{holder} on the {FALLBACK_FROM}")
-        reason = self.admission(moved, host, usage)
-        if reason:
-            return None, f"not moved to the {FALLBACK_TO}: {reason}"
-        return moved, None
+        why = f"{holder} on the {FALLBACK_FROM}" if holder else \
+            f"the {FALLBACK_FROM} lacks the VRAM ({refusal.split(':', 1)[1].strip()})"
+        notes = []
+        for lane in FALLBACK_LANES:
+            if (task.vram_gb or 0) + 3 > LANE_VRAM_GB[lane]:
+                notes.append(f"{lane}: {task.vram_gb:g} GiB + 3 GiB reserve exceeds its {LANE_VRAM_GB[lane]} GB")
+                continue
+            if remote_lane(lane) and now - since < remote_after:
+                notes.append(f"{lane}: tried after the {FALLBACK_FROM} refuses for {remote_after:g} s")
+                continue
+            for target in self.fallback_hosts(host, lane):
+                moved = moved_task(task, why, lane)
+                if not could_ever_fit(moved, target):
+                    continue   # local files, a host pin, too big for the host: never there
+                if lane == "5080":
+                    if not self.allow_5080():
+                        notes.append("5080: closed to agents (no allow-5080 marker)")
+                        continue
+                    if any(gpu_lane(t.gpu) == lane for t, _ in usage[target.name].gpu_tasks):
+                        notes.append("5080: its lane is busy")
+                        continue
+                reason = self.admission(moved, target, usage[target.name])
+                if reason:
+                    notes.append(f"{lane}: {reason}")
+                    continue
+                if room is not None and not room(moved, target):
+                    notes.append(f"{lane}: no room on {target.name} now")
+                    continue
+                self.refused_since.pop(owner, None)
+                return moved, target, None
+        return None, None, ("not moved: " + "; ".join(notes)) if notes else None
 
     def watchdog(self):
         now = self.d.clock()
@@ -1168,27 +1253,22 @@ class GpuGuard:
 
     # ---- the fault
     def trip(self, host_name, source, line, job=None, task=None):
+        """A GPU fault on lane key `host_name`: recorded, nothing stopped or held (module docstring)."""
         now = self.d.clock()
-        holds = self.holds()
         line = line.strip()[:500]
-        if host_name in holds:
-            hold = holds[host_name]
-            hold.update(repeats=hold.get("repeats", 0) + 1, last_line=line, last_at=now)
-            self.d.store.kv_set(HOLD_KEY, holds)
-            stopped = self.stop_gpu_tasks(host_name, hold)   # nothing should be running; make sure
-            if stopped:
-                self.d.events.emit("gpu-fault-stopped", host=host_name, tasks=stopped)
+        faults = self.d.store.kv_get(FAULTS_KEY, [])
+        last = faults[-1] if faults else None
+        if last and last["lane"] == host_name and last["source"] == source \
+                and now - last.get("last_at", last["at"]) < 60:
+            # The same fault repeating every few seconds (Xid 109 floods): counted, not a new note.
+            last.update(repeats=last.get("repeats", 0) + 1, last_at=now, last_line=line)
+            self.d.store.kv_set(FAULTS_KEY, faults)
             return
-        hold = dict(at=now, source=source, line=line, job=job, task=task, repeats=0)
-        holds[host_name] = hold
-        self.d.store.kv_set(HOLD_KEY, holds)
-        stopped = self.stop_gpu_tasks(host_name, hold)
-        hold["stopped"] = stopped
-        self.d.store.kv_set(HOLD_KEY, holds)
+        faults.append(dict(at=now, lane=host_name, source=source, line=line, job=job, task=task))
+        self.d.store.kv_set(FAULTS_KEY, faults[-FAULT_NOTES:])
         self.d.events.emit("gpu-fault", host=host_name, source=source, line=line, job=job, task=task,
-                           stopped=stopped)
-        self.d.log(f"GPU fault on {host_name} ({source}): {line}; stopped {stopped}; GPU lane held "
-                   "until `lab gpu resume`")
+                           held=False)
+        self.d.log(f"GPU fault on {host_name} ({source}): {line}; recorded only (faults hold nothing)")
 
     def stop_gpu_tasks(self, host_name, hold, reason=None):
         from .preempt import frozen_info
@@ -1236,14 +1316,12 @@ class GpuGuard:
         return stopped
 
     def resume(self, host_name=None):
-        """`lab gpu resume [HOST]`: reopen the GPU lane (every held host when none is named)."""
+        """`lab gpu resume [HOST]`: faults hold nothing now; drops any hold an older labd left (a no-op
+        when there is none, never an error)."""
         if host_name and host_name.endswith("-5090"):
             host_name = host_name.removesuffix("-5090")
         holds = self.holds()
-        names = [host_name] if host_name else list(holds)
-        if host_name and host_name not in holds:
-            raise ValueError(f"the GPU lane on {host_name} is not held")
-        for name in names:
+        for name in [n for n in ([host_name] if host_name else list(holds)) if n in holds]:
             hold = holds.pop(name)
             self.d.events.emit("gpu-resumed", host=name, held_s=round(self.d.clock() - hold["at"], 1),
                                reason=hold.get("line"))

@@ -29,16 +29,19 @@ to prevent waiters and new callers from locking different inodes.
 """
 
 import argparse
+import base64
 from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
+import zlib
 
 try:
     from . import build_cache
@@ -667,6 +670,64 @@ def build_and_collect(args, command, tree, out, seeded, lease=None):
     return 0
 
 
+# ----------------------------------------------------------------------------- resuming a nextest run
+# LAB-UNBLOCK (2026-12-06): the hour-long render suite was cut off twice in a day by the 5090's VRAM
+# watchdog. `lab revive` of such a cargo-test job (labkit/daemon.py, labkit/kinds/cargo_test.py) runs
+# only the tests that had not passed: it reads the PASS lines of the stopped run's log and hands them
+# here, compressed, as --resume-skip. nextest ignores libtest's `-- --skip` once `-E` is given, and a
+# filterset of ~1,200 exact names is over Linux's 128 KiB limit for one argument, so the names go into
+# a nextest tool config written beside the outputs: a profile whose default-filter leaves them out,
+# inheriting the run's own profile (and so the repository's test groups).
+RESUME_PROFILE = "labd-resume"
+PASS_LINE = re.compile(r"^\s+PASS \[[^\]]*\]\s+(?:\(\s*\d+/\d+\)\s+)?(\S+)\s+(\S+)\s*$")
+
+
+def passed_tests(text):
+    """{binary id: [test names]} of the PASS lines of nextest's output (every attempt in the log)."""
+    passed = {}
+    for line in text.splitlines():
+        hit = PASS_LINE.match(line)
+        if hit and hit.group(2) not in passed.setdefault(hit.group(1), []):
+            passed[hit.group(1)].append(hit.group(2))
+    return {binary: names for binary, names in passed.items() if names}
+
+
+def encode_skip(passed):
+    return base64.b64encode(zlib.compress(json.dumps(passed, sort_keys=True).encode(), 9)).decode()
+
+
+def decode_skip(text):
+    return json.loads(zlib.decompress(base64.b64decode(text)).decode())
+
+
+def resume_command(command, passed, config_path):
+    """`command` (a `cargo nextest run ...`) with a nextest profile that leaves out the `passed`
+    tests ({binary id: [names]}), written to `config_path`. Any other command is returned unchanged."""
+    if not passed or command[:3] != ["cargo", "nextest", "run"]:
+        return command
+    rest, inherits, index = [], "default", 3
+    while index < len(command):
+        arg = command[index]
+        if arg == "--":
+            rest += command[index:]
+            break
+        if arg in ("--profile", "-P") and index + 1 < len(command):
+            inherits, index = command[index + 1], index + 2
+            continue
+        if arg.startswith("--profile="):
+            inherits, index = arg.split("=", 1)[1], index + 1
+            continue
+        rest.append(arg)
+        index += 1
+    groups = " | ".join(f"(binary_id(={binary}) & ({' | '.join(f'test(={name})' for name in names)}))"
+                        for binary, names in sorted(passed.items()))
+    profile = f"[profile.{RESUME_PROFILE}]\n" + (f'inherits = "{inherits}"\n' if inherits != "default" else "") \
+        + f"default-filter = {json.dumps(f'not ({groups})')}\n"
+    Path(config_path).write_text(profile)
+    return ["cargo", "nextest", "run", "--tool-config-file", f"labd-resume:{Path(config_path).resolve()}",
+            "--profile", RESUME_PROFILE, *rest]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo")
@@ -682,9 +743,16 @@ def main():
     parser.add_argument("--target-dir")
     parser.add_argument("--artifact", action="append", default=[])
     parser.add_argument("--out")
+    parser.add_argument("--resume-skip", help="tests that passed in an earlier run (labd's revive): left out")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.resume_skip and args.out:
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        passed = decode_skip(args.resume_skip)
+        command = resume_command(command, passed, Path(args.out) / "labd-resume-nextest.toml")
+        sys.stderr.write(f"snaprun: resuming: {sum(map(len, passed.values()))} tests that passed before are "
+                         f"left out ({Path(args.out) / 'labd-resume-nextest.toml'})\n")
     if args.lease_tree:
         if not args.trees or args.slots or not command:
             parser.error("--lease-tree requires --trees and a command, without --slots")
