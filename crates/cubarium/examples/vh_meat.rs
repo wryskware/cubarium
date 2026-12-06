@@ -38,12 +38,20 @@
 //! `L,` the Veilhound's ledger over the window. A pup's `gross_stomach_rise` less its
 //! `from_kills` is what was regurgitated to it (a pup's stomach has no other source);
 //! `provision_received` is the reserve fallback, which goes to its reserve.
+//!
+//! BONDS-OWED: a `D,` line the tick a Veilhound leaves the roster, with its state the tick
+//! before (age, lifespan, reserve, stomach, wound, place, den distance, held label) and the
+//! cause: the cause on its remains record if one was laid (every death lays one:
+//! `step/act.rs` `lay_remains`), else the Veilhound departure counters of the ledger that
+//! moved that tick (`removed` has no record: a lost support face, `step/begin.rs`, or a
+//! removal command), else `no_cause_recorded`. A `DL,` line at the end sums the ledger's
+//! Veilhound departures over the window by cause.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use cubarium_voxel::{CellEdit, Config, Material, World};
-use cubarium_voxel_fauna::{Animal, Departure, Fauna, Founder, State, TICK_HZ};
+use cubarium_voxel_fauna::{Animal, Departure, Fauna, FaunaLedger, Founder, State, TICK_HZ};
 use cubarium_voxel_flora::{Flora, Site};
 use cubarium_voxel_sim::params::{Layers, Params};
 use cubarium_voxel_sim::{Sim, SimConfig};
@@ -197,6 +205,19 @@ struct Carrier {
     fed0: f64,
     failed0: u64,
     born0: u64,
+}
+
+/// A departure's name for the readout (the Veilhound by its name).
+fn cause_name(d: Departure) -> &'static str {
+    match d {
+        Departure::Killed { by } if by == VH => "killed_by_veilhound",
+        d => d.name(),
+    }
+}
+
+/// The ledger's Veilhound departures, by cause, in [`Departure::ALL`] order.
+fn vh_departures(l: &FaunaLedger) -> Vec<u64> {
+    Departure::ALL.iter().map(|&d| l.departed_founder(VH, d)).collect()
 }
 
 fn ledger(f: &Fauna) -> Ledger {
@@ -375,6 +396,11 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64, carrier: Option<u64
     let mut fruitless_counts = (0u64, 0u64);
     let p = *sim.fauna().config().founder(VH);
     println!("vh_meat,{},start_tick={t0},minutes={minutes},ring_m={ring:.1}", branch::NAME);
+    println!("D,minute,tick,id,pup,age_min,lifespan_min,age_of_lifespan,reserve,reserve_fraction,stomach_of_K,wound,x,z,den_m,label,state,cause,cause_source");
+    // BONDS-OWED: each hound as last seen (the body, its held label, its den distance).
+    let mut seen: BTreeMap<u64, (Animal, &'static str, f64, bool)> = BTreeMap::new();
+    let deps0 = vh_departures(&sim.fauna().view().ledger);
+    let mut deps = deps0.clone();
     let mut follow = carrier.map(|id| {
         let l = &sim.fauna().view().ledger;
         let ticks0 = sim.fauna().view().animals.iter().find(|a| a.id == id).and_then(|a| a.reproduction.escrow).map_or(0, |e| e.ticks);
@@ -405,6 +431,37 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64, carrier: Option<u64
         let minute = min_of(now - t0);
         let by_id = |id: u64| view.animals.binary_search_by_key(&id, |a| a.id).ok().map(|j| &view.animals[j]);
         let mut groups: Option<BTreeMap<u64, u64>> = None;
+        // BONDS-OWED: the hounds that left the roster this tick, and why.
+        {
+            let now_deps = vh_departures(&view.ledger);
+            let moved: Vec<&'static str> =
+                Departure::ALL.iter().zip(now_deps.iter().zip(&deps)).filter(|(_, (n, o))| n > o).map(|(&d, (n, o))| if n - o > 1 { "several" } else { cause_name(d) }).collect();
+            let gone: Vec<u64> = seen.keys().copied().filter(|&id| by_id(id).is_none()).collect();
+            for id in gone {
+                let (a, label, den_m, pup) = seen.remove(&id).expect("seen");
+                let (cause, source) = match view.remains.iter().find(|r| r.id == id) {
+                    Some(r) => (cause_name(r.cause).to_string(), format!("remains_record_died_tick={}", r.died_tick)),
+                    None if !moved.is_empty() => (moved.join("+"), "ledger_counter_no_record".to_string()),
+                    None => ("no_cause_recorded".to_string(), "none".to_string()),
+                };
+                let tick_min = |t: u64| t as f64 / (60.0 * hz as f64);
+                let cap = p.core.reserve_of(a.body).max(1e-300);
+                println!(
+                    "D,{minute:.2},{now},{id},{pup},{:.1},{:.1},{:.3},{:.4},{:.3},{:.3},{:.3},{:.1},{:.1},{den_m:.1},{label},{:?},{cause},{source}",
+                    tick_min(a.age_ticks),
+                    tick_min(a.lifespan_ticks),
+                    if a.lifespan_ticks > 0 { a.age_ticks as f64 / a.lifespan_ticks as f64 } else { f64::NAN },
+                    a.reserve,
+                    a.reserve / cap,
+                    a.stomach.organic() / p.gut.capacity(a.body).max(1e-300),
+                    a.wound,
+                    a.pose.x,
+                    a.pose.z,
+                    a.state,
+                );
+            }
+            deps = now_deps;
+        }
         // New kills.
         for r in view.remains.iter() {
             if r.cause != (Departure::Killed { by: VH }) || kills.contains_key(&r.id) || r.died_tick <= t0 {
@@ -596,6 +653,7 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64, carrier: Option<u64
                     a.hunt.samples
                 );
             }
+            seen.insert(a.id, (*a, branch::held(fa, a.id), branch::den(fa, a).map_or(f64::NAN, |d| dist(centre(d, v), pos, ring)), h.pup));
             if a.eating && !h.pup {
                 h.hungry += 1;
                 // Its group's nearest edible kill.
@@ -755,6 +813,9 @@ fn run(mut sim: Sim, minutes: f64, every: f64, trace_s: f64, carrier: Option<u64
             l.born - c.born0,
         );
     }
+    let now_deps = vh_departures(&sim.fauna().view().ledger);
+    let dl: Vec<String> = Departure::ALL.iter().zip(now_deps.iter().zip(&deps0)).filter(|(_, (n, o))| n > o).map(|(&d, (n, o))| format!("{}={}", cause_name(d), n - o)).collect();
+    println!("DL,{}", if dl.is_empty() { "none".to_string() } else { dl.join(",") });
     let l = ledger(sim.fauna());
     println!(
         "L,swallowed={:.4},carrion={:.4},upkeep={:.4},motor={:.4},strikes={},hits={},provision_given={:.4},provision_received={:.4},regurgitated={:.4},carrier_fed={:.4}",
