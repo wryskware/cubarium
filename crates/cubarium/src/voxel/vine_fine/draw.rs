@@ -611,10 +611,19 @@ impl Presenter {
                 }
             }
             by_priority(&mut visible);
-            self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
-            if pass.demoted {
-                // A cap cut a copy: the copies' priority decides who keeps the room.
+            // A cap that cut a copy at the last admission still decides who keeps the room:
+            // once the camera moved the priorities moved with it, and once a copy changed or
+            // left the room it held or wanted changed hands, so everything is admitted again.
+            let (travel, turn) = step.unwrap();
+            let binding = self.totals.demoted > 0 && (travel != 0.0 || turn != 0.0 || !visible.is_empty() || !self.gone.is_empty());
+            if !binding {
+                self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
+            }
+            if binding || pass.demoted {
+                // A cap cuts a copy: the copies' priority, as this picture's camera sees them,
+                // decides who keeps the room.
                 self.counts.full = 5;
+                self.refresh_priorities(&ctx);
                 let visible = self.all_visible(source);
                 self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
             }
@@ -942,6 +951,24 @@ impl Presenter {
         let c = &source.config;
         let origin = [brick[0] * SIDE + lap.0 * c.width as i32, brick[1] * SIDE, brick[2] * SIDE + lap.1 * c.depth as i32];
         Some(Visible { brick, rev, lap, origin, pixels: n.pixels, distance2: n.distance2, a: n.a, b: n.b })
+    }
+
+    /// VINE-PICK-FIX: every brick copy in view not tested this picture given its priority
+    /// (pixels a voxel, distance from the eye) as this picture's camera sees it: a copy is
+    /// tested again only when its answers may change, but its priority moves with any move.
+    /// Only a whole admission under a binding cap reads them all.
+    fn refresh_priorities(&mut self, x: &Ctx) {
+        for (unit, &id) in &self.units {
+            let Unit::Brick(g, l) = *unit else { continue };
+            let n = &mut self.nodes[id as usize];
+            if !n.visible || n.tested == self.stamp {
+                continue;
+            }
+            let o = x.lap_offset(l);
+            let centre = [g[0] * SIDE + o[0], g[1] * SIDE, g[2] * SIDE + o[2]].map(|v| v as f32 + SIDE as f32 * 0.5);
+            n.pixels = px_per_voxel(x.view, x.size, centre);
+            n.distance2 = (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum();
+        }
     }
 
     /// Every brick copy in view, in priority order.
@@ -1812,3 +1839,7 @@ mod tests {
         assert_eq!(p.counts.full, 4, "the log has a gap");
     }
 }
+
+/// VINE-PICK-TESTS: the independent test pass over the pick.
+#[cfg(test)]
+mod pick_tests;

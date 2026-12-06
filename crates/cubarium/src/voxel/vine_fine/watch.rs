@@ -36,6 +36,11 @@ const SAME: (f64, f64, f64) = (2e-5, 0.02, 1e-5);
 /// thousand) though the camera only moved. Its normal (unitless) and its offset (voxels, and
 /// per voxel of the offset); its margins give up twice that ([`Pose::view_margin`]).
 const SAME_FAR: (f64, f64, f64) = (2e-3, 0.5, 2e-3);
+/// The least view depth (clip w) at which a brick's centre keeps a level margin: below it the
+/// level is tested again at every move. `px_per_voxel` gives a point at a view depth of 1e-6 or
+/// less no pixels (its level then the plain one, whatever it was), so every level's margin also
+/// ends before the centre's depth can fall to this, well above that cutoff and its rounding.
+const NEAR_W: f64 = 1e-3;
 /// The far plane's index among [`Pose::planes`].
 const FAR: usize = 5;
 /// Buckets a half power of two of distance apart, up to 2^24 voxels.
@@ -203,14 +208,16 @@ impl Pose {
     /// The level test's margin, voxels, for a brick centred at `centre` whose ideal level is
     /// `ideal` and whose drawn level is `level` (not fading): how far the camera may move
     /// before the ideal can leave the band in which `level` stays ([`LodState::update`]: more
-    /// than half a level and the hysteresis away). The ideal follows log2 of the view depth.
+    /// than half a level and the hysteresis away). The ideal follows log2 of the view depth, and
+    /// jumps to the plain level once the depth reaches `px_per_voxel`'s cutoff: the margin ends
+    /// before the depth can fall to [`NEAR_W`], at every level (level 0 has no band below).
     pub(super) fn level_margin(&self, centre: [f32; 3], ideal: f32, level: u8, levels: u8, look: &LodLook) -> f64 {
         if self.w_len <= 1e-9 {
             return f64::INFINITY;
         }
         let w = dot([self.w_row[0], self.w_row[1], self.w_row[2]], d3(centre)) + self.w_row[3];
         let ideal = f64::from(ideal);
-        if !(w > 1e-3) || !ideal.is_finite() {
+        if !(w > NEAR_W) || !ideal.is_finite() {
             return 0.0;
         }
         let band = 0.5 + f64::from(look.hysteresis.max(0.0)) - 0.01;
@@ -221,8 +228,10 @@ impl Pose {
         if below <= 0.0 || above <= 0.0 {
             return 0.0;
         }
-        // w' = w 2^(ideal' - ideal): down to w 2^-below, up to w 2^above.
-        let shrink = if below.is_finite() { w * (1.0 - (-below).exp2()) } else { f64::INFINITY };
+        // w' = w 2^(ideal' - ideal): down to w 2^-below, up to w 2^above; and never down to
+        // NEAR_W, where the pixels (and so the ideal) stop following the depth.
+        let band_shrink = if below.is_finite() { w * (1.0 - (-below).exp2()) } else { f64::INFINITY };
+        let shrink = band_shrink.min(w - NEAR_W);
         let grow = if above.is_finite() { w * (above.exp2() - 1.0) } else { f64::INFINITY };
         shrink.min(grow) / self.w_len
     }
