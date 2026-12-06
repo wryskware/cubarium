@@ -804,6 +804,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   gets a key of its own); odour moves only in light rest beside a sleeping hound; littermates keep their memory
   of each other; "has a mate" for marking means its own mate is alive. Open look call for Wrysk: the inspector
   shows the odour on the Group line.
+- **In a Veilhound meeting only the rival's own pack counts on the other side** (2026-12-06, the agent's call on
+  Wrysk's go, reported to Wrysk; a leaning). Before, every strange hound in sight was added together, so two
+  unrelated packs counted as one side. Also: a hound keeping off the rival it yielded to can still meet any other
+  hound, and a winner whose chase is over ends its meeting once the loser is turned away or keeping off.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
