@@ -756,6 +756,12 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   (2) a hound that yielded keeps away from that rival for a set time; (3) leave it. Wrysk: "1, mouth on the meat
   adds resolve". Wolf framing given with the question: the wolf note says nothing on draws; from memory, unchecked,
   a wolf on a carcass defends it harder than one arriving.
+- **A Veilhound's pack odour changes only by sleeping beside packmates** (Wrysk 2026-12-06, a leaning; decision 3
+  of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Offered: (1) only sleeping beside resting
+  packmates blends a hound's odour toward theirs over a set number of days, a knob; a hound that leaves keeps its
+  odour; (2) any calm time near others; (3) sleeping together plus a slow fade when alone, so a loner gone very long
+  smells foreign. Wrysk: "1, only sleeping beside packmates". Wolf framing given with the question: the wolf note
+  says nothing on how pack scent is picked up; the rest was from memory, unchecked.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
