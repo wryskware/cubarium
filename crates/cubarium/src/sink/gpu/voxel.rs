@@ -81,6 +81,12 @@ pub mod oracle;
 #[path = "fast_preview_tests.rs"]
 mod fast_preview_tests;
 
+/// BELLWING-LOOK-TESTS: the bellwing's rig, its pigment rows and the sim's pigment to its drawn
+/// colour, against the owner's picks (independent pass).
+#[cfg(test)]
+#[path = "bellwing_look_indep_tests.rs"]
+mod bellwing_look_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
@@ -310,6 +316,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// scene once uploaded (`None`: owed).
     cover: crate::voxel::cover_feed::CoverBuilder,
     cover_scene: crate::voxel::cover_feed::CoverScene,
+    /// FINE-SPIKE: where the last `prepare_fine` spent its time (diagnostics, the meter).
+    pub fine_laps: FineLaps,
     /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
     /// frondgrazer or a rigged species), once loaded.
     fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
@@ -511,6 +519,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_unavailable: None,
             cover: Default::default(),
             cover_scene: Default::default(),
+            fine_laps: FineLaps::default(),
             fine_species: Vec::new(),
             fine_plant_model: None,
             fine_rigged: Vec::new(),
@@ -1041,6 +1050,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.enabled = enabled;
     }
 
+    /// BELLWING-LOOK, for captures: every tinted rig's body drawn as if it carried these
+    /// pigment amounts (`render.fine.pigment_override`); `None`: each its own.
+    pub fn set_fine_pigment_override(&mut self, amounts: Option<[f32; 2]>) {
+        self.fine_config.pigment_override = amounts;
+    }
+
     /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
     /// fine models reload and the pass starts afresh; the old form's fields are dropped).
     pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
@@ -1148,11 +1163,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.opened).as_secs_f64();
         let limits = look.vine_limits.filter(|_| look.stamped && look.plan.amount == 0.);
         let view = core.vine_view(view,look);
+        // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
+        // the same world version) keeps the core's vine draws as they are: no scan, no table.
+        if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            return None;
+        }
         let scope = self.gpu.fault_scope();
+        let select_at = Instant::now();
         if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
-        let copies = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
+        let picked = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
             |faces, budget| core.upload_vine(&self.gpu, faces, budget));
-        let table = core.set_vine_draws(&self.gpu,copies);
+        let set_at = Instant::now();
+        // VINE-PICK: only the copies that changed, and the meshes let go.
+        let table = core.change_vine_draws(&self.gpu,picked.changes,picked.released);
+        self.vine_presenter.counts.select_ms = (set_at - select_at).as_secs_f32() * 1e3;
+        self.vine_presenter.counts.set_ms = set_at.elapsed().as_secs_f32() * 1e3;
         let fault = scope.end();
         let table = match (fault, table) {
             (None, Ok(table)) => table,
@@ -1185,13 +1210,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // COVER-WIRE: the newest cover build, when one came in (its paint owed to the core
         // with its models), and the next started from the packer's faces.
         let cover_log = std::env::var_os("CUBARIUM_COVER_LOG").is_some_and(|v| v == "1");
-        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref()) {
+        let mut lap = Instant::now();
+        let mut laps = FineLaps::default();
+        let mut tick = |at: &mut f64| { let now = Instant::now(); *at += (now - lap).as_secs_f64() * 1e3; lap = now; };
+        let world = core.world_size();
+        if let Some(built) = self.cover.poll(self.packer.cover_faces.as_ref(), Some(world)) {
+            laps.took = true;
             // The first build of a session is said; `CUBARIUM_COVER_LOG=1` says every one.
             if !self.cover_scene.active() || cover_log {
                 eprintln!("cubarium: cover looks: {} ({} bricks built, {} kept)", built.summary(), built.rebuilt, built.reused);
             }
             self.cover_scene.take(built);
         }
+        tick(&mut laps.poll_ms);
         // With the switch off the packer carries no faces and nothing here runs.
         let cover_on = self.packer.cover_faces.is_some() || self.cover_scene.active();
         if !animals_on {
@@ -1250,7 +1281,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints });
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -1282,13 +1313,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             m
         };
         let upload_at = Instant::now();
+        tick(&mut laps.load_ms);
         if cover_on && (self.cover_scene.paint_owed || fresh_pass) {
             // The ground paint lives with the core's fine sun table: set with each build, and
             // again on a pass made afresh (a core made again). The meadow's wind follows the
             // weather (`None`), its relief layered, as in the accepted films.
-            core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?;
+            // FINE-SPIKE: packed on the build's thread when it was for this world.
+            match &self.cover_scene.ground {
+                Some(g) if g.world == core.world_size() => core.set_ground_words(&self.gpu, g, None, true)?,
+                _ => core.set_ground(&self.gpu, &self.cover_scene.flat, &self.cover_scene.quarters, None, true)?,
+            }
             self.cover_scene.paint_owed = false;
         }
+        tick(&mut laps.ground_ms);
         if fresh_pass {
             // With the cover on, the list goes up once, with the room its bricks' puts use.
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
@@ -1311,14 +1348,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 core.forget_fine_levels();
             }
         } else if cover_on {
+            tick(&mut laps.lists_ms);
             for (slot, model) in self.cover_scene.puts(COVER_PUT_BYTES) {
+                laps.puts += 1;
+                laps.put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
                 if !core.put_fine_model(&self.gpu, head + slot, (*model).clone())? {
-                    // No room: the whole list goes up next frame.
+                    // No room even grown (the device's limits; PIC-FINE: a brick that outgrows its
+                    // slots takes freed ones or grows the buffers on the device): the whole list
+                    // goes up next frame.
                     self.cover_scene.base = None;
                     break;
                 }
             }
         }
+        if laps.puts > 0 { tick(&mut laps.puts_ms) } else { tick(&mut laps.lists_ms) }
         if cover_log && (cover_whole || self.cover_scene.owed() > 0) {
             eprintln!("cubarium: cover looks: {} on the presenter in {:.1} ms ({} owed, {:.1} MB put so far)",
                 if cover_whole { "the whole fine list set" } else { "bricks put" }, upload_at.elapsed().as_secs_f64() * 1e3,
@@ -1353,6 +1396,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             core.set_fine_live_arm(arm);
         }
+        tick(&mut laps.live_ms);
         let at = self.presenter_now.unwrap_or_else(Instant::now);
         let now = at.saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
@@ -1362,6 +1406,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else {
             Vec::new()
         };
+        tick(&mut laps.animals_ms);
         // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
         // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
         // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
@@ -1385,6 +1430,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .collect(),
         };
         let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
+        let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
+        let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_plant_model, self.fine_exponent);
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
@@ -1394,8 +1441,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             instances.extend(list);
             self.buildings.hidden = hidden;
         }
+        tick(&mut laps.instances_ms);
         // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
         instances.extend(self.cover_scene.instances(animal_models + building_models));
+        tick(&mut laps.cover_instances_ms);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
@@ -1407,6 +1456,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // WIND-PAUSE: the meadow's wind on its own clock, held while the world is paused; the
         // animals and the fine pass's fades stay on the presenter's.
         core.set_meadow_clock(self.meadow.at(at));
+        tick(&mut laps.set_ms);
+        self.fine_laps = laps;
         Ok(())
     }
 
@@ -1522,9 +1573,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     ) -> bool {
         // GROUNDCOVER-4: a live view's field drawn as tufts among its stands.
         let mut tufts = std::mem::take(&mut self.tufts);
-        let (flora, covered) = tufts.view_covered(flora, view.config.width, view.config.depth);
-        // SEED-MARKS: the field's covered faces beside the tufted view (none without a field).
-        self.packer.stands.set_covered_faces(covered);
+        let flora = tufts.view(flora, view.config.width, view.config.depth);
         let (stager, _) = self.stager();
         let staged = stager.stage(view, flora, fauna, Hint::default());
         self.tufts = tufts;
@@ -2346,9 +2395,29 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
 /// changed bricks then go up over a few frames instead of in one stall).
 const COVER_PUT_BYTES: usize = 2 << 20;
 
+/// FINE-SPIKE: the parts of one `prepare_fine`, ms on the presenter (the meter's
+/// `fine_laps`): the cover build taken in (`took`), the models' loads, the ground paint, the
+/// model lists set whole, the bricks put (count and bytes), LIVE's arm, the animals' poses, the
+/// instances, the cover's instances and the core's setters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FineLaps {
+    pub took: bool,
+    pub poll_ms: f64,
+    pub load_ms: f64,
+    pub ground_ms: f64,
+    pub lists_ms: f64,
+    pub puts_ms: f64,
+    pub puts: u32,
+    pub put_bytes: usize,
+    pub live_ms: f64,
+    pub animals_ms: f64,
+    pub instances_ms: f64,
+    pub cover_instances_ms: f64,
+    pub set_ms: f64,
+}
+
 fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackSnapshot) -> bool {
     stager.packer.cover_faces = snap.cover_faces();
-    stager.packer.stands.set_covered_faces(snap.covered_faces());
     mirror.apply(snap);
     let staged = {
         let (view, flora, fauna) = mirror.views(snap);
@@ -3147,6 +3216,19 @@ pub struct FineAnimal {
     pub id: u64,
     pub founder: cubarium_voxel_fauna::Founder,
     pub eating: bool,
+    /// BELLWING-LOOK: in powered flight (`MobilityMode::Fly`): a rig plays its walk clip (its
+    /// wing beat) whether the body moves or not.
+    pub airborne: bool,
+    /// BELLWING-LOOK: its nectar pigment (`Animal::pigment`: magenta, amber), each 0..255 for
+    /// 0..1: which colour row a tinted rig draws it in.
+    pub pigment: [u8; 2],
+}
+
+impl FineAnimal {
+    /// A body on the ground with no pigment (tests and fixtures).
+    pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2] }
+    }
 }
 
 /// FINE-VOXEL trial, SHREDDER-APP: every adult (its founder's model's largest bin in
@@ -3164,7 +3246,13 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                 .is_some_and(|i| i + 1 == model.bins.len())
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
-                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0 })
+                .then_some(FineAnimal {
+                    id: a.id,
+                    founder,
+                    eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0,
+                    airborne: a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Fly,
+                    pigment: a.pigment.map(|p| (p.clamp(0.0, 1.0) * 255.0).round() as u8),
+                })
         }));
 }
 
@@ -3187,7 +3275,8 @@ fn pose_fine_animals(
             .filter(|s| s.1 == r.founder)
             .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
             .collect();
-        r.driver.step(now, &mine, look);
+        let flying: std::collections::HashSet<u64> = animals.iter().filter(|a| a.founder == r.founder && a.airborne).map(|a| a.id).collect();
+        r.driver.step_flying(now, &mine, &flying, look);
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
@@ -3210,6 +3299,22 @@ struct FineRigged {
     /// Its chain's shift from the rig's frame (`render.fine.rigs.<lineage>.offset`).
     offset: [f32; 3],
     driver: cubarium_gpu::fine_pose::PoseDriver,
+    /// BELLWING-LOOK: its model's colour rows, when its folder has them.
+    tints: Option<cubarium_gpu::fine_tint::Tints>,
+}
+
+/// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
+/// its own pigment, or of `pigment_override` (captures) when one is given. Others draw row 0.
+fn fine_tints(rigged: &[FineRigged], animals: &[FineAnimal], pigment_override: Option<[f32; 2]>) -> rustc_hash::FxHashMap<u64, u32> {
+    let mut out = rustc_hash::FxHashMap::default();
+    for r in rigged {
+        let Some(t) = r.tints else { continue };
+        for a in animals.iter().filter(|a| a.founder == r.founder) {
+            let amounts = pigment_override.unwrap_or(a.pigment.map(|p| f32::from(p) / 255.0));
+            out.insert(a.id, t.offset(amounts));
+        }
+    }
+    out
 }
 
 impl Packer {
@@ -5194,6 +5299,8 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
+        horizon: horizon_of(&cfg.light),
+        camera_pitch_min_deg: cfg.light.camera_pitch_min_deg,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
         one_light_full_px: cfg.light.one_light_full_px.clamp(0.0, 1.0),
@@ -7018,18 +7125,19 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()) },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
                 driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
+                tints: None,
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
         let animals = [
-            FineAnimal { id: 1, founder: Founder::Browser, eating: true },
-            FineAnimal { id: 2, founder: Founder::Blind, eating: true },
-            FineAnimal { id: 3, founder: Founder::Lanternjaw, eating: true },
+            FineAnimal::plain(1, Founder::Browser, true),
+            FineAnimal::plain(2, Founder::Blind, true),
+            FineAnimal::plain(3, Founder::Lanternjaw, true),
         ];
         let seen = [(1, Founder::Browser, [10.0, 10.0]), (2, Founder::Blind, [20.0, 10.0]), (3, Founder::Lanternjaw, [30.0, 10.0])];
         let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.5, speed_smooth_s: 0.05 };
@@ -7054,5 +7162,85 @@ mod fine_rig_tests {
         crate::voxel::fine::shift_rows(&mut want_b, offset_b);
         assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
         assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
+    }
+
+    /// BELLWING-LOOK: a body's nectar pigment reaches the colour it is drawn in. A synthetic
+    /// rig (red front half, blue back half) with a one-step `tints.json` that turns the red to
+    /// amber, magenta or both: a bellwing without pigment draws the red, each pigment its own
+    /// colour, both the mix; the blue (untinted) is the same in every row; a capture override
+    /// draws every bellwing in the override's row; a body of a species without tints draws
+    /// its model's own colours.
+    #[test]
+    fn a_bodys_pigment_reaches_its_drawn_colour_and_untinted_colours_never_change() {
+        use crate::voxel::FineRig;
+        let dir = std::env::temp_dir().join(format!("bellwing-tints-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        cubarium_gpu::frig::write(&dir, &rig).unwrap();
+        let (red, blue) = ([220u8, 40, 40], [40u8, 60, 220]);
+        let hex = |c: [u8; 3]| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+        let (amber, magenta, mix) = ([255u8, 179, 65], [255u8, 25, 206], [255u8, 128, 153]);
+        // Rows (magenta, amber): (0, 0), (0, 1), (1, 0), (1, 1).
+        let rows = [red, amber, magenta, mix];
+        let doc = format!(
+            r#"{{"format":"TINT1","pigments":["magenta","amber"],"steps":1,"colours":{{"{}":[{}]}}}}"#,
+            hex(red),
+            rows.iter().map(|c| format!("\"{}\"", hex(*c))).collect::<Vec<_>>().join(",")
+        );
+        std::fs::write(dir.join(cubarium_gpu::fine_tint::FILE), doc).unwrap();
+        let entry = FineRig { dir: dir.clone(), per_world: 4, levels: 2, walk_clip: "walk".into(), eat_clip: "graze".into(), ..FineRig::default() };
+        let l = crate::voxel::fine::load_rig("bellwing", &entry, 0.125).expect("the rig loads with its tints");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let tints = l.tints.expect("its tints are read");
+        let lin = |c: [u8; 3]| cubarium_gpu::palette::srgb_linear(u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]));
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.02);
+        let stride = tints.stride as usize;
+        let red_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(red))).expect("the red in row 0");
+        let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
+        let wrap = [None, None];
+        let rigged = vec![
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints) },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None },
+        ];
+        let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
+        let animals = [
+            body(1, Founder::Bellwing, [0, 0]),
+            body(2, Founder::Bellwing, [0, 255]),
+            body(3, Founder::Bellwing, [255, 0]),
+            body(4, Founder::Bellwing, [255, 255]),
+            body(5, Founder::Browser, [255, 255]),
+        ];
+        let drawn = |offsets: &rustc_hash::FxHashMap<u64, u32>, id: u64, at: usize| l.model.palette[offsets[&id] as usize + at].base;
+        let own = super::fine_tints(&rigged, &animals, None);
+        for (id, want) in [(1, red), (2, amber), (3, magenta), (4, mix)] {
+            assert_eq!(drawn(&own, id, red_at), lin(want), "body {id}: its pigment's colour");
+            assert!(near(drawn(&own, id, blue_at), lin(blue)), "body {id}: the untinted colour stays");
+        }
+        assert!(!own.contains_key(&5), "a species without tints draws its own colours");
+        let forced = super::fine_tints(&rigged, &animals, Some([1.0, 0.0]));
+        for id in 1..=4 {
+            assert_eq!(drawn(&forced, id, red_at), lin(magenta), "body {id}: the override's row");
+        }
+    }
+}
+
+/// HORIZON: the render core's horizon from the `[light]` knobs.
+pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
+    use cubarium_voxel::registry::Horizon as H;
+    Horizon {
+        end: match light.horizon {
+            H::Today => LandEnd::Today,
+            H::Haze => LandEnd::Haze,
+            H::Curve => LandEnd::Curve,
+            H::CurveDeep => LandEnd::CurveDeep,
+            H::CurveHaze => LandEnd::CurveHaze,
+        },
+        distance_worlds: light.horizon_worlds,
+        band_worlds: light.horizon_band_worlds,
+        limb_worlds: light.horizon_limb_worlds,
+        curve_worlds: light.horizon_curve_worlds,
+        deep_curve_worlds: light.horizon_deep_curve_worlds,
+        flat_worlds: light.horizon_flat_worlds,
     }
 }

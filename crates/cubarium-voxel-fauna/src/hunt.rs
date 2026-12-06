@@ -728,13 +728,15 @@ struct Breadth {
     queue: Vec<u32>,
     head: usize,
     max_steps: u32,
+    /// The walkable component of the start node: no route step leaves it.
+    home: crate::encounter::ComponentId,
 }
 
 impl Breadth {
     fn new(graph: &RouteGraph, from: usize, max_steps: u32) -> Breadth {
         let mut dist = vec![0u32; graph.faces.len()];
         dist[from] = 1;
-        Breadth { dist, queue: vec![from as u32], head: 0, max_steps }
+        Breadth { dist, queue: vec![from as u32], head: 0, max_steps, home: graph.components[from] }
     }
 
     /// The distance of node `j` in steps, if found.
@@ -742,13 +744,45 @@ impl Breadth {
         self.dist.get(j).and_then(|&d| d.checked_sub(1))
     }
 
-    /// Grow the search until every node of `nodes` is found or it runs dry.
-    fn reach_all(&mut self, graph: &RouteGraph, nodes: &[usize]) {
-        let mut left = nodes.iter().filter(|&&j| self.get(j).is_none()).count();
-        while left > 0 && let Some(&i) = self.queue.get(self.head) {
-            self.head += 1;
+    /// **The node of `cands` the pick takes** (each `(d, node)`): the least by `(d, its route
+    /// distance, its key)` among those the whole field out to `max_steps` holds, `None` with
+    /// none. The search grows only until that is settled.
+    ///
+    /// SLOW-DECIDERS: it grew until every listed node was found or the search ran dry, so one
+    /// node the walk could not reach (up a stand beside a flower, behind a wall from a prey)
+    /// grew the whole field out to the walk's steps every decision (World 5: about 90,000 nodes
+    /// for one lanternjaw's flower ambush, 8-14 ms). Now it stops at the first level where
+    /// the pick cannot change: about to take a node at distance `k`, every node within `k`
+    /// is found at its final distance, so with the best found at `k` or less and no node it
+    /// has not found nearer by `d` (one found later is farther by route, so it loses on equal
+    /// `d`), no later node beats it. A node of another walkable component (or a masked node)
+    /// is never found, so it is never waited for. Whether a node found is a candidate is a
+    /// search of them sorted (it was a pass over them per node found).
+    fn nearest(&mut self, graph: &RouteGraph, cands: &[(f64, usize)]) -> Option<usize> {
+        type Best = (f64, u32, u64, usize);
+        let better = |x: &Best, y: &Best| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)).is_lt();
+        let findable = |j: usize| graph.components[j] == self.home;
+        let mut best: Option<Best> = None;
+        for &(d, j) in cands {
+            if let Some(fd) = self.get(j) {
+                let c = (d, fd, graph.node_key(j), j);
+                if best.is_none_or(|b| better(&c, &b)) {
+                    best = Some(c);
+                }
+            }
+        }
+        // The candidates still to find that could beat the best, `(node, d)` sorted by node.
+        let mut want: Vec<(usize, f64)> = cands.iter().filter(|&&(_, j)| self.get(j).is_none() && findable(j)).map(|&(d, j)| (j, d)).collect();
+        want.sort_unstable_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+        let ahead = |best: &Option<Best>, this: &Breadth| want.iter().filter(|&&(j, d)| this.get(j).is_none() && best.is_none_or(|b| d.total_cmp(&b.0).is_lt())).count();
+        let mut left = ahead(&best, self);
+        while let Some(&i) = self.queue.get(self.head) {
             let i = i as usize;
             let d = self.dist[i] - 1;
+            if left == 0 && best.is_none_or(|b| b.1 <= d) {
+                break;
+            }
+            self.head += 1;
             if d >= self.max_steps {
                 continue;
             }
@@ -756,12 +790,130 @@ impl Breadth {
                 if self.dist[j] == 0 {
                     self.dist[j] = d + 2;
                     self.queue.push(j as u32);
-                    // `left` counted a node listed twice twice: take it off as often.
-                    left -= nodes.iter().filter(|&&n| n == j).count();
+                    let at = want.partition_point(|w| w.0 < j);
+                    let mut moved = false;
+                    for &(_, dj) in want[at..].iter().take_while(|w| w.0 == j) {
+                        let c = (dj, d + 1, graph.node_key(j), j);
+                        if best.is_none_or(|b| better(&c, &b)) {
+                            best = Some(c);
+                            moved = true;
+                        }
+                    }
+                    if moved {
+                        left = ahead(&best, self);
+                    }
                 }
             }
         }
+        best.map(|b| b.3)
     }
+}
+
+/// **What a flower ambush's proof that a flower has no node in reach holds on** (JAW-CACHE):
+/// the route graph (the `Arc` itself, held, so its address is never another graph's), the
+/// start node, the steps the walk takes, and the rule the candidate nodes are read by
+/// (`flower_ambush_m` and the bellwing's light reach, as bits). [`Breadth::nearest`]'s answer
+/// is a function of these, the candidates, and so of the flower's place ([`FlowerAt`]).
+#[derive(Clone)]
+pub(crate) struct AmbushKey {
+    graph: Arc<RouteGraph>,
+    from: usize,
+    steps: u32,
+    radius: u64,
+    light: u64,
+}
+
+impl AmbushKey {
+    fn new(graph: &Arc<RouteGraph>, from: usize, steps: u32, radius_m: f64, light_m: f64) -> AmbushKey {
+        AmbushKey { graph: graph.clone(), from, steps, radius: radius_m.to_bits(), light: light_m.to_bits() }
+    }
+
+    fn same(&self, o: &AmbushKey) -> bool {
+        Arc::ptr_eq(&self.graph, &o.graph) && (self.from, self.steps, self.radius, self.light) == (o.from, o.steps, o.radius, o.light)
+    }
+}
+
+/// A flower as the ambush reads it: its `x`, `z` and height, as bits.
+pub(crate) type FlowerAt = [u64; 3];
+
+fn flower_at(b: &crate::light::Beacon) -> FlowerAt {
+    [b.x.to_bits(), b.z.to_bits(), b.y_m.to_bits()]
+}
+
+/// The flowers a hunter's memory holds at most ([`AmbushMemo`]); the oldest goes first. A
+/// cost bound, not a knob: a flower forgotten is only proved again.
+pub(crate) const AMBUSH_MEMO_SLOTS: usize = 8;
+
+/// **A hunter's memory of the flowers it cannot walk to** (JAW-CACHE, the body's own session
+/// side entry `ambush_memo`, not saved): the flowers whose every candidate node a whole
+/// route field out to the walk's steps proved out of reach, under one [`AmbushKey`]. It is
+/// read only under that key, so a remembered flower is one a fresh proof finds none for; a
+/// new key drops it. On World 5 one lanternjaw proved the same flower out of reach from the
+/// same node on the same graph nearly every decision, each proof the whole field
+/// (95,000 nodes, 8 ms).
+#[derive(Clone)]
+pub(crate) struct AmbushMemo {
+    key: AmbushKey,
+    dead: Vec<FlowerAt>,
+}
+
+impl AmbushMemo {
+    /// Whether it holds `flower` out of reach under `key`.
+    fn knows(&self, key: &AmbushKey, flower: FlowerAt) -> bool {
+        self.key.same(key) && self.dead.contains(&flower)
+    }
+
+    /// `memo` with `flower` out of reach under `key`: its flowers kept under the same key
+    /// (the oldest dropped past [`AMBUSH_MEMO_SLOTS`]), none under another.
+    fn with(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt) -> AmbushMemo {
+        let mut dead = memo.filter(|m| m.key.same(key)).map_or_else(Vec::new, |m| m.dead.clone());
+        dead.retain(|&f| f != flower);
+        if dead.len() >= AMBUSH_MEMO_SLOTS {
+            dead.drain(..=dead.len() - AMBUSH_MEMO_SLOTS);
+        }
+        dead.push(flower);
+        AmbushMemo { key: key.clone(), dead }
+    }
+}
+
+/// The graph by its version and size, not its address (the side state's agreement check and
+/// the tests that set two runs side by side read `Debug`), nor its whole content.
+impl std::fmt::Debug for AmbushMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let k = &self.key;
+        f.debug_struct("AmbushMemo")
+            .field("graph", &(k.graph.stamp.as_ref().map(|s| s.version), k.graph.faces.len()))
+            .field("from", &k.from)
+            .field("steps", &k.steps)
+            .field("radius", &k.radius)
+            .field("light", &k.light)
+            .field("dead", &self.dead)
+            .finish()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for AmbushMemo {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        r.vec(&cubarium_voxel::memory::child(p, "dead"), &self.dead);
+    }
+}
+
+/// **The ambush node for one flower** (JAW-CACHE): none at once when `memo` holds the flower
+/// out of reach under `key`; else [`Breadth::nearest`] over `cands` on `field` (made on first
+/// need, shared by the decision's flowers). With the write to the memory: the flower added
+/// when the field found none, the memory dropped when it was under another key, else none.
+fn ambush_pick(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt, field: &mut Option<Breadth>, cands: &[(f64, usize)]) -> (Option<usize>, Option<Option<AmbushMemo>>) {
+    if memo.is_some_and(|m| m.knows(key, flower)) {
+        return (None, None);
+    }
+    let field = field.get_or_insert_with(|| Breadth::new(&key.graph, key.from, key.steps));
+    let j = field.nearest(&key.graph, cands);
+    let write = match (j, memo) {
+        (None, _) => Some(Some(AmbushMemo::with(memo, key, flower))),
+        (Some(_), Some(m)) if !m.key.same(key) => Some(None),
+        _ => None,
+    };
+    (j, write)
 }
 
 fn route_start<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
@@ -1325,7 +1477,10 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
     // flower needs it (the wait beside a flower does not), and then grown only as far as the
     // flowers' nodes need (TICK-TAIL-2, [`Breadth`]: the whole field's distances for every
     // node the pick reads; it was the whole field, 10-22 ms for one lanternjaw on World 5).
+    // JAW-CACHE: a flower proved out of reach is remembered under what the proof holds on
+    // ([`AmbushMemo`]), and not proved again while that holds.
     let start = route_start(fauna, i, view);
+    let key = start.as_ref().map(|r| AmbushKey::new(&r.graph, r.from, r.steps, radius, light_m));
     let mut field: Option<Breadth> = None;
     for (d, b) in flowers {
         if d <= radius && (b.y_m - a.pose.y_m).abs() <= light_m {
@@ -1340,10 +1495,7 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 feed: 1.0,
             });
         }
-        if let Some(r) = &start && field.is_none() {
-            field = Some(Breadth::new(&r.graph, r.from, r.steps));
-        }
-        let goal = if let (Some(r), Some(field)) = (&start, field.as_mut()) {
+        let goal = if let (Some(r), Some(key)) = (&start, &key) {
             // The nodes the pick may take: within `radius` of the flower, in its light's reach
             // in height (PATH-S6: read off the columns about it, not the whole field).
             let near = |j: usize| {
@@ -1353,19 +1505,21 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 let d = dx.hypot(dz);
                 (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m).then_some(d)
             };
-            let pick = |found: &mut dyn Iterator<Item = (usize, u32)>| {
-                found
-                    .filter_map(|(j, fd)| near(j).map(|d| (d, fd, r.graph.node_key(j), j)))
-                    .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
-                    .map(|(_, _, _, j)| j)
-            };
-            let nodes: Vec<usize> = r.graph.nodes_around((b.x, b.z), radius).filter(|&j| near(j).is_some()).collect();
-            field.reach_all(&r.graph, &nodes);
-            let j = pick(&mut nodes.iter().filter_map(|&j| field.get(j).map(|fd| (j, fd))));
+            // The pick: the node nearest the flower, then nearest by route, then by key.
+            let cands: Vec<(f64, usize)> = r.graph.nodes_around((b.x, b.z), radius).filter_map(|j| near(j).map(|d| (d, j))).collect();
+            let (j, write) = ambush_pick(fauna.ambush_memo(a.id), key, flower_at(&b), &mut field, &cands);
+            if let Some(m) = write {
+                fauna.set_ambush_memo(a.id, m);
+            }
             #[cfg(debug_assertions)]
             {
                 let whole = r.graph.distances(r.from, r.steps);
-                debug_assert_eq!(j, pick(&mut whole.iter().map(|(&j, &fd)| (j, fd))), "TICK-TAIL-2: the ambush node off the grown field differs from the scan of the whole field");
+                let scan = whole
+                    .iter()
+                    .filter_map(|(&j, &fd)| near(j).map(|d| (d, fd, r.graph.node_key(j), j)))
+                    .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)))
+                    .map(|(_, _, _, j)| j);
+                debug_assert_eq!(j, scan, "TICK-TAIL-2: the ambush node off the grown field differs from the scan of the whole field");
             }
             j.map(|j| (r.graph.centre(j), Some(j)))
         } else if !fauna.layer().config.hunt.reachable_only && (b.y_m - a.pose.y_m).abs() <= light_m {
@@ -1599,9 +1753,9 @@ fn catch_foray<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &Vo
                 let dy = target.y_m - crate::surface_m(r.graph.faces[j].y, view.config.voxel_m);
                 dx.hypot(dz) <= reach && dy <= phys.catch_ceiling_m && dy.abs() <= h.strike_height_m(&g)
             };
-            let nodes: Vec<usize> = r.graph.nodes_around((target.x, target.z), reach).filter(|&j| near(j)).collect();
-            field.reach_all(&r.graph, &nodes);
-            let j = nodes.iter().filter_map(|&j| field.get(j).map(|fd| (fd, r.graph.node_key(j), j))).min().map(|(_, _, j)| j);
+            // The pick is the nearest by route alone: every candidate at the same `d`.
+            let cands: Vec<(f64, usize)> = r.graph.nodes_around((target.x, target.z), reach).filter(|&j| near(j)).map(|j| (0.0, j)).collect();
+            let j = field.nearest(&r.graph, &cands);
             #[cfg(debug_assertions)]
             {
                 let whole = r.graph.distances(r.from, r.steps);
@@ -1636,3 +1790,15 @@ mod path_s6_hunt_tests;
 #[cfg(test)]
 #[path = "tick_tail_2_breadth_indep_tests.rs"]
 mod tick_tail_2_breadth_indep_tests;
+
+#[cfg(test)]
+#[path = "slow_deciders_breadth_tests.rs"]
+mod slow_deciders_breadth_tests;
+
+#[cfg(test)]
+#[path = "jaw_cache_tests.rs"]
+mod jaw_cache_tests;
+
+#[cfg(test)]
+#[path = "jaw_cache_indep_tests.rs"]
+mod jaw_cache_indep_tests;

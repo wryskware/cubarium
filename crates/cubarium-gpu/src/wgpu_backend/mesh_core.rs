@@ -111,7 +111,7 @@ const RASTER: &str = include_str!("../../shaders/mesh_raster.wgsl");
 /// Where the stamped cells' fragment starts in [`RASTER`] (the terrain's module stops there).
 const GLYPH_PASS: &str = "// GLYPH_PASS";
 /// The raster's camera block: view-projection, info, opts.
-const RASTER_CAM_BYTES: u64 = 96;
+const RASTER_CAM_BYTES: u64 = 112;
 const SHADE: &str = include_str!("../../shaders/mesh_shade.wgsl");
 const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
 
@@ -694,6 +694,9 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
 
 mod cull;
 mod vines;
+pub use vines::SetCounts as VineSetCounts;
+#[cfg(test)]
+pub(crate) use vines::PATCH_SHADER as VINE_PATCH_SHADER;
 
 pub struct MeshCore {
     pub(super) figure_tiles: wgpu::Buffer,
@@ -977,6 +980,14 @@ fn read_volume(gpu: &Gpu, texture: &wgpu::Texture, origin: [u32; 3], extent: [u3
     Ok((bytes, row as usize))
 }
 
+/// [`in_view`] of `view`, for geometry drawn under its HORIZON bend
+/// ([`CoreView::bent_box`]): a box far away is drawn lower, so it can come into view from
+/// above the picture's top. The same as [`in_view`] when flat.
+pub fn in_view_of(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    let (lo, hi) = view.bent_box(lo, hi);
+    in_view(&view.view_proj, lo, hi)
+}
+
 /// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
 pub fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
     let mut all_out = 0b11_1111u32;
@@ -1144,7 +1155,7 @@ impl Laps {
     pub fn in_view<'a>(&'a self, view: &'a CoreView, [w, h, d]: [f32; 3], margin: f32) -> impl Iterator<Item = (i32, i32)> + 'a {
         self.iter().filter(move |&(kx, kz)| {
             let (x0, z0) = (kx as f32 * w, kz as f32 * d);
-            in_view(&view.view_proj, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
+            in_view_of(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
                 && haze_reach(view, [x0 - margin, -margin, z0 - margin], [x0 + w + margin, h + margin, z0 + d + margin])
         })
     }
@@ -1217,7 +1228,14 @@ pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) 
     if !wrap_z {
         return Laps { x: laps(view, [w, h, d], margin), z: 0..1 };
     }
-    let Some((xs, zs)) = extents(view, h, None, margin) else { return Laps { x: 0..0, z: 0..0 } };
+    // HORIZON: a bent copy is drawn as much as the bend's drop at the view's reach lower: room
+    // for it below the slab (and, conservatively, round it), then `Laps::in_view` keeps those seen.
+    // The farthest ground drawn from the focus: the reach from the eye plus the eye's own
+    // ground distance from the focus.
+    let reach = if view.haze_full > 0.0 { view.haze_full } else { view.rays.reach };
+    let off = (view.eye[0] - view.bend.at[0]).hypot(view.eye[2] - view.bend.at[1]);
+    let sink = view.bend.drop(reach + off).min(1.0e5);
+    let Some((xs, zs)) = extents(view, h, None, margin + sink) else { return Laps { x: 0..0, z: 0..0 } };
     let m = f64::from(margin);
     let axis = |[lo, hi]: [f64; 2], size: f32| -> std::ops::Range<i32> {
         let size = f64::from(size);
@@ -3140,7 +3158,12 @@ impl MeshCore {
         for x in [w as f32, top as f32, h as f32, d as f32] {
             rc.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [u32::from(glyphs == Some(true)), self.vines.copy_count as u32, self.vines.rows.len() as u32, 0] {
+        // PIC-VINES: the vine coverage rows' first and end in the copy table (`vineReplaces`).
+        let (coverage, coverage_end) = self.vines.coverage_rows();
+        for x in [u32::from(glyphs == Some(true)), coverage, coverage_end, 0] {
+            rc.extend_from_slice(&x.to_le_bytes());
+        }
+        for x in view.bend.row() {
             rc.extend_from_slice(&x.to_le_bytes());
         }
         gpu.queue.write_buffer(&self.raster_cam, 0, &rc);
@@ -3273,7 +3296,7 @@ impl MeshCore {
                 if let Some(c) = cap.filter(|c| c.glyphs > 0) {
                     draw_cap(&mut pass, c.quads, c.quads + c.glyphs, &|pass, lap| pass.set_bind_group(3, &self.glyph_group, &[lap_offset(lap)]));
                 }
-                if !self.vines.rows.is_empty() {
+                if self.vines.drawn() {
                     pass.set_pipeline(&self.pipes.vine_rasters[&(samples, prep.ccw, prep.sliced)]);
                     self.vines.draw(&mut pass, &self.glyph_group);
                 }
@@ -3462,6 +3485,8 @@ impl MeshCore {
         gpu.queue.write_buffer(&self.cam_buffer, 0, &block);
         self.prev_view_proj = Some(view.view_proj);
         let prep = self.prepare(gpu, view, samples, shadows, look.stamped.then_some(false))?;
+        // PIC-VINES: the vine rows and arguments changed, scattered before the raster reads them.
+        self.vines.record_patches(gpu, encoder);
         let t = self.targets.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 0, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&t.list, 0, &head);
@@ -3537,6 +3562,8 @@ impl MeshCore {
     ) -> Result<u32> {
         samples_offered(gpu, samples, self.sample_offer)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
+        // PIC-VINES: the vine rows and arguments changed, scattered before the raster reads them.
+        self.vines.record_patches(gpu, encoder);
         let px = u64::from(size.0) * u64::from(size.1);
         // VRAM: the job room follows what the last frame read back asked for.
         if let Some(want) = self.job_counts.take(gpu) {

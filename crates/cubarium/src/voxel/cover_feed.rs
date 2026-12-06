@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use cubarium_gpu::fine::{Colour, Fill, Grid, Level as FineLevel, Model, ModelSpec};
-use cubarium_gpu::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters};
+use cubarium_gpu::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters, GroundWords};
 use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraConfig, FloraView, Site, Species, Stand};
@@ -343,6 +343,9 @@ pub struct Built {
     /// The meadow's flat paint and the mosses' quarter paint, for `RenderCore::set_ground`.
     pub flat: Vec<GroundPaint>,
     pub quarters: Vec<GroundQuarters>,
+    /// FINE-SPIKE: the paint packed into the core's ground table on the build's thread, when
+    /// the builder was told the world's size ([`CoverBuilder::poll`]).
+    pub ground: Option<GroundWords>,
     /// Bricks whose model was made afresh, and kept from the last build.
     pub rebuilt: usize,
     pub reused: usize,
@@ -571,21 +574,21 @@ fn meadow_model(name: &str, levels: &LevelCells) -> Result<Model> {
 fn moss_crown_colours(model: &mut Model) {
     let Some((fine, coarser)) = model.levels.split_first_mut() else { return; };
     let index = |word: u32, origin: [i32; 3]| {
-        std::array::from_fn(|i| origin[i] + ((word >> (i * 8)) & 255) as i32)
+        { let v = cubarium_gpu::fine::word_voxel(word); std::array::from_fn(|i| origin[i] + v[i] as i32) }
     };
     let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
     for (k, level) in coarser.iter_mut().enumerate() {
         let scale = 1 << (k + 1);
         let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
         for &[word, material] in &fine.faces {
-            if word >> 24 == 3 {
+            if cubarium_gpu::fine::word_face(word) == 3 {
                 let at: [i32; 3] = index(word, origin);
                 tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
             }
         }
         let lo = level.origin.map(|v| (v / level.size).round() as i32);
         for [word, material] in &mut level.faces {
-            if *word >> 24 != 3 { continue; }
+            if cubarium_gpu::fine::word_face(*word) != 3 { continue; }
             if let Some(samples) = tops.get_mut(&index(*word, lo)) {
                 let mid = samples.len() / 2;
                 let (_, palette_index, _) = samples.select_nth_unstable_by_key(mid, |&i| {
@@ -623,11 +626,12 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     let min = fine.origin.map(|v| (v * 8.).round() as i32);
     fine.faces.retain(|face| {
         let p = face[0];
-        if p >> 24 != 2 { return true; }
-        let y = min[1] + ((p >> 8) & 255) as i32;
+        if cubarium_gpu::fine::word_face(p) != 2 { return true; }
+        let v = cubarium_gpu::fine::word_voxel(p);
+        let y = min[1] + v[1] as i32;
         if y % 8 != 0 || y < 8 { return true; }
-        let x = key.x as i32 + (min[0] + (p & 255) as i32).div_euclid(8);
-        let z = key.z as i32 + (min[2] + ((p >> 16) & 255) as i32).div_euclid(8);
+        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
+        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
         !solid.at(x, y / 8 - 1, z)
     });
     model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
@@ -742,6 +746,8 @@ pub struct CoverScene {
     /// The newest paint, owed to the core.
     pub flat: Vec<GroundPaint>,
     pub quarters: Vec<GroundQuarters>,
+    /// FINE-SPIKE: the same paint packed off the presenter (`None`: packed when set).
+    pub ground: Option<GroundWords>,
     pub paint_owed: bool,
     /// The count of the scene's other models the slots follow (`None`: the whole list is
     /// owed).
@@ -776,6 +782,7 @@ impl CoverScene {
         self.latest = built.bricks;
         self.flat = built.flat;
         self.quarters = built.quarters;
+        self.ground = built.ground;
         self.paint_owed = true;
     }
 
@@ -848,14 +855,17 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
     POOL.get_or_init(|| rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .thread_name(|i| format!("cubarium-cover-{i}"))
+        // APP-PACE: made from a build the presenter asked for; off its reserved CPUs.
+        .start_handler(|_| { cubarium_session::place_off_presenter(); })
         .build()
         .ok()).as_ref()
 }
 
 impl CoverBuilder {
     /// A finished build, if one came in; and a new one started when `faces` is newer than
-    /// the last asked and none runs.
-    pub fn poll(&mut self, faces: Option<&Arc<CoverFaces>>) -> Option<Built> {
+    /// the last asked and none runs. `world` (width, height, depth): the build also packs its
+    /// ground paint for a world that size ([`Built::ground`]), off the presenter.
+    pub fn poll(&mut self, faces: Option<&Arc<CoverFaces>>, world: Option<(u32, u32, u32)>) -> Option<Built> {
         let mut done = None;
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
             let job = self.job.take().expect("checked");
@@ -878,10 +888,16 @@ impl CoverBuilder {
             let faces = faces.clone();
             let mut cache = self.cache.take().unwrap_or_default();
             self.job = std::thread::Builder::new().name("cubarium-cover".into()).spawn(move || {
+                cubarium_session::place_off_presenter();
                 let built = match pool() {
                     Some(p) => p.install(|| build(&faces, &mut cache)),
                     None => build(&faces, &mut cache),
                 };
+                // A paint that cannot be packed (outside the world) is packed, and refused, when set.
+                let built = built.map(|mut b| {
+                    b.ground = world.and_then(|w| GroundWords::pack(&b.flat, &b.quarters, w).ok());
+                    b
+                });
                 (cache, built)
             }).ok();
         }

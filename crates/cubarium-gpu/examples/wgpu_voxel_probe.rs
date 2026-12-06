@@ -250,6 +250,8 @@ fn params() -> VoxelParams {
         torus_zoom_steep_pitch_deg: 75.0,
         torus_zoom_haze_fraction: 0.9,
         torus_haze_enabled: true,
+        horizon: cubarium_gpu::wgpu_backend::render_core::horizon::Horizon::default(),
+        camera_pitch_min_deg: cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN,
         shade_cap_under_px: 1.0,
         shade_cap_texels: 1,
         one_light_full_px: 0.8,

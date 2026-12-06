@@ -431,28 +431,24 @@ fn fresh_marks(cfg: &VoxelConfig, lib: &Arc<ModelLibrary>, snap: &PackSnapshot, 
 }
 
 /// **The marks-only pass compares no stand and still follows every clock**: through spread
-/// steps, a ground-only tick (a deposit and nothing else), a terrain edit under a covered vine
-/// face and a seed mark that fades with no take (its `seed_mark_recent_s` window passing), the
-/// change-only encoder's marks equal a fresh encoder's after every post.
+/// steps, a ground-only tick (a seed deposit and nothing else, which draws no mark) and a terrain
+/// edit under a covered vine face (the plant step after it drops the face and the vine's marks
+/// move), the change-only encoder's marks equal a fresh encoder's after every post.
 #[test]
-fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits_and_ageing_marks() {
+fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_and_vine_edits() {
     let (mut world, mut flora) = busy_at(20, 0.25);
-    {
-        let mut c = flora.config().clone();
-        c.seed_mark_recent_s = 0.5;
-        flora.set_config_rebinned(c);
-    }
     world.set_wall_clock(Some(123456.0));
     let fauna = Fauna::new(FaunaConfig::default());
     let (cfg, lib) = (encoder_config(&world), models(&world));
     let mut enc = Encoder::new(&cfg, lib.clone()).unwrap();
     let (mut feed, mut copier, mut snap, mut image) = (producer(), SnapshotCopier::new(0), PackSnapshot::default(), FeedImage::default());
     let seed_site = Site { x: 30, y: 2, z: 5 };
-    let mut seed_marked: Vec<bool> = Vec::new();
-    let mut quiet_ground = 0;
+    let dug = Face::new(17, 3, 6, FaceDir::PosZ);
     let mut vine_moved = false;
     let (w, h) = (world.config().width, world.config().height);
-    for k in 0..40u32 {
+    let on_wall = |t: u32| (6..=7).contains(&(t / (w * h))) && (15..=18).contains(&(t % w));
+    // Past the first plant step after the edit (one every `E` ticks), which drops the dug face.
+    for k in 0..E + 8 {
         let mut ground_only = false;
         match k {
             5 => {
@@ -463,6 +459,7 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
             }
             12 => {
                 // An edit under a covered vine face: the wall cell it climbs is dug.
+                assert!(flora.view().cover.face(dug).is_some(), "fixture: the vine covers the face before the edit");
                 world.apply(WorldCommand::SetMaterial { x: 17, y: 3, z: 6, material: Material::Air });
             }
             _ => {}
@@ -475,26 +472,18 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
         if let (true, Some(c)) = (ground_only, d.changes()) {
             assert!(c.ground.contains(&seed_site) && c.stands.is_empty() && c.splices.is_none(), "the ground-only post names its site and no stand: {c:?}");
         }
-        if k > 5 && d.changes().is_some_and(|c| !c.ground_all && !c.ground.contains(&seed_site)) {
-            quiet_ground += 1;
-        }
         let now = f64::from(k) * 0.05;
         let packet = enc.encode_snapshot(&mut snap, now);
-        if (12..=16).contains(&k) {
-            vine_moved |= packet.marks.cells.iter().any(|&t| (6..=7).contains(&(t / (w * h))) && (15..=18).contains(&(t % w)));
+        if k >= 12 {
+            vine_moved |= packet.marks.cells.iter().any(|&t| on_wall(t));
         }
         if k == 11 {
-            let n = image.marks.keys().filter(|&&t| (6..=7).contains(&(t / (w * h))) && (15..=18).contains(&(t % w))).count();
-            assert!(n > 0, "fixture: the vine marks its wall before the edit");
+            assert!(image.marks.keys().any(|&t| on_wall(t)), "fixture: the vine marks its wall before the edit");
         }
         image.apply(&packet);
         assert_eq!(marks(&image), fresh_marks(&cfg, &lib, &snap, now), "marks after post {k}");
-        let (_, v, _) = snap.scene_views();
-        seed_marked.push(v.ground_at(seed_site).is_some_and(|g| g.seed_mark(v.tick, v.config).is_some()));
     }
-    assert!(seed_marked[5], "fixture: the landing marks its site");
-    assert!(!seed_marked[39], "fixture: the seed mark fades inside the run");
-    assert!(quiet_ground > 0, "fixture: the mark aged on posts whose changes did not name its site");
+    assert!(flora.view().cover.face(dug).is_none(), "fixture: a plant step after the edit dropped the dug face");
     assert!(vine_moved, "fixture: the edit moved marks on the vine's wall");
 }
 

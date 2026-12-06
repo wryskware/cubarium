@@ -121,3 +121,38 @@ fn the_life_shaders_validate() {
         .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
     }
 }
+
+/// PIC-SHAPES: a library's copies share its cells but not its growth: shapes pushed to one copy
+/// (across the runs' boundary) leave the other as it was, and every shape reads back its own
+/// cells in the GPU's order.
+#[test]
+fn a_copy_of_the_library_keeps_its_shapes_while_the_other_grows() {
+    let keys = KeyLayout { materials: 24, bands: 4, wilt_levels: 4, warm: 1, lip_material: 2 };
+    let row = |n: i32, tag: u8| -> Vec<ShapeCell> { (0..n).map(|dx| ShapeCell { offset: [dx - n / 2, 0, 0], tag, material: 3, rank: 0 }).collect() };
+    let mut lib = ShapeLib::new(keys);
+    lib.push(&row(3, 1), 0, None).unwrap();
+    let kept = lib.clone();
+    // 1000 cells a shape: the 17th passes the first run (16384 cells).
+    for i in 0..20u8 {
+        let mut cells = Vec::new();
+        for dy in 0..10 {
+            cells.extend(row(100, i).into_iter().map(|c| ShapeCell { offset: [c.offset[0], dy, 0], ..c }));
+        }
+        lib.push(&cells, 9, None).unwrap();
+    }
+    assert_eq!((kept.len(), lib.len()), (1, 21));
+    assert_eq!(kept.model(0), lib.model(0));
+    assert!(kept.model(1).is_empty(), "the copy has no shape 1");
+    let words = lib.words();
+    assert_eq!(words.len(), 21 + 3 + 20 * 1000);
+    for id in 0..21u32 {
+        let cells = lib.model(id);
+        assert_eq!(cells.len() as u32, lib.cell_count(id));
+        // Its cells are the ones its head points at in the GPU's list, in order.
+        let first = 21 + words[id as usize][0] as usize;
+        assert_eq!(cells, &words[first..first + cells.len()]);
+        // Every cell of shape `id` carries its own tag (shape 0: tag 1; shape i + 1: tag i).
+        let tag = if id == 0 { 1 } else { id - 1 };
+        assert!(cells.iter().all(|c| c[1] & 255 == tag), "shape {id} reads another's cells");
+    }
+}

@@ -38,15 +38,6 @@
 //! catches what the log does not carry (cover, cure, moisture, base) within a plant step.
 //! The stand rebuild then restamps only tufts whose drawn signature moved, and the pack
 //! uploads only their cells, as for stands.
-//!
-//! # Covered faces
-//!
-//! A view with its field drawn as tufts has no field, and a tuft stands on only some of the
-//! faces cover grows on. So the tufts also keep **every face the field grows cover on**
-//! ([`Tufts::covered`], [`FieldCell::grows_cover`]), changed with the tufts: the renderer
-//! hides seed marks there (SEED-MARKS, Wrysk 2026-12-03), with the cover looks on or off.
-
-use std::sync::Arc;
 
 use cubarium_voxel_flora::groundcover::drawn_stand;
 use cubarium_voxel_flora::{
@@ -161,10 +152,6 @@ pub struct Tufts {
     sweep: Option<Site>,
     /// The merged stand list a view hands out ([`Tufts::view`]).
     merged: Vec<Stand>,
-    /// SEED-MARKS: every face the field grows cover on ([`FieldCell::grows_cover`]),
-    /// sorted; replaced (not changed in place) when a face comes or goes, so a holder of the
-    /// last one keeps it.
-    covered: Arc<Vec<Site>>,
 }
 
 impl Tufts {
@@ -181,19 +168,11 @@ impl Tufts {
         self.drawn.clear();
         self.log = None;
         self.sweep = None;
-        self.covered = Arc::default();
     }
 
     /// The drawn tufts, sorted by site.
     pub fn drawn(&self) -> &[Stand] {
         &self.drawn
-    }
-
-    /// **Every face the field grows cover on** as of the last update, sorted by site
-    /// ([`FieldCell::grows_cover`]): where a seed mark hides though no tuft stands there.
-    /// The same `Arc` until a face comes or goes.
-    pub fn covered(&self) -> Arc<Vec<Site>> {
-        self.covered.clone()
     }
 
     /// Bring the tufts up to date with `flora`'s field: the cells on its change log since
@@ -205,18 +184,14 @@ impl Tufts {
             self.drawn.clear();
             self.log = Some(field.cursor());
             self.sweep = None;
-            if !self.covered.is_empty() {
-                self.covered = Arc::default();
-            }
             return;
         }
         let mut sites: Vec<Site> = match self.log.and_then(|c| field.changes_since(c)) {
             Some(list) => list.to_vec(),
             None => {
-                // Everything, and every tuft or covered face whose cell has gone.
+                // Everything, and every tuft whose cell has gone.
                 let mut all: Vec<Site> = field.cells().iter().map(|c| c.site).collect();
                 all.extend(self.drawn.iter().map(|t| t.site));
-                all.extend(self.covered.iter().copied());
                 all
             }
         };
@@ -251,29 +226,18 @@ impl Tufts {
             })
             .collect();
         apply(&mut self.drawn, &updates);
-        let grows: Vec<(Site, bool)> =
-            sites.iter().map(|&site| (site, field.cell_at(site).is_some_and(|c| c.grows_cover(flora.config)))).collect();
-        if let Some(next) = covered_after(&self.covered, &grows) {
-            self.covered = Arc::new(next);
-        }
         self.log = Some(field.cursor());
     }
 
     /// `flora` with its tufts among its stands ([`merge_into`]) and no field (so nothing
     /// downstream draws it twice). With an empty field, `flora` as it is.
     pub fn view<'a>(&'a mut self, flora: FloraView<'a>, width: u32, depth: u32) -> FloraView<'a> {
-        self.view_covered(flora, width, depth).0
-    }
-
-    /// [`Tufts::view`] and, when the field was drawn as tufts, the faces it grows cover on
-    /// ([`Tufts::covered`]): what the view no longer shows. `None` with an empty field.
-    pub fn view_covered<'a>(&'a mut self, flora: FloraView<'a>, width: u32, depth: u32) -> (FloraView<'a>, Option<Arc<Vec<Site>>>) {
         if flora.field.is_empty() {
-            return (flora, None);
+            return flora;
         }
         self.update(flora, width, depth);
         merge_into(flora.stands, &self.drawn, &mut self.merged);
-        (FloraView { stands: &self.merged, field: GroundCover::none(), ..flora }, Some(self.covered.clone()))
+        FloraView { stands: &self.merged, field: GroundCover::none(), ..flora }
     }
 }
 
@@ -299,30 +263,6 @@ fn apply(drawn: &mut Vec<Stand>, updates: &[(Site, Option<Stand>)]) {
         }
     }
     drawn.extend_from_slice(&old[i..]);
-}
-
-/// The covered faces `covered` (sorted) with each of `grows` (sorted by site, distinct) set
-/// to whether cover grows there; `None` when no face came or went.
-fn covered_after(covered: &[Site], grows: &[(Site, bool)]) -> Option<Vec<Site>> {
-    if !grows.iter().any(|&(site, now)| covered.binary_search(&site).is_ok() != now) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(covered.len() + grows.len());
-    let mut i = 0;
-    for &(site, now) in grows {
-        while i < covered.len() && covered[i] < site {
-            out.push(covered[i]);
-            i += 1;
-        }
-        if i < covered.len() && covered[i] == site {
-            i += 1;
-        }
-        if now {
-            out.push(site);
-        }
-    }
-    out.extend_from_slice(&covered[i..]);
-    Some(out)
 }
 
 /// **Stands and tufts as one list** in `FloraView::stands`' order (`(site, place)`): a
@@ -376,6 +316,5 @@ impl cubarium_voxel::memory::HeapBytes for Tufts {
         use cubarium_voxel::memory::child;
         self.drawn.heap_bytes(r, &child(path, "drawn"));
         self.merged.heap_bytes(r, &child(path, "merged"));
-        self.covered.as_ref().heap_bytes(r, &child(path, "covered"));
     }
 }

@@ -206,3 +206,60 @@ fn warm_a_core_claimed_as_the_renderer_shuts_down_is_not_left_building() {
     host.stopper().shutdown();
     assert_ne!(stage_of(&layout, &params), "building", "the claim outlived the renderer that made it");
 }
+
+/// BLANK-START (vesper, 2026-12-05: a world blank past five minutes after a new build, its
+/// render core compiling on a cold driver cache): **a world waiting on a render core build that
+/// runs at the warm-up's lowered priority sets that build back to the app's priority.** The
+/// warm-up lowers its compile threads to nice 19 and its core builds inherit it; the world's
+/// presenter then waits on them while the sim's workers fill the CPUs at the app's priority,
+/// where a nice-19 thread gets about 1.5 % of a CPU. Here the warm-up's build is stood in for
+/// exactly: the core claimed (the store says `Building`, as the warm-up's claim does) and a
+/// thread at nice 19 holding it. Once V asks the free camera for that core, the thread is back
+/// at the process's own nice within a few seconds. Rejects a presenter that waits on a lowered
+/// build as it is (the cause of the blank start) and one that raises only threads it started.
+#[cfg(target_os = "linux")]
+#[test]
+fn warm_a_world_waiting_on_a_lowered_core_build_sets_it_back_to_the_apps_priority() {
+    use rustix::process::{getpid, getpriority_process};
+    let _queues = preview_queues();
+    if !gpu_here() {
+        return;
+    }
+    let base = getpriority_process(Some(getpid())).expect("the process's nice");
+    if base >= 19 {
+        eprintln!("skipped: the test process already runs at nice {base}");
+        return;
+    }
+    let host = host("lowered");
+    host.show_still(move || Some(candidate(24, 703)), 0, false);
+    frames_until(&host, Duration::from_secs(60), |f| !f.is_empty());
+    let (_gpu, layout, params) = core_inputs(&host);
+    assert!(super::super::warm::claim_core(&layout, &params), "nobody else has claimed it");
+
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let builder = std::thread::Builder::new()
+        .name("stand-in-core-warm".into())
+        .spawn(move || {
+            let me = rustix::thread::gettid();
+            rustix::process::setpriority_process(Some(me), 19).expect("lowering is always allowed");
+            tid_tx.send(me).unwrap();
+            let _ = held.recv();
+        })
+        .unwrap();
+    let tid = tid_rx.recv().unwrap();
+    assert_eq!(getpriority_process(Some(tid)), Ok(19), "the stand-in build runs lowered");
+
+    host.set_free(true);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut nice = getpriority_process(Some(tid));
+    while nice == Ok(19) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        nice = getpriority_process(Some(tid));
+    }
+    release.send(()).unwrap();
+    builder.join().unwrap();
+    super::super::warm::release_core(&layout, &params);
+    host.set_free(false);
+    assert_eq!(nice, Ok(base), "the build the world waits on was left at nice 19 (the process runs at {base})");
+}

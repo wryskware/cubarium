@@ -175,6 +175,42 @@ pub fn meadow_wind() -> &'static Registry {
     ], vec![], vec![]))
 }
 
+/// ROCK-BLEND: bare rock's amounts, `[render.rock]`. Presentation only, never saved. Wrysk,
+/// 2026-12-05: "toned down cap will be good, and combine some grain lift as well". The look
+/// itself is `[render] rock_look` (cap-grain by default) and the strata `[render] rock_strata`
+/// (`cubarium_gpu::wgpu_backend::render_core::rock_look`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockLookConfig {
+    /// cap-grain: how far a sky-facing rock top goes from rock's indigo to the pale
+    /// lilac-grey cap (linear light). 1 is the old `pale-cap` look.
+    pub cap: f32,
+    /// cap-grain: each bare rock voxel's tone within +-this share of its colour.
+    pub grain: f32,
+    /// cap-grain: the share of bare rock voxels drawn as a pale fleck.
+    pub flecks: f32,
+    /// The strata on rock's sides (when `rock_strata` is not "none"): a seam's or vein's mix
+    /// toward its colour; the bands swing their tone by 0.4 of it.
+    pub strata: f32,
+}
+
+impl Default for RockLookConfig {
+    fn default() -> Self {
+        Self { cap: 0.4, grain: 0.28, flecks: 0.125, strata: 0.5 }
+    }
+}
+
+/// `[render.rock]`.
+pub fn rock_look() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.rock.cap", "fraction", Range::fraction(), "cap-grain: how far bare rock tops go from rock's indigo to the pale lilac-grey cap (1 = the old pale-cap look)"),
+        Row::new("render.rock.grain", "fraction", Range::fraction(), "cap-grain: each bare rock voxel's tone within +-this share"),
+        Row::new("render.rock.flecks", "fraction", Range::fraction(), "cap-grain: the share of bare rock voxels drawn as a pale fleck"),
+        Row::new("render.rock.strata", "fraction", Range::fraction(), "strength of the strata on rock's sides (render.rock_strata)"),
+    ], vec![], vec![]))
+}
+
 /// How a field follows the world's voxel size ([`Registry::rescale`]). The presets are
 /// authored on the reference 0.25 m voxel; `ratio` below is `0.25 / voxel_m`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -956,10 +992,18 @@ impl Registry {
         let Some((last, parents)) = rel.split_last() else {
             return Err(unknown(path));
         };
+        // An optional row with no `*` may sit in a table its default leaves out (one written
+        // only when not default, `[world.exposed_rock]`): its missing parents are made.
+        let make_parents = self.row_for(path).is_some_and(|r| r.optional && r.wildcards() == 0);
         let mut node = tree;
         for seg in parents {
             node = match node {
-                Value::Table(t) => t.get_mut(seg.as_str()),
+                Value::Table(t) => {
+                    if make_parents && !t.contains_key(seg.as_str()) {
+                        t.insert(seg.clone(), Value::Table(toml::Table::new()));
+                    }
+                    t.get_mut(seg.as_str())
+                }
                 Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
                 _ => None,
             }
@@ -1219,6 +1263,129 @@ pub fn torus_haze() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// HORIZON (Wrysk, 2026-12-05: "lets do A, the horizon"): how a torus's land ends at the draw
+/// distance; Wrysk's look call between these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Horizon {
+    /// The picture before HORIZON: the torus haze alone (`torus_haze_*`), no bend.
+    Today,
+    /// The land fades into the sky behind it over `horizon_band_worlds` before the distance.
+    Haze,
+    /// The ground drops away with distance as on a small world (`horizon_curve_worlds`).
+    Curve,
+    /// The same on a smaller world (`horizon_deep_curve_worlds`): the first copy sinks.
+    CurveDeep,
+    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance. The default (Wrysk,
+    /// 2026-12-06: "curve haze probably").
+    #[default]
+    CurveHaze,
+}
+
+impl Horizon {
+    pub const ALL: [Horizon; 5] = [Self::Today, Self::Haze, Self::Curve, Self::CurveDeep, Self::CurveHaze];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Haze => "haze",
+            Self::Curve => "curve",
+            Self::CurveDeep => "curve-deep",
+            Self::CurveHaze => "curve-haze",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.name() == name)
+    }
+}
+
+/// HORIZON's `[light]` knobs: where a torus's copies stop, how the land ends, and how far the
+/// free camera may tilt up to see it. Distances in larger map widths, ground distance from the
+/// camera eye.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HorizonConfig {
+    pub horizon: Horizon,
+    /// The draw distance: nothing past it is drawn (positive).
+    pub horizon_worlds: f32,
+    /// `haze`: the fade's width before the draw distance.
+    pub horizon_band_worlds: f32,
+    /// `curve-haze`: the thin fade's width before the draw distance.
+    pub horizon_limb_worlds: f32,
+    /// `curve`, `curve-haze`: the small world's radius.
+    pub horizon_curve_worlds: f32,
+    /// `curve-deep`: the smaller world's radius.
+    pub horizon_deep_curve_worlds: f32,
+    /// The curves: the play area round the camera's focus that is never bent (the drop is
+    /// measured from the focus, beyond this radius).
+    pub horizon_flat_worlds: f32,
+    /// The free camera's lowest tilt, degrees below the horizon (negative: above it; 5 before).
+    pub camera_pitch_min_deg: f32,
+}
+
+impl Default for HorizonConfig {
+    fn default() -> Self {
+        Self {
+            horizon: Horizon::default(),
+            horizon_worlds: 1.5,
+            horizon_band_worlds: 0.5,
+            horizon_limb_worlds: 0.15,
+            horizon_curve_worlds: 2.0,
+            horizon_deep_curve_worlds: 0.75,
+            horizon_flat_worlds: 0.25,
+            camera_pitch_min_deg: -10.0,
+        }
+    }
+}
+
+impl HorizonConfig {
+    /// Every knob in its registry range, and the fade the chosen land's end uses
+    /// (`horizon_band_worlds` for `haze`, `horizon_limb_worlds` for `curve-haze`) no longer
+    /// than the draw distance `horizon_worlds`: a longer one would start behind the eye, so
+    /// the land would fade from the eye outward.
+    pub fn check(&self) -> Result<(), String> {
+        horizon().check(self)?;
+        let fade = match self.horizon {
+            Horizon::Haze => Some(("light.horizon_band_worlds", self.horizon_band_worlds)),
+            Horizon::CurveHaze => Some(("light.horizon_limb_worlds", self.horizon_limb_worlds)),
+            Horizon::Today | Horizon::Curve | Horizon::CurveDeep => None,
+        };
+        match fade {
+            Some((key, worlds)) if worlds > self.horizon_worlds => Err(format!(
+                "`{key}` = {worlds} is longer than the draw distance `light.horizon_worlds` = {} (horizon = \"{}\"); \
+                 the fade must end at the draw distance, not start behind the eye",
+                self.horizon_worlds,
+                self.horizon.name()
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// HORIZON's knobs in `[light]`.
+pub fn horizon() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.horizon", "mode (today, haze, curve, curve-deep, curve-haze)", Range::any(),
+            "torus: how the land ends at the draw distance; today keeps the torus haze alone"),
+        Row::new("light.horizon_worlds", "larger world-widths", Range::positive(),
+            "torus: draw distance from the camera eye; nothing past it is drawn (not today)"),
+        Row::new("light.horizon_band_worlds", "larger world-widths", Range::nonneg(),
+            "haze: the fade's width, ending at the draw distance; no longer than horizon_worlds"),
+        Row::new("light.horizon_limb_worlds", "larger world-widths", Range::nonneg(),
+            "curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds"),
+        Row::new("light.horizon_curve_worlds", "larger world-widths", Range::positive(),
+            "curve, curve-haze: radius of the small world the ground bends round"),
+        Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),
+            "curve-deep: radius of the smaller world"),
+        Row::new("light.horizon_flat_worlds", "larger world-widths", Range::nonneg(),
+            "curves: radius round the camera's focus left unbent; the drop grows past it"),
+        Row::new("light.camera_pitch_min_deg", "degrees", Range::closed(-30.0, 90.0).open_hi(),
+            "free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON)"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
 /// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1311,6 +1478,11 @@ pub struct FineConfig {
     pub walk_min_bl_s: f64,
     /// Seconds the drawn ground speed is smoothed over before walking is decided.
     pub speed_smooth_s: f64,
+    /// BELLWING-LOOK, for captures: every tinted rig's body drawn as if it carried these
+    /// amounts of its two pigments (the bellwing: magenta, amber; each 0..1) in place of its
+    /// own. `None` (the app): each body's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pigment_override: Option<[f32; 2]>,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1323,6 +1495,7 @@ impl Default for FineConfig {
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
+                ("bellwing".to_string(), FineRig::bellwing()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1330,6 +1503,7 @@ impl Default for FineConfig {
             clip_fade_s: 0.3,
             walk_min_bl_s: 0.05,
             speed_smooth_s: 0.25,
+            pigment_override: None,
         }
     }
 }
@@ -1434,6 +1608,38 @@ impl FineRig {
             walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
+            true_size: true,
+        }
+    }
+}
+
+impl FineRig {
+    /// The bellwing's entry (BELLWING-LOOK, Wrysk 2026-12-06: "yeah start the bellwing colours
+    /// and model"): the picked high-detail model (`art/gen/tools/bellwing_rig.py`, from
+    /// `bellwing/build_bellwing.py`), 1.953 mm voxels, seven levels down to the world voxel.
+    /// - **Size**: drawn at its own size (scale 1), 10.5 x 23.4 x 23.0 cm hovering; the sim's
+    ///   body (12.5 x 12.5 x 6.25 cm) does not change. SIZE-TRUE rounds each level's extent.
+    /// - **Offset**: the rig's origin is the bell's axis at its lowest voxel (the siphon's
+    ///   tip), set on the figure's anchor as the coarse model's lowest cells are.
+    /// - **Clips**: `hover`, its wing beat, while it flies (moving or not) at its own rate (the
+    ///   rate held at 1); `feed`, the sipping pose beating, while it eats. Landed it holds the
+    ///   rig's rest pose (hovering, still).
+    /// - **Colour**: its folder's `tints.json` (`cubarium_gpu::fine_tint`): each body drawn in
+    ///   the row of its own nectar pigment.
+    pub fn bellwing() -> FineRig {
+        FineRig {
+            dir: "art/gen/runs/bellwing-rig-2026-12-06/rig".into(),
+            per_world: 64,
+            scale: 1.0,
+            levels: 7,
+            offset: [0.0, 0.0, 0.0],
+            walk_clip: "hover".into(),
+            eat_clip: "feed".into(),
+            rest_clip: String::new(),
+            rest_at_s: 0.0,
+            walk_rate: 1.0,
+            walk_rate_min: 1.0,
+            walk_rate_max: 1.0,
             true_size: true,
         }
     }

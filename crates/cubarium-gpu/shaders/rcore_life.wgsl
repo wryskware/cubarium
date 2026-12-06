@@ -13,6 +13,7 @@ struct LifeCam {
                             // y, z), z times the reach (w) where x is 0
     lod: vec4<f32>,         // RC-LOD: x, plant cells whose texels span fewer pixels are shaded
                             // as one box (0 off)
+    bend: vec4<f32>,        // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(2) @binding(3) var<uniform> life: LifeCam;
 
@@ -22,11 +23,27 @@ fn lifeLinear(z: f32) -> f32 {
     return z * life.ndc.w;
 }
 
-fn lifeDepth(p: vec3<f32>) -> f32 { return dot(life.depthRow.xyz, p) + life.depthRow.w; }
+// HORIZON: the camera's depth of the point as drawn (lowered by the bend, as `lifeCamClip`
+// draws it); the sun's casters are never bent.
+fn lifeDepth(p: vec3<f32>) -> f32 {
+    var drop = 0.0;
+    if (SUN_CASTER == 0u) {
+        let e = max(length(p.xz - life.bend.xy) - life.bend.w, 0.0);
+        drop = life.bend.z * e * e;
+    }
+    return dot(life.depthRow.xyz, p) + life.depthRow.w - drop * life.depthRow.y;
+}
+
+// HORIZON: world point `p`'s clip position from the camera, lowered by the bend as the
+// terrain is (`mesh_raster.wgsl`'s `msBent`); the sun's casters are never bent.
+fn lifeCamClip(p: vec3<f32>) -> vec4<f32> {
+    let e = max(length(p.xz - life.bend.xy) - life.bend.w, 0.0);
+    return life.viewProj * vec4(p, 1.0) - (life.bend.z * e * e) * life.viewProj[1];
+}
 
 override SUN_CASTER: u32 = 0u;
 fn lifeProject(p: vec3<f32>) -> vec4<f32> {
-    if (SUN_CASTER == 0u) { return life.viewProj * vec4(p, 1.0); }
+    if (SUN_CASTER == 0u) { return lifeCamClip(p); }
     let xy = (p.xz - p.y * vec2(rxF(12), rxF(13)) - vec2(rxF(14), rxF(15)))
         * vec2(rxF(16), rxF(17)) / f32(rcExtra[1]);
     return vec4(xy * vec2(2., -2.) + vec2(-1., 1.), p.y / rxF(20), 1.);

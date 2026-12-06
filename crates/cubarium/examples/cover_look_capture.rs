@@ -22,7 +22,6 @@
 //! - `--moss-plot`: a full-growth moss specimen around the first camera's focus (one species,
 //!   `--moss-species`); `--moss-plot-at velvetpad:-14:6,stonecushion:12:-4` places one plot per
 //!   species at those column offsets from the focus, beside the save's own cover.
-//! - `--hide-seed-marks`: hide ground seed-bank marks in either type of capture.
 //!
 //! Rows (plan §3.6): `normal` (the save), `straw` (every stand of the species cured as the
 //! sim cures one: `cure_shed` of its foliage shed from the top layer down), `grazed` (every
@@ -81,9 +80,6 @@ struct Args {
     /// Today's app picture per row.
     #[arg(long)]
     today: bool,
-    /// Suppress seed-bank marks in the disposable flora snapshot used by the specimen.
-    #[arg(long)]
-    hide_seed_marks: bool,
     /// Hold all candidate bricks at their authored world-voxel level for a still.
     #[arg(long)]
     mid_only: bool,
@@ -305,18 +301,6 @@ fn with_flora_field(world: &World, flora: &Flora, field: &str, value: ciborium::
     cubarium_voxel_flora::snapshot::decode_in_world(&bytes, world)
 }
 
-/// Clear the seed mark triggers on the capture copy, keeping the seed stock and other marks.
-fn without_seed_marks(world: &World, flora: &Flora) -> Result<Flora> {
-    let mut ground = flora.view().ground.to_vec();
-    for site in &mut ground {
-        site.last_landing = None;
-        site.sprouting = None;
-        site.sprouting_fungus = None;
-    }
-    let value = ciborium::Value::Bytes(cubarium_voxel::statecodec::compact::encode(&ground));
-    with_flora_field(world, flora, "ground", value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,34 +322,12 @@ mod tests {
         assert_eq!(before.len(), 6);
         for (old, new) in before.into_iter().zip(&model.levels[1].faces) {
             assert_eq!(old[0], new[0]);
-            if old[0] >> 24 == 3 {
+            if cubarium_gpu::fine::word_face(old[0]) == 3 {
                 assert_eq!(new[1], (old[1] & !0xfff) | 1);
             } else {
                 assert_eq!(old, *new);
             }
         }
-    }
-
-    #[test]
-    fn hiding_marks_keeps_the_seed_bank() -> Result<()> {
-        let world = World::empty(cubarium_voxel::Config {
-            width: 8, height: 8, depth: 8, ..Default::default()
-        });
-        let mut flora = Flora::new(FloraConfig::default());
-        let site = Site { x: 2, y: 1, z: 2 };
-        let species = Species::Velvetpad;
-        assert!(flora.deposit_seeds(site, species, 1.0, 0.0, 0.0));
-        let view = flora.view();
-        let ground = view.ground_at(site).unwrap();
-        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
-
-        let hidden = without_seed_marks(&world, &flora)?;
-        let hidden = hidden.view();
-        let hidden_ground = hidden.ground_at(site).unwrap();
-        assert_eq!(hidden_ground.seed_mark(hidden.tick, hidden.config), None);
-        assert_eq!(hidden_ground.seed_organic(species), ground.seed_organic(species));
-        assert_eq!(ground.seed_mark(view.tick, view.config), Some(species));
-        Ok(())
     }
 }
 
@@ -658,21 +620,21 @@ fn grid_of(cells: &[([i32; 3], u32, u8)], palette: &mut Vec<u32>, index: &mut Fx
 fn moss_crown_colours(model: &mut Model) {
     let Some((fine, coarser)) = model.levels.split_first_mut() else { return; };
     let index = |word: u32, origin: [i32; 3]| {
-        std::array::from_fn(|i| origin[i] + ((word >> (i * 8)) & 255) as i32)
+        { let v = cubarium_gpu::fine::word_voxel(word); std::array::from_fn(|i| origin[i] + v[i] as i32) }
     };
     let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
     for (k, level) in coarser.iter_mut().enumerate() {
         let scale = 1 << (k + 1);
         let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
         for &[word, material] in &fine.faces {
-            if word >> 24 == 3 {
+            if cubarium_gpu::fine::word_face(word) == 3 {
                 let at: [i32; 3] = index(word, origin);
                 tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
             }
         }
         let lo = level.origin.map(|v| (v / level.size).round() as i32);
         for [word, material] in &mut level.faces {
-            if *word >> 24 != 3 { continue; }
+            if cubarium_gpu::fine::word_face(*word) != 3 { continue; }
             if let Some(samples) = tops.get_mut(&index(*word, lo)) {
                 // The upper median keeps a sunlit fold. A lone speckle normally
                 // has too little surface area to recolour the entire coarse cube.
@@ -870,11 +832,12 @@ fn moss_brick(look: &dyn CoverLook, occupancy: f32, faces: &[(FaceIn, Neighbours
     let min = fine.origin.map(|v| (v * 8.).round() as i32);
     fine.faces.retain(|face| {
         let p = face[0];
-        if p >> 24 != 2 { return true; }
-        let y = min[1] + ((p >> 8) & 255) as i32;
+        if cubarium_gpu::fine::word_face(p) != 2 { return true; }
+        let v = cubarium_gpu::fine::word_voxel(p);
+        let y = min[1] + v[1] as i32;
         if y % 8 != 0 || y < 8 { return true; }
-        let x = i64::from(key.x) + i64::from(min[0] + (p & 255) as i32).div_euclid(8);
-        let z = (key.z as i32 + (min[2] + ((p >> 16) & 255) as i32).div_euclid(8)).rem_euclid(c.depth as i32) as u32;
+        let x = i64::from(key.x) + i64::from(min[0] + v[0] as i32).div_euclid(8);
+        let z = (key.z as i32 + (min[2] + v[2] as i32).div_euclid(8)).rem_euclid(c.depth as i32) as u32;
         !view.is_solid(x, (y / 8 - 1) as u32, z)
     });
     let near_cells = if key.near { cells.len() } else { 0 };
@@ -1376,7 +1339,6 @@ fn main() -> Result<()> {
     // The driver's pipeline cache kept between runs (each run is its own process).
     cubarium_gpu::pipeline_cache::set_dir(Some(std::env::var_os("COVER_LOOK_PIPELINE_CACHE")
         .map_or_else(|| PathBuf::from("/build/scratch/LOOK-GRASS/pipeline-cache"), PathBuf::from)));
-    let flora = if args.hide_seed_marks { without_seed_marks(&world, &flora)? } else { flora };
     eprintln!("cover_look_capture: loaded {} in {:.1} s", args.save.display(), t0.elapsed().as_secs_f64());
     let vc: VoxelConfig = toml::from_str(&std::fs::read_to_string(root.join(&args.config))?)?;
     let breeze = vc.plants.wind.breeze();

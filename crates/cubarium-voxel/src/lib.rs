@@ -89,6 +89,7 @@ pub mod editor_water;
 pub mod sculpt;
 pub use sculpt::CellChange;
 pub mod erosion;
+pub mod exposed_rock;
 /// Small bedrock worlds on a torus or a ring, and rolled copies, for topology tests (WRAP-CORE).
 pub mod fixture;
 pub mod generate;

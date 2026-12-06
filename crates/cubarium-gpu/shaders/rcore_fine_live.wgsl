@@ -74,7 +74,7 @@ fn rcLiveVert(@builtin(vertex_index) vertexIndex: u32) -> LiveV {
     let ab = LV_CORNER[vertexIndex % 6u];
     let q = base + (c + LV_O[face] + ab.x * LV_U[face] + ab.y * LV_V[face]) * size;
     var out: LiveV;
-    out.position = life.viewProj * vec4(q, 1.0);
+    out.position = lifeCamClip(q);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(w.z, (w.y >> 3u) & 255u, face, u32(lv.k.x) + job.k.w + 1u);

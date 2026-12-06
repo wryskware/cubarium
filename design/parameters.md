@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (787 rows)
+**`world.*`** (791 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -145,6 +145,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.raised_lakes.*.at.*` | (absent) | voxel index | [0, inf) |  | - | structural | a raised lake's declared cell, x then y then z: a void cell inside its bowl, written by the generator |
 | `world.raised_lakes.*.level_y` | (absent) | row | [0, inf) |  | - | structural | a raised lake's level: its water stands in the rows below this one, never past its bowl's spill |
 | `world.raised_lakes.*.feed_m3_per_s` | (absent) | m3/s | [0, inf) |  | - | placeholder | a raised lake's own spring, out of the aquifer above the stream's floor; what tops the lake runs out over its lip (0: rain and the lakes above feed it) |
+| `world.exposed_rock.crests` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare crests and summits: ground nothing within 2 m stands more than 0 (a little) to 0.5 m (1) above, itself 1 m (a little) to 0.25 m (1) over the mean ground within 2 m, loses its soil; 0 none |
+| `world.exposed_rock.ledges` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare cliff-top ledges: ground within one voxel (a little) to 0.375 m (1) of a drop of 1.5 m (a little) to 0.75 m (1) loses its soil; 0 none |
+| `world.exposed_rock.scree` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | bare scree at cliff feet: ground within one voxel (a little) to 0.5 m (1) of a wall 1.5 m (a little) to 0.75 m (1) higher loses its soil; 0 none |
+| `world.exposed_rock.outcrops` | (absent) | amount 0..1 | [0, 1] |  | - | placeholder | rock outcrops: this times a quarter of the open ground, picked by a patchy field favouring rises, loses its soil, a third of it one voxel proud; 0 none |
 | `world.materials.rock.pore_capacity` | 0.02 | fraction of voxel volume | [0, 1] | 0.01–0.03 | - | placeholder ('provisional crevice number') | the share of a voxel that holds pore water |
 | `world.materials.rock.permeability_per_s` | 0.001 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) | 0.0001–0.01 log | - | placeholder ('provisional crevice number') | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.rock.field_capacity` | 0.5 | fraction of pore capacity | [0, 1] | 0.3–0.7 | - | placeholder ('provisional crevice number') | the share of the pores the material holds against gravity |
@@ -796,7 +800,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1272 rows)
+**`flora.*`** (1281 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -873,6 +877,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.bloomcrown.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.bloomcrown.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.bloomcrown.fruit_per_s` | 0.00028 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.bloomcrown.fruit_cap` | 4.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1002,6 +1007,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.umbrellafrond.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.umbrellafrond.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.umbrellafrond.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.umbrellafrond.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.umbrellafrond.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.umbrellafrond.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1131,6 +1137,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.springturf.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.springturf.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.springturf.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.springturf.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.springturf.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.springturf.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1260,6 +1267,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.stonecushion.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.stonecushion.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.stonecushion.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.stonecushion.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.stonecushion.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.stonecushion.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1389,6 +1397,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.velvetpad.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.velvetpad.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.velvetpad.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.velvetpad.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.velvetpad.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.velvetpad.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1518,6 +1527,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.glowcap.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.glowcap.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.glowcap.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.glowcap.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.glowcap.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.glowcap.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1647,6 +1657,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.vaulttree.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.vaulttree.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.vaulttree.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.vaulttree.fruit_per_s` | 0.00001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.vaulttree.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.vaulttree.fruit_drop_s` | 14400.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1776,6 +1787,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.nectar_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.lanternberry.nectar_cap` | 0.005 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.lanternberry.nectar_mineral_fraction` | 0.01 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.lanternberry.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.lanternberry.fruit_per_s` | 0.0001 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.lanternberry.fruit_cap` | 0.02 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.lanternberry.fruit_drop_s` | 1800.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1905,6 +1917,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.siphonreed.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.siphonreed.nectar_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
+| `flora.siphonreed.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
 | `flora.siphonreed.fruit_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
 | `flora.siphonreed.fruit_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
 | `flora.siphonreed.fruit_drop_s` | 0.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
@@ -1992,6 +2005,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.fruit_s` | 240.0 | s | [0, inf) | yes | C | placeholder | fruit phase |
 | `flora.latticevine.spent_s` | 60.0 | s | [0, inf) | yes | C | placeholder | spent phase |
 | `flora.latticevine.nectar_per_face_s` | 0.0000005555555555555555 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle) |
+| `flora.latticevine.nectar_pigment_strength` | 0.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of vine nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none; the pigment itself is a switch, no row) |
 | `flora.latticevine.faces_per_bloom` | 30.0 | covered faces | [0, inf) |  | - | decision | POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone |
 | `flora.latticevine.bloom_span_m` | 2.0 | m (a bloom's widest side) | [0, inf) | 1–4 | - | placeholder | POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone |
 | `flora.latticevine.fruit_per_face_s` | 0.000001388888888888889 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
@@ -2041,7 +2055,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.dead_wood_bulk_density_kg_m3` | 400.0 | kg/m3 | (0, inf) |  | B | literature: coarse woody debris, middle decay classes 0.3-0.45 g/cm3, Harmon et al. 1986 | SIGHT-PUSH: decaying wood's density in a pile |
 | `flora.carrion_kg_per_unit` | 0.05778676683039584 | kg wet per org-unit | (0, inf) |  | C | derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale | SIGHT-PUSH: a carrion unit's mass, for the pile height (a ~20 kg frondgrazer over its 346.1-unit body) |
 | `flora.carrion_bulk_density_kg_m3` | 1045.0 | kg/m3 | (0, inf) |  | B | literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199) | SIGHT-PUSH: a carcass's density in a pile |
-| `flora.seed_mark_recent_s` | 120.0 | s | [0, inf) | 10–600 | - | placeholder | how long a seed landing keeps its site's mark |
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
@@ -2073,7 +2086,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6251 rows)
+**`fauna.*`** (6273 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2406,6 +2419,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.littershredder.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.littershredder.rest.brain_bout_s` | 2.5 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.littershredder.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.littershredder.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.littershredder.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.littershredder.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.littershredder.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -2938,6 +2953,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.frondgrazer.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.frondgrazer.rest.brain_bout_s` | 3.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.frondgrazer.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.frondgrazer.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.frondgrazer.hunker.run_start_m` | 8.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.frondgrazer.hunker.catch_m` | 3.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.frondgrazer.hunker.escape_probe_m` | 0.5 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -3470,6 +3487,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.lanternjaw.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.lanternjaw.rest.brain_bout_s` | 1.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.lanternjaw.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.lanternjaw.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.lanternjaw.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.lanternjaw.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.lanternjaw.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -4002,6 +4021,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.capgnawer.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.capgnawer.rest.brain_bout_s` | 2.5 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.capgnawer.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.capgnawer.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.capgnawer.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.capgnawer.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.capgnawer.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -4534,6 +4555,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.rest.bed_scent` | 1.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.loftstrider.rest.bed_search_s` | 30.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.loftstrider.rest.brain_bout_s` | 180.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.loftstrider.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.loftstrider.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.loftstrider.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.loftstrider.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.loftstrider.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -5066,6 +5089,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.ripple-snail.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.ripple-snail.rest.brain_bout_s` | 1.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.ripple-snail.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.ripple-snail.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.ripple-snail.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.ripple-snail.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.ripple-snail.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -5598,6 +5623,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.bellwing.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.bellwing.rest.brain_bout_s` | 1.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.bellwing.pigment.gain` | 10.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.bellwing.pigment.half_life_s` | 21600.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.bellwing.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.bellwing.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.bellwing.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -6130,6 +6157,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.seedporter.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.seedporter.rest.brain_bout_s` | 2.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.seedporter.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.seedporter.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.seedporter.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.seedporter.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.seedporter.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -6662,6 +6691,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.chorister.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.chorister.rest.brain_bout_s` | 180.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.chorister.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.chorister.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.chorister.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.chorister.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.chorister.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -7194,6 +7225,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.colony.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.colony.rest.brain_bout_s` | 1.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.colony.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.colony.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.colony.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.colony.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.colony.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -7726,6 +7759,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.rest.bed_scent` | 0.0 | x smell_min | [0, inf) |  | - | placeholder | CALLS-REST: a heuristic body about to rest walks down the hunter scent while it smells at least this x its smell floor (0: rests where it stands) |
 | `fauna.founders.colonist.rest.bed_search_s` | 0.0 | s | [0, inf) |  | - | placeholder | CALLS-REST: the walk to a scent-free bed lasts at most this from the rest's onset |
 | `fauna.founders.colonist.rest.brain_bout_s` | 3.0 | s | [0, inf) |  | - | placeholder | BRAIN-REST: sleep granted on a brain's own rest ask lasts this, then the ask clears and the brain is sampled again (0: until a wake) |
+| `fauna.founders.colonist.pigment.gain` | 0.0 | per adult body mass of nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9 |
+| `fauna.founders.colonist.pigment.half_life_s` | 0.0 | s (<= 0: no fade) | (-inf, inf) |  | - | placeholder | BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock) |
 | `fauna.founders.colonist.hunker.run_start_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: run from a pressing hunter within this (herd_enabled) |
 | `fauna.founders.colonist.hunker.catch_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: a moving faster hunter inside this catches it (0 off) |
 | `fauna.founders.colonist.hunker.escape_probe_m` | 0.0 | m | [0, inf) |  | - | placeholder | HERD: motor walk distance checking a blocked escape (0 off) |
@@ -8417,6 +8452,19 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.torus_haze_start_worlds` | 1.25 | larger world-widths | [0, inf) | torus: clear ground distance from camera eye before haze starts at zero; rings unchanged |
 | `light.torus_haze_enabled` | true | bool | [0, 1] | enable torus distance haze; false disables all torus haze; rings unchanged |
 
+**`light.*`** (HORIZON: where a torus's copies stop and the free camera's lowest tilt; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.camera_pitch_min_deg` | -10.0 | degrees | [-30, 90) | free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON) |
+| `light.horizon_band_worlds` | 0.5 | larger world-widths | [0, inf) | haze: the fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_curve_worlds` | 2.0 | larger world-widths | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
+| `light.horizon_deep_curve_worlds` | 0.75 | larger world-widths | (0, inf) | curve-deep: radius of the smaller world |
+| `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
+| `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds |
+| `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
+| `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
+
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
 | path | value | unit | range | what |
@@ -8425,6 +8473,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.rigs.bellwing.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
+| `render.fine.rigs.bellwing.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.bellwing.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.bellwing.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.bellwing.per_world` | 64 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.rigs.bellwing.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.bellwing.scale` | 1.0 | x rig size | (0, inf) | a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model |
+| `render.fine.rigs.bellwing.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
+| `render.fine.rigs.bellwing.walk_rate_max` | 1.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
+| `render.fine.rigs.bellwing.walk_rate_min` | 1.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.rigs.frondgrazer.levels` | 6 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.frondgrazer.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.frondgrazer.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
@@ -8531,3 +8589,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
 | `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
 | `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+
+**`render.rock.*`** (bare rock's cap-grain amounts and strata strength, free camera)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `render.rock.cap` | 0.4000000059604645 | fraction | [0, 1] | cap-grain: how far bare rock tops go from rock's indigo to the pale lilac-grey cap (1 = the old pale-cap look) |
+| `render.rock.flecks` | 0.125 | fraction | [0, 1] | cap-grain: the share of bare rock voxels drawn as a pale fleck |
+| `render.rock.grain` | 0.2800000011920929 | fraction | [0, 1] | cap-grain: each bare rock voxel's tone within +-this share |
+| `render.rock.strata` | 0.5 | fraction | [0, 1] | strength of the strata on rock's sides (render.rock_strata) |

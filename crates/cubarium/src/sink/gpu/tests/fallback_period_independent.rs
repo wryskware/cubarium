@@ -22,11 +22,13 @@ fn driver(name: &str) -> Option<Driver> {
         "FALLBACK-PERIOD GPU: {} ({:04x}:{:04x})",
         info.name, info.vendor, info.device
     );
-    assert_eq!(
-        (info.vendor, info.device),
-        selected_lab_gpu().unwrap_or((0x10de, 0x2b85)),
-        "the fixture must run on the selected lab adapter"
-    );
+    // Any card labd assigns will do (Wrysk, 2026-12-06: jobs never name a card); only the display
+    // card needs a lane named, as in the animal-pick fixture.
+    if let Some(expected) = selected_lab_gpu() {
+        assert_eq!((info.vendor, info.device), expected, "the fixture must run on the selected lab adapter");
+    } else {
+        assert!(!info.name.contains("5080"), "display GPU requires an explicit lab lane");
+    }
     drop(gpu);
     let d = Driver::new(name)?;
     d.host.set_fine_enabled(false);

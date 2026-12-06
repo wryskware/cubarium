@@ -146,35 +146,30 @@ class VesperLaneTests(RemoteLaneCase):
         self.assertEqual([self.state(f"g{i}", "t") for i in range(3)], ["running", "running", "pending"])
         self.assertIn("count limit", self.row("g2", "t")["reason"])
 
-    def test_an_xid_on_vesper_holds_only_vespers_lane(self):
+    def test_an_xid_on_vesper_is_noted_on_vespers_lane_and_holds_nothing(self):
         self.on("v", "vesper", "3080ti")
         self.on("w", "wardian", "3070")
         self.running("cpu", "t", 1)
         self.remotes["vesper"].lines = [VESPER_XID]
         self.d.gpu.tick()
-        self.assertEqual(self.state("v", "t"), "failed")
-        self.assertEqual((self.state("w", "t"), self.state("cpu", "t")), ("running", "running"))
-        self.assertTrue(self.d.gpu.held("vesper-3080ti"))
-        self.assertFalse(self.d.gpu.held("wardian-3070"))
-        self.assertEqual(set(self.d.gpu.holds()), {"vesper-3080ti"})
+        self.assertEqual((self.state("v", "t"), self.state("w", "t"), self.state("cpu", "t")),
+                         ("running", "running", "running"))
+        self.assertEqual(self.d.gpu.noted_lanes(), {"vesper-3080ti"})
+        self.assertEqual(self.d.gpu.holds(), {})
         self.queued("v2", "3080ti", 1)
         self.queued("w2", "3070", 1)
         self.d.schedule()
-        self.assertIn("lab gpu resume", self.row("v2", "t")["reason"])
-        self.assertEqual(self.state("w2", "t"), "running")
+        self.assertEqual((self.state("v2", "t"), self.state("w2", "t")), ("running", "running"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cli.print_gpu_lanes(self.d.store, self.paths)
-        self.assertIn("vesper-3080ti: HELD", out.getvalue())
+        self.assertNotIn("HELD", out.getvalue())
         self.assertIn("wardian-3070: open", out.getvalue())
-        self.d.gpu.resume("vesper-3080ti")
-        self.d.schedule()
-        self.assertEqual(self.state("v2", "t"), "running")
 
-    def test_an_xid_on_an_unconfigured_bus_still_holds_vespers_lane(self):
+    def test_an_xid_on_an_unconfigured_bus_is_noted_on_vespers_lane(self):
         self.remotes["vesper"].lines = [OTHER_BUS_XID]
         self.d.gpu.tick()
-        self.assertEqual(set(self.d.gpu.holds()), {"vesper-3080ti"})
+        self.assertEqual(self.d.gpu.noted_lanes(), {"vesper-3080ti"})
 
     def test_status_lists_the_lane_and_its_kernel_watch(self):
         self.on("v", "vesper", "3080ti", vram=2)
@@ -224,13 +219,13 @@ class WardianUnchangedTests(RemoteLaneCase):
         self.assertEqual(spec["env"]["CUBARIUM_GPU"], "3070")
         self.assertEqual(spec["gpu_watch_lane"], "3070")
 
-    def test_an_xid_on_wardian_holds_only_wardian(self):
+    def test_an_xid_on_wardian_is_noted_only_on_wardian(self):
         self.on("v", "vesper", "3080ti")
         self.on("w", "wardian", "3070")
         self.remotes["wardian"].lines = [guard.XID_LINE]
         self.d.gpu.tick()
-        self.assertEqual(set(self.d.gpu.holds()), {"wardian-3070"})
-        self.assertEqual((self.state("w", "t"), self.state("v", "t")), ("failed", "running"))
+        self.assertEqual(self.d.gpu.noted_lanes(), {"wardian-3070"})
+        self.assertEqual((self.state("w", "t"), self.state("v", "t")), ("running", "running"))
 
 
 class SimBenchLaneTests(guard.unittest.TestCase):

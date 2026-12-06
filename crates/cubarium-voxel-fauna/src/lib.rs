@@ -118,6 +118,7 @@ mod herding_tests;
 mod gait;
 pub use gait::Sprint;
 pub mod rhythm;
+pub mod pigment;
 pub use rhythm::{Cadence, Horizon, Pace, Rhythm};
 pub mod temperament;
 pub use temperament::{Temperament, TemperamentTable};
@@ -1465,6 +1466,12 @@ pub struct Animal {
     /// other body.
     #[serde(default)]
     pub colony: colony::ColonyStores,
+    /// **Its nectar pigment** (BELLWING-PIGMENT, [`crate::pigment`]): the amount of each
+    /// [`pigment::Pigment`] it carries, each in `[0, 1]`, by the pigment's index. 0 at birth
+    /// (colour from diet only); raised by the sips of a lineage that takes pigment up, faded
+    /// each tick. All 0 for every other body. Saved as a map by the pigment's name.
+    #[serde(default, with = "cubarium_voxel_flora::keys::by_pigment")]
+    pub pigment: pigment::Pigments,
 }
 
 /// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
@@ -8381,6 +8388,7 @@ impl Fauna {
             bite: LastBite::default(),
             anchor: Some(Anchor { host }),
             colony: colony::ColonyStores { pool, ..colony::ColonyStores::default() },
+            pigment: Default::default(),
             // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
             temperament: crate::Temperament::NEUTRAL,
         };
@@ -9296,6 +9304,7 @@ impl live::Apply<'_> {
             bite: LastBite::default(),
             anchor: None,
             colony: colony::ColonyStores::default(),
+            pigment: Default::default(),
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own

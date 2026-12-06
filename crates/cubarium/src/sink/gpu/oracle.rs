@@ -407,8 +407,7 @@ impl PackOracle {
                 }
                 Some(s) => {
                     let c = view.config;
-                    let (flora, covered) = s.full_tufts.view_covered(flora, c.width, c.depth);
-                    self.full.stands.set_covered_faces(covered);
+                    let flora = s.full_tufts.view(flora, c.width, c.depth);
                     self.full.prepare(view, flora, fauna, candle_s);
                     self.full.fill(view, w, h, d, out);
                 }
@@ -437,7 +436,6 @@ impl PackOracle {
             Some(s) => {
                 let (sv, sf, sa) = s.mirror.views(&s.snap);
                 let hint = s.mirror.hint(&s.snap);
-                self.delta.stands.set_covered_faces(s.snap.covered_faces());
                 let keys = self.delta.prepare_with(&sv, sf, sa, candle_s, hint);
                 let write = self.slow.pack(b, keys);
                 let mut out = self.buffers[b].staging(write, &mut self.owed, &mut self.carried[b], &mut styles_key);

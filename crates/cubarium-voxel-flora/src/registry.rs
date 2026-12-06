@@ -212,6 +212,7 @@ fn species_rows() -> Vec<Row> {
             .grade("N").prov("decision"),
         r("nectar_cap", "org-units per stand", nonneg, "the most nectar an adult stand holds").grade("N").prov("decision"),
         r("nectar_mineral_fraction", "fraction of organic", fraction, "mineral a unit of nectar carries (pollen lumped in)").grade("N").prov("decision"),
+        r("nectar_pigment_strength", "x full-strength pigment nectar", nonneg, "BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row"),
         r("fruit_per_s", "org-units/s per stand", nonneg, "reserve an adult stand moves into hanging fruit per second, in daylight")
             .grade("N").prov("decision"),
         r("fruit_cap", "org-units per stand", nonneg, "the most fruit an adult stand holds").grade("N").prov("decision"),
@@ -368,6 +369,7 @@ fn vine_rows() -> Vec<Row> {
         r("spent_s", "s", nonneg, "spent phase").evolve().grade("C"),
         r("nectar_per_face_s", "org-units/s per reference face", nonneg, "long-run nectar a covered face offers: production per unit of vine area (a flower holds this times the mean cycle)")
             .scale(area).evolve().log().grade("C"),
+        r("nectar_pigment_strength", "x full-strength pigment nectar", nonneg, "BELLWING-PIGMENT: a unit of vine nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none; the pigment itself is a switch, no row)"),
         r("faces_per_bloom", "covered faces", nonneg, "POLLINATION (Wrysk: 'one bloom spans about 30 faces'): the covered faces of one direction are cut into blooms of about this many, whatever the coverage (POLLINATION-3: a touching patch under twice this is one bloom, a bigger one is cut into pieces of about this many): they start together, pool their nectar, read as one flower and one visit pollinates them all; 0: every face flowers alone")
             .prov("decision"),
         r("bloom_span_m", "m (a bloom's widest side)", nonneg, "POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone")
@@ -471,7 +473,6 @@ fn rows() -> Vec<Row> {
             .grade("C").prov("derived: harvest budget 2026-10-19 §2 over the frondgrazer's stock scale"),
         r("flora.carrion_bulk_density_kg_m3", "kg/m3", positive, "SIGHT-PUSH: a carcass's density in a pile")
             .grade("B").prov("literature: carcass density about 1045 kg/m3 (J-STAGE youton1987 30(3):199)"),
-        r("flora.seed_mark_recent_s", "s", nonneg, "how long a seed landing keeps its site's mark").search(10.0, 600.0),
         r("flora.min_layer_area_m2", "m2", positive, "floor on a foliage layer's area in the shade exponent")
             .search(0.01, 0.25),
         r("flora.founder_wood_fractions.*", "fraction of wood_max", fraction, "founding: a founder's starting wood, cycled in placement order")

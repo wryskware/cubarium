@@ -134,7 +134,8 @@ fn msFigureTile(p: vec2<u32>) -> bool {
 fn msVineRequested(p: vec2<u32>, world: vec3<f32>) -> bool {
     var at = p;
     if (RC_VINE_FEEDBACK) {
-        let clip = cam.prevVP * vec4(world, 1.0);
+        // HORIZON: drawn as last frame's bend drew it.
+        let clip = cam.prevVP * vec4(world.x, world.y - rcBendDrop(cam.bendPrev, world), world.z, 1.0);
         if (clip.w > 0.0) {
             let uv = clip.xy / clip.w * vec2(0.5, -0.5) + 0.5;
             if (all(uv >= vec2(0.0)) && all(uv < vec2(1.0))) {
@@ -426,7 +427,10 @@ fn msListedGroups(p: vec2<i32>, entry: u32, main: u32) -> MsGroups {
 
 // The view depth of a point on a face: along the camera's axis from the eye, or from the ray
 // plane (whose pixel origins need not lie square to the rays: today's oblique view).
-fn msDepth(p: vec3<f32>) -> f32 {
+fn msDepth(world: vec3<f32>) -> f32 {
+    // HORIZON: the depth of the point as drawn (the raster's, the motion pass's and the
+    // pick's), not of the cell's own place.
+    let p = rcBent(world);
     let plane = cross(cam.originX.xyz, cam.originY.xyz);
     if (dot(plane, plane) > 1e-12) {
         let d0 = normalize(cam.dir.xyz);
@@ -1367,7 +1371,10 @@ fn motion(@builtin(global_invocation_id) gid: vec3<u32>) {
     let depth = textureLoad(depthIn, p, 0).r;
     var prev: vec4<f32>;
     if (depth < SKY_DEPTH * 0.5) {
-        prev = cam.prevVP * vec4(o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6)), 1.0);
+        // HORIZON: the point drawn here, as last frame's bend drew it.
+        var w = o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6));
+        w.y += rcBendDrop(cam.bend, w) - rcBendDrop(cam.bendPrev, w);
+        prev = cam.prevVP * vec4(w, 1.0);
     } else {
         prev = cam.prevVP * vec4(d, 0.0);
     }

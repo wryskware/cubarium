@@ -361,7 +361,6 @@ struct Seen {
     glowing: u32,
     eased: u32,
     carcass_pairs: u32,
-    seed_faded_quietly: u32,
     film_sites: u32,
     jumps: u32,
 }
@@ -390,7 +389,6 @@ fn change_packing_draws_what_dense_packing_draws_through_random_edits_and_clock_
         total.glowing += s.glowing;
         total.eased += s.eased;
         total.carcass_pairs += s.carcass_pairs;
-        total.seed_faded_quietly += s.seed_faded_quietly;
         total.film_sites += s.film_sites;
         total.jumps += s.jumps;
     }
@@ -398,7 +396,7 @@ fn change_packing_draws_what_dense_packing_draws_through_random_edits_and_clock_
     assert!(total.reused > 20 && total.rebuilt > 20, "fixture: glow reused and rebuilt: {total:?}");
     assert!(total.glowing > 20 && total.eased > 20, "fixture: glow sources and eased emitters: {total:?}");
     assert!(total.sparse_ground > 20, "fixture: posts on the sparse ground-mark path: {total:?}");
-    assert!(total.carcass_pairs > 0 && total.seed_faded_quietly > 0 && total.jumps > 0, "fixture: overlapping carcasses, seed fades on quiet posts, clock jumps: {total:?}");
+    assert!(total.carcass_pairs > 0 && total.jumps > 0, "fixture: overlapping carcasses, clock jumps: {total:?}");
 }
 
 /// One random sequence (the test above); `each` gets every post's two packets, the change
@@ -406,11 +404,6 @@ fn change_packing_draws_what_dense_packing_draws_through_random_edits_and_clock_
 fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(Encoded, Encoded, &World)) -> Seen {
     let mut rng = Rng(seed);
     let (mut world, mut flora) = busy_at(20, 0.25);
-    {
-        let mut c = flora.config().clone();
-        c.seed_mark_recent_s = 0.5;
-        flora.set_config_rebinned(c);
-    }
     world.set_wall_clock(Some(123456.0));
     let mut fauna = Fauna::new(FaunaConfig::default());
     let (mut change, mut dense, _cfg, _lib) = lit_pair(&world, tiles);
@@ -435,7 +428,6 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
     let mut seen = Seen::default();
     let mut now = 0.0f64;
     let mut last_glow: Option<Arc<MarkGlow>> = None;
-    let mut seed_sites: Vec<Site> = Vec::new();
     for step in 0..steps {
         let label = format!("seed {seed} tiles {tiles} step {step}");
         match rng.below(100) {
@@ -480,9 +472,7 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
             58..=62 => {
                 let site = Site { x: rng.below(40) as u32, y: 3, z: rng.below(10) as u32 };
                 let e = flora.config().species(Species::Bloomcrown).energy_density;
-                if flora.deposit_seeds(site, Species::Bloomcrown, 0.02, 0.003, e * 0.02) {
-                    seed_sites.push(site);
-                }
+                flora.deposit_seeds(site, Species::Bloomcrown, 0.02, 0.003, e * 0.02);
             }
             63..=65 => {
                 let ground = flora.view().ground;
@@ -508,23 +498,11 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(
         if rng.chance(25) {
             continue; // a skipped post: changes accumulate
         }
-        let seed_marks_before: Vec<bool> = {
-            let (_, v, _) = snap_c.scene_views();
-            seed_sites.iter().map(|&s| v.ground_at(s).is_some_and(|g| g.seed_mark(v.tick, v.config).is_some())).collect()
-        };
         copier_c.fill_live_scene(&world.view(), &flora, &fauna, &mut feed_c, &mut snap_c);
         copier_d.fill_scene(&world.view(), flora.view(), fauna.view(), &mut feed_d, &mut snap_d);
         if let Some(c) = snap_c.flora_changes().and_then(|d| d.changes().cloned()) {
             if !c.ground_all {
                 seen.sparse_ground += 1;
-                // A seed mark that went out on a post whose changes do not name its site: only
-                // the clock moved it.
-                let (_, v, _) = snap_c.scene_views();
-                seen.seed_faded_quietly += seed_sites
-                    .iter()
-                    .zip(&seed_marks_before)
-                    .filter(|&(s, &was)| was && !c.ground.contains(s) && !v.ground_at(*s).is_some_and(|g| g.seed_mark(v.tick, v.config).is_some()))
-                    .count() as u32;
             }
         }
         seen.film_sites += snap_c.scene_views().1.ground.iter().filter(|g| g.film > 0.0).count().min(1) as u32;

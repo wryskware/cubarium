@@ -209,7 +209,7 @@ impl LifeFeed {
             }
             Ok(())
         };
-        let common = [(0,&self.params),(1,&self.instances),(3,&self.lib),(4,&self.offsets),
+        let common = [(0,&self.params),(1,&self.instances),(3,&self.lib.buffer),(4,&self.offsets),
             (6,&self.cell_keys),(11,&self.prev_keys),(23,&self.original)];
         let mut write = common.to_vec();
         write.extend([(5,&self.cells),(19,&self.colours.rows_buf)]);

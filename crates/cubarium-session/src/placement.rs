@@ -57,8 +57,25 @@ impl HostedCpus {
     }
 
     pub fn place_presenter(&self) {
-        Self::place(&self.presenter);
+        if Self::place(&self.presenter) && !self.sim.is_empty() {
+            *OFF_PRESENTER.lock().unwrap_or_else(|e| e.into_inner()) = self.sim.clone();
+        }
     }
+}
+
+/// APP-PACE: the CPUs outside the presenter's reserve (the sim's share), recorded when a
+/// presenter is placed. Empty while none is: nothing moves then.
+static OFF_PRESENTER: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// APP-PACE: **move the calling thread off the presenter's reserve** (onto the sim's share of
+/// the CPUs) once a presenter has been placed; true when it moved. A thread spawned from the
+/// presenter inherits its few pinned CPUs: a helper that works for seconds at a time (the
+/// vine bakers, the cover looks' builds) calls this first, or it takes the CPUs the frames
+/// are drawn on. A thread whose work belongs beside the presenter (the plant revisions)
+/// does not call it and keeps the inherited mask.
+pub fn place_off_presenter() -> bool {
+    let cpus = OFF_PRESENTER.lock().map(|c| c.clone()).unwrap_or_default();
+    !cpus.is_empty() && HostedCpus::place(&cpus)
 }
 
 #[cfg(test)]
@@ -105,5 +122,31 @@ mod tests {
         });
         let revision = rx.recv_timeout(guard).unwrap();
         assert!(sim.iter().all(|cpu| !revision.contains(cpu)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_spawned_by_the_presenter_moves_off_its_reserve_onto_the_sim_share() {
+        let plan = HostedCpus::current(1);
+        if plan.sim.is_empty() { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            plan.place_presenter();
+            let presenter = pin::own_affinity().unwrap();
+            let (sim, presenter_set) = (plan.sim.clone(), plan.presenter.clone());
+            std::thread::spawn(move || {
+                let inherited = pin::own_affinity().unwrap();
+                let moved = place_off_presenter();
+                tx.send((presenter, presenter_set, inherited, moved, pin::own_affinity().unwrap(), sim)).unwrap();
+            });
+        });
+        let (presenter, presenter_set, inherited, moved, helper, sim) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        // Before the move the helper sat on the presenter's CPUs; after, on none of them.
+        assert_eq!(presenter, inherited);
+        assert!(moved);
+        let mut sim = sim;
+        sim.sort_unstable();
+        assert_eq!(helper, sim);
+        assert!(helper.iter().all(|cpu| !presenter_set.contains(cpu)));
     }
 }

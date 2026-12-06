@@ -332,6 +332,12 @@ impl Params {
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }
+        let table = registry::horizon();
+        let dump = table.dump(&registry::HorizonConfig::default())?;
+        md.push_str("\n**`light.*`** (HORIZON: where a torus's copies stop and the free camera's lowest tilt; `[light]` in the desktop config)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
         let table = registry::fine_render();
         let dump = table.dump(&std::collections::BTreeMap::from([("fine", registry::FineConfig::default())]))?;
         md.push_str("\n**`render.fine.*`** (opt-in fine-model presentation trial)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
@@ -367,6 +373,12 @@ impl Params {
         let table = registry::meadow_wind();
         let dump = table.dump(&std::collections::BTreeMap::from([("meadow", registry::MeadowWindConfig::default())]))?;
         md.push_str("\n**`render.meadow.*`** (the painted meadow's wind and sheen, free camera)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
+        for line in dump {
+            md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
+        }
+        let table = registry::rock_look();
+        let dump = table.dump(&std::collections::BTreeMap::from([("rock", registry::RockLookConfig::default())]))?;
+        md.push_str("\n**`render.rock.*`** (bare rock's cap-grain amounts and strata strength, free camera)\n\n| path | value | unit | range | what |\n| --- | --- | --- | --- | --- |\n");
         for line in dump {
             md.push_str(&format!("| `{}` | {} | {} | {} | {} |\n", line.path, line.value, line.row.unit, line.row.range, line.row.what));
         }

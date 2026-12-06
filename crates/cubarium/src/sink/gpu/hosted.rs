@@ -80,7 +80,7 @@ use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, plan::PlanTreatment};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, horizon::Bend, plan::PlanTreatment};
 
 #[path = "animal_poses.rs"]
 mod animal_poses;
@@ -550,13 +550,20 @@ impl PickMap {
         cubarium_gpu::wgpu_backend::render_core::camera::first_solid(o, d, reach, self.height, |x, y, z| self.solid_at(x, y, z)).0
     }
 
+    /// HORIZON: [`Self::march`] for a camera ray drawn under `bend`: how far along the drawn
+    /// ray it first meets the terrain as drawn (flat, the same as [`Self::march`]).
+    pub fn march_bent(&self, o: [f32; 3], d: [f32; 3], reach: f32, bend: Bend) -> Option<f32> {
+        cubarium_gpu::wgpu_backend::render_core::camera::first_solid_bent(o, d, reach, self.height, bend, |x, y, z| self.solid_at(x, y, z)).0
+    }
+
     /// Terrain depth along the perspective camera's centre line, including slice
-    /// cuts. A ray leaving a ring's strip cannot land on its implicit floor.
-    fn middle_ground(&self, cam: CoreCamera, size: (u32, u32)) -> Option<f32> {
+    /// cuts. A ray leaving a ring's strip cannot land on its implicit floor. HORIZON: the
+    /// terrain as drawn under `bend` (the shown frame's).
+    fn middle_ground(&self, cam: CoreCamera, size: (u32, u32), bend: Bend) -> Option<f32> {
         let view = cam.view(size);
         let (o, d) = (view.eye, view.forward);
-        let (hit, _) = cubarium_gpu::wgpu_backend::render_core::camera::first_solid(
-            o, d, view.rays.reach, view.visible_top(self.height) as u32, |x, y, z| self.solid_at(x, y, z));
+        let (hit, _) = cubarium_gpu::wgpu_backend::render_core::camera::first_solid_bent(
+            o, d, view.rays.reach, view.visible_top(self.height) as u32, bend, |x, y, z| self.solid_at(x, y, z));
         let t = hit?;
         let z = o[2] + t * d[2];
         (self.wrap_z || (0.0..self.depth as f32).contains(&z) || o[1] + t * d[1] > 1e-3).then_some(t)
@@ -1281,6 +1288,11 @@ struct FreeState {
     elevation_deg: f32,
     /// ORBIT-PIVOT: an orbit drag still waiting for the pick at its press pixel.
     grab: Option<GrabWait>,
+    /// ZOOM-LATCH: the nearest zoom the last wheel notch's anchor allowed, while that notch
+    /// moved the focus onto the ground it aimed at ([`Hosted::free_wheel_zoom`]); a held
+    /// notch ([`Hosted::free_wheel_zoom_held`]) zooms on about the same point. `None`:
+    /// the last notch zoomed about the focus as it was (sky, following, locked, orthographic).
+    wheel_hold: Option<f32>,
 }
 
 impl FreeState {
@@ -1303,6 +1315,7 @@ impl FreeState {
             locked: false,
             elevation_deg: 30.0,
             grab: None,
+            wheel_hold: None,
         }
     }
 }
@@ -1429,6 +1442,8 @@ struct Shared {
     /// VRAM-FIT: the free camera fit's log lines not yet taken by the app
     /// ([`Hosted::take_fit_notes`]).
     fit_notes: Mutex<Vec<String>>,
+    /// BLANK-START: the presenter's wait for the render core ([`CoreWait`]).
+    core_wait: Mutex<CoreWait>,
     generation: AtomicU64,
     baseline_s: std::sync::atomic::AtomicU32,
     quit: AtomicBool,
@@ -1459,6 +1474,9 @@ struct Shared {
     /// asked for, never a newer one of the same frame.
     pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// HORIZON: the newest shown free frame's bend (its strength and play area; flat on a
+    /// ring or a flat horizon): [`Shared::bend_for`] measures it from a camera's focus.
+    free_bend: Mutex<Bend>,
     /// Delivered camera and raster size only when its centre texel has a surface.
     wheel_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// CAM-COLLIDE: how far in front of that picture's eye its middle shows a plant or an
@@ -1553,7 +1571,51 @@ impl FailLog {
     }
 }
 
+/// BLANK-START: the first line of a wait for the render core, after this long.
+const CORE_WAIT_NOTE: Duration = Duration::from_secs(30);
+/// BLANK-START: then a line this often while it lasts.
+const CORE_WAIT_AGAIN: Duration = Duration::from_secs(60);
+
+/// BLANK-START: **how long the presenter has wanted the render core and not had it**, for the
+/// app's log: nothing for a wait under [`CORE_WAIT_NOTE`] (a warm start), then a line with
+/// the reason and every [`CORE_WAIT_AGAIN`] another, and one when the core comes after a wait
+/// that was told. Never a line a frame.
+#[derive(Debug, Default)]
+struct CoreWait {
+    since: Option<Instant>,
+    noted: Option<Instant>,
+}
+
+impl CoreWait {
+    /// Still waiting at `now`, for `reason`: the line to log, if one is due.
+    fn waiting(&mut self, now: Instant, reason: &str) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let waited = now.saturating_duration_since(since);
+        if waited < CORE_WAIT_NOTE || self.noted.is_some_and(|t| now.saturating_duration_since(t) < CORE_WAIT_AGAIN) {
+            return None;
+        }
+        self.noted = Some(now);
+        Some(format!(
+            "render core: the world has waited {:.0} s for its render core's pipelines, nothing drawn meanwhile: {reason}",
+            waited.as_secs_f64()
+        ))
+    }
+
+    /// Not (or no longer) waiting at `now`: the line to log when a told wait ended.
+    fn have(&mut self, now: Instant) -> Option<String> {
+        let since = self.since.take()?;
+        self.noted.take()?;
+        Some(format!("render core: ready after {:.0} s of waiting; the world is drawn", now.saturating_duration_since(since).as_secs_f64()))
+    }
+}
+
 impl Shared {
+    /// HORIZON: the bend of the newest shown free frame measured from `cam`'s focus: how the
+    /// land is drawn under that camera ([`Bend::bent`] world to drawn, [`Bend::unbent`] back).
+    fn bend_for(&self, cam: &CoreCamera) -> Bend {
+        self.free_bend.lock().map_or(Bend::default(), |b| b.centred([cam.focus[0], cam.focus[2]]))
+    }
+
     fn fail(&self, e: anyhow::Error) {
         let text = format!("{e:#}");
         // VRAM-FIT-3: an error that persists (the presenter fails every pass) is printed
@@ -2057,6 +2119,7 @@ impl Shared {
         look.shadow_ground_mask = self.cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(self.cfg.light.image_aa);
         look.shadow_hold_tiles = self.cfg.light.shadow_hold_tiles;
+        look.horizon = crate::sink::gpu::voxel::horizon_of(&self.cfg.light);
         look.shadow_swap_painted = self.cfg.light.shadow_swap_painted;
 
         if self.cfg.light.figure_sun_per_cube {
@@ -2067,6 +2130,10 @@ impl Shared {
         }
         if let Err(e) = self.cfg.render.apply_meadow(&mut look) {
             eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
+        }
+        match self.cfg.render.rock_draw() {
+            Ok(rock) => look.rock = rock,
+            Err(e) => eprintln!("cubarium: [render.rock]: {e:#}; bare rock keeps its default look"),
         }
         look
     }
@@ -2182,6 +2249,29 @@ impl Shared {
             }
         }
         let core_usable = matches!(core, None | Some(CoreWarm::Ready(_) | CoreWarm::Failed));
+        // BLANK-START: a world drawn through the core waits on it: its build may not stay at
+        // the warm-up's lowered priority, and a long wait is said in the app's log, with why.
+        {
+            let now = Instant::now();
+            let mut wait = self.core_wait.lock().unwrap_or_else(|e| e.into_inner());
+            let line = if free_asked && !core_usable {
+                if matches!(core, Some(CoreWarm::Building)) {
+                    warm::hurry("the world waits for the render core");
+                }
+                let reason = match core {
+                    Some(CoreWarm::Building) => "they are being compiled (a cold driver shader cache takes minutes)",
+                    Some(CoreWarm::Missing) if !st.ready => "the world is not ready to draw yet",
+                    _ => "nobody has taken on their build",
+                };
+                wait.waiting(now, reason)
+            } else {
+                wait.have(now)
+            };
+            drop(wait);
+            if let Some(line) = line {
+                warm::note(line);
+            }
+        }
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
@@ -2517,6 +2607,12 @@ impl Shared {
             if let Ok(mut s) = self.free_shown.lock() {
                 *s = Some((meta.cam, meta.size));
             }
+            // HORIZON: the bend that frame was drawn under (the render core's own rule,
+            // `RenderCore::bend`: a torus only, its larger side, from the drawn focus).
+            let side = self.pick.lock().ok().and_then(|m| m.as_ref().filter(|m| m.wrap_z).map(|m| m.width.max(m.depth)));
+            if let Ok(mut b) = self.free_bend.lock() {
+                *b = side.map_or(Bend::default(), |side| meta.look.horizon.bend(side as f32, [meta.cam.focus[0], meta.cam.focus[2]]));
+            }
             st.last_free_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
@@ -2763,6 +2859,7 @@ impl Shared {
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
+            let sched_before = creates.as_ref().and_then(|_| thread_sched());
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
             // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
             // core) counts; the request is answered only by a frame read back, never dropped.
@@ -2771,7 +2868,8 @@ impl Shared {
                 st.sink.free_set_counting(true);
             }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            tried = if !sub.refused {
+            let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
+            tried =if !sub.refused {
                 pace::Try::Began
             } else if st.free_flight.in_flight() >= free_cam::FREE_RING {
                 pace::Try::FlightFull
@@ -2794,13 +2892,65 @@ impl Shared {
                 let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                 let c = &sub.cpu;
                 let rebuild = st.sink.core.as_ref().map(|(core, _)| core.shadow_rebuild()).unwrap_or_default();
-                eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                // PRESENTER-LEAN: the vine bricks this picture scanned, and the vine lists built.
+                let vine_builds = st.sink.core.as_ref().map_or((0, 0), |(core, _)| core.vine_builds());
+                let fine = st.sink.core.as_ref().and_then(|(core, _)| core.fine_stats());
+                let vine_meter = st.sink.core.as_ref().map(|(core, _)| core.vine_meter()).unwrap_or_default();
+                let mut meter = serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
                     "shadow_rebuild":rebuild.in_progress,"shadow_rebuild_started":rebuild.started,"shadow_rebuild_swapped":rebuild.swapped,
-                    "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    "uploads_ms":c.uploads_ms,"upload_record_ms":c.upload_record_ms,"feed_ms":c.feed_ms,"world_tick":sub.world_tick,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    // PIC-FINE: the fine models' host share, the fine pass's prepare (inside
+                    // `record_ms`) and what it drew.
+                    "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),
+                    "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
-                    "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
+                    "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
+                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds,
+                    // VINE-PICK: copies admitted, whether everything was, and the totals held.
+                    "vine_admitted":st.sink.vine_presenter.counts.admitted,"vine_full":st.sink.vine_presenter.counts.full,
+                    "vine_quads":st.sink.vine_presenter.counts.submitted_quads,"vine_demoted":st.sink.vine_presenter.counts.demoted});
+                // PIC-VINES: the vine part of prepare_fine (choice, set on the core), the draw
+                // calls the vine pass records, the vine buffers made so far and the set's work
+                // (a second object: one `json!` this long passes the macro's recursion limit).
+                let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
+                    "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
+                    "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                // FINE-SPIKE: where the fine models' share went this picture.
+                let l = st.sink.fine_laps;
+                let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,
+                    "puts_ms":l.puts_ms,"puts":l.puts,"put_bytes":l.put_bytes,"live":l.live_ms,"animals":l.animals_ms,
+                    "instances":l.instances_ms,"cover_instances":l.cover_instances_ms,"set":l.set_ms}});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), laps) {
+                    m.extend(v);
+                }
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
+                    m.extend(v);
+                }
+                // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
+                #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
+                let mut rtx = serde_json::json!({"rec_inputs_ms":c.inputs_ms,"rec_sun_ms":c.sun_ms});
+                #[cfg(feature = "rtx")]
+                // The latest sync, the first build's steps (drawn with the march) included.
+                if let (Some(b), Some(r)) = (st.sink.core.as_ref().and_then(|(core, _)| core.hardware_sun_build()), rtx.as_object_mut()) {
+                    let b = serde_json::json!({"rtx_drawn":u8::from(sub.rtx.is_some()),"rtx_built":u8::from(b.built),"rtx_blas":b.blas,"rtx_stop_blas":b.stop_blas,
+                        "rtx_stop_chunks":b.stop_chunks,"rtx_slots_written":b.slots_written,"rtx_instances":b.instances,
+                        "rtx_stop_ms":b.stop_ms,"rtx_wall_ms":b.wall_ms,"rtx_gpu_ms":if b.gpu_ms.is_finite() { b.gpu_ms } else { -1.0 },
+                        "rtx_pending":b.pending,"rtx_deferred":b.deferred,"rtx_triangles":b.triangles,
+                        "rtx_slots_ms":b.slots_ms,"rtx_encode_ms":b.encode_ms,"rtx_submit_ms":b.submit_ms});
+                    if let serde_json::Value::Object(b) = b { r.extend(b); }
+                }
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), rtx) {
+                    m.extend(v);
+                }
+                eprintln!("RENDER_METER {meter}");
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
@@ -2971,9 +3121,15 @@ impl Shared {
                 Some(_) => {}
             }
         }
-        let view = cam.view(size);
+        // HORIZON: figures are drawn where the bend puts them; their depths and pixels are the
+        // drawn points' (the surface depth is the drawn surface's).
+        let bend = self.bend_for(cam);
+        let view = cam.view(size).with_bend(bend);
         let (eye, fwd) = (cam.eye(), view.forward);
-        let depth = |p: [f32; 3]| (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2];
+        let depth = |p: [f32; 3]| {
+            let p = bend.bent(p);
+            (p[0] - eye[0]) * fwd[0] + (p[1] - eye[1]) * fwd[1] + (p[2] - eye[2]) * fwd[2]
+        };
         // A voxel's size in pixels at depth `d`.
         let voxel_px = |d: f32| {
             size.1 as f32 / cam.picture_height()
@@ -2990,7 +3146,8 @@ impl Shared {
         let k = size.1 as f32 / cam.picture_height();
         let perspective = matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. });
         let may_reach = |c: [f32; 3], r: f32| {
-            let v = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+            let b = bend.bent(c);
+            let v = [b[0] - o[0], b[1] - o[1], b[2] - o[2]];
             let along = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
             let perp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - along * along).max(0.0).sqrt();
             let px_vox = if perspective { (depth(c) + r).max(0.25) / (k * cam.zoom) } else { 1.0 / k };
@@ -3001,7 +3158,7 @@ impl Shared {
             cam.focus,
             z_period,
             q,
-            |p| view.project(p, size).map(|s| ([s[0], s[1]], depth(p))),
+            |p| view.project_drawn(p, size).map(|s| ([s[0], s[1]], depth(p))),
             |d| radius + 0.5 * voxel_px(d),
             |d| surface.is_none_or(|s| d <= s + FIGURE_FRONT_SLACK),
             may_reach,
@@ -3193,6 +3350,7 @@ impl Hosted {
             error: Mutex::new(None),
             fail_log: Mutex::new(FailLog::default()),
             fit_notes: Mutex::new(Vec::new()),
+            core_wait: Mutex::new(CoreWait::default()),
             generation: AtomicU64::new(0),
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
@@ -3206,6 +3364,7 @@ impl Hosted {
             free_pick: Mutex::new(None),
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
+            free_bend: Mutex::new(Bend::default()),
             wheel_shown: Mutex::new(None),
             wheel_seen: Mutex::new(None),
             wheel_sees: AtomicBool::new(true),
@@ -3507,10 +3666,12 @@ impl Hosted {
     pub fn free_orbit_begin(&self, at: Option<(u32, u32)>) {
         let pick = self.free_pick();
         let wraps = self.free_wraps();
+        let bend = self.free_bend();
         self.with_free(|fs| {
             fs.grab = None;
             let fixed = fs.follow.is_some() || wraps.is_none();
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = bend;
             let found = match at {
                 Some(at) if !fixed && r.lock.is_none() => pick.and_then(|p| p.pivot_for(at)),
                 _ => Some(None),
@@ -3542,9 +3703,11 @@ impl Hosted {
     fn settle_grab(&self, turn: (f32, f32), last: bool) {
         let pick = self.free_pick();
         let wraps = self.free_wraps();
+        let bend = self.free_bend();
         self.with_free(|fs| {
             let fixed = fs.follow.is_some() || wraps.is_none();
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = bend;
             let Some(mut g) = fs.grab.take() else {
                 r.drag_orbit(turn.0, turn.1);
                 return;
@@ -3560,6 +3723,12 @@ impl Hosted {
                 None => fs.grab = Some(g),
             }
         });
+    }
+
+    /// HORIZON: the bend the newest free frame was drawn under (its strength; flat before
+    /// one, on a ring, or with a flat horizon).
+    fn free_bend(&self) -> Bend {
+        self.shared.free_bend.lock().map_or(Bend::default(), |b| *b)
     }
 
     /// The ways the world shown repeats (`None` before one is shown).
@@ -3584,13 +3753,15 @@ impl Hosted {
         let shown = self.shared.wheel_shown.lock().ok().and_then(|s| *s);
         let seen = self.shared.wheel_seen.lock().ok().and_then(|s| *s).filter(|_| self.shared.wheel_sees.load(Ordering::Relaxed));
         let map = self.pick_map();
+        let shape = self.free_bend();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = shape;
             if fs.follow.is_none() && r.lock.is_none() && fs.perspective
                 && let Some((cam, size)) = shown
                 && matches!(cam.projection, cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { .. })
                 && let Some(m) = map
-                && let Some(distance) = match (m.middle_ground(cam, size), seen) {
+                && let Some(distance) = match (m.middle_ground(cam, size, self.shared.bend_for(&cam)), seen) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }
@@ -3605,8 +3776,30 @@ impl Hosted {
                     _ => ZOOM_MIN,
                 };
                 r.zoom_to_ground_near(cam, distance, factor, m.wraps(), nearest);
+                fs.wheel_hold = Some(nearest);
             } else {
                 r.zoom_by(factor);
+                fs.wheel_hold = None;
+            }
+        });
+    }
+
+    /// ZOOM-LATCH (Wrysk, 2026-12-05: the zoom "takes the new raycast point (or object) as the
+    /// reference anchor and gets all glitchy"): a wheel notch of a gesture already running. The
+    /// view calls this instead of [`Self::free_wheel_zoom`] while the pointer is still and the
+    /// wheel has not gone quiet (`game/world/world_view.gd`, `ZOOM_ANCHOR_MOVE_PX` and
+    /// `ZOOM_ANCHOR_QUIET_S`). It zooms about the anchor the gesture's first notch picked, which
+    /// that notch made the focus, and does not aim again, so neither the ease's lag nor a plant
+    /// or an animal coming into the middle moves it. With no anchor held (the first notch found
+    /// no ground, or the view is following, locked or orthographic) it is a plain zoom about
+    /// the focus, as such a first notch was.
+    pub fn free_wheel_zoom_held(&self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 { return; }
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut() else { return };
+            match fs.wheel_hold {
+                Some(nearest) if fs.follow.is_none() && r.lock.is_none() && fs.perspective => r.zoom_held(factor, nearest),
+                _ => r.zoom_by(factor),
             }
         });
     }
@@ -3630,18 +3823,23 @@ impl Hosted {
         let pick = self.free_pick();
         let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
         let wraps = map.as_ref().map(|m| m.wraps()).unwrap_or_default();
+        let shape = self.free_bend();
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut() else { return };
+            r.bend = shape;
             let (cam, size) = shown.unwrap_or_else(|| (r.camera(), fs.drawn));
             let q = [at.0, at.1];
             let px = (at.0 >= 0.0 && at.1 >= 0.0).then(|| (at.0 as u32, at.1 as u32));
-            let surface = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
+            // HORIZON: the point drawn under the press, as the world point it is of.
+            let bend = shape.centred([cam.focus[0], cam.focus[2]]);
+            let drawn = match pick.filter(|p| Some(p.at) == px && p.cam == cam && p.size == size) {
                 Some(p) => p.surface_point(),
                 None => map.as_ref().and_then(|m| {
                     let (o, d, reach) = cam.ray(q, size);
-                    m.march(o, d, reach).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
+                    m.march_bent(o, d, reach, bend).map(|t| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t])
                 }),
             };
+            let surface = drawn.map(|p| bend.unbent(p));
             r.pan_grab_from(cam, q, surface, size, wraps);
         });
     }
@@ -3650,10 +3848,12 @@ impl Hosted {
     /// goes under it. Stops following.
     pub fn free_pan_to(&self, at: (f32, f32)) {
         if at.0.is_finite() && at.1.is_finite() {
+            let bend = self.free_bend();
             self.with_free(|fs| {
                 fs.follow = None;
                 let size = fs.drawn;
                 if let Some(r) = fs.rig.as_mut() {
+                    r.bend = bend;
                     r.pan_to([at.0, at.1], size);
                 }
             });
@@ -3688,9 +3888,11 @@ impl Hosted {
             return;
         }
         let mut ray = None;
-        self.with_rig(|r, size| ray = Some(r.middle_ray(size)));
+        self.with_rig(|r, size| ray = Some((r.middle_ray(size), r.target.focus)));
         let map = self.shared.pick.lock().ok().and_then(|p| p.clone());
-        let depth = ray.zip(map).and_then(|((o, d, reach), m)| m.march(o, d, reach));
+        // HORIZON: the surface the middle shows as drawn (its distance along the drawn ray).
+        let shape = self.free_bend();
+        let depth = ray.zip(map).and_then(|(((o, d, reach), f), m)| m.march_bent(o, d, reach, shape.centred([f[0], f[2]])));
         self.with_free(|fs| {
             fs.follow = None;
             if let Some(r) = fs.rig.as_mut() {
@@ -3886,7 +4088,7 @@ impl Hosted {
         // The animal's lap nearest the focus (x always, z on a torus).
         let p = wraps.nearest(cam.focus, p);
         let p = [p[0], p[1] + 0.5, p[2]];
-        let s = cam.view(size).project(p, size)?;
+        let s = cam.view(size).with_bend(self.shared.bend_for(&cam)).project_drawn(p, size)?;
         Some((s[0], s[1]))
     }
 
@@ -3900,12 +4102,14 @@ impl Hosted {
         let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
         let wraps = self.shared.pick.lock().ok()?.as_ref()?.wraps();
         let p = wraps.nearest(cam.focus, p);
-        let view = cam.view(size);
-        let depth: f32 = (0..3).map(|i| (p[i] - view.rays.origin[i]) * view.forward[i]).sum();
+        // HORIZON: where the point is drawn, so a marker sits on the land drawn under it.
+        let view = cam.view(size).with_bend(self.shared.bend_for(&cam));
+        let drawn = view.bend.bent(p);
+        let depth: f32 = (0..3).map(|i| (drawn[i] - view.rays.origin[i]) * view.forward[i]).sum();
         if depth <= 0.0 {
             return None;
         }
-        let s = view.project(p, size)?;
+        let s = view.project_drawn(p, size)?;
         Some((s[0], s[1]))
     }
 
@@ -4136,8 +4340,13 @@ impl Hosted {
 
     /// VRAM-FIT: the free camera fit's log lines since the last call (the first fault of an
     /// episode, each step change, each recovery): the app prints them to its log.
+    /// BLANK-START: also the render warm-up's and the render core's lines (a build begun,
+    /// finished, failed or discarded; a compile set back from the lowered priority; a long
+    /// wait for the core, with why), which are the process's, so the app's log has them.
     pub fn take_fit_notes(&self) -> Vec<String> {
-        self.shared.fit_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
+        let mut notes = self.shared.fit_notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
+        notes.extend(super::warm::take_notes());
+        notes
     }
 
     /// What the presenter has spent so far.
@@ -5472,6 +5681,51 @@ fn meter_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
 }
 
+/// PIC-STARVE (measurement): the calling thread's scheduler counters from procfs, read around
+/// a picture so a slow one tells working (`run_ns` grows) from waiting for a CPU while runnable
+/// (`wait_ns`), from blocking (neither), and says whether it moved cores. Linux only; `None`
+/// elsewhere or when procfs is unreadable.
+#[derive(Clone, Copy, Debug, Default)]
+struct ThreadSched {
+    run_ns: u64,
+    wait_ns: u64,
+    migrations: u64,
+    involuntary: u64,
+    cpu: u32,
+}
+
+fn thread_sched() -> Option<ThreadSched> {
+    let ss = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut ss = ss.split_whitespace().map(|x| x.parse::<u64>().ok());
+    let (run_ns, wait_ns) = (ss.next()??, ss.next()??);
+    let sched = std::fs::read_to_string("/proc/thread-self/sched").unwrap_or_default();
+    let field = |key: &str| {
+        sched.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == key).then(|| v.trim().parse::<u64>().ok()).flatten()
+        })
+    };
+    // `stat`'s 39th field (the CPU it last ran on), counted after the name's closing ')'.
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap_or_default();
+    let cpu = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(36)?.parse().ok()).unwrap_or(u32::MAX);
+    Some(ThreadSched {
+        run_ns,
+        wait_ns,
+        migrations: field("se.nr_migrations").unwrap_or(0),
+        involuntary: field("nr_involuntary_switches").unwrap_or(0),
+        cpu,
+    })
+}
+
+/// The meter's fields for a picture between two [`thread_sched`] reads.
+fn sched_fields(before: Option<ThreadSched>, after: Option<ThreadSched>) -> serde_json::Value {
+    let (Some(b), Some(a)) = (before, after) else { return serde_json::json!({}) };
+    serde_json::json!({"thread_cpu_ms": a.run_ns.saturating_sub(b.run_ns) as f64 / 1e6,
+        "runq_ms": a.wait_ns.saturating_sub(b.wait_ns) as f64 / 1e6,
+        "migrations": a.migrations.saturating_sub(b.migrations), "involuntary": a.involuntary.saturating_sub(b.involuntary),
+        "cpu_from": b.cpu, "cpu_to": a.cpu})
+}
+
 /// RB-PACK: one pack's event, with its phases ([`crate::sink::gpu::pack_timer`], ms; `#`
 /// names are counts) when the laps are on, so the bench reads each window's phase medians.
 /// RF-SWITCH 4b: one fed version's encoder as a `RENDER_METER` `encoder` event (the bench's
@@ -5516,6 +5770,51 @@ fn meter_pack(ms: f64) {
 #[cfg(test)]
 #[path = "present_pace_independent.rs"]
 mod present_pace_independent;
+
+#[cfg(test)]
+mod core_wait_tests {
+    use super::{CORE_WAIT_AGAIN, CORE_WAIT_NOTE, CoreWait};
+    use std::time::{Duration, Instant};
+
+    /// BLANK-START: **a long wait for the render core reaches the app's log with its reason,
+    /// at a bounded rate, and its end does too.** A presenter pass every 8 ms for three
+    /// minutes of waiting: nothing before 30 s (a warm start says nothing), the first line at
+    /// 30 s naming the reason, then one a minute (lines at 30, 90 and 150 s); the core's
+    /// arrival then gives one "ready" line, and a second arrival none. A short wait that ends
+    /// before 30 s logs nothing at all, and a later wait's clock starts afresh.
+    #[test]
+    fn a_long_core_wait_is_logged_with_its_reason_at_a_bounded_rate() {
+        let t0 = Instant::now();
+        let pass = Duration::from_millis(8);
+        let mut wait = CoreWait::default();
+        let mut lines = Vec::new();
+        let passes = (180_000 / 8) as u32;
+        for i in 0..passes {
+            if let Some(l) = wait.waiting(t0 + pass * i, "they are being compiled") {
+                lines.push((pass * i, l));
+            }
+        }
+        let at: Vec<u64> = lines.iter().map(|(t, _)| t.as_secs()).collect();
+        assert_eq!(at, vec![30, 90, 150], "lines at {at:?}: {lines:?}");
+        assert_eq!(CORE_WAIT_NOTE, Duration::from_secs(30));
+        assert_eq!(CORE_WAIT_AGAIN, Duration::from_secs(60));
+        assert!(lines.iter().all(|(_, l)| l.contains("they are being compiled")), "the reason is named: {lines:?}");
+        assert!(lines[0].1.contains("30 s"), "the first line says how long: {}", lines[0].1);
+        let end = t0 + pass * passes;
+        let ready = wait.have(end).expect("a told wait's end is logged");
+        assert!(ready.contains("ready after 180 s"), "{ready}");
+        assert_eq!(wait.have(end), None, "the end is logged once");
+
+        // A short wait, then a long one: the long one's clock starts at its own beginning.
+        let t1 = end + Duration::from_secs(5);
+        assert_eq!(wait.waiting(t1, "short"), None);
+        assert_eq!(wait.waiting(t1 + Duration::from_secs(29), "short"), None);
+        assert_eq!(wait.have(t1 + Duration::from_secs(29)), None, "an untold wait ends silently");
+        let t2 = t1 + Duration::from_secs(100);
+        assert_eq!(wait.waiting(t2, "long"), None, "a new wait starts its own clock");
+        assert!(wait.waiting(t2 + Duration::from_secs(30), "long").is_some());
+    }
+}
 
 #[cfg(test)]
 mod fail_log_tests {

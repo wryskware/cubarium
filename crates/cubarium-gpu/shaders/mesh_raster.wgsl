@@ -24,8 +24,17 @@ struct RasterCam {
     vp: mat4x4<f32>,     // the core's view-projection (`CoreView::view_proj`, z 0..1)
     info: vec4<f32>,     // ring width; visible top; height; depth (voxels)
     opts: vec4<u32>,     // x: the plant pass draws the dry plant cells (bit 0)
+    bend: vec4<f32>,     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
 }
 @group(0) @binding(0) var<uniform> rc: RasterCam;
+
+// HORIZON: world point `p`'s clip position `c` (`rc.vp` of it) as the bend draws it: the point
+// lowered by k max(0, d - flat)^2, d its ground distance from the focus (`horizon::Bend`; a
+// view-space bend, the cell is unmoved).
+fn msBent(c: vec4<f32>, p: vec3<f32>) -> vec4<f32> {
+    let e = max(length(p.xz - rc.bend.xy) - rc.bend.w, 0.0);
+    return c - (rc.bend.z * e * e) * rc.vp[1];
+}
 
 struct Lap {
     lap: vec4<f32>,      // x: which copy of the ring, whole laps of x; on a torus y: whole laps
@@ -47,7 +56,7 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) k: u32) -> VOut {
     var o: VOut;
     var p = pos + vec3(lapU.lap.x * rc.info.x, 0.0, 0.0);
     if (WRAP_Z) { p.z += lapU.lap.y * rc.info.w; }
-    var c = rc.vp * vec4(p, 1.0);
+    var c = msBent(rc.vp * vec4(p, 1.0), p);
     c.z = c.w - c.z;
     o.pos = c;
     o.p = p;
@@ -132,7 +141,10 @@ fn mrGlyphCell(c: vec3<i32>) -> bool {
     return !solidV(v) && drawnCell(partOf(v));
 }
 
-// Draw rows followed by a table sorted by unwrapped covered cell.
+// PIC-VINES: the copy table (`mesh_core/vines.rs`): copy rows (x, y, z, weight << 2: a vine
+// copy's place and fade weight in 1/256), then from `rc.opts.y` to `rc.opts.z` a hash of
+// coverage rows (x, y, z, slot << 2 | sides: an unwrapped cell that side A (1), side B (2) or
+// both of copy `slot`'s meshes cover; -1 never written, -2 removed). A cell may have several.
 @group(3) @binding(2) var<storage, read> vineCopies: array<vec4<i32>>;
 
 fn vineRank(px: vec2<f32>) -> u32 {
@@ -145,21 +157,33 @@ fn vineSide(px: vec2<f32>, flags: i32) -> u32 {
     let threshold = vineRank(px) * 16u + 8u;
     return select(0u, 1u, threshold < u32(flags >> 2));
 }
+// The ranks a copy's covering sides hold at its weight: rank n is side B's when 16 n + 8 is
+// below the weight (`vines.rs`'s `side_ranks`).
+fn vineRanks(weight: i32, sides: u32) -> u32 {
+    let sideB = (1u << u32(clamp((weight + 7) / 16, 0, 16))) - 1u;
+    return select(0u, sideB ^ 0xffffu, (sides & 1u) != 0u) | select(0u, sideB, (sides & 2u) != 0u);
+}
+// The hash's first row for a cell (`vines.rs`'s `cell_slot`), `bits` its size's log2.
+fn vineSlot(c: vec3<i32>, bits: u32) -> u32 {
+    let u = bitcast<vec3<u32>>(c);
+    let h = (u.x * 73856093u) ^ (u.y * 19349663u) ^ (u.z * 83492791u);
+    return (h * 0x9E3779B1u) >> (32u - bits);
+}
 fn vineReplaces(c: vec3<i32>, px: vec2<f32>) -> bool {
-    var lo = rc.opts.y;
-    var hi = rc.opts.z;
-    while (lo < hi) {
-        let m = (lo + hi) / 2u;
-        let q = vineCopies[m].xyz;
-        let less = q.x < c.x || (q.x == c.x && (q.y < c.y || (q.y == c.y && q.z < c.z)));
-        if (less) { lo = m + 1u; } else { hi = m; }
+    let base = rc.opts.y;
+    let size = rc.opts.z - rc.opts.y;
+    let mask = size - 1u;
+    var at = vineSlot(c, countTrailingZeros(size));
+    var ranks = 0u;
+    for (var probe = 0u; probe < size; probe++) {
+        let row = vineCopies[base + at];
+        if (row.w == -1) { break; }
+        if (row.w >= 0 && all(row.xyz == c)) {
+            ranks |= vineRanks(vineCopies[u32(row.w) >> 2u].w >> 2u, u32(row.w) & 3u);
+        }
+        at = (at + 1u) & mask;
     }
-    var replace = false;
-    if (lo < rc.opts.z) {
-        let row = vineCopies[lo];
-        replace = all(row.xyz == c) && (u32(row.w) & (1u << vineRank(px))) != 0u;
-    }
-    return replace;
+    return (ranks & (1u << vineRank(px))) != 0u;
 }
 
 @fragment
@@ -216,7 +240,7 @@ fn vsVine(@location(0) packed: vec2<u32>, @builtin(vertex_index) vertex: u32) ->
     corner[(a+2)%3] += select(uv.x,uv.y,n[a] > 0) * cube;
     var out: VineVertex;
     out.p = vec3<f32>(row.xyz) + vec3<f32>(corner) * 0.125;
-    out.pos = rc.vp * vec4(out.p,1.0);
+    out.pos = msBent(rc.vp * vec4(out.p,1.0), out.p);
     out.pos.z = out.pos.w - out.pos.z;
     out.cell = row.xyz + vec3<i32>(q / 8u);
     let plane = (corner[a] - select(0u,1u,n[a]>0)) & 7u;

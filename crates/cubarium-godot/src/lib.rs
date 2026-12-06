@@ -555,6 +555,20 @@ impl CubariumSession {
         self.session.command(Command::SetSpeed(speed));
     }
 
+    /// LOAD-HOLD: hold the world still while the view loads (`on`), or let it go on as its
+    /// pause and speed say (`false`). Separate from `pause()`: the player's pause and speed
+    /// are untouched, and the shell alone sets and clears it (`Session::set_view_hold`).
+    #[func]
+    fn set_view_hold(&self, on: bool) {
+        self.session.set_view_hold(on);
+    }
+
+    /// Whether `set_view_hold` holds the world now.
+    #[func]
+    fn view_held(&self) -> bool {
+        self.session.view_held()
+    }
+
     /// Pause, and advance exactly `n` ticks.
     #[func]
     fn step(&self, n: i64) {

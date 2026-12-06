@@ -54,11 +54,13 @@ mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
 pub use registry::registry;
+mod pigment;
+pub use pigment::Pigment;
 mod layers;
 #[cfg(test)]
 mod grow2_cover_cache_tests;
 #[cfg(test)]
-mod seed_marks_tests;
+mod sprout_arming_tests;
 #[cfg(test)]
 mod overtop_covers_tests;
 #[cfg(test)]
@@ -177,7 +179,7 @@ pub use cubarium_voxel::{DT, TICK_HZ};
 
 /// The latticevine face cover (D15 Revision 2): see [`cover`].
 pub use cover::{
-    Cover, CoveredFace, Face, FaceDir, FaceDraw, RenderCover, SpurPhase, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
+    Cover, CoveredFace, Face, FaceDir, FaceDraw, RenderCover, SpurPhase, cover_whole_switch, Vine, VineConfig, VineId, VineSeed, WALL_CELL,
     face_eligible, face_light, vine_seed_package,
 };
 
@@ -778,14 +780,13 @@ pub struct Ground {
     /// energy comes from a consumer's own books rather than from a species'
     /// `energy_density`, and a cap here would be a second knob with nothing measuring it.
     pub carrion_energy: f64,
-    /// The species and tick of the latest seed **landing** here: what the D5
-    /// seed mark reads as "recent" ([`Ground::seed_mark`]). A cohort's `bin_start_tick`
-    /// cannot say this — a bin is hours wide — so the landing path writes it.
+    /// The species and tick of the latest seed **landing** here, which the landing path
+    /// writes (a cohort's `bin_start_tick` is hours wide). Nothing draws it: seed marks are
+    /// gone (Wrysk, 2026-12-05, "get rid of seeds"); it stays as saved state.
     pub last_landing: Option<(Species, u64)>,
     /// The species this site's bank will **sprout at its next check**: its
     /// gates passed and it won the lottery at the last check, and it germinates at the
-    /// next one if they still pass. A one-check delay, so the presenter reads a flag and
-    /// evaluates no gate per frame.
+    /// next one if they still pass: a one-check delay.
     ///
     /// The **plant's** arm ([`FaceLayer::Plant`]); a fungus has its own,
     /// [`Ground::sprouting_fungus`], since each place runs its own lottery.
@@ -868,28 +869,6 @@ impl Ground {
     /// The latticevine seed banked here, organic matter.
     pub fn vine_seed_organic(&self) -> f64 {
         self.vine_seeds.map_or(0.0, |l| l.organic)
-    }
-
-    /// The species whose D5 seed mark this site shows at `tick`, if any ("draw only recent
-    /// seeds and about to sprout ones"): the species about
-    /// to sprout, or else the species of a landing within
-    /// [`FloraConfig::seed_mark_recent_s`] — and in either case only while the bank still
-    /// holds that species' seed. A bank that is simply waiting shows nothing.
-    pub fn seed_mark(&self, tick: u64, config: &FloraConfig) -> Option<Species> {
-        let held = |sp: Species| {
-            self.seeds
-                .iter()
-                .any(|c| c.species == sp && c.organic > 0.0)
-        };
-        // The plant's arm first, then the fungus's.
-        if let Some(sp) = self.sprouting.filter(|&sp| held(sp)).or(self.sprouting_fungus.filter(|&sp| held(sp))) {
-            return Some(sp);
-        }
-        let recent = (config.seed_mark_recent_s * f64::from(TICK_HZ)).round() as u64;
-        match self.last_landing {
-            Some((sp, at)) if tick.saturating_sub(at) <= recent && held(sp) => Some(sp),
-            _ => None,
-        }
     }
 
     /// The organic matter this site's seed bank holds of one species: what germination
@@ -1556,6 +1535,17 @@ pub struct SpeciesConfig {
     /// by what it holds). Latticevine nectar does not read this: it is mineral-free.
     #[serde(default)]
     pub nectar_mineral_fraction: f64,
+    /// **The pigment its nectar carries** (BELLWING-PIGMENT, Wrysk 2026-12-05: "Pigment is a
+    /// property of each nectar plant"): `None` for a nectar without colour. A nectar feeder
+    /// that takes up pigment ([`crate::Pigment`]) gains this one in proportion to the nectar it
+    /// drinks times [`SpeciesConfig::nectar_pigment_strength`]. Magenta for the bloomcrown,
+    /// amber for the lanternberry, none for every other species. Never changes the nectar.
+    #[serde(default)]
+    pub nectar_pigment: Option<crate::Pigment>,
+    /// **The strength of that pigment** (BELLWING-PIGMENT): a unit of this nectar counts as
+    /// this many units of full-strength pigment nectar. 0 is none, whatever the pigment.
+    #[serde(default)]
+    pub nectar_pigment_strength: f64,
     /// **Fruit** (F3, the roster brief's Brief F3; predation-and-flight §3.7): organic
     /// matter an adult stand moves from its reserve into its [`Stand::fruit`] stock per
     /// second, in daylight only, until the stock reaches [`SpeciesConfig::fruit_cap`].
@@ -2246,6 +2236,9 @@ impl SpeciesConfig {
             nectar_per_s: 0.0,
             nectar_cap: 0.0,
             nectar_mineral_fraction: 0.0,
+            // BELLWING-PIGMENT: no colour in nectar but the bloomcrown's and the lanternberry's.
+            nectar_pigment: None,
+            nectar_pigment_strength: 0.0,
             // F3: no species but lanternberry makes fruit ([`SpeciesConfig::lanternberry`]).
             fruit_per_s: 0.0,
             fruit_cap: 0.0,
@@ -2408,6 +2401,10 @@ impl SpeciesConfig {
             nectar_per_s: 1e-4,
             nectar_cap: 0.005,
             nectar_mineral_fraction: 0.01,
+            // BELLWING-PIGMENT (Wrysk 2026-12-05): its nectar is the magenta pigment's, at full
+            // strength.
+            nectar_pigment: Some(crate::Pigment::Magenta),
+            nectar_pigment_strength: 1.0,
             // BLOOMCROWN-FRUIT (Wrysk 2026-10-22, "yeah 1 is most like what i imagined": the
             // swelling heart, one big fruit per plant at pineapple scale; the values are the
             // pitch's §3, `design/7_Research/bloomcrown-fruit-2026-10-22/pitch.md`, on the
@@ -3420,6 +3417,10 @@ impl SpeciesConfig {
             nectar_per_s: 1e-4,
             nectar_cap: 0.005,
             nectar_mineral_fraction: 0.01,
+            // BELLWING-PIGMENT (Wrysk 2026-12-05, "amber 2a"): its nectar is the amber pigment's,
+            // at full strength.
+            nectar_pigment: Some(crate::Pigment::Amber),
+            nectar_pigment_strength: 1.0,
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 3.0,
@@ -3752,8 +3753,7 @@ pub struct FloraConfig {
     pub plant_slice_tile: u32,
     /// **Whether a passing bank waits one check before it sprouts**: `true`,
     /// the shipped rule — the check that finds the gates passing draws the lottery and
-    /// **arms** the site ([`Ground::sprouting`], what the D5 seed mark reads as "about to
-    /// sprout"), and the next check germinates the armed species if it still passes.
+    /// **arms** the site ([`Ground::sprouting`]), and the next check germinates the armed species if it still passes.
     /// `false` germinates at the check that finds it passing, the pre-SM rule, for a
     /// fixture whose subject is not the bank's clock
     /// ([`FloraConfig::drop_seeds_checked_each_tick`]).
@@ -3817,10 +3817,6 @@ pub struct FloraConfig {
     pub dead_wood_bulk_density_kg_m3: f64,
     pub carrion_kg_per_unit: f64,
     pub carrion_bulk_density_kg_m3: f64,
-    /// How long a seed landing keeps its site's D5 mark, simulated seconds: long enough
-    /// to see a donor's fall of seed arrive, short enough that a bank waiting hours for
-    /// its gap is not drawn for hours.
-    pub seed_mark_recent_s: f64,
     /// The floor on a foliage layer's area in the shade exponent, square metres: one
     /// reference 0.25 m cell, which is what the pre-layer crown model floored at.
     pub min_layer_area_m2: f64,
@@ -4042,7 +4038,6 @@ impl Default for FloraConfig {
             dead_wood_bulk_density_kg_m3: 400.0,
             carrion_kg_per_unit: 20.0 / 346.1,
             carrion_bulk_density_kg_m3: 1045.0,
-            seed_mark_recent_s: 120.0,
             min_layer_area_m2: 0.25 * 0.25,
             founder_wood_fractions: [0.30, 0.42, 0.55, 0.70, 0.85],
             founder_canopy_shade: 0.6,
@@ -5872,27 +5867,6 @@ impl<'a> FloraView<'a> {
             .binary_search_by_key(&site, |g| g.site)
             .ok()
             .map(|i| &self.ground[i])
-    }
-
-    /// **Whether ground cover grows on `site`'s face** (Wrysk 2026-12-03, "No seed marks on
-    /// ground cover"), judged by what is drawn there: a [`SpeciesConfig::ground_cover`] stand
-    /// on the face with base tissue (a carpet stand, or a tuft the snapshot merged in from the
-    /// field), or a field cell on the face that grows cover ([`groundcover::FieldCell::grows_cover`]).
-    /// A cover grazed to its stubble still draws and still counts; one whose tissue is gone
-    /// (dead) counts as bare ground. Two binary searches at most. A view whose field was
-    /// drawn as tufts (no field) knows only the tufts: the renderer carries the field's
-    /// covered faces beside it (`crate::voxel::tufts::Tufts::covered` in the app).
-    pub fn ground_covered(&self, site: Site) -> bool {
-        self.stands_on(site)
-            .iter()
-            .any(|s| s.wood > 0.0 && self.config.species(s.species).ground_cover)
-            || self.field.cell_at(site).is_some_and(|c| c.grows_cover(self.config))
-    }
-
-    /// The seed mark `g` draws ([`Ground::seed_mark`]), except on a face ground cover holds
-    /// ([`FloraView::ground_covered`]): marks show on bare ground only.
-    pub fn seed_mark_shown(&self, g: &Ground) -> Option<Species> {
-        g.seed_mark(self.tick, self.config).filter(|_| !self.ground_covered(g.site))
     }
 
     /// The glassfilm stock on `site`, organic matter; 0 where there is none (R2a).

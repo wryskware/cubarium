@@ -51,6 +51,10 @@ name = "shredder_app_capture"
 required-features = ["rtx"]
 
 [[example]]
+name = "bellwing_look_capture"
+required-features = ["rtx"]
+
+[[example]]
 name = "warm_exit_probe"
 required-features = ["rtx"]
 

@@ -1,0 +1,7 @@
+# Cubarium: the played game outranks compilers and agent tools.
+# scripts/run-game.sh starts Godot through a link named "cubarium-game", so this matches only
+# the game a person launched: headless Godot jobs keep the name "godot", and the sim binary
+# is "cubarium".
+# Install: sudo cp config/ananicy/90-cubarium-game.rules /etc/ananicy.d/ && sudo systemctl restart ananicy-cpp
+# Type "Game" here is nice -5, normal scheduling, best-effort I/O (/etc/ananicy.d/00-types.types).
+{ "name": "cubarium-game", "type": "Game" }

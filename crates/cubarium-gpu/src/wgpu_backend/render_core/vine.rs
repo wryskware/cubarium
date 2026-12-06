@@ -16,6 +16,13 @@ pub struct CopyDraw {
     pub weight_b: f32,
 }
 
+/// VINE-PICK: one vine copy changed since the last set: set anew (or kept, when it comes
+/// again the same), or taken away from its origin.
+pub enum CopyChange {
+    Set(CopyDraw),
+    Gone([i32; 3]),
+}
+
 impl RenderCore {
     /// Count dominant vine picks after plants, figures and water. The probe changes only
     /// an unused vine texel coordinate and restores normal drawing even on readback failure.
@@ -52,8 +59,9 @@ impl RenderCore {
             haze_full: super::haze_cull_depth(
                 look,
                 self.cull_haze_laps && self.sky_look.on,
-                self.haze_full(),
+                self.haze_full(&look),
             ),
+            bend: self.bend(look.horizon, view.bend.at),
             ..*view
         }
     }
@@ -73,6 +81,24 @@ impl RenderCore {
     /// table could not be made (the vines are then forgotten by the caller).
     pub fn set_vine_draws(&mut self, gpu: &Gpu, copies: Vec<CopyDraw>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
         self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.set_vines(gpu, copies))
+    }
+
+    /// VINE-PICK: only the vine copies that changed, and the packed meshes no longer wanted;
+    /// the table bytes written. `Err` as [`Self::set_vine_draws`].
+    pub fn change_vine_draws(&mut self, gpu: &Gpu, changes: Vec<CopyChange>, released: Vec<Faces>) -> Result<usize, crate::wgpu_backend::memory::GpuFault> {
+        self.mesh.as_mut().map_or(Ok(0), |mesh| mesh.change_vines(gpu, changes, released))
+    }
+
+    /// PRESENTER-LEAN: the vine draw lists the core built afresh, and those it kept because
+    /// the same copies came again (counters since the core's meshes were made).
+    pub fn vine_builds(&self) -> (u64, u64) {
+        self.mesh.as_ref().map_or((0, 0), |m| m.vine_builds())
+    }
+
+    /// PIC-VINES: the draw calls the vine pass records now, and the vine buffers (packed
+    /// meshes, tables) made since the core's meshes were made.
+    pub fn vine_meter(&self) -> (u64, u64, crate::wgpu_backend::mesh_core::VineSetCounts) {
+        self.mesh.as_ref().map_or_else(Default::default, |m| m.vine_meter())
     }
 
     /// VINE-VRAM: the set of vine allocations the core holds (`None`: no meshes yet). It
