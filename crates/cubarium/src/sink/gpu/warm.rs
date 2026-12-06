@@ -1108,6 +1108,11 @@ pub(crate) mod warm_tests;
 #[path = "warm_key_tests.rs"]
 mod warm_key_tests;
 
+// BLANK-START: lowered until a world waits (independent pass).
+#[cfg(test)]
+#[path = "warm_indep_tests.rs"]
+mod warm_indep_tests;
+
 #[cfg(test)]
 mod completion_tests {
     use super::*;

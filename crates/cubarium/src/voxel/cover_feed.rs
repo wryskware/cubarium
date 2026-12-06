@@ -913,3 +913,8 @@ impl CoverBuilder {
 #[cfg(test)]
 #[path = "cover_feed_tests.rs"]
 mod tests;
+
+// FINE-SPIKE: in-flight changes, bounded puts and an unchanged world (independent pass).
+#[cfg(test)]
+#[path = "cover_feed_indep_tests.rs"]
+mod indep_tests;
