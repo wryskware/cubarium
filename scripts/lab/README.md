@@ -90,7 +90,7 @@ tests: `tests/test_needs.py`.
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti, eidolon's 5600 XT for basic renders) only when a spec names it; the 5080 when a spec names it, or for a shared 5090 task while ComfyUI holds the 5090 and the Godot app is closed (5080 fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
+| GPU | `gpu = true` is the 5090; a remote lane (wardian's 3070, vesper's 3080 Ti, eidolon's 5600 XT for basic renders) when a spec names it; the 5080 when a spec names it; a shared 5090 task the 5090 lacks the VRAM for may move to the 5080, vesper's 3080 Ti or wardian's 3070 (GPU fallback below) | `gpu = "5080"`; `gpu_fallback = false` keeps a shared task on the 5090 |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
@@ -418,24 +418,17 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
   signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
   refused at submit.
 - **Exclusive GPU tasks by default on the 5090 and 5080**, with opt-in sharing on the 5090 as below.
-- **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
-  (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
-  `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
-  off, env `LABD_GPU_WATCH` overrides; an unavailable log is retried every `[lab] gpu_watch_retry_s`
-  (60) and reported as `gpu-watch-unavailable`), and each running local GPU task's stdout, stderr
-  and top-level `{out}/*.log` (only what was written since the task started) for device loss
-  (`Device is lost`, `device lost`, `VK_ERROR_DEVICE_LOST`, `DeviceLost`). On the first one labd
-  stops every GPU task on the affected lane, frozen and paused ones included (SIGTERM to the whole unit,
-  SIGKILL after `[lab] gpu_stop_grace_s` (10)); they end `failed` with the fault in their reason and
-  their jobs react as to any failed task. It then holds that GPU lane closed: no GPU task
-  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). An Xid without a recognized
-  PCI bus holds all the host's lanes. CPU tasks and unaffected GPU lanes keep running.
-  Events: `gpu-fault` (wakes `lab wait --any-new`), `gpu-task-stopped`, `gpu-resumed`. Later fault
-  lines only count as repeats on the hold.
-- **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
-  watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
-  prints a `gpu: HELD` line. `lab gpu resume [LANE]` reopens the lane (every held lane by default);
-  lane names are `desktop-5090` and `desktop-5080` (`desktop` also selects the 5090).
+- **A GPU fault is a note, never a hold** (Wrysk, 2026-12-06: "we need to ignore these faults. not
+  once has any of these faults amounted to something we care about"; on 2026-12-05 a ComfyUI MMU
+  fault held the 5090 lane for two hours with nothing of ours on it). Every tick labd reads the local
+  kernel log for `NVRM: Xid` (`journalctl -k -f -n 0`; `/dev/kmsg` is the fallback; `[lab] gpu_watch`
+  = auto | journal | kmsg | off, env `LABD_GPU_WATCH` overrides), each ssh host's card's journal, and
+  each running local GPU task's logs for device loss. A fault is recorded: event `gpu-fault`
+  (`held: false`; it no longer wakes `lab wait`), a log line, and a `note: GPU fault ...` line with its
+  time, lane and kernel line in `lab status` and `lab gpu status` for a day (kv `gpu-faults`; a flood of
+  the same fault within a minute counts as repeats on one note). No task is stopped, delayed or refused
+  for it; a task that itself fails fails on its own exit code. Holds an older labd left (kv `gpu-hold`)
+  are cleared when labd starts (`gpu-resumed`), and `lab gpu resume [LANE]` is a harmless no-op.
 
 For work that does not need clean timing, set `gpu = true` (or `"5090"`),
 `gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack
@@ -448,32 +441,38 @@ The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd 
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
 refusal (see `lab events`).
 
-**5080 fallback (2026-12-04).** Wrysk: "labd needs to stop banning the 5080 because some bs from
-comfyui"; asked whether labd should move GPU test jobs there by itself when ComfyUI holds the 5090:
-"yes, as long as the app is closed". A shared 5090 task (`gpu = true` or `"5090"` with
-`gpu_share = true`: device tests, captures, the merge checks' godot, render and water jobs) starts on
-the desktop's 5080 instead when, at admission, all of these hold:
-- the 5090 refuses it for VRAM, and ComfyUI is what holds that card: its queue is busy, or its own
-  process keeps at least the missing memory there (`torch_vram_total` in ComfyUI's `/system_stats`).
-  labd learns this from the request it already sends ComfyUI for a VRAM wait, so a move happens on
-  the pass after the first refusal, and only while that reading is under 90 s old;
-- the Godot app is not running;
-- the 5080 has the task's declared `vram_gb` plus the 3 GiB reserve free and no hold;
-- nothing else runs on the 5080 lane, and the task's threads and memory fit now (a move never
-  holds a reservation).
+**GPU fallback (2026-12-04, widened 2026-12-06).** Wrysk: "labd needs to stop banning the 5080 because
+some bs from comfyui" and, on moving GPU tests there by itself, "yes, as long as the app is closed";
+LAB-UNBLOCK (2026-12-06): "we really need to stop blocking everything because the 5090 is in use". A
+shared 5090 task (`gpu = true` or `"5090"` with `gpu_share = true`: device tests, captures, the merge
+checks' godot, render and water jobs) that the 5090 refuses for VRAM, whoever holds it, starts on the
+first of these lanes that admits it like a task naming it:
+- the desktop's **5080**, at once: only while `[lab] gpu_5080_allow_file` (default
+  `/build/cubarium-tools/allow-5080`, the marker `cargo-slot.sh` checks) exists, the Godot app is not
+  running, nothing else runs on that lane, and it has the declared `vram_gb` plus 3 GiB free;
+- **vesper's 3080 Ti** (16 GB), then **wardian's 3070** (8 GB; never a task whose `vram_gb` + 3 GiB
+  exceeds it), after the 5090 has refused it for `[lab] gpu_fallback_remote_after_s` (90) in a row,
+  so a ComfyUI release or a peer ending gets its chance first; only a task that can run on that host
+  at all (no local files, `local_only` or host pin: cargo-test jobs stage their source), admitted by
+  that card's free VRAM over ssh, shared as every remote lane is;
+- eidolon's 5600 XT is for basic renders only: never a fallback.
+Never moved: exclusive tasks, both phases of a `timing` job, tasks naming another lane, and tasks whose
+spec says `gpu_fallback = false` (`cargo-slot.sh` with `SLOT_GPU=5090`, benches, merge checks given a
+`--gpu`). A moved task is a task of its new lane from launch on (its row names the lane;
+`meta.gpu_moved` keeps the request, the lane and why): that lane's selector and
+`CUBARIUM_TEST_GPU_LANE`, its admission and watchdog. Unlike a named 5080 task, it keeps the 5090
+lane's water. A moved task that goes back to pending (a retry) asks for the 5090 again. Its running
+reason and `lab gpu status` say `moved from the 5090 to the LANE: ...`; a waiting task whose move did
+not happen says why lane by lane (`not moved: 5080: ...; 3080ti: ...`). Event: `gpu-moved`. Code:
+`labkit/gpuguard.py` (`GpuGuard.fallback`); tests: `tests/test_gpu_fallback.py`,
+`tests/test_gpu_fallback_lanes.py`.
 
-Never moved: exclusive tasks, both phases of a `timing` job, tasks naming a remote lane, and tasks whose
-spec says `gpu_fallback = false`. A task that names `"5080"` behaves as before. A moved task is a
-5080 task from its launch on (its row says `gpu = "5080"`, `meta.gpu_moved` keeps the request and
-why): one at a time, the 2 s / 1.5 GiB watchdog, the Xid hold. labd sets the 5080's selector
-(`MESA_VK_DEVICE_SELECT=10de:2c02!`, `CUBARIUM_GPU=5080`) over the 5090 selector the spec's env
-carries. Unlike a named 5080 task, it keeps the 5090 lane's water (`CUBARIUM_WATER_GPU` is not
-forced off): its `vram_gb` was declared for the 5090, where the water opens, and the merge checks'
-water job exists to test that device. A moved task that goes back to pending (a retry) asks for the
-5090 again. Its running reason and `lab gpu status` say `moved from the 5090 ...` with ComfyUI's
-state; a waiting task whose move was refused says why (`not moved to the 5080: ...`). Event:
-`gpu-moved`. Code: `labkit/gpuguard.py` (`GpuGuard.fallback`), `labkit/evict.py`
-(`Evictions.holder`); tests: `tests/test_gpu_fallback.py`.
+**Resuming a stopped suite (2026-12-06).** `lab revive JOB` also requeues an aborted job's tasks a
+VRAM watchdog stopped, on whichever lane is open. A cargo-test `cargo nextest run` suite then leaves
+out every test its log shows passed (`snaprun --resume-skip`: a nextest profile whose default-filter
+excludes them, written beside the outputs; nextest ignores `-- --skip` once `-E` is given). Code:
+`labkit/kinds/cargo_test.py` (`resume_skip`), `labkit/snaprun.py` (`resume_command`); tests:
+`tests/test_render_resume.py`.
 
 Use **exclusive only for measuring; long work shares**. When a ready GPU task has
 waited behind an exclusive task whose process tree averages under 10% SM for ten
