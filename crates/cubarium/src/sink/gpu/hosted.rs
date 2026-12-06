@@ -1444,6 +1444,8 @@ struct Shared {
     fit_notes: Mutex<Vec<String>>,
     /// BLANK-START: the presenter's wait for the render core ([`CoreWait`]).
     core_wait: Mutex<CoreWait>,
+    /// LOAD-FAIL: what the player is told of the render core ([`Hosted::graphics`]).
+    graphics: Mutex<Graphics>,
     generation: AtomicU64,
     baseline_s: std::sync::atomic::AtomicU32,
     quit: AtomicBool,
@@ -1606,6 +1608,57 @@ impl CoreWait {
         let since = self.since.take()?;
         self.noted.take()?;
         Some(format!("render core: ready after {:.0} s of waiting; the world is drawn", now.saturating_duration_since(since).as_secs_f64()))
+    }
+}
+
+/// LOAD-FAIL: **where the graphics a world waits on stand, for the player**: the shell shows a
+/// failure on its loading screen (or in a notice once that is gone), and a slow build with how
+/// long it has taken. Only while the world is drawn through the render core and has no core
+/// yet; otherwise [`GraphicsState::Idle`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphicsState {
+    /// Nothing to say: the core is drawn, ready, or not wanted (the fixed view).
+    #[default]
+    Idle,
+    /// The world waits on its render core's pipelines being compiled (or claimed).
+    Building,
+    /// Its render core build failed; [`Graphics::reason`] says why.
+    Failed,
+}
+
+/// LOAD-FAIL: [`GraphicsState`] with how long the world has waited and, when failed, why.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Graphics {
+    pub state: GraphicsState,
+    /// Seconds since the world began waiting for its render core (0 when idle).
+    pub waited_s: f32,
+    /// The renderer's error, one line (empty unless failed).
+    pub reason: String,
+    since: Option<Instant>,
+}
+
+impl Graphics {
+    /// The presenter's reading at `now`: `core` as [`warm::core_for`] gave it (None: the core
+    /// is built), `free_asked` whether the world is drawn through it, `failure` the failed
+    /// build's reason ([`warm::core_failure`]).
+    fn observe(&mut self, now: Instant, free_asked: bool, core: Option<&CoreWarm>, failure: impl FnOnce() -> Option<String>) {
+        let (state, reason) = match core {
+            Some(CoreWarm::Building | CoreWarm::Missing) if free_asked => (GraphicsState::Building, String::new()),
+            // A renderer that can't have a core (not the lit tier) has no failed build: no reason.
+            Some(CoreWarm::Failed) if free_asked => match failure() {
+                Some(why) => (GraphicsState::Failed, why),
+                None => (GraphicsState::Idle, String::new()),
+            },
+            _ => (GraphicsState::Idle, String::new()),
+        };
+        if state == GraphicsState::Idle {
+            *self = Graphics::default();
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        self.state = state;
+        self.reason = reason;
+        self.waited_s = now.saturating_duration_since(since).as_secs_f32();
     }
 }
 
@@ -2271,6 +2324,9 @@ impl Shared {
             if let Some(line) = line {
                 warm::note(line);
             }
+        }
+        if let Ok(mut g) = self.graphics.lock() {
+            g.observe(Instant::now(), free_asked, core.as_ref(), || warm::core_failure(&st.sink.renderer));
         }
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
@@ -3351,6 +3407,7 @@ impl Hosted {
             fail_log: Mutex::new(FailLog::default()),
             fit_notes: Mutex::new(Vec::new()),
             core_wait: Mutex::new(CoreWait::default()),
+            graphics: Mutex::new(Graphics::default()),
             generation: AtomicU64::new(0),
             baseline_s: std::sync::atomic::AtomicU32::new(1),
             quit: AtomicBool::new(false),
@@ -4474,6 +4531,12 @@ impl Hosted {
         let sink = &mut st.sink;
         let (core, _) = sink.core.as_mut().ok_or_else(|| anyhow::anyhow!("no free camera frame"))?;
         core.replay_plant_visibility(&sink.gpu, &sink.renderer, &camera.view(size), look, size, plant, cull)
+    }
+
+    /// LOAD-FAIL: where the graphics the world waits on stand ([`Graphics`]), as the presenter
+    /// last saw them. Never blocks on the presenter.
+    pub fn graphics(&self) -> Graphics {
+        self.shared.graphics.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// The last thing that went wrong, if anything.
@@ -5827,5 +5890,50 @@ mod fail_log_tests {
         let most = (span.as_secs_f64() / FAIL_LOG_EVERY.as_secs_f64()).ceil() as usize + 1;
         assert!(lines.len() >= 2 && lines.len() <= most, "{} lines over {span:?}: {lines:?}", lines.len());
         assert!(lines[1].1.contains("more renderer errors"), "a later line says how many were held back: {:?}", lines[1]);
+    }
+}
+
+#[cfg(test)]
+mod graphics_tests {
+    use super::{CoreWarm, Graphics, GraphicsState};
+    use std::time::{Duration, Instant};
+
+    /// LOAD-FAIL: **what the player is told of the render core follows the presenter's
+    /// reading.** A world drawn through the core waits while its core is missing or building
+    /// (the time counted from the first such pass); a failed build is reported with the
+    /// renderer's reason; once the core is built, or for the fixed view, nothing is said and
+    /// the clock starts afresh. A renderer with no core at all (not lit: `Failed` with no
+    /// recorded build failure) says nothing either.
+    #[test]
+    fn the_player_is_told_a_failed_build_with_its_reason_and_a_slow_one_with_its_time() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs(1);
+        let mut g = Graphics::default();
+        let none = || None::<String>;
+        g.observe(t0, true, Some(&CoreWarm::Missing), none);
+        assert_eq!((g.state, g.waited_s), (GraphicsState::Building, 0.0));
+        g.observe(t0 + s * 40, true, Some(&CoreWarm::Building), none);
+        assert_eq!(g.state, GraphicsState::Building);
+        assert!((g.waited_s - 40.0).abs() < 1e-3, "40 s waited: {}", g.waited_s);
+        assert!(g.reason.is_empty());
+        g.observe(t0 + s * 50, true, Some(&CoreWarm::Failed), || Some("shader: bad binding".into()));
+        assert_eq!(g.state, GraphicsState::Failed);
+        assert_eq!(g.reason, "shader: bad binding");
+        assert!((g.waited_s - 50.0).abs() < 1e-3, "the wait keeps counting: {}", g.waited_s);
+        // The core built (the free camera's own compile): nothing to say.
+        g.observe(t0 + s * 60, true, None, none);
+        assert_eq!(g, Graphics::default());
+        // The fixed view does not wait on the core, failed or not.
+        g.observe(t0 + s * 70, false, Some(&CoreWarm::Failed), || Some("x".into()));
+        assert_eq!(g.state, GraphicsState::Idle);
+        g.observe(t0 + s * 70, false, Some(&CoreWarm::Building), none);
+        assert_eq!(g.state, GraphicsState::Idle);
+        // Not the lit tier: `Failed` without a failed build.
+        g.observe(t0 + s * 80, true, Some(&CoreWarm::Failed), none);
+        assert_eq!(g.state, GraphicsState::Idle);
+        // A new wait counts from its own start.
+        g.observe(t0 + s * 90, true, Some(&CoreWarm::Building), none);
+        g.observe(t0 + s * 95, true, Some(&CoreWarm::Building), none);
+        assert!((g.waited_s - 5.0).abs() < 1e-3, "a fresh clock: {}", g.waited_s);
     }
 }
