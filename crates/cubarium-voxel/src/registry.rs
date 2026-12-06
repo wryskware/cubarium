@@ -1386,6 +1386,230 @@ pub fn horizon() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// CLOUDS (Wrysk, 2026-12-06: "include them as actual volumetric objects in the world ... in
+/// like a virtual layer above the actual sim volume"): how the clouds are drawn. `blocky` is
+/// the default (Wrysk, 2026-12-06: "i like the blocky clouds for the vibes but the shadows look
+/// way better off the solid ones": blocky volumes, shadows from the smooth shapes); `sky` is
+/// the painted sky's clouds as before; the others are real volumes in a slab above the map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Clouds {
+    /// The painted, drifting clouds in the sky backdrop, as before CLOUDS.
+    Sky,
+    /// Smooth raymarched volumes: flat-bottomed, domed puffs with soft edges.
+    Soft,
+    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit. The
+    /// default.
+    #[default]
+    Blocky,
+    /// Thin voxel decks: two sheets one cell thick at two heights in the slab, cut from the
+    /// field (big clouds reach the upper sheet), like stacked paper.
+    Decks,
+}
+
+impl Clouds {
+    pub const ALL: [Clouds; 4] = [Self::Sky, Self::Soft, Self::Blocky, Self::Decks];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sky => "sky",
+            Self::Soft => "soft",
+            Self::Blocky => "blocky",
+            Self::Decks => "decks",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS: how the cloud volumes and the camera get along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudView {
+    /// CLOUDS-R2 (Wrysk, 2026-12-06: "the zoom level before the clouds hide the camera seems
+    /// sufficient"): the camera stays under the layer: the free camera's zoom-out and eye stop
+    /// just under the clouds' floor while volumes are drawn. The clouds are solid.
+    #[default]
+    Under,
+    /// Clouds hide what is behind them, wherever the camera is (the camera is free).
+    Solid,
+    /// Clouds between the eye and the camera's focus thin out inside a cone round that line
+    /// (`clouds_clear_share` of the picture's half-height), so the play area stays visible;
+    /// clouds elsewhere stay solid.
+    ClearView,
+    /// No cloud volumes drawn (their shadows still, if `clouds_shadow` > 0).
+    Off,
+}
+
+impl CloudView {
+    pub const ALL: [CloudView; 4] = [Self::Under, Self::Solid, Self::ClearView, Self::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Under => "under",
+            Self::Solid => "solid",
+            Self::ClearView => "clear-view",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS-R2: what the ground's cloud shadows are cast from, whatever the look (Wrysk,
+/// 2026-12-06: "i like the blocky clouds for the vibes but the shadows look way better off the
+/// solid ones").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudShadowFrom {
+    /// The field's smooth shapes: soft-edged shadows, the ones `soft` casts.
+    #[default]
+    Smooth,
+    /// The look's cells (`blocky`, `decks`): hard-edged square shadows.
+    Cells,
+}
+
+impl CloudShadowFrom {
+    pub const ALL: [CloudShadowFrom; 2] = [Self::Smooth, Self::Cells];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Cells => "cells",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// CLOUDS: the weather the clouds are drawn for. `live` follows the world's weather; the others
+/// hold the sky's cloud cover and storm at a preset (the sky's colours with them; rain and fog
+/// stay the world's), for looking at a trial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudWeather {
+    #[default]
+    Live,
+    Clear,
+    Patchy,
+    Overcast,
+    Storm,
+}
+
+impl CloudWeather {
+    pub const ALL: [CloudWeather; 5] = [Self::Live, Self::Clear, Self::Patchy, Self::Overcast, Self::Storm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Clear => "clear",
+            Self::Patchy => "patchy",
+            Self::Overcast => "overcast",
+            Self::Storm => "storm",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+
+    /// The cloud cover and storm (0..1 each) this preset holds; `None` follows the world.
+    pub fn forced(self) -> Option<[f32; 2]> {
+        match self {
+            Self::Live => None,
+            Self::Clear => Some([0.0, 0.0]),
+            Self::Patchy => Some([0.4, 0.0]),
+            Self::Overcast => Some([0.92, 0.0]),
+            Self::Storm => Some([1.0, 1.0]),
+        }
+    }
+}
+
+/// CLOUDS' `[render]` knobs: the look, the slab the volumes live in, their shadows and how they
+/// treat the camera. Heights in voxels.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudsConfig {
+    pub clouds: Clouds,
+    /// The slab's floor, voxels above the map's top.
+    pub clouds_base: f32,
+    /// The slab's thickness, voxels.
+    pub clouds_thickness: f32,
+    /// The noise's largest feature, voxels (a cloud is about half this across).
+    pub clouds_size: f32,
+    /// `blocky`, `decks`: a cloud cell's side, voxels.
+    pub clouds_cell: f32,
+    /// How dark a cloud's shadow makes the ground by full day (0: no shadows).
+    pub clouds_shadow: f32,
+    /// What the shadows are cast from.
+    pub clouds_shadow_from: CloudShadowFrom,
+    pub clouds_view: CloudView,
+    /// `clear-view`: the clear cone's radius, a share of the picture's half-height.
+    pub clouds_clear_share: f32,
+    /// Past the reach the field goes on as a far deck in the sky (flat land ends only: under
+    /// the curve the clouds sink to the horizon); off leaves clear sky past the last volume.
+    pub clouds_far: bool,
+    /// How far from the eye the clouds are drawn over the sky, map widths (the larger side).
+    pub clouds_reach: f32,
+    pub clouds_weather: CloudWeather,
+}
+
+impl Default for CloudsConfig {
+    fn default() -> Self {
+        Self {
+            clouds: Clouds::default(),
+            clouds_base: 8.0,
+            clouds_thickness: 48.0,
+            clouds_size: 160.0,
+            clouds_cell: 8.0,
+            clouds_shadow: 0.5,
+            clouds_shadow_from: CloudShadowFrom::default(),
+            clouds_view: CloudView::default(),
+            clouds_clear_share: 0.6,
+            clouds_far: true,
+            clouds_reach: 2.5,
+            clouds_weather: CloudWeather::default(),
+        }
+    }
+}
+
+/// CLOUDS' knobs in `[render]`.
+pub fn clouds() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("render", vec![
+        Row::new("render.clouds", "mode (sky, soft, blocky, decks)", Range::any(),
+            "how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map"),
+        Row::new("render.clouds_base", "voxels", Range::nonneg(),
+            "the cloud slab's floor above the map's top"),
+        Row::new("render.clouds_thickness", "voxels", Range::positive(),
+            "the cloud slab's thickness"),
+        Row::new("render.clouds_size", "voxels", Range::positive(),
+            "the cloud field's largest feature (a cloud is about half this across)"),
+        Row::new("render.clouds_cell", "voxels", Range::positive(),
+            "blocky, decks: a cloud cell's side"),
+        Row::new("render.clouds_shadow", "fraction", Range::fraction(),
+            "how dark a cloud's shadow makes the ground at full day; 0 no shadows"),
+        Row::new("render.clouds_shadow_from", "mode (smooth, cells)", Range::any(),
+            "what the ground's cloud shadows are cast from: the smooth shapes or the cells"),
+        Row::new("render.clouds_view", "mode (under, solid, clear-view, off)", Range::any(),
+            "under keeps the camera under the clouds; solid lets it rise through; off draws no volumes"),
+        Row::new("render.clouds_clear_share", "fraction", Range::positive(),
+            "clear-view: the clear cone's radius, a share of the picture's half-height"),
+        Row::new("render.clouds_far", "bool", Range::fraction(),
+            "past the reach the field goes on as a far deck in the sky (flat land ends)"),
+        Row::new("render.clouds_reach", "larger world-widths", Range::nonneg(),
+            "how far from the eye clouds are drawn over the sky"),
+        Row::new("render.clouds_weather", "mode (live, clear, patchy, overcast, storm)", Range::any(),
+            "live follows the world; the others hold the clouds and sky at a preset (rain stays live)"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// NIGHT-LIGHT's `[light]` strengths: the night's light from the sky. The defaults are today's
 /// night (the renderer's `weather::MOON` and `weather::NIGHT_AMBIENT`; the desktop config's
 /// own default is checked against them). `night_direct_colour` is an sRGB byte triple, so its

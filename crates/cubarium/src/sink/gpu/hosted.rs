@@ -2191,6 +2191,8 @@ impl Shared {
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(cfg.light.image_aa);
         look.shadow_hold_tiles = cfg.light.shadow_hold_tiles;
         look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light);
+        look.clouds = crate::sink::gpu::voxel::clouds_of(&cfg.render);
+        look.capture_clouds = cfg.render.clouds_weather.forced();
         look.shadow_swap_painted = cfg.light.shadow_swap_painted;
 
         if cfg.light.figure_sun_per_cube {
@@ -2796,7 +2798,11 @@ impl Shared {
             let dt = fs.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.25);
             fs.last = Some(now);
             let collide = fs.collide;
+            let cloud_bend = self.free_bend.lock().map_or(Bend::default(), |b| *b);
+            let cloud_floor = fs.look.clouds.eye_limit(params.height).map(|floor| (floor, cloud_bend));
             let rig = fs.rig.as_mut().unwrap();
+            // CLOUDS-R2: the eye stays under the cloud layer while it is drawn ("under").
+            rig.cloud_floor = cloud_floor;
             // APP-LOCKED-ORTHO-2: a ring's locked view has its two long sides only.
             rig.set_two_sided(!params.wrap_z);
             match followed {
@@ -2852,6 +2858,7 @@ impl Shared {
         // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
         let figure_controls = self.apply_figure_controls(st);
         st.sink.renderer.capture_day = fs.look.capture_day;
+        st.sink.renderer.capture_clouds = fs.look.capture_clouds;
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();
@@ -4218,6 +4225,14 @@ impl Hosted {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
     }
 
+    /// CLOUDS-R2: the furthest zoom the free camera allows camera `cam` while it stays under the
+    /// clouds (`None`: no limit now: no volumes drawn, or a view other than "under", or no
+    /// frame framed yet). The rig's own limit, from the layer and the bend of the frame shown.
+    pub fn free_under_clouds_zoom(&self, cam: &CoreCamera) -> Option<f32> {
+        let rig = self.shared.controls.lock().ok()?.free?.rig?;
+        rig.cloud_floor.map(|(floor, bend)| free_cam::under_clouds_zoom(cam, floor, &bend))
+    }
+
     /// The camera of the newest free frame handed over (`None` before one).
     pub fn free_shown_camera(&self) -> Option<CoreCamera> {
         self.shared.free_shown.lock().ok()?.map(|(c, _)| c)
@@ -4609,6 +4624,16 @@ impl Hosted {
         }
         st.free_drawn = None;
         Ok(images)
+    }
+
+    /// CLOUDS-R2: the light the renderer draws with now: the unit direction toward the sun (the
+    /// moon at night), the sun's share of the light (0..1) and the weather's cloud cover, for a
+    /// capture's record (`None` before a renderer is installed).
+    pub fn sun_now(&self) -> Option<([f32; 3], f32, f32)> {
+        let guard = self.shared.sink.lock().ok()?;
+        let st = guard.as_ref()?;
+        let look = st.sink.renderer.look();
+        Some((look.sun, look.sun_strength, look.cloud_cover))
     }
 
     /// Single frozen-frame inventory for the ground-cover shadow comparison.

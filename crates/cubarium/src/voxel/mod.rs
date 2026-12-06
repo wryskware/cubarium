@@ -595,6 +595,32 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
+    /// CLOUDS: how clouds are drawn (`blocky`, the default, `soft` and `decks` volumes in a
+    /// slab over the map; `sky` the painted clouds, as before;
+    /// [`cubarium_voxel::registry::clouds`]).
+    pub clouds: cubarium_voxel::registry::Clouds,
+    /// CLOUDS: the slab's floor, voxels above the map's top.
+    pub clouds_base: f32,
+    /// CLOUDS: the slab's thickness, voxels.
+    pub clouds_thickness: f32,
+    /// CLOUDS: the cloud field's largest feature, voxels.
+    pub clouds_size: f32,
+    /// CLOUDS `blocky`, `decks`: a cloud cell's side, voxels.
+    pub clouds_cell: f32,
+    /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
+    pub clouds_shadow: f32,
+    /// CLOUDS-R2: what the shadows are cast from (`smooth`, `cells`).
+    pub clouds_shadow_from: cubarium_voxel::registry::CloudShadowFrom,
+    /// CLOUDS: how the volumes and the camera get along (`under`, `solid`, `clear-view`, `off`).
+    pub clouds_view: cubarium_voxel::registry::CloudView,
+    /// CLOUDS `clear-view`: the clear cone's radius, a share of the picture's half-height.
+    pub clouds_clear_share: f32,
+    /// CLOUDS: the field goes on past the reach as a far deck (flat land ends).
+    pub clouds_far: bool,
+    /// CLOUDS-R2: how far from the eye clouds are drawn over the sky, map widths.
+    pub clouds_reach: f32,
+    /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
+    pub clouds_weather: cubarium_voxel::registry::CloudWeather,
     /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
     /// default (ROCK-BLEND, Wrysk's pick: a toned-down pale cap with grain on bare rock tops,
     /// its amounts in `[render.rock]`); "today" is the picture before ROCK-LOOK; the other
@@ -640,6 +666,27 @@ impl RenderConfig {
     }
 }
 
+impl RenderConfig {
+    /// CLOUDS' knobs as their registry table, for a range check at load
+    /// ([`cubarium_voxel::registry::clouds`]).
+    pub fn clouds_config(&self) -> cubarium_voxel::registry::CloudsConfig {
+        cubarium_voxel::registry::CloudsConfig {
+            clouds: self.clouds,
+            clouds_base: self.clouds_base,
+            clouds_thickness: self.clouds_thickness,
+            clouds_size: self.clouds_size,
+            clouds_cell: self.clouds_cell,
+            clouds_shadow: self.clouds_shadow,
+            clouds_shadow_from: self.clouds_shadow_from,
+            clouds_view: self.clouds_view,
+            clouds_clear_share: self.clouds_clear_share,
+            clouds_far: self.clouds_far,
+            clouds_reach: self.clouds_reach,
+            clouds_weather: self.clouds_weather,
+        }
+    }
+}
+
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
         RenderConfig {
@@ -649,6 +696,18 @@ impl Default for RenderConfig {
             fit: FitSchedule::default(),
             remains: remains_look::RemainsLook::default(),
             meadow: Default::default(),
+            clouds: cubarium_voxel::registry::CloudsConfig::default().clouds,
+            clouds_base: cubarium_voxel::registry::CloudsConfig::default().clouds_base,
+            clouds_thickness: cubarium_voxel::registry::CloudsConfig::default().clouds_thickness,
+            clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
+            clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
+            clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
+            clouds_shadow_from: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow_from,
+            clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
+            clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
+            clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
+            clouds_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_reach,
+            clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
             rock_look: Default::default(),
             rock_strata: Default::default(),
             rock: Default::default(),
@@ -1568,6 +1627,10 @@ pub fn load_config(path: &Path) -> Result<VoxelConfig> {
         .check()
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("the voxel config {}: [light]", path.display()))?;
+    cubarium_voxel::registry::clouds()
+        .check(&cfg.render.clouds_config())
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("the voxel config {}: [render]'s clouds", path.display()))?;
     Ok(cfg)
 }
 

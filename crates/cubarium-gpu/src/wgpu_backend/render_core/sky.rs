@@ -192,7 +192,8 @@ pub fn bloom_levels(sigma: f32) -> u32 {
 }
 
 const MAX_LEVELS: usize = 6;
-const SKY_BYTES: u64 = 5 * 16;
+/// `SkyCam`: five rows, and CLOUDS' three (`c0`..`c2`).
+const SKY_BYTES: u64 = 8 * 16;
 const SLOT: u64 = 256;
 const SLOTS: u64 = 16;
 
@@ -225,6 +226,9 @@ pub(super) struct SkyTargets {
 
 pub(super) struct CoreSky {
     atmos: wgpu::ComputePipeline,
+    /// CLOUDS: the atmosphere with the cloud volumes compiled in (`CLOUD_VOLUME`), for any look
+    /// but the painted sky; today's pipeline above carries none of their code.
+    atmos_clouds: wgpu::ComputePipeline,
     atmos_layout: wgpu::BindGroupLayout,
     bloom: wgpu::ComputePipeline,
     bloom_layout: wgpu::BindGroupLayout,
@@ -238,6 +242,7 @@ pub(super) struct CoreSky {
 #[derive(Clone)]
 pub(super) struct SkyPipelines {
     atmos: wgpu::ComputePipeline,
+    atmos_clouds: wgpu::ComputePipeline,
     atmos_layout: wgpu::BindGroupLayout,
     bloom: wgpu::ComputePipeline,
     bloom_layout: wgpu::BindGroupLayout,
@@ -262,6 +267,9 @@ impl SkyPipelines {
         ]);
         let atmos = compute(gpu, "core sky", core_module, "atmos",
             &[Some(world_layout), Some(cam_layout), Some(&atmos_layout)], constants);
+        let with_clouds: Vec<(&str, f64)> = constants.iter().copied().chain([("CLOUD_VOLUME", 1.0)]).collect();
+        let atmos_clouds = compute(gpu, "core sky clouds", core_module, "atmos",
+            &[Some(world_layout), Some(cam_layout), Some(&atmos_layout)], &with_clouds);
         let bloom_layout = layout(gpu, "core bloom", &[
             entry(0, float2d(), CS),
             entry(1, storage(F::Rgba16Float, V::D2), CS),
@@ -274,13 +282,13 @@ impl SkyPipelines {
             source: wgpu::ShaderSource::Wgsl(BLOOM.into()),
         });
         let bloom = compute(gpu, "core bloom", &module, "main", &[Some(&bloom_layout)], &[]);
-        Self { atmos, atmos_layout, bloom, bloom_layout }
+        Self { atmos, atmos_clouds, atmos_layout, bloom, bloom_layout }
     }
 }
 
 impl CoreSky {
     pub(super) fn new(gpu: &Gpu, pipes: &SkyPipelines) -> Self {
-        let SkyPipelines { atmos, atmos_layout, bloom, bloom_layout } = pipes.clone();
+        let SkyPipelines { atmos, atmos_clouds, atmos_layout, bloom, bloom_layout } = pipes.clone();
         let sky_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core sky"),
             size: SKY_BYTES,
@@ -295,6 +303,7 @@ impl CoreSky {
         });
         Self {
             atmos,
+            atmos_clouds,
             atmos_layout,
             bloom,
             bloom_layout,
@@ -383,6 +392,7 @@ impl CoreSky {
         cam_group: &wgpu::BindGroup,
         view: &CoreView,
         look: &SkyLook,
+        clouds: &super::clouds::Clouds,
         params: &VoxelParams,
         water: bool,
         jitter: [f32; 2],
@@ -405,13 +415,15 @@ impl CoreSky {
         };
         let (sky_px, ring) = sky_raster(params.width, params.s);
         let yaw = (-right[2]).atan2(right[0]);
-        let block: [f32; 20] = [
+        let mut block: Vec<f32> = vec![
             right[0], right[1], right[2], px_rad,
             -down[0], -down[1], -down[2], if look.map == SkyMap::Dome { 1.0 } else { 0.0 },
             eye[0], eye[1], eye[2], if perspective { 1.0 } else { 0.0 },
             sky_px, ring, yaw, if look.weather { 1.0 } else { 0.0 },
             vpp, look.focus_depth - 0.5 * params.depth as f32, jitter[0], jitter[1],
         ];
+        block.extend(clouds.rows(params.height, look.focus_depth));
+        debug_assert_eq!(block.len() as u64 * 4, SKY_BYTES, "the sky block is SkyCam's size");
         gpu.queue.write_buffer(&self.sky_buffer, 0, bytemuck::cast_slice(&block));
         // TAA-2: the temporal resolve's colour (with the frame's surface) in place of the world's.
         let resolved = resolved.map(|(colour, surface)| group(gpu, "core sky resolved", &self.atmos_layout, &[
@@ -426,7 +438,7 @@ impl CoreSky {
                 label: Some("core sky"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.atmos);
+            pass.set_pipeline(if clouds.volume() { &self.atmos_clouds } else { &self.atmos });
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, resolved.as_ref().unwrap_or(&t.atmos_group[usize::from(water)]), &[]);
@@ -493,6 +505,9 @@ const BLOOM: &str = include_str!("../../../shaders/rcore_bloom.wgsl");
 
 /// The sky pass's WGSL: `rcore_sky.wgsl`, appended to the core's.
 pub(super) const SKY: &str = include_str!("../../../shaders/rcore_sky.wgsl");
+
+/// CLOUDS' volumes, composed after the sky (`rcore_clouds.wgsl`).
+pub(super) const CLOUDS: &str = include_str!("../../../shaders/rcore_clouds.wgsl");
 
 #[cfg(test)]
 mod tests {

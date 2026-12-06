@@ -137,6 +137,14 @@ pub fn lifted_pitch(cam: &CoreCamera, collide: Collide, ground: &impl Fn(i32, i3
     hi
 }
 
+/// CLOUDS-R2: the furthest zoom keeping perspective camera `cam`'s eye under the cloud layer
+/// whose floor is world y `floor`, drawn under `bend` (measured from `cam`'s focus); never
+/// under the camera's closest zoom, so a focus already up against the layer keeps today's
+/// zoom-in. See `render_core::clouds::under_zoom_max`.
+pub fn under_clouds_zoom(cam: &CoreCamera, floor: f32, bend: &Bend) -> f32 {
+    cubarium_gpu::wgpu_backend::render_core::clouds::under_zoom_max(cam, floor, bend)
+}
+
 /// HORIZON: the lowest the drawn eye of perspective camera `cam` may be. Down to today's lowest
 /// tilt ([`PITCH_MIN`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN)) the camera
 /// orbits its focus as before: `None`, no rule. Tilted further up, the eye stays as high over
@@ -309,6 +317,11 @@ pub struct FreeRig {
     /// where it is DRAWN under the cursor and an orbit keeps its pivot's pixel. Flat until the
     /// app sets it (`Hosted`, from the frame shown).
     pub bend: Bend,
+    /// CLOUDS-R2: the cloud layer's floor (world y) the eye stays under while clouds are drawn
+    /// and `[render] clouds_view = "under"` (`Clouds::eye_limit`), and the bend the layer is
+    /// drawn under (the frame shown's; [`Self::bend`] is only a gesture's); `None`: no limit.
+    /// Set by the app each frame, taken on each framed frame ([`Self::advance_framed`]).
+    pub cloud_floor: Option<(f32, Bend)>,
 }
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
@@ -347,6 +360,7 @@ impl FreeRig {
             held: None,
             drawn: None,
             bend: Bend::default(),
+            cloud_floor: None,
         }
     }
 
@@ -755,6 +769,11 @@ impl FreeRig {
                 self.target.zoom = goal.zoom;
                 self.target.focus = goal.focus;
             }
+            // CLOUDS-R2: the asked zoom stops where the eye would reach the cloud layer.
+            if let Some((floor, bend)) = self.cloud_floor {
+                goal.zoom = goal.zoom.min(under_clouds_zoom(&goal, floor, &bend));
+                self.target.zoom = goal.zoom;
+            }
         }
         // ORBIT-PIVOT: about a pivot, the focus eases as seen from the pivot in the camera's
         // own frame, so a turn about the pivot is drawn as one too (the pivot holds its pixel
@@ -799,6 +818,11 @@ impl FreeRig {
         }
         if let (Some(p), Some(rel)) = (pivot, rel) {
             c.set_focus_from(p, rel);
+        }
+        // CLOUDS-R2: and the drawn camera on the way (a tilt steeper than the eased zoom fits
+        // pulls it in at once, as the eye would otherwise rise into the clouds).
+        if let (Some((floor, bend)), Some(_)) = (self.cloud_floor, limit) {
+            c.zoom = c.zoom.min(under_clouds_zoom(c, floor, &bend).max(cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN));
         }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
@@ -2772,6 +2796,52 @@ mod tests {
         FreeRig::new(CoreCamera::perspective([100.0, 20.0, 30.0], 0.0, 30.0, FOV_Y_DEG, 80.0))
     }
 
+    /// CLOUDS-R2: with a cloud floor set, the app's framed camera never takes its eye up into
+    /// the layer: a zoom asked far past it stops under the floor (drawn under the bend), the
+    /// drawn camera too while a tilt steepens, and with no floor the zoom is as before.
+    #[test]
+    fn under_the_clouds_the_framed_eye_stays_below_the_floor() {
+        use cubarium_gpu::wgpu_backend::render_core::clouds::EYE_HEADROOM;
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width: 512, height: 256, depth: 512,
+            raster_w: 512, raster_h: 768, base: 768, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = true;
+        let size = (1280, 720);
+        let floor = 264.0;
+        let bend = Bend { at: [0.0, 0.0], k: 1.0 / 2048.0, flat: 128.0 };
+        let wraps = Wraps::of(512, 512, true);
+        // The eye as the app draws it: tilted under PITCH_MIN, the low-eye floor holds it up.
+        let below = |_: &FreeRig, c: CoreCamera| {
+            let pitch = c.pitch_deg.max(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MIN);
+            let e = CoreCamera { pitch_deg: pitch, ..c }.eye();
+            floor - bend.centred([c.focus[0], c.focus[2]]).drop_at(e) - e[1]
+        };
+        for (pitch, steepen) in [(26.565, 0.0), (20.0, 50.0), (2.0, 0.0)] {
+            let mut r = FreeRig::new(CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 30.0, FOV_Y_DEG, 28.0));
+            r.target.pitch_deg = pitch;
+            r.current.pitch_deg = pitch;
+            r.cloud_floor = Some((floor, bend));
+            r.zoom_by(200.0);
+            for i in 0..240 {
+                if i == 60 {
+                    r.orbit(0.0, steepen);
+                }
+                r.advance_over_torus(1.0 / 60.0, wraps, Collide::Off, |_, _| None, size, &p);
+                assert!(below(&r, r.current) >= EYE_HEADROOM - 0.05,
+                    "pitch {pitch} frame {i}: the drawn eye is {} under the floor", below(&r, r.current));
+            }
+            assert!(below(&r, r.target) < EYE_HEADROOM + 0.5, "pitch {pitch}: the asked zoom stops at the layer, not short of it");
+            // No floor: the same ask is not held to it.
+            let mut free = FreeRig::new(CoreCamera { pitch_deg: pitch, ..CoreCamera::perspective([256.0, 63.0, 386.0], 0.0, 30.0, FOV_Y_DEG, 28.0) });
+            free.zoom_by(200.0);
+            free.advance_over_torus(1.0 / 60.0, wraps, Collide::Off, |_, _| None, size, &p);
+            assert!(free.target.zoom > r.target.zoom, "pitch {pitch}: without clouds the camera zooms further");
+        }
+    }
+
     #[test]
     fn torus_pitch_cap_eases_zoom_on_the_frame_clock_and_leaves_rings_alone() {
         let cfg = crate::voxel::VoxelConfig::default();
@@ -3724,3 +3794,8 @@ mod bend_tests;
 #[cfg(test)]
 #[path = "free_cam_horizon_indep_tests.rs"]
 mod horizon_indep_tests;
+
+/// CLOUDS-TESTS: the camera under the cloud layer and the clouds' settings (independent pass).
+#[cfg(test)]
+#[path = "free_cam_clouds_indep_tests.rs"]
+mod clouds_indep_tests;

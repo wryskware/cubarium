@@ -1667,6 +1667,13 @@ mod mesh_list_2d;
 // HORIZON: under the curve the surface output still names the cell drawn at each pixel.
 mod horizon_pick;
 
+// CLOUDS: the cloud volumes' mechanism (sky is today's, a clear sky draws none, off draws
+// none, the field loops with no seam).
+mod clouds;
+
+// CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
+mod clouds_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 

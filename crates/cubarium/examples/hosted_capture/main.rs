@@ -178,6 +178,30 @@ struct Args {
     horizon_move: f64,
     #[arg(long, default_value_t = 300.0)]
     horizon_pan: f32,
+    /// CLOUDS: after the cameras, each cloud look in turn (`sky`, `soft`, `blocky`, `decks`,
+    /// each with `@cells` or `@smooth` for its shadows' source; the app's defaults otherwise),
+    /// from the app's opening camera (`--start`, needed), the weather held at a preset, the
+    /// view the app's default (CLOUDS-R2: under): `OUT/<row>-<look>[-<source>]/` for rows
+    /// patchy-start, patchy-tilt, overcast-tilt, storm-tilt (tilted to `--clouds-tilt`),
+    /// with `--clouds-night` night-patchy-tilt, and patchy-limit (zoomed out to the furthest
+    /// the camera allows under the clouds, or `--clouds-far` where nothing stops it).
+    #[arg(long, value_delimiter = ',')]
+    clouds: Vec<String>,
+    #[arg(long, default_value_t = 600.0)]
+    clouds_far: f32,
+    #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
+    clouds_tilt: f32,
+    #[arg(long)]
+    clouds_night: bool,
+    /// CLOUDS: per look in `--clouds-film` (as `--clouds`), a real-time clip of this many
+    /// seconds under patchy cover: from the opening view it pans ahead `--horizon-pan` voxels
+    /// (the first third), zooms out to the furthest the camera allows (`--clouds-far` where
+    /// nothing stops it; the second), then tilts up to `--clouds-tilt` (the last):
+    /// `OUT/move-<look>[-<source>]/%06d.png`.
+    #[arg(long, default_value_t = 0.0)]
+    clouds_move: f64,
+    #[arg(long, value_delimiter = ',', default_value = "sky,blocky")]
+    clouds_film: Vec<String>,
     #[arg(long)]
     scenes: bool,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
@@ -732,6 +756,141 @@ fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>,
     Ok(())
 }
 
+/// CLOUDS' stills and clips (`--clouds`).
+fn clouds(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
+    shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
+    use cubarium_voxel::registry::{CloudShadowFrom, CloudWeather, Clouds};
+    let start = start.context("--clouds needs the opening camera (--start)")?;
+    let base = cubarium::voxel::RenderConfig::default();
+    let tilted = CoreCamera { pitch_deg: args.clouds_tilt, ..start };
+    // A spec: a look, and `@cells` or `@smooth` for its shadows' source.
+    let parse = |spec: &str| -> Result<(Clouds, Option<CloudShadowFrom>, String)> {
+        let (name, from) = match spec.split_once('@') {
+            Some((n, f)) => (n, Some(CloudShadowFrom::from_name(f).with_context(|| format!("unknown shadow source {f:?}"))?)),
+            None => (spec, None),
+        };
+        let look = Clouds::from_name(name).with_context(|| format!("unknown cloud look {name:?}"))?;
+        Ok((look, from, spec.replace('@', "-")))
+    };
+    let set = |live: &Live, look: Clouds, from: Option<CloudShadowFrom>, cover: Option<[f32; 2]>, day: Option<[f32; 3]>| {
+        let render = cubarium::voxel::RenderConfig { clouds: look, clouds_shadow_from: from.unwrap_or(base.clouds_shadow_from), ..base.clone() };
+        let c = cubarium::sink::gpu::voxel::clouds_of(&render);
+        live.host.free_edit_look(|l| {
+            l.clouds = c;
+            l.capture_clouds = cover;
+            l.capture_day = day;
+        });
+    };
+    // The furthest the camera lets `cam` zoom out under the clouds now (the look set, a frame
+    // drawn with it): the rig's own limit; where nothing stops it (today's painted sky), the
+    // trial's (blocky, the app's other defaults), so the columns compare at one zoom; never
+    // past `--clouds-far`.
+    let rig_limit = |live: &mut Live, cam: &CoreCamera| -> Result<Option<f32>> {
+        live.aim(&start)?;
+        live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        Ok(live.host.free_under_clouds_zoom(cam))
+    };
+    let limit = |live: &mut Live, cam: &CoreCamera| -> Result<f32> {
+        let z = match rig_limit(live, cam)? {
+            Some(z) => z,
+            None => {
+                let kept = live.host.free_look().map(|l| (l.clouds, l.capture_clouds, l.capture_day));
+                set(live, Clouds::Blocky, None, CloudWeather::Patchy.forced(), None);
+                let z = rig_limit(live, cam)?;
+                if let Some((c, cover, day)) = kept {
+                    live.host.free_edit_look(|l| { l.clouds = c; l.capture_clouds = cover; l.capture_day = day; });
+                }
+                z.unwrap_or(args.clouds_far)
+            }
+        };
+        Ok(z.min(args.clouds_far))
+    };
+    // How much of the map a camera shows: its picture's width at the focus, and how far over
+    // the ground (focus level, flat) its middle column reaches, from the bottom edge to the top.
+    let size = live.size;
+    let footprint = |cam: &CoreCamera| {
+        let view = cam.view(size);
+        let ground = |py: f32| {
+            let (o, d) = view.rays.at([0.5 * size.0 as f32, py]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let t = (cam.focus[1] - o[1]) / (d[1] / l);
+            let (x, z) = (o[0] + d[0] / l * t - cam.focus[0], o[2] + d[2] / l * t - cam.focus[2]);
+            if d[1] < 0.0 && t.is_finite() { Some(x.hypot(z)) } else { None }
+        };
+        let fov = match cam.projection { cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { fov_y_deg } => fov_y_deg, _ => 35.0 };
+        let width = 2.0 * cam.zoom * (0.5 * fov.to_radians()).tan() * size.0 as f32 / size.1 as f32;
+        json!({"zoom": cam.zoom, "eye_y": cam.eye()[1], "width_at_focus": width, "near_edge_from_focus": ground(size.1 as f32 - 0.5),
+            "far_edge_from_focus": ground(0.5)})
+    };
+    for spec in &args.clouds {
+        let (look, from, name) = parse(spec)?;
+        set(live, look, from, CloudWeather::Patchy.forced(), None);
+        let far = CoreCamera { zoom: limit(live, &start)?, ..start };
+        let rows = [
+            ("patchy-start", start, CloudWeather::Patchy, None),
+            ("patchy-tilt", tilted, CloudWeather::Patchy, None),
+            ("overcast-tilt", tilted, CloudWeather::Overcast, None),
+            ("storm-tilt", tilted, CloudWeather::Storm, None),
+            ("night-patchy-tilt", tilted, CloudWeather::Patchy, night),
+            ("patchy-limit", far, CloudWeather::Patchy, None),
+        ];
+        for (row, cam, weather, day) in rows {
+            if row.starts_with("night") && day.is_none() {
+                continue;
+            }
+            set(live, look, from, weather.forced(), day);
+            live.aim(&cam)?;
+            let mut f = live.settled(Duration::from_millis(1200), Duration::from_millis(500), Duration::from_secs(8))?;
+            for _ in 0..20 {
+                if f.capture_day == day { break; }
+                f = live.settled(Duration::from_millis(500), Duration::from_millis(500), Duration::from_secs(8))?;
+            }
+            ensure!(f.capture_day == day, "{row}-{name}: no frame drawn under the asked sky {day:?}");
+            let label = format!("{row}-{name}");
+            let dir = out.join(&label);
+            std::fs::create_dir_all(&dir)?;
+            png(&dir.join("000000.png"), &f)?;
+            shown.insert(label, json!({"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()),
+                "tick": f.tick, "weather": weather.name(), "shadow_from": from.map(|f| f.name()), "capture_day": day,
+                "footprint": footprint(&cam), "sun": live.host.sun_now().map(|(d, k, c)| json!({"toward": d, "strength": k, "cover": c}))}));
+        }
+    }
+    if args.clouds_move > 0.0 {
+        let (secs, pan) = (args.clouds_move, args.horizon_pan);
+        let yaw = start.yaw_deg.to_radians();
+        for spec in &args.clouds_film {
+            let (look, from, name) = parse(spec)?;
+            set(live, look, from, CloudWeather::Patchy.forced(), None);
+            let ahead = [start.focus[0] + pan * yaw.sin(), start.focus[1], start.focus[2] + pan * yaw.cos()];
+            let out_zoom = limit(live, &CoreCamera { focus: ahead, ..start })?;
+            live.aim(&start)?;
+            live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+            let label = format!("move-{name}");
+            let ease = |x: f32| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+            let drawn = record(live, &out.join(&label), secs, args.fps, |l, e| {
+                let k = (e / secs) as f32;
+                // Pan ahead, then zoom out to the limit (evenly in its logarithm), then tilt up.
+                let a = ease(3.0 * k);
+                let focus = [start.focus[0] + a * (ahead[0] - start.focus[0]), start.focus[1], start.focus[2] + a * (ahead[2] - start.focus[2])];
+                let zoom = (start.zoom.ln() + (out_zoom.ln() - start.zoom.ln()) * ease(3.0 * k - 1.0)).exp();
+                let pitch = start.pitch_deg + (args.clouds_tilt - start.pitch_deg) * ease(3.0 * k - 2.0);
+                if let Some(c) = l.host.free_camera() {
+                    let d = pitch - c.pitch_deg;
+                    if d.abs() > 1e-3 { l.host.free_orbit(0.0, d); }
+                    if (c.zoom / zoom - 1.0).abs() > 1e-4 { l.host.free_zoom(zoom / c.zoom); }
+                }
+                l.host.free_set_focus(focus);
+            })?;
+            clips.insert(label, json!({"seconds": secs, "frames_drawn": drawn, "limit_zoom": out_zoom, "pan": pan, "tilt": args.clouds_tilt}));
+        }
+    }
+    live.host.free_edit_look(|l| {
+        l.capture_clouds = None;
+        l.capture_day = None;
+    });
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -796,7 +955,7 @@ fn main() -> Result<()> {
         cells
     };
     // HORIZON: the night sky `--light night` would reach, for `--horizon-night`'s stills.
-    let night_sky = args.horizon_night.then(|| {
+    let night_sky = (args.horizon_night || args.clouds_night).then(|| {
         let (wall, at) = light_at(&world, true);
         let sun = world.config().day.sun(at.unwrap_or(world.tick()), wall);
         [sun.phase as f32, sun.daylight as f32, sun.elevation as f32]
@@ -998,6 +1157,9 @@ fn main() -> Result<()> {
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
         horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+    }
+    if !args.clouds.is_empty() {
+        clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
     }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();

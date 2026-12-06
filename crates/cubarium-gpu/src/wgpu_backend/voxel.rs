@@ -173,6 +173,10 @@ pub struct VoxelRenderer {
     weather: crate::weather::Weather,
     /// Day clock supplied only by a frozen-world headless capture.
     pub capture_day: Option<[f32; 3]>,
+    /// CLOUDS: the sky's cloud cover and storm held at these (0..1 each), for a look trial or
+    /// a capture: the clouds and the sky's colours follow them as they would the weather's;
+    /// the rain and fog stay the world's. `None` follows the world.
+    pub capture_clouds: Option<[f32; 2]>,
     weather_ease: crate::weather::WeatherEase,
     weather_at: f64,
     look: crate::weather::Look,
@@ -309,6 +313,10 @@ impl VoxelRenderer {
                 eased.day_phase = phase;
                 eased.daylight = daylight;
                 eased.sun_elevation = elevation;
+            }
+            if let Some([cover, storm]) = self.capture_clouds {
+                eased.cloud_cover = cover.clamp(0.0, 1.0);
+                eased.storm = storm.clamp(0.0, 1.0);
             }
             let look = crate::weather::look(&eased, &self.params);
             redraw |= !look.same_picture(&self.look);
@@ -1354,6 +1362,7 @@ impl VoxelRenderer {
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,
             capture_day: None,
+            capture_clouds: None,
             weather_ease: Default::default(),
             weather_at: 0.0,
             look: crate::weather::noon(p),
