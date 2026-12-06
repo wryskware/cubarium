@@ -885,6 +885,39 @@ pub(crate) fn eating_carrion_here(fauna: &(impl crate::live::AsSee + ?Sized), i:
     !above_meal && mouth_on_carcass(&fauna.remains, view, a, &geometry, phys.dead_left(founder))
 }
 
+/// **Body `i` stands with its mouth on the meat** (BONDS-RIVAL-MEAT2: the meeting's
+/// `resolve_meat`, Wrysk 2026-12-06: "1, mouth on the meat adds resolve"): it eats carrion and
+/// a usable carcass ([`mouth_on_carcass`]'s, not of the lineage it leaves) lies under its mouth
+/// from where it stands when it faces that carcass. Where it stands, not what it does: it keeps
+/// it while it turns in place (a meeting's display turns it to face its rival), whether or not
+/// it is eating or striking now; it loses it when it steps away. Not up a stem, not riding a
+/// body, not perched above the meal. Reads its own body and the remains.
+pub(crate) fn mouth_at_meat(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view: &VoxelView<'_>) -> bool {
+    let fauna = &fauna.see();
+    let a = &fauna.animals[i];
+    let Some(founder) = a.founder else { return false };
+    let phys = fauna.config.founder(founder);
+    if fauna.remains.is_empty() || a.attached.is_some() || a.mobility.mode == crate::MobilityMode::Climb || !phys.diet.foods().any(|f| f == Food::Carrion) {
+        return false;
+    }
+    let v = view.config.voxel_m;
+    let geometry = phys.body_at(a.body);
+    if a.mobility.mode == crate::MobilityMode::Perched && a.pose.y_m > crate::surface_m(a.site.y, v) + geometry.mouth_ceiling_m {
+        return false;
+    }
+    let left = phys.dead_left(founder);
+    let ring = view.config.wrap_m();
+    let width = i64::from(view.config.width);
+    fauna.remains.iter().filter(|r| r.edible() && !r.left_by(left)).any(|r| {
+        let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (r.pose.x, r.pose.z));
+        let mut pose = a.pose;
+        if dx * dx + dz * dz > 1e-18 {
+            pose.heading_rad = dx.atan2(dz);
+        }
+        crate::body::mouth_reaches(r, width, &crate::body::mouth_columns(view, &pose, &geometry), a.site.y)
+    })
+}
+
 pub(crate) fn meal_step<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
     meal_step_among(fauna, i, view, None)
 }

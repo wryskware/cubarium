@@ -959,6 +959,12 @@ pub(super) fn founder_tail(
                 start_strike(fauna, i, prey);
                 return;
             }
+            // BONDS-RIVAL-MEAT2: a hound at a meeting's display or fight takes no mouthful (the
+            // meeting goes on until one side yields); its fight's feed was a strike request.
+            if crate::pack::tactics::meeting_holds_mouth(fauna, i) {
+                fauna.animals[i].state = if walked { State::Walking } else { State::Resting };
+                return;
+            }
             let fed = founder_feed(fauna, i, view, flora, &manifest, &geometry, &phys, feed);
             fauna.animals[i].state = if fed {
                 State::Cropping

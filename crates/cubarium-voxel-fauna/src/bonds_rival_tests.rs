@@ -214,6 +214,94 @@ struct Scene {
     /// The whole watch: the ledger's meetings and yields (per hound).
     meetings: u64,
     yields: u64,
+    /// The hound the first Veilhound hit landed on (its wound rose that tick).
+    first_struck: Option<u64>,
+    /// The whole watch, per hound (A, B): its entries into a yield, what it took in (the sum of
+    /// its stomach's rises), its wound at the end (NaN dead), and whether it is dead at the end.
+    yields_by: [u64; 2],
+    intake: [f64; 2],
+    wounds: [f64; 2],
+    dead: [bool; 2],
+    /// From the holder's first bite: the meeting phase the holder stood in the tick before
+    /// each of its yields.
+    holder_yield_from: Vec<MeetPhase>,
+    /// BONDS-RIVAL-MEAT2's diagnosis: the holder's first meeting after its first bite, tick by
+    /// tick ([`Tick`]).
+    trace: Vec<Tick>,
+}
+
+/// One tick of the holder's meeting: the state its tactic reads this tick (before the step)
+/// and the phase it stands in after it. `at_meal`: the old reading of the meat term
+/// ([`crate::hunt::eating_carrion_here`]: the eating latch, no strike under way, its mouth on
+/// the carcass as it faces now: `eating`, `striking`, `mouth_on`); `at_meat`: the reading now
+/// built ([`crate::hunt::mouth_at_meat`]); `other_at_meat`: the other's. The own-side sums by
+/// the fixture's arithmetic (1 + meat if on) × 0.5^(wound / 0.5) × the rival factor (× 1.5 a
+/// rival it beat, × 0.5 one it lost to), by each reading, and the yield line 0.5 × (1 + meat
+/// if the other is on).
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+struct Tick {
+    t_s: f64,
+    phase: MeetPhase,
+    wound: f64,
+    eating: bool,
+    striking: bool,
+    mouth_on: bool,
+    at_meal: bool,
+    at_meat: bool,
+    other_at_meat: bool,
+    rival_factor: f64,
+    own_by_meal: f64,
+    own_by_meat: f64,
+    line: f64,
+    gap_m: f64,
+}
+
+fn index(f: &Fauna, id: u64) -> Option<usize> {
+    f.animals().iter().position(|a| a.id == id)
+}
+
+/// The rival factor hound `id` applies to `o` (fixture `rival_factor` 0.5).
+fn rival_factor(f: &Fauna, id: u64, o: u64) -> f64 {
+    let a = animal(f, id);
+    let Some(r) = crate::bonds::Rules::of_body(f.config(), &a) else { return 1.0 };
+    match f.side().bonds.get(&id).and_then(|b| b.get(o, f.tick, &r)).map(|b| b.kind) {
+        Some(crate::bonds::BondKind::Rival { won: true }) => 1.5,
+        Some(crate::bonds::BondKind::Rival { won: false }) => 0.5,
+        _ => 1.0,
+    }
+}
+
+/// What hound `id`'s tactic reads this tick about the meat, against `o` (see [`Tick`]).
+fn reading(f: &Fauna, w: &World, id: u64, o: u64, meat: f64) -> Option<Tick> {
+    let (i, j) = (index(f, id)?, index(f, o)?);
+    let view = w.view();
+    let a = f.animals()[i];
+    let phys = f.config().founder(VH);
+    let g = phys.body_at(a.body);
+    let mouth_on = crate::hunt::mouth_on_carcass(&f.view().remains, &view, &a, &g, phys.dead_left(VH));
+    let at_meal = crate::hunt::eating_carrion_here(f, i, &view);
+    let at_meat = crate::hunt::mouth_at_meat(f, i, &view);
+    let other_at_meat = crate::hunt::mouth_at_meat(f, j, &view);
+    let rf = rival_factor(f, id, o);
+    let m = 0.5f64.powf(a.wound.max(0.0) / 0.5) * rf;
+    let on = |b: bool| if b { meat } else { 0.0 };
+    Some(Tick {
+        t_s: 0.0,
+        phase: MeetPhase::None,
+        wound: a.wound,
+        eating: a.eating,
+        striking: a.strike.is_some(),
+        mouth_on,
+        at_meal,
+        at_meat,
+        other_at_meat,
+        rival_factor: rf,
+        own_by_meal: (1.0 + on(at_meal)) * m,
+        own_by_meat: (1.0 + on(at_meat)) * m,
+        line: 0.5 * (1.0 + on(other_at_meat)),
+        gap_m: gap(w, pos(f, id), pos(f, o)),
+    })
 }
 
 fn on_unyielded(m: Meeting) -> bool {
@@ -265,6 +353,7 @@ fn carcass_scene(seed: u64, keep_s: f64, meat: f64, old_a: Option<f64>, secs: f6
     let (meet0, yield0) = (f.ledger.meetings, f.ledger.meeting_yields);
     let mut after0 = (0, 0, 0);
     let mut both_named = false;
+    let (mut trace_on, mut trace_done, mut trace_from) = (false, false, 0.0);
     let mut at_yield: Option<(f64, f64, f64)> = None; // loser stomach, winner stomach, carcass
     for k in 0..ticks(secs) {
         for id in [a, b] {
@@ -278,9 +367,50 @@ fn carcass_scene(seed: u64, keep_s: f64, meat: f64, old_a: Option<f64>, secs: f6
         let pre_gap = if pre_alive == [true, true] { gap(&w, pos(&f, a), pos(&f, b)) } else { f64::NAN };
         let causes0 = f.ledger.deaths_by_cause;
         let before = [(a, meet(&f, a), stomach(&f, a)), (b, meet(&f, b), stomach(&f, b))];
+        let wounds0 = [wound(&f, a), wound(&f, b)];
+        let hits0 = f.ledger.hits_by_founder[VH.index()];
+        // BONDS-RIVAL-MEAT2: what the holder's tactic reads this tick, while its trace runs.
+        let read = match (s.holder, trace_on) {
+            (Some((hd, _)), true) => reading(&f, &w, hd, if hd == a { b } else { a }, meat),
+            _ => None,
+        };
         f.step_with(&w, &mut flora, 1);
         let t_s = (k + 1) as f64 * DT;
         let (ma, mb) = (meet(&f, a), meet(&f, b));
+        if s.first_struck.is_none() && f.ledger.hits_by_founder[VH.index()] > hits0 {
+            s.first_struck = [a, b].into_iter().zip(wounds0).find(|&(id, w0)| wound(&f, id) > w0).map(|(id, _)| id);
+        }
+        for (n, (id, m0, st0)) in before.into_iter().enumerate() {
+            s.intake[n] += rise(stomach(&f, id), st0);
+            s.yields_by[n] += u64::from(m0.phase != MeetPhase::Yield && meet(&f, id).phase == MeetPhase::Yield);
+        }
+        if let Some((hd, _)) = s.holder {
+            let mh = meet(&f, hd);
+            let was = if hd == a { before[0].1 } else { before[1].1 };
+            if was.phase != MeetPhase::Yield && mh.phase == MeetPhase::Yield {
+                s.holder_yield_from.push(was.phase);
+            }
+            // The trace: from the holder's first meeting start after its first bite to its end
+            // (or 1 s past its yield, or 10 s).
+            if !trace_done {
+                if !trace_on && was.phase == MeetPhase::None && mh.phase != MeetPhase::None {
+                    trace_on = true;
+                    trace_from = t_s;
+                    if let Some(r) = reading(&f, &w, hd, if hd == a { b } else { a }, meat) {
+                        s.trace.push(Tick { t_s, phase: mh.phase, ..r });
+                    }
+                } else if trace_on {
+                    if let Some(r) = read {
+                        s.trace.push(Tick { t_s, phase: mh.phase, ..r });
+                    }
+                    let yielded_at = s.trace.iter().find(|x| x.phase == MeetPhase::Yield).map(|x| x.t_s);
+                    if mh.phase == MeetPhase::None || yielded_at.is_some_and(|y| t_s >= y + 1.0) || t_s >= trace_from + 10.0 {
+                        trace_on = false;
+                        trace_done = true;
+                    }
+                }
+            }
+        }
         if s.death.is_none()
             && let Some(who) = [a, b].into_iter().zip(pre_alive).find(|&(id, was)| was && !alive(&f, id)).map(|(id, _)| id)
         {
@@ -389,7 +519,14 @@ fn carcass_scene(seed: u64, keep_s: f64, meat: f64, old_a: Option<f64>, secs: f6
     }
     s.meetings = f.ledger.meetings - meet0;
     s.yields = f.ledger.meeting_yields - yield0;
+    s.wounds = [wound(&f, a), wound(&f, b)];
+    s.dead = [!alive(&f, a), !alive(&f, b)];
+    let trace = std::mem::take(&mut s.trace);
     eprintln!("BONDS-RIVAL carcass scene (seed {seed}, rival_keep_s {keep_s}, resolve_meat {meat}, old A {old_a:?}, {secs} s; A {a}, B {b}; length {len} m): {s:?}");
+    for t in &trace {
+        eprintln!("  BONDS-RIVAL-MEAT2 holder trace (resolve_meat {meat}): {t:?}");
+    }
+    s.trace = trace;
     (s, a, b, len)
 }
 
@@ -413,38 +550,45 @@ fn lone_intake(seed: u64, secs: f64) -> f64 {
     took
 }
 
-/// The resolve_old of the decisive scene: old A reads 1 + 0.75 = 1.75, and B reads it so.
-const OLD: f64 = 0.75;
+/// The resolve_old of the decisive scene: old A reads 1 + 0.2 = 1.2, and B reads it so.
+///
+/// BONDS-RIVAL-MEAT2: at 0.75 the scene was not decisive. The first strike of the scene lands
+/// on old A (about 0.70 at 2.6 s); A then reads 1.75 × 0.5^(0.70 / 0.5) ≈ 0.66 against the
+/// line 0.5 × B's 1 = 0.5 and holds, by the rule; it would yield only past a wound of
+/// 0.5 × log2(1.75 / 0.5) ≈ 0.90, and the next strike (another 0.7) kills it. So an old
+/// hound's term kept it over the line through one wound. The side is chosen so that the first
+/// wound, on either hound, puts it under the line: (1 + r) × 0.5^(0.7 / 0.5) < 0.5 needs
+/// r < 0.32 (0.2: A yields past a wound of 0.5 × log2(1.2 / 0.5) ≈ 0.63, B past
+/// 0.5 × log2(1 / 0.6) ≈ 0.37), while unhurt neither yields (B 1 ≥ 0.5 × 1.2, A 1.2 ≥ 0.5).
+const OLD: f64 = 0.2;
 
 /// **(a) The carcass scene ends with one hound yielded and gone from the carcass and the other
 /// eating** (the decision: "the meeting goes on until one side yields, the loser leaves and the
-/// winner eats"). Made decisive by age (the rules count an old hound more on both sides): A old
-/// with `resolve_old` 0.75, B young; `resolve_meat` 0 (this case is the age's, not the meat's).
-/// Worked by hand on the knobs: A reads 1.75 against B's 1, B reads 1 against A's 1.75;
-/// resolve × 0.5^(wound / 0.5); yield under 0.5 × the other side. So unhurt neither yields
-/// (1 ≥ 0.875, 1.75 ≥ 0.5); B yields once its wound passes 0.5 × log2(1 / 0.875) ≈ 0.096 (one
-/// bite), A only past 0.5 × log2(1.75 / 0.5) ≈ 0.904. With the rival kept 3 s through a loss of
-/// the senses:
-/// - old A lives through it (no lifespan in the fixture; a death is printed with its cause and
-///   the tick before it);
+/// winner eats"). A old with `resolve_old` [`OLD`], B young; `resolve_meat` 0 (this case is
+/// the wound's, not the meat's). Worked by hand on the knobs: resolve × 0.5^(wound / 0.5);
+/// yield under 0.5 × the other side; unhurt neither yields, and one strike's wound (about 0.7
+/// on these bodies) puts either one under its line, so the first wound decides. With the
+/// rival kept 3 s through a loss of the senses:
+/// - no hound dies (the loser leaves and lives; old A has no lifespan in the fixture; a
+///   death is printed with its cause and the tick before it);
 /// - from the moment both name the other until the first yield, neither meeting drops, and no
-///   hound feeds across a tick its meeting is on unyielded (the meeting outranks eating);
-/// - B is the one that yields; A never yields;
-/// - after the yield B, if alive, takes nothing more from the carcass and ends farther than a
-///   body length from it; A eats from it (its stomach rises and the carcass loses matter).
+///   hound feeds across a tick its meeting is on unyielded (the meeting outranks eating; a
+///   hound at its display or fight takes no mouthful);
+/// - the one that yields is the one the first hit landed on; the other never yields;
+/// - after the yield the loser takes nothing more from the carcass and ends farther than a
+///   body length from it; the winner eats from it (its stomach rises and the carcass loses
+///   matter).
 #[test]
 fn bonds_rival_at_a_carcass_one_yields_and_leaves_and_the_other_eats() {
-    let (s, a, b, len) = carcass_scene(5701, 3.0, 0.0, Some(OLD), 90.0);
-    assert!(!matches!(&s.death, Some(d) if d.who == a), "old A lives through the scene; it died: {:?} ({s:?})", s.death);
+    let (s, _, _, len) = carcass_scene(5701, 3.0, 0.0, Some(OLD), 90.0);
+    assert!(s.death.is_none(), "no hound dies in the scene: {:?} ({s:?})", s.death);
     let Some((loser, at, lw, ww)) = s.yield_at else { panic!("one hound yields within 90 s: {s:?}") };
     assert!(s.dropped.is_none(), "the meeting does not drop before a yield: {:?} ({s:?})", s.dropped);
     assert!(s.fed_in_meeting.is_none(), "no hound feeds while its meeting is on unyielded: {:?}", s.fed_in_meeting);
-    assert_eq!(loser, b, "the young B yields (at {at} s wounded {lw}; old A's wound {ww}); A is {a}: {s:?}");
-    assert!(!s.both_yielded, "old A never yields: {s:?}");
-    if s.loser_alive {
-        assert!(s.loser_ate_after <= 1e-12, "the loser takes nothing from the carcass after its yield (ate {})", s.loser_ate_after);
-        assert!(s.loser_end_carcass_gap > len, "the loser ends away from the carcass ({} m, a body length {len} m)", s.loser_end_carcass_gap);
-    }
+    assert_eq!(Some(loser), s.first_struck, "the first wound decides: the hound it landed on yields (at {at} s wounded {lw}; the other's wound {ww}): {s:?}");
+    assert!(!s.both_yielded, "the winner never yields: {s:?}");
+    assert!(s.loser_ate_after <= 1e-12, "the loser takes nothing from the carcass after its yield (ate {})", s.loser_ate_after);
+    assert!(s.loser_end_carcass_gap > len, "the loser ends away from the carcass ({} m, a body length {len} m)", s.loser_end_carcass_gap);
     assert!(s.winner_ate_after > 0.0 && s.carcass_taken_after > 0.0, "the winner eats after the yield (stomach +{}, carcass -{})", s.winner_ate_after, s.carcass_taken_after);
 }
 
@@ -493,7 +637,17 @@ fn bonds_rival_even_scene_at_a_carcass_the_first_back_on_the_meat_holds_it() {
     let lone = lone_intake(5701, span);
     assert!(s.holder_intake_after >= 0.5 * lone, "the holder eats a real share: {} against a lone hound's {lone} over {span} s", s.holder_intake_after);
     assert!(s.other_intake_after < s.holder_intake_after, "the other takes less than the holder ({} against {})", s.other_intake_after, s.holder_intake_after);
-    let _ = carcass_scene(5701, 3.0, 0.0, None, secs);
+    // Measured, not asserted: the same scene at the shipped `resolve_meat`, and a lone hound
+    // over the whole watch.
+    let shipped = FaunaConfig::default().founders[VH.index()].pack.expect("pack").tactics.resolve_meat;
+    let (d, ..) = carcass_scene(5701, 3.0, shipped, None, secs);
+    let lone90 = lone_intake(5701, secs);
+    for (label, x) in [("resolve_meat 3", &s), ("resolve_meat shipped", &d)] {
+        eprintln!(
+            "BONDS-RIVAL-MEAT2 even scene, {label}: meetings {} yields {} (A {}, B {}); holder {:?} (tie {}); intake in {secs} s A {} B {} against a lone hound's {lone90}; end wounds A {} B {}; dead A {} B {}; the holder's yields came from {:?}",
+            x.meetings, x.yields, x.yields_by[0], x.yields_by[1], x.holder.map(|(h, t)| (if h == a { "A" } else { "B" }, t)), x.tie, x.intake[0], x.intake[1], x.wounds[0], x.wounds[1], x.dead[0], x.dead[1], x.holder_yield_from
+        );
+    }
 }
 
 // ------------------------------------------------------------------ (b), (c) the hold
