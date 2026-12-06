@@ -46,6 +46,7 @@ const NewWorld := preload("res://ui/new_world.tscn")
 const MapEditor := preload("res://ui/map_editor.tscn")
 const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
+const DevPanel := preload("res://ui/dev/dev_panel.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
 const Dialog := preload("res://ui/dialog.tscn")
 const SummonPage := preload("res://ui/summon_page.tscn")
@@ -121,6 +122,8 @@ var metrics_from_menu := false
 var tabbed
 var guide
 var settings_page
+## DEV-PANEL: the dev panel (apostrophe): live render settings in a strip on one edge.
+var dev_panel
 ## The tabbed page was opened from the pause menu, which it goes back to.
 var tabbed_from_menu := false
 var inspect
@@ -336,7 +339,10 @@ func _actions() -> void:
 			["shell_metrics", [key.call(KEY_BACKSLASH)]],
 			["shell_guide", [key.call(KEY_G), pad.call(JOY_BUTTON_Y)]],
 			["shell_tab_prev", [key.call(KEY_Q), pad.call(JOY_BUTTON_LEFT_SHOULDER)]],
-			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]]]:
+			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]],
+			# DEV-PANEL: the dev panel. The apostrophe: on the main block, and bound to nothing
+			# else (the backquote is the colony's dev menu, Shift + backquote dev colony mode).
+			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]]]:
 		if InputMap.has_action(a[0]):
 			continue
 		InputMap.add_action(a[0])
@@ -437,6 +443,12 @@ func _build_ui() -> void:
 	settings_page.sun_shadows_changed.connect(_on_sun_shadows_changed)
 	settings_page.fine_draw_changed.connect(_on_fine_draw_changed)
 	settings_page.fixed_camera_changed.connect(_on_fixed_camera_changed)
+
+	# DEV-PANEL: over the screens (the Settings tab included), under the dialog and the
+	# loading screen. Not an overlay: the world runs and takes input round it.
+	dev_panel = DevPanel.new()
+	dev_panel.shell = self
+	ui.add_child(dev_panel)
 
 	dialog = Dialog.instantiate()
 	dialog.shell = self
@@ -611,6 +623,11 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_echo():
+		return
+	# DEV-PANEL: the dev panel opens and closes over anything, the map editor included.
+	if event.is_action_pressed("shell_dev_panel") and not _typing():
+		get_viewport().set_input_as_handled()
+		dev_panel.toggle()
 		return
 	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
 	if editor_mode and not dialog.is_open():
@@ -1150,6 +1167,11 @@ func current_motion() -> Dictionary:
 ## The tabbed page on its Settings tab, which shows the settings in force.
 func open_settings() -> void:
 	open_tabbed("settings")
+
+
+## Zoom scope: the viewer's stored choice, else on.
+func current_scope_enabled() -> bool:
+	return bool(settings.get_value("view", "zoom_scope", true))
 
 
 func _on_scope_changed(enabled: bool) -> void:
