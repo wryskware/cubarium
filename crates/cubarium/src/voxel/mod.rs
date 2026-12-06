@@ -665,6 +665,27 @@ impl RenderConfig {
     }
 }
 
+impl RenderConfig {
+    /// CLOUDS' knobs as their registry table, for a range check at load
+    /// ([`cubarium_voxel::registry::clouds`]).
+    pub fn clouds_config(&self) -> cubarium_voxel::registry::CloudsConfig {
+        cubarium_voxel::registry::CloudsConfig {
+            clouds: self.clouds,
+            clouds_base: self.clouds_base,
+            clouds_thickness: self.clouds_thickness,
+            clouds_size: self.clouds_size,
+            clouds_cell: self.clouds_cell,
+            clouds_shadow: self.clouds_shadow,
+            clouds_shadow_from: self.clouds_shadow_from,
+            clouds_view: self.clouds_view,
+            clouds_clear_share: self.clouds_clear_share,
+            clouds_far: self.clouds_far,
+            clouds_reach: self.clouds_reach,
+            clouds_weather: self.clouds_weather,
+        }
+    }
+}
+
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
         RenderConfig {
@@ -1572,6 +1593,10 @@ pub fn load_config(path: &Path) -> Result<VoxelConfig> {
         .check()
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("the voxel config {}: [light]'s horizon", path.display()))?;
+    cubarium_voxel::registry::clouds()
+        .check(&cfg.render.clouds_config())
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("the voxel config {}: [render]'s clouds", path.display()))?;
     Ok(cfg)
 }
 
