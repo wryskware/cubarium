@@ -45,7 +45,7 @@ from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
-from .gpuguard import GpuGuard, apply_spec, moved_note, task_signals, unmoved_task
+from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
 from .kinds.cargo_test import resume_skip
 from .learn import Learner, task_out
@@ -106,7 +106,7 @@ def timing_limit_reason(task):
     return f"timing phase exceeded its {task.timeout_h * 60:g} min cap (timing_max_min / timeout_h)"
 
 
-TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py")
+TOOLS = ("taskwrap.py", "snaprun.py", "build_cache.py", "census_resume.py", "transfer.py", "portrun.py")
 
 
 def parse_probe(text):
@@ -1403,6 +1403,10 @@ class Daemon:
             self.after_task(job.id, view.name)
 
     def remote_out(self, host, job, view):
+        if not view.out.is_relative_to(job.out):
+            # A tree job writes to a literal local folder (kinds/command.py): elsewhere it writes
+            # under the job's folder there and is mirrored home into that folder.
+            return f"{host.root}/jobs/{job.id}/{view.name}"
         relative = view.out.relative_to(job.out)
         return f"{host.root}/jobs/{job.id}/{relative.as_posix()}"
 
@@ -1714,9 +1718,11 @@ class Daemon:
         rows = [(row, Task.from_dict(json.loads(row["spec"]))) for row in rows]
         for index, (row, task) in enumerate(rows):
             # A task moved to the 5080 that is pending again (a retry) asks for its own lane again.
-            if task.meta.get("gpu_moved") and (row["job"], row["name"]) not in self.staging \
+            if (task.meta.get("gpu_moved") or task.meta.get("gpu_given")) and (row["job"], row["name"]) not in self.staging \
                     and not (row["reason"] or "").startswith(UNCERTAIN_START):
-                task = unmoved_task(task)
+                if task.meta.get("gpu_moved"):
+                    task = unmoved_task(task)
+                task.meta.pop("gpu_given", None)
                 self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
                 rows[index] = (row, task)
         # Tasks planned before kinds marked themselves (build lane) take their job's kind.
@@ -1802,14 +1808,16 @@ class Daemon:
             moved = moved_host = moved_from = None   # the GPU fallback: this pass's moved task, its host, the refuser
             requested = task
             if task.gpu:
+                # LAB-ANY-GPU: a task that asked for any card (gpu = true) takes the 5090 only while it is
+                # really free; otherwise the first other card that can run it now (labkit/gpuguard.py).
+                anywhere = any_card(task, specs[row["job"]])
                 for h in candidates:
                     if could_ever_fit(task, h):
                         lane_key = (h.name, gpu_lane(task.gpu))
                         reason = (self.gpu.idle_reason(task, h) or f"waiting for an earlier exclusive GPU task on {h.name}"
                                   if task.gpu_share and lane_key in exclusive_waiters
+                                  else self.gpu.any_card_refusal(task, h, usage[h.name]) if anywhere
                                   else self.gpu.admission(task, h, usage[h.name]))
-                        if not task.gpu_share:
-                            exclusive_waiters.add(lane_key)
                         if reason and moved is None:
                             # The 5090 refused it for VRAM: another open lane may take it (labkit/gpuguard.py).
                             room = lambda option, target: fits(  # noqa: E731
@@ -1821,12 +1829,16 @@ class Daemon:
                                 moved, moved_host, moved_from = option, target, h
                             elif note:
                                 reason = f"{reason}; {note}"
+                        if not task.gpu_share and moved is None:
+                            exclusive_waiters.add(lane_key)   # a moved exclusive task waits on no 5090
                         if reason:
                             closed.append(h)
                             guard_reasons[h.name] = reason
                 candidates = [h for h in candidates if h not in closed]
                 if moved is not None:
                     task, candidates = moved, [moved_host]
+                elif anywhere and candidates:
+                    task.meta["gpu_given"] = gpu_lane(task.gpu)   # the 5090, free: shown as given
             # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
             # a slot). With every slot taken by other commits it waits here, holding no reservation,
             # rather than waiting inside snaprun on threads it was charged for.
@@ -2584,6 +2596,23 @@ class Daemon:
                     transport.put_dir(source, remote)
                 else:
                     transport.put(source, remote)
+        port = task.meta.get("portable")
+        if port and host.kind != "local":
+            # A tree job elsewhere (kinds/command.py, labkit/portrun.py): its outputs folder is the
+            # remote out, and portrun gets every local path it must rewrite in the job's scripts.
+            replacements[port["outputs"]] = out
+            mapping = {port["outputs"]: out, port["tree"]: "{TREE}"}
+            for source, destination in task.files.items():
+                mapping[str(source)] = os.path.normpath(subst(destination))
+            scripts = []
+            for script in port.get("scripts", []):
+                if script in task.files:
+                    scripts.append(mapping[script])
+                elif Path(script).is_relative_to(port["outputs"]):
+                    scripts.append(f"{out}/{Path(script).relative_to(port['outputs']).as_posix()}")
+            links = {rel: os.path.normpath(subst(dest)) for rel, dest in port.get("links", {}).items()}
+            write_file(transport, f"{jobdir}/.portable/{task.name}.json",
+                       json.dumps(dict(map=mapping, scripts=scripts, links=links, out=out), indent=1))
         # Saved batch commands/identities contain absolute paths from the previous host.
         manifest_path = local_out / "batch/batch.json"
         current_paths = dict(replacements)
@@ -2659,6 +2688,8 @@ class Daemon:
         cwd = task.cwd
         if host.kind != "local" and cwd == str(self.ctx.repo) and not task.meta.get("local_inputs"):
             cwd = None   # the command kind's default cwd; a task naming local paths never gets here
+        if host.kind != "local" and port:
+            cwd = None   # snaprun runs the command in the commit's tree there
         spec = dict(argv=[subst(a) for a in argv], cwd=subst(cwd) if cwd else out,
                     env=env, stdout=subst(task.stdout or "{out}/stdout.log"),
                     stderr=subst(task.stderr or "{out}/stderr.log"), lab_dir=lab,
