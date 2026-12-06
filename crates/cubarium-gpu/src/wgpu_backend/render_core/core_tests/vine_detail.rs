@@ -93,6 +93,42 @@ fn held_and_staged_vine_buffers_share_one_byte_cap() {
     rig.no_errors();
 }
 
+/// VINE-PICK: changes set only the copies named; a mesh the caller releases leaves the slab
+/// (its bytes free for the cap) once no copy draws it: at once when none does, else when the
+/// last copy drawing it goes.
+#[test]
+fn released_vine_meshes_leave_the_cap_when_no_copy_draws_them() {
+    use crate::wgpu_backend::render_core::vine::CopyChange;
+    let Some(mut rig) = rig_with_params(params()) else { return };
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
+    let a = Arc::new(vec![[0, 0]]);
+    let b = Arc::new(vec![[1, 0], [2, 0]]);
+    let copy = |origin: [i32; 3], faces: &Arc<Vec<[u32; 2]>>| CopyDraw {
+        origin, lap: (0, 0), ranges: None, weight_b: 0., layers: [Some(faces.clone()), None],
+    };
+    // Eight bytes drawn twice; sixteen more do not fit a cap of sixteen.
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &a, 8), (true, 8));
+    core.change_vine_draws(&rig.gpu, vec![CopyChange::Set(copy([0; 3], &a)), CopyChange::Set(copy([8, 0, 0], &a))], vec![]).unwrap();
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &b, 16), (false, 0));
+    // Released while a copy still draws it: it stays until that copy goes.
+    core.change_vine_draws(&rig.gpu, vec![CopyChange::Gone([0; 3])], vec![a.clone()]).unwrap();
+    assert_eq!(core.vine_meter().2.removed, 1);
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &b, 16), (false, 0), "a mesh still drawn left the slab");
+    core.change_vine_draws(&rig.gpu, vec![CopyChange::Gone([8, 0, 0])], vec![]).unwrap();
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &b, 16), (true, 16), "a released mesh no copy draws kept its bytes");
+    // A mesh uploaded but never drawn, released: gone at once.
+    core.change_vine_draws(&rig.gpu, vec![], vec![b.clone()]).unwrap();
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &Arc::new(vec![[3, 0], [4, 0]]), 16), (true, 16));
+    rig.no_errors();
+}
+
 #[test]
 fn new_mark_in_a_held_brick_keeps_its_plain_pixels() {
     let Some(mut rig) = rig_with_params(params()) else { return };
