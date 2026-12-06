@@ -31,7 +31,7 @@ struct VoxelScene {
     tex: vec4<i32>,           // the face textures present, one bit per slot; vine tiles present;
                               // the drape cords' width (px, 0 off) and shape (`drape_cord.wgsl`)
     lightK: vec4<f32>,        // lit: ambient gain, ambient floor, ladder rungs, AO strength
-    ambientC: vec4<f32>,      // lit: the ambient light's colour, the sky's hue at unit luminance
+    ambientC: vec4<f32>,      // lit: the sky's ambient light, its hue times its level (no flash: flashC)
     sunK: vec4<f32>,          // lit: the unit direction toward the sun (zero: none), sun tint
     waterL: vec4<f32>,        // lit: absorption per voxel of path, reflection gain, ripple tilt, reflection cells
     clock: vec4<f32>,         // sim time in ticks (tick + the fraction elapsed), the water's animation step, flow debug, sky lift
@@ -894,38 +894,44 @@ const SMOOTH_SUN = 1.0 / 3.0;
 // the ambient colour toward the emitters' by their share of the sum (on a ladder, itself
 // snapped to the ladder's steps). With no local light this is exactly the ambient term.
 //
-// The time of day adds nothing to this function's work (every extra live value in the walk
-// costs occupancy: 0.3-0.6 ms at 13 px, measured): the ambient colour the CPU sets is
-// already times the ambient level (1 by day), and the sun's share of a rung (`dayK.x` on a
-// ladder, `dayK.y` smooth: exactly 1 and SMOOTH_SUN at a clear noon) is already times the
-// sun's strength over that level. So the ambient and the floor dim at night, the sun or
-// the moon keeps its own strength, and the emitters' light, mixed in by its share of the
-// sum, comes to carry the dark.
+// The time of day: the ambient colour the CPU sets is already times the ambient level (1 by
+// day), and `dayK.x` (ladder) and `dayK.y` (smooth) are the sun's share of a rung over that
+// level (exactly 1 and SMOOTH_SUN at a clear noon), so the ambient colour times them is the
+// sun's or the moon's own term at its own strength, whatever the level. The emitters' share of
+// that term takes the light's strength itself (`dayL.y`), never the share over the level: a
+// dim night must not magnify the directional light where emitters shine (NIGHT-LIGHT-FIX,
+// 2026-12-06). A lightning flash (`flashC`) is fill light added to the ambient product only.
+// So the ambient and the floor dim at night, the sun or the moon keeps its own strength, and
+// the emitters' light, mixed in by its share of the sum, comes to carry the dark. By day (the
+// level 1, no flash) this is exactly the walk's light before the fix.
 fn ladderLight(ambient: f32, sun: f32, local: vec3<f32>) -> vec3<f32> {
     let smoothLight = u.lightK.z < 1.5;
     let n = max(u.lightK.z - 1.0, 1.0);
-    var hue = u.ambientC.rgb;
+    var hue = u.ambientC.rgb + u.flashC.rgb;
+    // The directional term per unit `sun`, before the gain and the floor's share.
+    var direct = u.ambientC.rgb * select(u.dayK.x / n, u.dayK.y, smoothLight);
     var a = ambient;
     let l = dot(local, vec3(0.2126, 0.7152, 0.0722));
     if (l > 1.0 / 512.0) {
         let sum = clamp(a, 0.0, 1.0) + l;
         let share = select(floor(l / sum * n + 0.5) / n, l / sum, smoothLight);
         hue = mix(hue, local / l, share);
+        direct = mix(direct, local / l * (u.dayL.y * select(1.0 / n, SMOOTH_SUN, smoothLight)), share);
         a = sum;
     }
-    let t = select((floor(clamp(a, 0.0, 1.0) * n + 0.5) + sun * u.dayK.x) / n,
-                   clamp(a, 0.0, 1.0) + sun * u.dayK.y, smoothLight);
-    return hue * (u.lightK.x * (u.lightK.y + (1.0 - u.lightK.y) * t));
+    let t = select(floor(clamp(a, 0.0, 1.0) * n + 0.5) / n, clamp(a, 0.0, 1.0), smoothLight);
+    let k = 1.0 - u.lightK.y;
+    return u.lightK.x * (hue * (u.lightK.y + k * t) + direct * (k * sun));
 }
 
 // The ladder's light on open, sunlit ground at a clear noon, in this light's hue (the
-// ambient colour over its level): what the water's in-scatter is taken as a ratio to, so
-// water darkens at night as the ground does.
+// ambient colour with a flash's fill, over its level): what the water's in-scatter is taken
+// as a ratio to, so water darkens at night as the ground does.
 fn ladderRef(sunOn: f32) -> vec3<f32> {
     let smoothLight = u.lightK.z < 1.5;
     let n = max(u.lightK.z - 1.0, 1.0);
     let t = select((floor(n + 0.5) + sunOn) / n, 1.0 + sunOn * SMOOTH_SUN, smoothLight);
-    return u.ambientC.rgb / u.dayK.z * (u.lightK.x * (u.lightK.y + (1.0 - u.lightK.y) * t));
+    return (u.ambientC.rgb + u.flashC.rgb) / u.dayK.z * (u.lightK.x * (u.lightK.y + (1.0 - u.lightK.y) * t));
 }
 
 // The emitters' light at world point `p` (voxel units), trilinear over the glow volume
