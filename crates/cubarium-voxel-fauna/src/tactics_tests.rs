@@ -38,6 +38,9 @@ mod bonds_pupflee;
 #[path = "bonds_pupfollow_tests.rs"]
 mod bonds_pupfollow;
 
+#[path = "bonds_batch2_tests.rs"]
+mod bonds_batch2;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};

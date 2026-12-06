@@ -2460,19 +2460,35 @@ pub(crate) fn tactic(
 
     // BONDS-STAY (Wrysk 2026-12-05, "she stays and is fed like wolves do"): a carrier near
     // term and a mother with young under the travel age hold the den ([`crate::pack::holds_den`],
-    // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows by the den
-    // and is fed there by its packmates ([`crate::pack::provision`]); only its emergency takes
-    // it out, and it comes home once that clears.
+    // PIT-2's litter at the den): hungry, it stays home eating a carcass it knows within its
+    // reach of the den and is fed there by its packmates ([`crate::pack::provision`]); only
+    // its emergency takes it out, and it comes home once that clears.
+    // BONDS-BATCH2 (Wrysk 2026-12-06, "she may go to a meal she knows of within the 10 m her
+    // young pups can reach, and they come with her"): its reach is `pup_feast_m` about the den
+    // centre (never less than `den_radius_m`), the ring a young pup may walk to a carcass in
+    // ([`pup_feasts`]: a hungry young pup that sees her feeding there goes to her). A meal it
+    // knows: a carcass it remembers or senses, or (none of those in reach) a regroup howl of
+    // its own pack it heard from inside the ring ([`meal_known`]'s reading). Fed, it walks
+    // straight home (the fed rule above). OPEN: a carrier near term gets the same reach (one
+    // rule for whatever holds the den); whether only a nursing mother should is undecided.
     if !a.emergency && crate::pack::holds_den(fauna, &a) {
         drop_hunt(fauna, i, crate::ChaseEnd::Spent);
         label(fauna, id, "den", Subject::None);
+        let reach_m = pk.den_radius_m.max(pk.pup_feast_m);
+        let in_ring = |x: f64, z: f64| {
+            let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+            (dx * dx + dz * dz).sqrt() <= reach_m
+        };
         if a.eating {
             let mem = memory(fauna, id);
             let mut sites: Vec<(f64, u64)> = mem
                 .carcass
                 .into_iter()
                 .chain(fauna.percept(id).map(|p| p.carcass_ids().collect::<Vec<_>>()).unwrap_or_default())
-                .filter(|&c| in_den(fauna, c) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
+                .filter(|&c| lies_at(fauna, c).is_some_and(|s| {
+                    let (x, z) = centre(s, v);
+                    in_ring(x, z)
+                }) && feast_left(fauna, c) && !shuns_carcass(&a, &mem, c, now))
                 .map(|c| {
                     let (x, z) = at(fauna, c);
                     (distance(&a, x, z, ring), c)
@@ -2506,6 +2522,13 @@ pub(crate) fn tactic(
                     let (x, z) = at(fauna, c);
                     return Some(go_to(&a, x, z, ring, 0.0, 1.0));
                 }
+            }
+            // BONDS-BATCH2: no carcass in reach that it knows, a regroup howl of its own pack
+            // (a packmate's feast call, [`remember_howl`]) heard within `howl_keep_s` from inside
+            // the ring, farther than `follow_m`: it walks there, where its scan finds the meal.
+            if sites.is_empty() && tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && in_ring(mem.howl[0], mem.howl[1]) && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+                label(fauna, id, "feed", Subject::None);
+                return Some(walk_to(fauna, view, founder, &a, &geometry, &h, &pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0));
             }
         }
         if d_den > 0.5 * pk.den_radius_m {
