@@ -87,6 +87,11 @@ mod fast_preview_tests;
 #[path = "bellwing_look_indep_tests.rs"]
 mod bellwing_look_indep_tests;
 
+/// VEILHOUND-FINE: the Veilhound's states, intents and age reaching its fine rig.
+#[cfg(test)]
+#[path = "veilhound_fine_tests.rs"]
+mod veilhound_fine_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
@@ -1276,12 +1281,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 models.push(l.model);
                 self.fine_species.push((l.founder, model));
                 let driver = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, unit_m, wrap, &l.clips);
+                // VEILHOUND-FINE: its old bodies' chain, after its own; a missing one leaves
+                // every body on the young rig, said once.
+                if let Some(e) = &l.old_error {
+                    eprintln!("cubarium: the {name}'s old fine rig is unavailable, drawing its old bodies from the young rig: {e:#}");
+                }
+                let old = l.old.map(|(m, at)| {
+                    models.push(m);
+                    (models.len() - 1, at)
+                });
                 // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
                 // species keep SKIN.
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents });
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -3208,6 +3222,17 @@ pub struct FineAnimal {
     pub id: u64,
     pub founder: cubarium_voxel_fauna::Founder,
     pub eating: bool,
+    /// VEILHOUND-FINE: asleep (the sim's `Asleep`).
+    pub asleep: bool,
+    /// VEILHOUND-FINE: alert whatever it intends: a strike in progress, kept awake by a hit
+    /// (`alert_ticks`), or braced in the guard stance.
+    pub alert: bool,
+    /// VEILHOUND-FINE: the intent it holds (its lineage's menu name; empty: none), which a rig's
+    /// `upright_intents` may read as alert too.
+    pub intent: &'static str,
+    /// VEILHOUND-FINE: the share of its drawn lifespan lived (`age_ticks / lifespan_ticks`),
+    /// 0..255 for 0..1 (0 with no lifespan): a rig's `old_at` picks its old chain by it.
+    pub age: u8,
     /// BELLWING-LOOK: in powered flight (`MobilityMode::Fly`): a rig plays its walk clip (its
     /// wing beat) whether the body moves or not.
     pub airborne: bool,
@@ -3219,7 +3244,7 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2] }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0 }
     }
 }
 
@@ -3244,8 +3269,22 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0,
                     airborne: a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Fly,
                     pigment: a.pigment.map(|p| (p.clamp(0.0, 1.0) * 255.0).round() as u8),
+                    asleep: a.state == cubarium_voxel_fauna::State::Asleep,
+                    alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
+                    intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
+                    age: age_share(a.age_ticks, a.lifespan_ticks),
                 })
         }));
+}
+
+/// VEILHOUND-FINE: the share `age` of `lifespan` ticks, 0..255 for 0..1 (0 with no lifespan).
+/// A founded or summoned body's lifespan is what it had left on arrival and its age counts
+/// from then (the sim keeps no earlier age), so it is the share of that span.
+pub fn age_share(age: u64, lifespan: u64) -> u8 {
+    if lifespan == 0 {
+        return 0;
+    }
+    ((age as f64 / lifespan as f64).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// SHREDDER-APP: the fine figures this frame: each of `animals` whose species has a model in
@@ -3262,13 +3301,23 @@ fn pose_fine_animals(
 ) -> Vec<(u64, usize, Option<(u32, u32)>)> {
     let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
     let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
+    // VEILHOUND-FINE: an old body of a species with an old chain draws it.
+    let mut old_model: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
     for r in rigged {
         let mine: Vec<_> = seen.iter()
             .filter(|s| s.1 == r.founder)
             .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
             .collect();
-        let flying: std::collections::HashSet<u64> = animals.iter().filter(|a| a.founder == r.founder && a.airborne).map(|a| a.id).collect();
-        r.driver.step_flying(now, &mine, &flying, look);
+        let of = || animals.iter().filter(|a| a.founder == r.founder);
+        let states = cubarium_gpu::fine_pose::States {
+            flying: of().filter(|a| a.airborne).map(|a| a.id).collect(),
+            asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
+            alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
+        };
+        r.driver.step_states(now, &mine, &states, look);
+        if let Some((model, at)) = r.old {
+            old_model.extend(of().filter(|a| f64::from(a.age) >= at * 255.0).map(|a| (a.id, model)));
+        }
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
@@ -3280,7 +3329,7 @@ fn pose_fine_animals(
     }
     animals.iter().filter_map(|a| {
         let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
-        Some((a.id, model, posed.get(&a.id).copied()))
+        Some((a.id, old_model.get(&a.id).copied().unwrap_or(model), posed.get(&a.id).copied()))
     }).collect()
 }
 
@@ -3293,6 +3342,11 @@ struct FineRigged {
     driver: cubarium_gpu::fine_pose::PoseDriver,
     /// BELLWING-LOOK: its model's colour rows, when its folder has them.
     tints: Option<cubarium_gpu::fine_tint::Tints>,
+    /// VEILHOUND-FINE: its old bodies' model (the same skeleton, posed by the same driver) and
+    /// the share of its lifespan from which a body is old.
+    old: Option<(usize, f64)>,
+    /// VEILHOUND-FINE: the held intents that read as alert (`upright_intents`).
+    upright_intents: Vec<String>,
 }
 
 /// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
@@ -7104,12 +7158,14 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
                 driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
                 tints: None,
+                old: None,
+                upright_intents: Vec::new(),
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
@@ -7178,8 +7234,8 @@ mod fine_rig_tests {
         let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
         let wrap = [None, None];
         let rigged = vec![
-            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints) },
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None },
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new() },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
         ];
         let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
         let animals = [

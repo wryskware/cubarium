@@ -1496,6 +1496,7 @@ impl Default for FineConfig {
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
                 ("bellwing".to_string(), FineRig::bellwing()),
+                ("chorister".to_string(), FineRig::veilhound()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1537,6 +1538,9 @@ pub struct FineRig {
     pub rest_clip: String,
     /// The time into `rest_clip` held at rest, seconds.
     pub rest_at_s: f64,
+    /// VEILHOUND-FINE: a body at rest plays `rest_clip` looping from its start each bout, in
+    /// place of holding its pose at `rest_at_s`. False: held (the look before).
+    pub rest_plays: bool,
     /// The walk clip's rate: this times the body's drawn ground speed over the clip's own
     /// (`speed_mps`, a body length a second when the rig gives none); 1 keeps its feet planted.
     pub walk_rate: f64,
@@ -1549,6 +1553,26 @@ pub struct FineRig {
     /// rule alone, which rounds each extent up by up to a voxel each end (the look before,
     /// kept for comparisons and a later readjustment).
     pub true_size: bool,
+    /// VEILHOUND-FINE: the clip a body moving faster than `run_min_bl_s` plays, at the walk's
+    /// rate rule over its own `speed_mps`. Empty: not used (it walks at every speed).
+    pub run_clip: String,
+    /// Body lengths (the rig's length) a second of drawn ground speed above which a moving
+    /// body plays `run_clip`; it walks again below 0.8 of it.
+    pub run_min_bl_s: f64,
+    /// The clip an asleep body (the sim's `Asleep`) plays, looping. Empty: not used (it rests).
+    pub asleep_clip: String,
+    /// The clip a still, awake body plays while alert (a strike in progress, kept awake by a
+    /// hit, a guard stance, or holding one of `upright_intents`), looping. Empty: not used.
+    pub upright_clip: String,
+    /// The held intents (names in the lineage's menu, `cubarium_voxel_fauna::intent`) that
+    /// read as alert for `upright_clip`. Empty: only the strike, the hit and the guard do.
+    pub upright_intents: Vec<String>,
+    /// VEILHOUND-FINE: a second rig folder (the same skeleton) old individuals draw from,
+    /// relative to the checkout's root as `dir`. Empty: not used (every body draws `dir`).
+    pub old_dir: std::path::PathBuf,
+    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) past which a
+    /// body draws from `old_dir`.
+    pub old_at: f64,
 }
 
 impl Default for FineRig {
@@ -1563,10 +1587,18 @@ impl Default for FineRig {
             eat_clip: "graze".into(),
             rest_clip: String::new(),
             rest_at_s: 0.0,
+            rest_plays: false,
             walk_rate: 1.0,
             walk_rate_min: 0.0,
             walk_rate_max: 1.0e3,
             true_size: true,
+            run_clip: String::new(),
+            run_min_bl_s: 1.0,
+            asleep_clip: String::new(),
+            upright_clip: String::new(),
+            upright_intents: Vec::new(),
+            old_dir: std::path::PathBuf::new(),
+            old_at: 0.6,
         }
     }
 }
@@ -1609,6 +1641,7 @@ impl FineRig {
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
             true_size: true,
+            ..FineRig::default()
         }
     }
 }
@@ -1641,6 +1674,52 @@ impl FineRig {
             walk_rate_min: 1.0,
             walk_rate_max: 1.0,
             true_size: true,
+            ..FineRig::default()
+        }
+    }
+
+    /// The Veilhound's entry (VEILHOUND-FINE, from `art/gen/tools/veilhound_rig.py`: Wrysk
+    /// 2026-12-06, "detail 125 mm / 16"): 7.8125 mm voxels, five levels down to the world
+    /// voxel; the `old` rig (the same skeleton with mane and beard) for old bodies.
+    /// - **Size**: drawn at its own size (scale 1), as the other rigs; SIZE-TRUE rounds each
+    ///   level's extent. Its back stands higher than the sim's 0.6 m body: the owner's open
+    ///   question, not settled here.
+    /// - **Offset**: none: the rig's frame is the coarse model's (+x forward, y up from the
+    ///   ground, its origin on the anchor: `assets/voxel-models/125/chorister.cvm`'s cells span
+    ///   x -1.375 .. 0.875 m round it, as the rig's body does).
+    /// - **Clips** by what it does: asleep `asleep`; eating `graze`; moving `walk`, `run` above
+    ///   `run_min_bl_s`; still and alert `upright` ("it can stand upright like a meerkat when
+    ///   alert or to look in the distance and while fighting or showing aggression"): a strike,
+    ///   a hit's wake, or holding one of the hunt's prey intents; otherwise `rest`, played.
+    ///   Every rate keeps its feet planted (1, unbounded).
+    /// - **Run**: 0.4 rig lengths a second (0.88 m/s on its 2.2 m), between the walk clip's
+    ///   own 0.22 and the run's 0.62: a body plays the clip nearer its pace (the sim's cruise,
+    ///   1.4 m/s, is the run's own pace).
+    /// - **Old**: from 0.6 of its lifespan, a placeholder ("the mane gets more pronounced
+    ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
+    pub fn veilhound() -> FineRig {
+        FineRig {
+            dir: "art/gen/runs/veilhound-rig-2026-12-06/young/rig".into(),
+            per_world: 16,
+            scale: 1.0,
+            levels: 5,
+            offset: [0.0, 0.0, 0.0],
+            walk_clip: "walk".into(),
+            eat_clip: "graze".into(),
+            rest_clip: "rest".into(),
+            rest_at_s: 0.0,
+            rest_plays: true,
+            walk_rate: 1.0,
+            walk_rate_min: 0.0,
+            walk_rate_max: 1.0e3,
+            true_size: true,
+            run_clip: "run".into(),
+            run_min_bl_s: 0.4,
+            asleep_clip: "asleep".into(),
+            upright_clip: "upright".into(),
+            upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
+            old_dir: "art/gen/runs/veilhound-rig-2026-12-06/old/rig".into(),
+            old_at: 0.6,
         }
     }
 }
@@ -1698,6 +1777,9 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
         Row::new("render.fine.rigs.*.true_size", "bool", Range::fraction(), "a species' rig: each level of its chain draws the body rounded to the nearest whole voxels (false: rounded up, the look before SIZE-TRUE)"),
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
+        Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
+        Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
