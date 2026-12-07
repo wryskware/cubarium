@@ -874,6 +874,9 @@ fn rows() -> Vec<Row> {
         r("fauna.parasite_tissue_yield", "fraction retained", Range::fraction(), "host meal incorporated by the rider; the remainder is egested"),
         r("fauna.hatchling_carcass_range_fraction", "fraction of scan radius", Range::fraction(), "lanternjaw carcass detection at hatch, rising with structure to adult range"),
         r("fauna.hatchling_carrion_throughput_fraction", "fraction of gut throughput", Range::fraction(), "lanternjaw meat digestion at hatch, rising with structure to ordinary size-adjusted throughput"),
+        // ECO-LJ-GROW (2026-12-02): the first instar ends at the shedding size, not at breeding size.
+        r("fauna.hatchling_ramp_end_fraction", "fraction of lineage body_max", Range::fraction(), "ECO-LJ-GROW: lanternjaw structure at which the two hatchling fractions reach the adult's, clamped to breeding size (1: C's ramp to breeding size)")
+            .search(0.05, 0.35).grade("N"),
         // LJ-QUEST (Wrysk 2026-10-27, "yes do A": a hostless hatchling looks for a host, then lives free).
         r("fauna.hatch_quest", "switch", Range::fraction(), "LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank)")
             .grade("N").prov("decision").optional(),

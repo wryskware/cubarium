@@ -276,6 +276,7 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
     c.hunt.carcass_scan_m = 4.0;
     c.hatchling_carcass_range_fraction = 0.25;
     c.hatchling_carrion_throughput_fraction = 0.5;
+    c.hatchling_ramp_end_fraction = 1.0; // the ramp runs to breeding size (C's shape)
     let meat = crate::Food::Carrion.index();
     let p = &mut c.founders[LJ.index()];
     p.core.body_max = 2.1;
@@ -306,5 +307,41 @@ fn growth_extends_the_carcass_scan_and_speeds_the_same_meal() {
         fauna.in_stage(|c, b| super::maintenance::digest(c, b, 1));
         let used = 0.01 - animal(&fauna, id).stomach.pools[meat].organic;
         assert!((used - 0.01 * crate::DT * throughput / 2.0).abs() < 1e-12);
+    }
+}
+
+/// ECO-LJ-GROW: the carcass scan reaches the adult's at the ramp's end
+/// (`hatchling_ramp_end_fraction` of `body_max`), not at breeding size: a young at that size
+/// sees a carcass at three quarters of the adult scan, which C's ramp to breeding size hides.
+#[test]
+fn the_carcass_scan_is_the_adults_from_the_ramps_end() {
+    use crate::perception::{self, Want};
+    let world = clock_off(48);
+    let (x, z) = egg_m();
+    for (end, sees) in [(0.15, true), (1.0, false)] {
+        let mut c = config();
+        c.hunt.carcass_scan_m = 4.0;
+        c.hatchling_carcass_range_fraction = 0.25;
+        c.hatchling_ramp_end_fraction = end;
+        let p = &mut c.founders[LJ.index()];
+        p.core.body_max = 2.0;
+        p.core.birth_cost = 0.3;
+        p.core.body_min = 0.125;
+        p.core.birth_body = 0.625;
+        p.core.reproduction.egg_organic = 0.15;
+        let mut fauna = Fauna::new(c);
+        let far = carcass_at(&mut fauna, x + 3.0, z, 1.0);
+        let id = introduce(&mut fauna, &world, LJ, StartingStores::FULL);
+        place(&mut fauna, id, x, z, EAST);
+        // At hatch both see a quarter of the scan (1 m); at 0.3 (end 0.15 x 2.0) the scan is the
+        // adult's 4 m, where C's ramp gives 0.25 + 0.75 x 0.35 = 0.51 of it (2.05 m).
+        for (body, want) in [(0.125, false), (0.3, sees)] {
+            fauna.body_mut(id).body = body;
+            fauna.lane(|cx| perception::refresh(cx, 0, &world.view(), None,
+                Want { carcasses: true, ..Default::default() }));
+            let seen = fauna.percept(id).unwrap().carcass_ids()
+                .any(|c| fauna.view().remains.iter().any(|r| r.id == c && r.site == far));
+            assert_eq!(seen, want, "end {end}, body {body}");
+        }
     }
 }

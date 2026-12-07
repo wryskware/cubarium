@@ -6462,6 +6462,7 @@ fauna.hatch_chance_per_dusk	0.6666666666666666
 fauna.hatch_quest	true
 fauna.hatchling_carcass_range_fraction	0.15
 fauna.hatchling_carrion_throughput_fraction	0.25
+fauna.hatchling_ramp_end_fraction	0.09
 fauna.hunt.attack_decision_s	20.0
 fauna.hunt.attack_explore	1.0
 fauna.hunt.attack_half_s	60.0

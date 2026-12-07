@@ -2895,6 +2895,17 @@ pub struct FaunaConfig {
     pub hatchling_carcass_range_fraction: f64,
     /// First-instar carrion throughput relative to the ordinary size-adjusted gut.
     pub hatchling_carrion_throughput_fraction: f64,
+    /// **Where the first instar ends** (ECO-LJ-GROW, 2026-12-02): the lanternjaw structure, as a
+    /// fraction of its `body_max`, at which the two hatchling fractions above have risen to the
+    /// adult's (linearly from `body_min`), clamped to breeding size. Default 0.09, the size
+    /// riders are shed at ([`FaunaConfig::parasite_detach_body_fraction`]): a shed young finds
+    /// and digests carrion as an adult does per unit of its body, while a hostless hatchling
+    /// starts exactly as poor. With the ramp running to breeding size (1.0, choice C as
+    /// shipped 2026-12-01) a shed young fed for part of each day stays far below its growth
+    /// ceiling until near breeding size (`runs/eco-lj-hunter-2026-12-01/prediction-grow.md`);
+    /// a 25-day World 5 run on the 12-minute day saw its first adult on day 24
+    /// (`/build/scratch/ECO-READ/report.md`, finding 4). One end serves both fractions.
+    pub hatchling_ramp_end_fraction: f64,
     /// **Host switch** (LJ-HOSTSWITCH; Wrysk 2026-10-10: an outgrown larva looks for a
     /// bigger host, "yes thats what i meant"): whether a rider that outgrew its host below
     /// its drop-off size ([`FaunaConfig::parasite_detach_body_fraction`]) looks for another
@@ -3071,6 +3082,7 @@ impl FaunaConfig {
             parasite_detach_body_fraction: 0.09,
             hatchling_carcass_range_fraction: 0.15,
             hatchling_carrion_throughput_fraction: 0.25,
+            hatchling_ramp_end_fraction: 0.09,
             // Wrysk 2026-10-10: an outgrown larva looks for a bigger host.
             parasite_switch: true,
             parasite_switch_radius_m: 1.0,
@@ -3097,16 +3109,18 @@ impl FaunaConfig {
         }
     }
 
-    /// Interpolate first-instar performance by structure up to breeding size.
+    /// Interpolate first-instar performance by structure from `body_min` up to the ramp's end
+    /// ([`FaunaConfig::hatchling_ramp_end_fraction`] of `body_max`, never past breeding size).
     fn lanternjaw_juvenile_factor(&self, founder: Founder, body: f64, at_hatch: f64) -> f64 {
         if founder != Founder::Lanternjaw {
             return 1.0;
         }
         let sc = &self.founder(Founder::Lanternjaw).core;
-        if body >= sc.birth_body || sc.birth_body <= sc.body_min {
+        let end = (self.hatchling_ramp_end_fraction.max(0.0) * sc.body_max).min(sc.birth_body);
+        if !(body < end) || !(end > sc.body_min) {
             return 1.0;
         }
-        let grown = ((body - sc.body_min) / (sc.birth_body - sc.body_min)).max(0.0);
+        let grown = ((body - sc.body_min) / (end - sc.body_min)).max(0.0);
         at_hatch + grown * (1.0 - at_hatch)
     }
 

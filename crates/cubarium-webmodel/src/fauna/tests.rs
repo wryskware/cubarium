@@ -437,6 +437,31 @@ fn gut_ceiling_is_the_sims_digestion() {
     }
 }
 
+/// **Config flow: the first instar's end** (ECO-LJ-GROW). The model's lanternjaw carrion
+/// ceiling follows `hatchling_ramp_end_fraction` as the sim's digestion does: a young past the
+/// ramp's end digests at the adult's size-adjusted rate, one short of it at the linear share
+/// between the hatch fraction and 1, and a ramp to breeding size (1.0) slows the same body.
+#[test]
+fn the_lanternjaw_ramp_end_moves_the_models_carrion_ceiling() {
+    let f = Founder::Lanternjaw;
+    let food = Food::Carrion;
+    let mut cfg = FaunaConfig::default();
+    cfg.hatchling_carrion_throughput_fraction = 0.25;
+    let ph = *cfg.founder(f);
+    let (lo, hi, top) = (ph.core.body_min, ph.core.birth_body, ph.core.body_max);
+    let full = |body: f64| laws::gut_ceiling_at_rate(&ph, body, food, ph.gut.throughput_factor(body, top));
+    // The ramp ends a third of the way to breeding size.
+    let end = lo + (hi - lo) / 3.0;
+    cfg.hatchling_ramp_end_fraction = end / top;
+    let past = 0.5 * (end + hi);
+    assert!(close(laws::gut_ceiling_per_s(&cfg, f, past, food), full(past), 1e-12));
+    let half = 0.5 * (lo + end);
+    assert!(close(laws::gut_ceiling_per_s(&cfg, f, half, food), full(half) * 0.625, 1e-12));
+    // The same body under a ramp to breeding size: (past - lo) / (hi - lo) = 2/3 of the way.
+    cfg.hatchling_ramp_end_fraction = 1.0;
+    assert!(close(laws::gut_ceiling_per_s(&cfg, f, past, food), full(past) * (0.25 + 0.75 * 2.0 / 3.0), 1e-12));
+}
+
 /// **Law anchor: the lifespan draw.** The model's survival at a lifespan's ends and middle
 /// matches `draw_lifespan_ticks`'s distribution sampled through the sim's own function.
 #[test]
