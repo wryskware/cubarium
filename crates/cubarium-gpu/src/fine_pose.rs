@@ -21,6 +21,12 @@
 //! - **The order** (asleep first): asleep; moving (run, walk); eating; display; howl; alert
 //!   (upright); rest. Eating beats the shows (a body at a kill that calls goes on feeding);
 //!   a calling or displaying body that moves walks.
+//! - **When a call is howled**: a call (the body entering the calling set) is due while the
+//!   signal that carries it lasts; it howls once the body stands (still, awake, not eating, not
+//!   displaying) with the signal still there, and is dropped when the signal ends before that,
+//!   so a call made on the run, at a kill or asleep is never howled later. A howl begun plays
+//!   through after the signal ends unless an act above it cuts in. A call arriving as the body
+//!   stops is howled even though its smoothed drawn speed reads walking for a few frames more.
 //! - **Leads** (VEILHOUND-CLIPS, [`LeadClips`]): a state may have a one-shot clip that leads
 //!   into its loop from standing and one that leads out back to standing. Entering the state
 //!   plays the lead-in from its start and then the state's loop from its start; leaving plays
@@ -257,6 +263,9 @@ struct Track {
     /// VEILHOUND-CLIPS: in `calling` last frame; a howl is due (a call not yet howled).
     calling: bool,
     howl_due: bool,
+    /// The due call has had the body standing (its howl chosen) on some frame: it outlives
+    /// its signal (module note, when a call is howled).
+    howl_stood: bool,
 }
 
 /// A state's lead (a [`LeadClips`] or a [`PerchClips`] landing) found in a rig.
@@ -689,6 +698,7 @@ impl PoseDriver {
                     out_clip: false,
                     calling,
                     howl_due: act == Act::Howl,
+                    howl_stood: act == Act::Howl,
                 });
                 continue;
             };
@@ -706,8 +716,13 @@ impl PoseDriver {
             // A call (the body entering `calling`) makes a howl due; one howled through is done.
             if calling && !tr.calling {
                 tr.howl_due = true;
+                tr.howl_stood = false;
             }
             tr.calling = calling;
+            // Its signal over before the body stood: the call is dropped, never howled later.
+            if !calling && !tr.howl_stood {
+                tr.howl_due = false;
+            }
             // (Its clip time this frame would be the howl's length or more.)
             if tr.act == Act::Howl && self.howled(&tr) + dt >= self.howl_s - 1e-9 {
                 tr.howl_due = false;
@@ -734,8 +749,13 @@ impl PoseDriver {
             } else {
                 Act::Rest
             };
-            // An act above the howl takes the call's place: the call is over.
-            if matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze | Act::Display) {
+            if act == Act::Howl {
+                tr.howl_stood = true;
+            }
+            // An act above the howl takes the call's place once its signal has ended (module
+            // note): a call still held stays due, so a body that called as it stopped howls
+            // when its smoothed speed settles.
+            if !calling && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze | Act::Display) {
                 tr.howl_due = false;
             }
             // Leads (and BELLWING-PERCH's landing, rest's lead): into the act's posture (or on

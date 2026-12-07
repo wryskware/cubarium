@@ -604,7 +604,6 @@ fn a_call_while_moving_eating_or_asleep_is_not_howled_minutes_later() {
 /// frames; the call must not be lost to that lag (it is not a call "while moving": the sim's
 /// body had stopped when it called).
 #[test]
-#[ignore = "FINDING (TESTS-CLIPS): a call on the frame the body stops is dropped: fine_pose.rs:737-739 clears howl_due while the smoothed speed still reads walking (fine_pose.rs:704, about 7 frames after a stop at this pace), and the held call never re-enters the calling set"]
 fn a_call_on_the_frame_the_body_stops_is_howled() {
     let mut d = driver(&led(1));
     let mut b = Body::new();
