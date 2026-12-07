@@ -2395,6 +2395,10 @@ impl FinePass {
 }
 
 #[cfg(test)]
+#[path = "fine_order_indep.rs"]
+mod order_indep;
+
+#[cfg(test)]
 mod tests {
     use super::super::camera::CoreCamera;
     use super::*;
