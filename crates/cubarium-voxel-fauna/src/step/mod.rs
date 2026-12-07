@@ -612,6 +612,9 @@ mod lj_budget_tests;
 #[path = "../lj_choice_tests.rs"]
 mod lj_choice_tests;
 #[cfg(test)]
+#[path = "../lj_grow_tests.rs"]
+mod lj_grow_tests;
+#[cfg(test)]
 #[path = "../lj_rider_independent_tests.rs"]
 mod lj_rider_independent_tests;
 #[cfg(test)]
