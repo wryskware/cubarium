@@ -1,6 +1,7 @@
 //! VEILHOUND-CLIPS: the app's side of the howl and the display: the call a Veilhound made at
-//! its current decision sample reaching the fine animal, and a rig's `howl_calls` /
-//! `display_intents` choosing the driver's act. Synthetic rigs and hand-set bodies; the sim
+//! its current decision sample reaching the fine animal, and a rig's `howl_calls` (and
+//! VEILHOUND-DISPLAY: its display clip, for a body at a meeting's display) choosing the
+//! driver's act. Synthetic rigs and hand-set bodies; the sim
 //! is not run.
 use super::{FineAnimal, FineRigged, fine_animals, pose_fine_animals};
 use cubarium_gpu::fine_pose::{Act, PoseClips, PoseDriver, PoseLook};
@@ -67,16 +68,16 @@ fn the_fine_animal_reads_the_call_of_its_current_sample_only() {
     assert_eq!((call(0), call(1), call(2), call(3)), ("regroup_howl", "hunt_cue", "", ""));
 }
 
-/// A rig whose entry reads `regroup_howl` as calling and `face_off` as showing aggression: a
-/// still body that calls howls (one whose call is the hunt cue does not); a body holding
-/// `face_off` displays; the same bodies under a rig with empty lists rest.
+/// A rig whose entry reads `regroup_howl` as calling and names a display clip: a still body
+/// that calls howls (one whose call is the hunt cue does not); a body at a meeting's display
+/// (VEILHOUND-DISPLAY: [`FineAnimal::displaying`]) displays; the same bodies under a rig with no
+/// call list and no display clip rest.
 #[test]
-fn a_rigs_lists_choose_who_howls_and_who_displays() {
+fn a_rigs_entry_chooses_who_howls_and_who_displays() {
     let clips = |lists: bool| PoseClips {
         howl: "howl".into(),
-        display: "threat".into(),
+        display: if lists { "threat".into() } else { String::new() },
         howl_when: if lists { vec!["regroup_howl".into()] } else { Vec::new() },
-        display_when: if lists { vec!["face_off".into()] } else { Vec::new() },
         ..PoseClips::default()
     };
     let make = |lists: bool| FineRigged {
@@ -90,11 +91,11 @@ fn a_rigs_lists_choose_who_howls_and_who_displays() {
     let (mut listed, mut empty) = (vec![make(true)], vec![make(false)]);
     let species = [(Founder::Chorister, 0usize)];
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
-    let hound = |id: u64, intent: &'static str, call: &'static str| FineAnimal { intent, call, ..FineAnimal::plain(id, Founder::Chorister, false) };
-    let animals = [hound(1, "", "regroup_howl"), hound(2, "", "hunt_cue"), hound(3, "face_off", ""), hound(4, "rest", "")];
+    let hound = |id: u64, displaying: bool, call: &'static str| FineAnimal { displaying, call, ..FineAnimal::plain(id, Founder::Chorister, false) };
+    let animals = [hound(1, false, "regroup_howl"), hound(2, false, "hunt_cue"), hound(3, true, ""), hound(4, false, "")];
     let seen: Vec<_> = animals.iter().map(|a| (a.id, a.founder, [a.id as f32 * 4.0, 5.0])).collect();
     // Two frames: rest first, then the signals (a call is a body entering the calling set).
-    let quiet: Vec<FineAnimal> = animals.iter().map(|a| FineAnimal { intent: "", call: "", ..*a }).collect();
+    let quiet: Vec<FineAnimal> = animals.iter().map(|a| FineAnimal { displaying: false, call: "", ..*a }).collect();
     for r in [&mut listed, &mut empty] {
         pose_fine_animals(r, &species, &quiet, &seen, 0.0, &look, &mut Vec::new());
         for f in 1..10 {

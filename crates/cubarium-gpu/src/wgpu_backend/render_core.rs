@@ -475,6 +475,16 @@ pub struct MeshInstalled {
     pub no_room: bool,
 }
 
+/// VIEW-DISTANCE: what the last recorded frame iterated over map copies, counted
+/// ([`RenderCore::view_counts`]): the sun raster's lap pairs (one terrain, plant and figure
+/// draw round each) and the terrain quads it drew, and the particle evaluation's counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewCounts {
+    pub sun_laps: u32,
+    pub sun_terrain_quads: u64,
+    pub particles: particles::Counts,
+}
+
 /// Reprojection events for one recorded frame. Edits to the current projection are separate work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShadowRebuild {
@@ -980,6 +990,8 @@ pub struct RenderCore {
     fine_sun: fine_sun::FineSun,
     shadow_cache: Option<life::shadow_tiles::Cache>,
     shadow_rebuild: ShadowRebuild,
+    /// VIEW-DISTANCE: the sun raster's laps and terrain quads, last recorded frame.
+    sun_counts: (u32, u64),
     map_pipelines: SharedMapPipelines,
     map_failed: bool,
     raster_cull: Option<life::raster_sun::PlantCull>,
@@ -1987,6 +1999,7 @@ impl RenderCore {
             fine_sun,
             shadow_cache: None,
             shadow_rebuild: ShadowRebuild::default(),
+            sun_counts: (0, 0),
             map_pipelines: pipes.map_pipelines.clone(),
             map_failed: false,
             raster_cull: None,
@@ -2302,6 +2315,11 @@ impl RenderCore {
         self.wrap_z
     }
 
+    /// The world's size in voxels (x, y, z).
+    pub fn world_dims(&self) -> (u32, u32, u32) {
+        self.world_size
+    }
+
     /// WRAP-RENDER: the copies of this world `view` meets ([`super::mesh_core::laps_2d`]: on a
     /// ring one row in x, on a torus both ways), widened by `margin` voxels: what the passes
     /// draw, for the app's picks and camera follow (WRAP-APP) to ask the same.
@@ -2340,14 +2358,14 @@ impl RenderCore {
         if !self.wrap_z {
             return today;
         }
-        horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
+        horizon.haze_depths(today)
     }
 
     /// HORIZON's bend under `horizon`, measured from the ground point `at` (x, z: the
     /// camera's focus, `CoreView::bend`'s): a torus only (flat on a ring).
     pub fn bend(&self, horizon: horizon::Horizon, at: [f32; 2]) -> horizon::Bend {
         if self.wrap_z {
-            horizon.bend(self.world_size.0.max(self.world_size.2) as f32, at)
+            horizon.bend(at)
         } else {
             horizon::Bend { at, ..horizon::Bend::default() }
         }
@@ -2367,6 +2385,16 @@ impl RenderCore {
 
     fn haze_full(&self, look: &CoreLook) -> f32 {
         self.torus_depths(look.horizon).1
+    }
+
+    /// VIEW-DISTANCE: how far from the eye the clouds are drawn over the sky, ground voxels:
+    /// the land's full haze distance under `look.horizon` (`light.horizon_distance_m`; under
+    /// `today` that mode's torus haze), the same on any map. No margin past it: the layer's
+    /// points are faded by their own ground distance as the land is (the far half of it), so
+    /// cloud and land are gone at the same distance (on World 5 this is 768 voxels, main's 1.5
+    /// map widths, which Wrysk set on 2026-12-07). 0 (no limit) on a ring or with no haze.
+    pub fn cloud_reach(&self, look: &CoreLook) -> f32 {
+        self.haze_full(look)
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
@@ -3097,6 +3125,11 @@ impl RenderCore {
 
     pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
 
+    /// VIEW-DISTANCE: what the last recorded frame iterated over map copies ([`ViewCounts`]).
+    pub fn view_counts(&self) -> ViewCounts {
+        ViewCounts { sun_laps: self.sun_counts.0, sun_terrain_quads: self.sun_counts.1, particles: self.particles.stats.counts }
+    }
+
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
         self.life.sync_far_cover(feed, look.far_cover.is_some());
@@ -3651,9 +3684,11 @@ impl RenderCore {
             if let Some(map) = &cached {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
-            pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+            let quads = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
                 self.mesh.as_ref(), renderer, world, top, &stamp)?;
+            self.sun_counts = (r.laps.len() as u32, quads);
         } else {
+            self.sun_counts = (0, 0);
             stamp(encoder, 23);
             stamp(encoder, 24);
             if window.is_some() && let Some(frame) = &self.life.fine {
@@ -3920,10 +3955,12 @@ impl RenderCore {
             // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
             let weather = renderer.look();
             let (colour, surface) = atmos_in.unwrap_or(core_views);
-            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds,
+            // VIEW-DISTANCE: the clouds end where the land's haze is full, as everything does.
+            let cloud_reach = self.cloud_reach(&look);
+            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds, cloud_reach,
                 [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
                 self.wrap_z, colour, surface, &self.sky.sky_buffer);
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_inputs, core_views, &params,
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach, cloud_inputs, core_views, &params,
                 look.water, jitter, atmos_in);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.

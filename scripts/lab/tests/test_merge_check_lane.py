@@ -165,3 +165,55 @@ class RenderShardTests(unittest.TestCase):
     def test_only_render_names_every_shard(self):
         self.assertEqual({submit.job_kind_of(k) for k in ("render", "render-1of4", "render-4of4")}, {"render"})
         self.assertEqual(submit.job_kind_of("godot"), "godot")
+
+
+class RenderParallelTests(unittest.TestCase):
+    """RENDER-PAR (2026-12-07): the render check runs several device tests at once under nextest's
+    `render` profile. How many follows the card's memory: never more than its memory holds beside labd's
+    reserve at the measured per-test peak, at least one, and the job asks labd for that much."""
+
+    def shards(self, card="any", named=False):
+        real = submit.gpu_filter, submit.changed
+        submit.gpu_filter = lambda repo, sha: "package(cubarium-gpu)"
+        submit.changed = lambda repo, base, sha, paths: ["crates/cubarium-gpu/src/lib.rs"]
+        try:
+            with tempfile.TemporaryDirectory() as out:
+                specs, _ = submit.specs(Path("."), "a" * 40, "t", "b" * 40, "yes", Path(out), Path(out),
+                                        card, named, 4)
+        finally:
+            submit.gpu_filter, submit.changed = real
+        return [v for k, v in specs.items() if submit.job_kind_of(k) == "render"]
+
+    def test_each_shard_runs_the_render_profile_and_asks_for_the_memory_of_its_tests(self):
+        for card, named in (("any", False), ("5090", True), ("3080ti", True), ("3070", True)):
+            with self.subTest(card=card):
+                for spec in self.shards(card, named):
+                    command = spec["command"]
+                    self.assertEqual(command[command.index("--profile") + 1], "render")
+                    self.assertEqual(command[command.index("-E") + 1], "package(cubarium-gpu)")
+                    n = int(spec["env"]["NEXTEST_TEST_THREADS"])
+                    self.assertGreaterEqual(n, 1)
+                    self.assertGreaterEqual(spec["vram_gb"] + 1e-9, n * submit.TEST_VRAM_GB)
+
+    def test_the_count_fits_the_card_and_grows_with_its_memory(self):
+        counts = {card: submit.render_threads(card) for card in submit.CARD_GB}
+        for card, n in counts.items():
+            self.assertGreaterEqual(n, 1)
+            self.assertLessEqual(n * submit.TEST_VRAM_GB + submit.RESERVE_GB, submit.CARD_GB[card], card)
+        self.assertLessEqual(counts["3070"], counts["3080ti"])
+        self.assertLessEqual(counts["3080ti"], counts["5090"])
+        self.assertGreater(counts["5090"], 1)        # the point: not one at a time
+        # any card: the smallest card can still take the job beside the reserve
+        any_n = submit.render_threads("any")
+        self.assertLessEqual(any_n * submit.TEST_VRAM_GB + submit.RESERVE_GB, min(submit.CARD_GB.values()))
+
+    def test_the_render_profile_takes_the_group_out_and_plain_runs_stay_one_at_a_time(self):
+        import tomllib
+        config = tomllib.loads((Path(__file__).resolve().parents[3] / ".config/nextest.toml").read_text())
+        self.assertEqual(config["test-groups"]["gpu"]["max-threads"], 1)
+        render = config["profile"]["render"]
+        self.assertTrue(any(o.get("filter") == "all()" and o.get("test-group") == "@global"
+                            for o in render["overrides"]))
+        # the shader cache reaches both profiles' tests
+        for profile in ("default", "render"):
+            self.assertTrue(any(s.get("setup") == "gpu-shader-cache" for s in config["profile"][profile]["scripts"]))

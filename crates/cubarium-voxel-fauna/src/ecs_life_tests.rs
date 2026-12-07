@@ -150,6 +150,9 @@ fn decide_parents_equals_all_clocks_then_all_queries() {
     let mut config = hunting_config();
     let bw = Founder::Bellwing;
     let hold = 4u64;
+    // BELLWING-LIFE: the bellwing's animal rule no longer breeds; the egg rule's clocks are
+    // exercised on its retired insect life.
+    crate::larva::insect_life(&mut config.founders[bw.index()]);
     {
         let r = &mut config.founders[bw.index()].core.reproduction;
         r.surplus_hold_s = hold as f64 * cubarium_voxel::DT;

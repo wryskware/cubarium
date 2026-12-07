@@ -1,6 +1,6 @@
 //! Independent M1 cases. Distances and ties come from explicit geometry, not index output.
 use super::*;
-use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
+use crate::{Command, Fauna, Founder, StartingStores};
 use crate::maps::forage::{ForageIndex, Kind, Oracle};
 use cubarium_voxel::{Config, Command as Edit, Material, Topology, World};
 use cubarium_voxel_flora::{Command as Plant, Face, FaceDir, Flora, FloraConfig, Species, SpurPhase, VineSeed};
@@ -61,7 +61,7 @@ fn configured_scene(topology: Topology, configure: impl FnOnce(&mut FloraConfig)
     // Step once at its explicit cadence to give the real crown cache a generation.
     for _ in 0..4 { world.step(); flora.step_clocked(&mut world, 1); }
     assert_ne!(flora.view().crowns.generation(), 0);
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     c.maps.forage_block_m = 1.5; // three columns leave a partial block at width 11.
     c.maps.forage_safety_refresh_s = 0.35;
     c.founders[SP.index()].glider.as_mut().unwrap().climb_min_stand_m = 0.0;

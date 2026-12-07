@@ -146,7 +146,7 @@ fn under_the_curve_the_surface_names_the_cell_drawn_at_each_pixel() {
     // radii of 4 and 2 worlds (256 and 128 voxels) drop the floor 30 to 60 voxels at 128 voxels
     // out, while its facets stay within a quarter and a half voxel of the law.
     for end in [LandEnd::Today, LandEnd::Curve, LandEnd::CurveDeep] {
-        let h = Horizon { end, distance_worlds: 3.0, curve_worlds: 4.0, deep_curve_worlds: 2.0, flat_worlds: 0.125, ..Horizon::default() };
+        let h = Horizon { end, distance_vox: 192.0, curve_vox: 256.0, deep_curve_vox: 128.0, flat_vox: 8.0, ..Horizon::default() };
         let look = CoreLook { primary: Primary::Mesh { samples: 1 }, aa: Antialias::None, life: false, water: false, horizon: h, ..CoreLook::default() };
         let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
         let shot = Shot { rgba, surface: core.read_surface(&rig.gpu).expect("surface") };

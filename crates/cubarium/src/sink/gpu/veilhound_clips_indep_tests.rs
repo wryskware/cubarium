@@ -119,12 +119,12 @@ fn a_lead_the_rig_cannot_play_is_refused_naming_the_clip() {
 
 /// Requirement 9: the older species keep the three-clip rule because their entries name none
 /// of VEILHOUND-CLIPS' fields (the driver's own tests show empty fields change nothing): no
-/// lead, no display or howl clip, no signal lists.
+/// lead, no display or howl clip, no call list (VEILHOUND-DISPLAY: the display has no list).
 #[test]
 fn the_older_entries_name_no_lead_display_or_howl() {
     for (name, e) in [("frondgrazer", FineRig::frondgrazer()), ("littershredder", FineRig::littershredder()), ("bellwing", FineRig::bellwing())] {
         assert!(e.leads.is_empty(), "{name}: {:?}", e.leads);
-        assert!(e.display_clip.is_empty() && e.display_intents.is_empty(), "{name}");
+        assert!(e.display_clip.is_empty(), "{name}");
         assert!(e.howl_clip.is_empty() && e.howl_calls.is_empty(), "{name}");
     }
 }

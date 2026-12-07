@@ -3415,7 +3415,10 @@ impl SpeciesConfig {
             nectar_pigment_strength: 1.0,
             fruit_cost: 2.5,
             pollination_floor: 0.1,
-            pollination_visits: 3.0,
+            // BELLWING-LIFE (2026-12-07, the owner: "the simple per-visit fruit-set knob is fine
+            // for now"): a few dozen territorial bellwings visit 4 to 17 times less than the
+            // insect swarm did, so one visit now sets a full crop (was 3).
+            pollination_visits: 1.0,
             fruit_mineral_fraction: 0.025,
             // Per-second rates derived from EcologyClocks + derive::photo_spec(Species::Lanternberry).
             n_tissue: 0.030,

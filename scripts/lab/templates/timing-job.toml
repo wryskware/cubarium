@@ -1,0 +1,24 @@
+# A timing: frame times, tick costs, anything whose numbers must come from one machine and one card
+# (scripts/lab/README.md "Separate shared work from exclusive timing"). A timing job may name its card and
+# its host; every other job asks for any card (job.toml). Copy it to /build/scratch/LABEL/timing.toml, fill
+# it in, `lab submit --dry-run timing.toml`, then `lab submit timing.toml`.
+#
+# Three phases on one host, in order: `prebuild` (CPU only: compile here, no device), `argv` (shared GPU:
+# warm up, prepare inputs, a smoke run) and `timing` (the card to itself, capped at timing_max_min). All
+# three run in `cwd` and share {out}; the timing reads what argv left there. Timing jobs run on the desktop
+# (the 5090); `lab submit` refuses an L3 ask that cannot start under outside load (more than 12 threads in
+# one desktop L3 group).
+name = "LABEL-timing"
+kind = "command"
+cwd = "/build/cubarium-worktrees/LABEL"       # your worktree (a timing measures this tree, so it stays home)
+gpu = "5090"           # the measured card; the timing phase takes it exclusively
+vram_gb = 6            # the shared phase's peak
+threads = 12           # the sim's threads; with l3 = true at most 12 on the desktop
+l3 = true              # one L3 group: steady numbers
+mem_gb = 16
+prebuild = ["cargo", "build", "--release", "--example", "my_probe"]
+argv = ["target/release/examples/my_probe", "prepare", "{out}"]
+timing = ["target/release/examples/my_probe", "measure", "{out}"]
+timing_max_min = 15
+est_h = 0.5
+done_marker = "DONE"

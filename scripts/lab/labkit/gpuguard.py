@@ -45,9 +45,11 @@ amdgpu's sysfs VRAM files (`amd_free_vram`) and amdgpu kernel faults (`AMDGPU_FA
 
 Any card (LAB-ANY-GPU 2026-12-06, `any_card`, `GpuGuard.any_card_refusal`): a `gpu = true` task takes the
 5090 only while it is really free (no labd task holding its seat, not in use outside labd, a shared
-task's VRAM) and otherwise the first card of FALLBACK_LANES that admits it now, exclusive tasks and
-local_only ones included, with no fixed delay; the owner's own use of a card closes it (`in_use`,
-the notes above IN_USE_PROBE). scripts/lab/README.md "Any card" and "In use outside labd".
+task's VRAM) and otherwise the first card of FALLBACK_LANES that admits it now, local_only ones
+included, with no fixed delay; the owner's own use of a card closes it (`in_use`, the notes above
+IN_USE_PROBE). It shares the card it gets (LAB-IDLE 2026-12-07; Daemon.schedule sets gpu_share and the
+default budget), except the 5080, one task by its own rule. scripts/lab/README.md "Any card" and "In
+use outside labd". An exclusive holder whose card sits idle takes shared tasks beside it (IDLE_KEY notes).
 
 GPU fallback for a task naming the 5090 (`GpuGuard.fallback`). Wrysk 2026-12-04: "labd needs to stop banning the 5080 because
 some bs from comfyui"; asked whether labd should move GPU tests there by itself: "yes, as long as the
@@ -460,7 +462,8 @@ def apply_spec(spec, ctx):
     spec["gpu"] = True
     validate_gpu(True, env=spec.get("env"))
     spec["_gpu"] = dict(source="inferred", signals=signals)
-    return f"gpu = true set by labd (one GPU task at a time; set gpu = false to opt out): {', '.join(signals)}"
+    return (f"gpu = true set by labd (any card, shared under the default VRAM budget; set gpu = false to opt out): "
+            f"{', '.join(signals)}")
 
 
 # ----------------------------------------------------------------------------- amdgpu VRAM
@@ -678,9 +681,20 @@ SCAN_KEY = "gpu-logscan"
 SCAN_CHUNK = 4 << 20
 
 
+# An idle exclusive holder (LAB-IDLE, 2026-12-07; Wrysk: "labd is not doing a very good job of allocating
+# compute"): a cargo-test asking for any card held the 5090 alone for 7,885 s, mostly at 0 % use, while GPU
+# work waited two hours behind it. Exclusivity exists so timings are clean; a holder that is not using its
+# card has nothing to protect. So once an exclusive holder's own processes have averaged under
+# [lab] gpu_idle_join_sm % SM and held under gpu_idle_join_vram_gb GiB for gpu_idle_join_min minutes
+# (sampled every IDLE_SAMPLE_S while a GPU task waits for its card or a shared task already runs beside
+# it), shared tasks may start beside it within the lane's VRAM budget and gpu_share_max. A task of a
+# timing job is never joined (its time cap applies as before). gpu_idle_join_min = 0 turns joining off;
+# the wait reason stays.
 IDLE_KEY = "gpu-idle-exclusive"
 IDLE_SAMPLE_S = 30
-IDLE_WINDOW_S = 10 * 60
+IDLE_JOIN_MIN = 10        # [lab] gpu_idle_join_min: minutes of idle before shared tasks may join (0: never)
+IDLE_JOIN_SM = 10         # [lab] gpu_idle_join_sm: the holder's average SM % under which it is idle
+IDLE_JOIN_VRAM_GB = 2     # [lab] gpu_idle_join_vram_gb: the most GiB the holder's processes may hold
 
 
 FALLBACK_FROM = "5090"
@@ -771,6 +785,7 @@ IN_USE_SM = 40          # [lab] gpu_in_use_sm: % SM of outside processes on one 
 IN_USE_HOLD_S = 120     # [lab] gpu_in_use_hold_s
 IN_USE_LOCAL_S = 5      # sampling period on a local host
 IN_USE_REMOTE_S = 20    # ... on an ssh host (one ssh call)
+UTIL_IDLE_PCT = 5       # a card's whole utilisation under this is idle (labkit/runwatch.py `idle` events)
 OWNER = "Wrysk"
 
 IN_USE_PROBE = r'''
@@ -835,7 +850,7 @@ def lane_use(sample, host):
             continue
         lane = buses.get(bus_key(cols[1])) or (lanes[0] if len(lanes) == 1 else None)
         if lane:
-            util = float(cols[2]) if cols[2].replace(".", "", 1).isdigit() else 0.0
+            util = float(cols[2]) if cols[2].replace(".", "", 1).isdigit() else None   # "[N/A]": unknown
             by_index[cols[0]] = lane
             by_index.setdefault(("util", lane), util)
     header, use = None, {}
@@ -854,7 +869,7 @@ def lane_use(sample, host):
         lane = by_index.get(cols[0])
         if lane is None or int(cols[1]) in ours:
             continue
-        entry = use.setdefault(lane, dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane), 0.0)))
+        entry = use.setdefault(lane, dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane))))
         number = lambda key: float(row[key]) if row.get(key, "-").replace(".", "", 1).isdigit() else 0.0  # noqa: E731
         sm, mb = number("sm"), number("fb")
         name = " ".join(cols[len(header) - 1:]) or "?"
@@ -863,23 +878,36 @@ def lane_use(sample, host):
         entry["names"][name] = entry["names"].get(name, 0.0) + sm + mb / 1e6
     for lane in set(by_index.values()) - set(use):
         if isinstance(lane, str):
-            use[lane] = dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane), 0.0))
+            use[lane] = dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane)))
     for entry in use.values():
         entry["sm"] = min(100.0, entry["sm"])
         entry["names"] = [n for n, _ in sorted(entry["names"].items(), key=lambda item: -item[1])][:3]
     return use
 
 
-def idle_exclusive_reason(store, host, lane, now):
-    """A fresh diagnostic for the same running attempt, never an admission policy."""
+def idle_reports(store, now):
+    """{"job/name": report} of the fresh idle reports whose running attempt is still the sampled one
+    and still exclusive (a report outlives neither its attempt nor two missed samples)."""
+    found = {}
     for key, sample in store.kv_get(IDLE_KEY, {}).items():
-        if sample["host"] != host or sample["lane"] != lane or now - sample["at"] > IDLE_SAMPLE_S * 2:
+        if now - sample["at"] > IDLE_SAMPLE_S * 2:
             continue
         job, name = key.split("/", 1)
         row = store.one("SELECT state, started, spec FROM tasks WHERE job=? AND name=?", job, name)
         if row and row["state"] == "running" and row["started"] == sample["started"] \
                 and not json.loads(row["spec"]).get("gpu_share"):
-            return f"waiting behind exclusive {key} (GPU {sample['sm']:.0f}% for 10 min)"
+            found[key] = sample
+    return found
+
+
+def idle_exclusive_reason(store, host, lane, now):
+    """Why a GPU task waits on `lane` of `host`: an exclusive holder idle for the sampled window."""
+    for key, sample in idle_reports(store, now).items():
+        if sample["host"] != host or sample["lane"] != lane:
+            continue
+        minutes = sample.get("window_min", IDLE_JOIN_MIN)
+        note = "; shared tasks may join it" if sample.get("joinable") else ""
+        return f"waiting behind exclusive {key} (GPU {sample['sm']:.0f}% for {minutes:g} min{note})"
     return None
 
 
@@ -908,12 +936,20 @@ def process_members(root, proc=Path("/proc")):
     return members
 
 
-def pmon_sm(text, members):
-    """Sum only the holder's process SM readings; missing/unsupported samples are unknown."""
-    total, seen = 0.0, False
+def pmon_holder(text, members):
+    """(SM %, GiB) of only the holder's processes in one `nvidia-smi pmon -s um` sample. A process row
+    shows "-" for a metric it had no activity in during the sample (a context resident but idle:
+    nvidia-smi prints it so), read as 0. The fb column (MB) is found by the header; a sample without
+    one reads 0 GiB. A malformed row, a number out of range or no row at all is unknown (ValueError)."""
+    total, mb, seen, fb = 0.0, 0.0, False, None
     for line in text.splitlines():
         columns = line.split()
-        if not columns or columns[0].startswith("#"):
+        if not columns:
+            continue
+        if columns[0].startswith("#"):
+            names = [c.lower() for c in columns[1:]]
+            if fb is None and "fb" in names and "pid" in names:
+                fb = names.index("fb")
             continue
         if len(columns) < 4 or not columns[0].isdigit():
             raise ValueError("invalid pmon row")
@@ -922,13 +958,23 @@ def pmon_sm(text, members):
             continue
         pid = int(columns[1])
         if pid in members:
-            value = float(columns[3])
+            value = 0.0 if columns[3] == "-" else float(columns[3])
             if not 0 <= value <= 100:
                 raise ValueError("invalid process SM reading")
             total += value
+            if fb is not None and fb < len(columns) and columns[fb] != "-":
+                used = float(columns[fb])
+                if not 0 <= used < float("inf"):
+                    raise ValueError("invalid process memory reading")
+                mb += used
     if not seen:
         raise ValueError("no pmon samples")
-    return min(100.0, total)
+    return min(100.0, total), mb / 1024
+
+
+def pmon_sm(text, members):
+    """The holder's SM % alone (pmon_holder)."""
+    return pmon_holder(text, members)[0]
 
 
 class GpuGuard:
@@ -965,6 +1011,21 @@ class GpuGuard:
 
     def idle_reason(self, task, host):
         return idle_exclusive_reason(self.d.store, host.name, gpu_lane(task.gpu), self.d.clock())
+
+    def idle_settings(self):
+        """(window minutes, SM %, GiB) of the idle-holder rule ([lab] gpu_idle_join_*)."""
+        get = self.d.inv.get
+        return (max(0.0, float(get("gpu_idle_join_min", IDLE_JOIN_MIN))),
+                float(get("gpu_idle_join_sm", IDLE_JOIN_SM)), float(get("gpu_idle_join_vram_gb", IDLE_JOIN_VRAM_GB)))
+
+    def joinable(self):
+        """{(job, name)} of the running exclusive holders shared tasks may start beside now: fresh idle
+        reports (idle_tick) marked joinable, for the attempt still running."""
+        return {tuple(key.split("/", 1)) for key, sample in idle_reports(self.d.store, self.d.clock()).items()
+                if sample.get("joinable")}
+
+    def default_vram(self):
+        return float(self.d.inv.get("gpu_default_vram_gb", DEFAULT_VRAM_GB))
 
     # ---- in use outside labd (module notes above IN_USE_PROBE)
     def in_use_enabled(self):
@@ -1015,13 +1076,22 @@ class GpuGuard:
             old = self.use.get(key, {})
             entry = lanes.get(lane)
             if entry is None:
-                self.use[key] = dict(old, at=at, error=sample.get("error") or "no reading for this card")
+                self.use[key] = dict(old, at=at, error=sample.get("error") or "no reading for this card",
+                                     util_since=None)
                 continue
             busy = entry["sm"] >= threshold
+            # The whole card's utilisation as a streak of readings (labkit/runwatch.py, a running
+            # exclusive holder's idle card): known since `util_since`, last at or over
+            # UTIL_IDLE_PCT at `util_high_at`. An unreadable value ends the streak (unknown is not idle).
+            util = entry.get("util")
+            known = util is not None and old.get("util_since") is not None and not old.get("error")
             self.use[key] = dict(entry, at=at, error=None,
                                  busy_at=at if busy else old.get("busy_at"),
                                  busy=dict(sm=entry["sm"], mb=entry["mb"], names=entry["names"])
-                                 if busy else old.get("busy"))
+                                 if busy else old.get("busy"),
+                                 util_since=(old["util_since"] if known else at) if util is not None else None,
+                                 util_high_at=at if util is not None and util >= UTIL_IDLE_PCT
+                                 else old.get("util_high_at"))
 
     def in_use(self, host_name, lane):
         """Why the card `lane` on `host_name` is in use outside labd now, or None: an outside program
@@ -1073,32 +1143,39 @@ class GpuGuard:
             return self.admission(task, host, usage)
         return None
 
-    def sample_sm(self, row, lane):
+    def sample_holder(self, row, lane):
+        """(SM %, GiB) of a running local task's process tree on `lane` (one bounded pmon call)."""
         root = int(json.loads((Path(self.d.lab_dir(row)) / "pid.json").read_text())["child"])
         members = process_members(root)
         if not Path(f"/proc/{root}").exists():
             raise ValueError("task process no longer exists")
         done = subprocess.run(["nvidia-smi", "pmon", "-i", "1" if lane == "5080" else "0",
-                               "-s", "u", "-c", "1"], capture_output=True, text=True, timeout=3)
+                               "-s", "um", "-c", "1"], capture_output=True, text=True, timeout=3)
         if done.returncode:
             raise ValueError(done.stderr.strip() or "pmon failed")
-        return pmon_sm(done.stdout, members)
+        return pmon_holder(done.stdout, members)
 
     def idle_tick(self):
-        """Observe exclusive holders with ready GPU waiters, without changing their contracts."""
+        """Sample exclusive holders whose card a ready GPU task waits for (or that shared tasks already
+        joined), and publish those idle over the window (IDLE_KEY): a wait reason always, and the
+        joinable mark that lets shared tasks start beside them (hosts.gpu_waiting, Usage.gpu_joinable)."""
         now = self.d.clock()
         if self.last_idle is not None and now - self.last_idle < IDLE_SAMPLE_S:
             return
         self.last_idle = now
+        window_min, sm_max, vram_max = self.idle_settings()
+        window_s = (window_min or IDLE_JOIN_MIN) * 60   # 0 turns joining off; the reason keeps the default window
         rows = self.d.store.q("SELECT t.*, j.spec AS js FROM tasks t JOIN jobs j ON t.job=j.id "
                               "WHERE t.state IN ('running','pending') AND j.state='running'")
         states = {(r["job"], r["name"]): r["state"] for r in self.d.store.q("SELECT job, name, state FROM tasks")}
-        waiters = []
+        waiters, beside = [], set()
         for row in rows:
             task = Task.from_dict(json.loads(row["spec"]))
             if row["state"] == "pending" and task.gpu and not json.loads(row["js"]).get("paused") \
                     and all(states.get((row["job"], dep)) == "done" for dep in task.deps):
                 waiters.append((row, task))
+            elif row["state"] == "running" and task.gpu and task.gpu_share:
+                beside.add((row["host"], gpu_lane(task.gpu)))
         active, reports = set(), {}
         from .hosts import could_ever_fit
         from .preempt import frozen_info
@@ -1109,8 +1186,10 @@ class GpuGuard:
                     or not host or host.kind != "local" or frozen_info(row):
                 continue
             lane = gpu_lane(task.gpu)
-            waiting = False
+            waiting = (host.name, lane) in beside
             for waiter, other in waiters:
+                if waiting:
+                    break
                 if gpu_lane(other.gpu) != lane or not could_ever_fit(other, host):
                     continue
                 previous = other.meta.get("timing_for") or other.meta.get("prebuild")
@@ -1119,31 +1198,36 @@ class GpuGuard:
                     if not built or built["host"] != host.name:
                         continue
                 waiting = True
-                break
             if not waiting:
                 continue
             key = (row["job"], row["name"], row["started"])
             active.add(key)
             samples = self.idle_samples.setdefault(key, deque())
             try:
-                sm = self.sample_sm(row, lane)
+                sm, vram = self.sample_holder(row, lane)
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
                 samples.clear()  # unknown is never counted as idle
                 continue
             if samples and now - samples[-1][0] > IDLE_SAMPLE_S * 2:
                 samples.clear()
-            samples.append((now, sm))
-            while len(samples) > 1 and samples[1][0] <= now - IDLE_WINDOW_S:
+            samples.append((now, sm, vram))
+            while len(samples) > 1 and samples[1][0] <= now - window_s:
                 samples.popleft()
-            if now - samples[0][0] < IDLE_WINDOW_S:
+            if now - samples[0][0] < window_s:
                 continue
             # Weight by covered wall time rather than the number of daemon ticks.
             points = list(samples)
-            average = sum(max(0, b[0] - max(a[0], now - IDLE_WINDOW_S)) * a[1]
-                          for a, b in zip(points, points[1:])) / IDLE_WINDOW_S
-            if average < 10:
+            average = sum(max(0, b[0] - max(a[0], now - window_s)) * a[1]
+                          for a, b in zip(points, points[1:])) / window_s
+            held = max(point[2] for point in points)
+            if average < sm_max:
+                job_spec = json.loads(row["js"] or "{}")
+                # A timing is never joined: its clean card is the point of it (its time cap still applies).
+                joinable = bool(window_min) and held < vram_max and lane == FALLBACK_FROM \
+                    and not in_timing_job(task, job_spec)
                 reports[f"{row['job']}/{row['name']}"] = dict(host=host.name, lane=lane,
-                    started=row["started"], at=now, sm=average)
+                    started=row["started"], at=now, sm=average, vram_gb=round(held, 2),
+                    window_min=window_s / 60, joinable=joinable)
         self.idle_samples = {key: value for key, value in self.idle_samples.items() if key in active}
         if reports != self.d.store.kv_get(IDLE_KEY, {}):
             self.d.store.kv_set(IDLE_KEY, reports)
@@ -1247,6 +1331,43 @@ class GpuGuard:
             raise ValueError("invalid remote free VRAM reading")
         return free
 
+    def labd_vram(self, host, lane):
+        """GiB labd's own processes (LABD_TASK=1 in their environment, labkit/taskwrap.py) hold on the
+        NVIDIA card `lane` of `host` now, read beside its free memory. Anything unreadable is 0: the
+        admission then charges every peer's whole declared peak, as before."""
+        try:
+            if gpu_vendor(lane) != "nvidia":
+                return 0.0
+            if host.kind == "local":
+                done = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "-i",
+                                       "1" if lane == "5080" else "0", "--format=csv,noheader,nounits"],
+                                      capture_output=True, text=True, timeout=3)
+                if done.returncode:
+                    return 0.0
+                total = 0.0
+                for line in done.stdout.splitlines():
+                    cols = [c.strip() for c in line.split(",")]
+                    if len(cols) != 2 or not cols[0].isdigit() or not cols[1].replace(".", "", 1).isdigit():
+                        continue
+                    try:
+                        with open(f"/proc/{cols[0]}/environ", "rb") as stream:
+                            if b"LABD_TASK=1" in stream.read().split(b"\0"):
+                                total += float(cols[1])
+                    except OSError:
+                        continue
+                return total / 1024
+            done = self.d.transports[host.name].run(
+                "nvidia-smi --query-compute-apps=pid,used_memory -i 0 --format=csv,noheader,nounits | "
+                "while IFS=', ' read -r pid mb; do tr '\\0' '\\n' < /proc/$pid/environ 2>/dev/null | "
+                "grep -qx LABD_TASK=1 && echo \"labd $mb\"; done; true\n", timeout=5)
+            if done.returncode:
+                return 0.0
+            mb = [float(parts[1]) for parts in (line.split() for line in done.stdout.splitlines())
+                  if len(parts) == 2 and parts[0] == "labd" and parts[1].replace(".", "", 1).isdigit()]
+            return sum(mb) / 1024
+        except Exception:  # noqa: BLE001 - unknown use earns no credit
+            return 0.0
+
     def amd_free_vram(self, host, lane):
         """GiB free on a remote amdgpu card: its sysfs mem_info_vram_total minus mem_info_vram_used (bytes;
         a desktop session's own use counts). The card at the lane's PCI address must still be the lane's
@@ -1292,9 +1413,17 @@ class GpuGuard:
             from .hosts import gpu_waiting
             if gpu_waiting(task, host, usage):
                 return self.idle_reason(task, host) or f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
-            # Reserve full declared peaks, including tasks not yet allocating VRAM. Comparing
-            # against live free space is deliberately conservative when peers already allocate.
-            budget += sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
+            # Reserve full declared peaks, including tasks not yet allocating VRAM. Live free space
+            # already excludes what those peers hold now, so that much of their peaks is not
+            # charged twice (LAB-SCHED: neon-audit found it was). A shared task's declared peak is
+            # its upper bound (the contract it was admitted under), so the credit is at most their sum.
+            # An idle exclusive holder that shared tasks joined counts its declared peak, or the
+            # default budget when it declared none.
+            peaks = sum(t.vram_gb or self.default_vram() for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
+            # Read with the in-use probe's switch (LABD_GPU_IN_USE / [lab] gpu_in_use): off, no credit.
+            if peaks > 0 and self.in_use_enabled():
+                budget -= min(self.labd_vram(host, lane), peaks)
+            budget += peaks
         try:
             if lane == "5080" and self.game_running():
                 return "waiting for the Godot app to exit (5080 display GPU)"

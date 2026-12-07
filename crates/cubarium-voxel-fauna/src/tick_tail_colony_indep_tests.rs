@@ -239,7 +239,7 @@ fn at(x: u32, z: u32) -> Site {
 /// same order, for the hosts handed over in two scrambled orders and at 1, 2 and 8 threads.
 fn assert_held(nests: &[(u64, LarvaHost, Site)], hosts: &BTreeMap<LarvaHost, Site>, forage_m: f64, v: f64, ring: WrapM, what: &str) -> BTreeMap<u64, Vec<(LarvaHost, Site)>> {
     let want = ref_held(nests, hosts, forage_m, v, ring);
-    let t = ColonyTable { forage_m, ..FaunaConfig::default().colony };
+    let t = ColonyTable { forage_m, ..crate::larva::insect_config().colony };
     let rev: Vec<(LarvaHost, Site)> = hosts.iter().rev().map(|(k, s)| (*k, *s)).collect();
     let n = rev.len();
     // A stride coprime with any n not a multiple of 7919: a permutation.

@@ -12,7 +12,7 @@
 
 use super::*;
 use crate::larva::{Cohort, LarvaHost};
-use crate::{Command, FaunaConfig, Founder, StartingStores};
+use crate::{Command, Founder, StartingStores};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, SpurPhase, VineSeed};
@@ -106,7 +106,7 @@ fn the_fruit_offers_are_mains_with_lines_blocked_larvae_merged_and_ties() {
     let (flora, a, b) = flora(&world);
     let view = world.view();
     let fv = flora.view();
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     larvae(&mut fauna, LarvaHost::Vine(a), Site { x: WALL - 1, y: 2, z: 9 });
     larvae(&mut fauna, LarvaHost::Vine(b), Site { x: WALL - 1, y: 2, z: 1 });
     // fixture: hungry seedporters on the open floor and beside the wall, facing it (+x is

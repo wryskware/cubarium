@@ -2179,6 +2179,8 @@ mod fine_style;
 mod fine_prep;
 // FINE-MOVE: the cover walk, its kept rows and its helpers.
 mod fine_move;
+// FINE-TESTS: an independent pass over the fine pass's kept frames.
+mod fine_prep_indep;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
@@ -2200,3 +2202,6 @@ mod shadow_off_audit;
 
 // NIGHT-LIGHT-TESTS: the night's sky light on the drawn picture, checked independently.
 mod night_light_independent;
+
+// VIEW-DISTANCE: the view a fixed distance in metres; laps, the particle loop.
+mod view_distance;

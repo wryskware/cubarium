@@ -2193,7 +2193,7 @@ impl Shared {
         look.shadow_ground_mask = cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(cfg.light.image_aa);
         look.shadow_hold_tiles = cfg.light.shadow_hold_tiles;
-        look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light);
+        look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, cfg.sim.world.voxel_m);
         look.clouds = crate::sink::gpu::voxel::clouds_of(&cfg.render);
         look.capture_clouds = cfg.render.clouds_weather.forced();
         look.shadow_swap_painted = cfg.light.shadow_swap_painted;
@@ -2688,10 +2688,10 @@ impl Shared {
                 *s = Some((meta.cam, meta.size));
             }
             // HORIZON: the bend that frame was drawn under (the render core's own rule,
-            // `RenderCore::bend`: a torus only, its larger side, from the drawn focus).
+            // `RenderCore::bend`: a torus only, from the drawn focus).
             let side = self.pick.lock().ok().and_then(|m| m.as_ref().filter(|m| m.wrap_z).map(|m| m.width.max(m.depth)));
             if let Ok(mut b) = self.free_bend.lock() {
-                *b = side.map_or(Bend::default(), |side| meta.look.horizon.bend(side as f32, [meta.cam.focus[0], meta.cam.focus[2]]));
+                *b = side.map_or(Bend::default(), |_| meta.look.horizon.bend([meta.cam.focus[0], meta.cam.focus[2]]));
             }
             st.last_free_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
@@ -4172,12 +4172,12 @@ impl Hosted {
                 self.free_edit_look(|l| l.meadow = look.meadow);
             }
             Reach::Horizon | Reach::Haze => {
-                let horizon = crate::sink::gpu::voxel::horizon_of(&next.light);
+                let horizon = crate::sink::gpu::voxel::horizon_of(&next.light, next.sim.world.voxel_m);
                 self.free_edit_look(|l| l.horizon = horizon);
                 if let Ok(mut st) = self.shared.sink.lock()
                     && let Some(st) = st.as_mut()
                 {
-                    st.sink.set_torus_view(&next.light)?;
+                    st.sink.set_torus_view(&next.light, next.sim.world.voxel_m)?;
                 }
             }
             Reach::Restart => {}

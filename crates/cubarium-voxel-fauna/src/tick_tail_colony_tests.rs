@@ -149,7 +149,7 @@ impl Lcg {
 fn the_territories_on_the_pool_are_the_ordered_walks() {
     let c = VoxelConfig { width: 512, height: 8, depth: 512, voxel_m: 0.125, ..VoxelConfig::default() };
     let ring = c.wrap_m();
-    let t = FaunaConfig::default().colony;
+    let t = crate::larva::insect_config().colony;
     assert!(t.forage_m > 0.0 && t.forage_m < 30.0, "fixture: territories smaller than the world");
     for seed in [3_u64, 41, 977] {
         let mut rng = Lcg(seed);

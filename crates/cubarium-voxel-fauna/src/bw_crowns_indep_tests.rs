@@ -5,7 +5,7 @@ use cubarium_voxel_flora::{Command as FloraCommand, Face, FaceDir, Flora, FloraC
 
 use crate::larva::LarvaHost;
 use crate::step::{LarvaGoal, larva_goal};
-use crate::{Actions, Command, Fauna, FaunaConfig, Founder, Pose, Reproduction, Scripted, StartingStores};
+use crate::{Actions, Command, Fauna, Founder, Pose, Reproduction, Scripted, StartingStores};
 
 const BW: Founder = Founder::Bellwing;
 const V: f64 = 0.25;
@@ -89,7 +89,7 @@ fn fixture(share: f64) -> (World, Flora, Fauna, u64) {
     fc.vaulttree.fruit_per_s = 0.0;
     fc.vaulttree.fruit_cap = 0.0;
     let flora = Flora::new(fc);
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     let phys = &mut cfg.founders[BW.index()];
     let t = phys.larva.as_mut().expect("fixture: larva layer");
     t.vaulttree_share = share;

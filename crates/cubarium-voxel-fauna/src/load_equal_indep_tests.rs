@@ -9,7 +9,7 @@
 //! the coverage is shown, not hoped for.
 
 use super::beacon_live_tests::scene_on;
-use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
+use crate::{Command, Fauna, Founder, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, Topology, World};
 use cubarium_voxel_flora::{Flora, Site};
 use std::collections::BTreeMap;
@@ -64,7 +64,10 @@ fn pool_of_eight() {
 /// and a cohort of bellwing larvae on the vine. Not yet stepped (a save of it is a tick-0 save).
 fn populated(seed: u64, topology: Topology) -> (World, Flora, Fauna) {
     let (world, flora, faces, ..) = scene_on(seed, topology);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    // BELLWING-LIFE: the bellwing as a larva lineage (the test-only insect life), so the cohort
+    // below lies on the vine as this scene says and the seedporters walk to it to check it (the
+    // walks and check walks this sweep must see under way); the game's bellwing has no larvae.
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let d = world.config().depth;
     let kinds = [
         Founder::Bellwing,

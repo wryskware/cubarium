@@ -20,7 +20,7 @@ def lab():
     c.host = c.d.host("desktop")
     c.host.idle_overcommit = c.host.external_load = True
     # Deliberately supplied policy, independent of production tuning.
-    c.d.inv.lab.update(gpu_lane_max_threads=2, idle_overcommit_max_h=0.6,
+    c.d.inv.lab.update(idle_overcommit_max_threads=2, idle_overcommit_max_h=0.6,
                       idle_overcommit_margin_threads=0.75, probe_s=60)
     c.free = 30
     c.probe = lambda *a, **k: subprocess.CompletedProcess([], 0, str(c.free * 1024), "")
@@ -58,13 +58,12 @@ def test_idle_admission_caps_runtime_and_keeps_running_work(lab):
     assert not c.freezer.calls
 
 
-@pytest.mark.parametrize("change", ["optout", "cpu", "wide", "long", "unknown", "zero", "nan", "busy", "missing", "stale"])
+@pytest.mark.parametrize("change", ["optout", "wide", "long", "unknown", "zero", "nan", "busy", "missing", "stale"])
 def test_ineligible_or_unmeasured_tasks_wait(lab, change):
     c = lab
     kwargs = {}
     if change == "optout": c.host.idle_overcommit = False
-    if change == "cpu": kwargs.update(gpu=False, gpu_share=False, vram_gb=None)
-    if change == "wide": kwargs["threads"] = c.d.inv.lab["gpu_lane_max_threads"] + 1
+    if change == "wide": kwargs["threads"] = c.d.inv.lab["idle_overcommit_max_threads"] + 1
     if change == "long": kwargs["est_h"] = c.d.inv.lab["idle_overcommit_max_h"] + 0.1
     if change == "unknown": kwargs["est_h"] = None
     if change == "zero": kwargs["est_h"] = 0

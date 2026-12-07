@@ -91,7 +91,7 @@ pub const COLLIDE: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
 fn haze_start_worlds(p: &cubarium_gpu::voxel::VoxelParams) -> f32 {
     let side = p.width.max(p.depth).max(1) as f32;
     let today = (p.torus_haze_start_worlds * side, (p.torus_haze_start_worlds + p.torus_haze_ramp_worlds) * side);
-    p.horizon.haze_depths(side, today).0 / side
+    p.horizon.haze_depths(today).0 / side
 }
 
 /// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a
@@ -3255,7 +3255,14 @@ mod tests {
 
     /// Params of a `width x height x depth` world, a torus when `torus`.
     fn world_params(width: u32, height: u32, depth: u32, torus: bool) -> cubarium_gpu::voxel::VoxelParams {
-        let cfg = crate::voxel::VoxelConfig::default();
+        world_params_at(width, height, depth, torus, crate::voxel::VoxelConfig::default().sim.world.voxel_m)
+    }
+
+    /// [`world_params`] on a world of `voxel_m` metre voxels (VIEW-DISTANCE: the horizon, and
+    /// so the torus zoom ceiling read from its fade start, is in metres).
+    fn world_params_at(width: u32, height: u32, depth: u32, torus: bool, voxel_m: f64) -> cubarium_gpu::voxel::VoxelParams {
+        let mut cfg = crate::voxel::VoxelConfig::default();
+        cfg.sim.world.voxel_m = voxel_m;
         let projection = crate::voxel::project::Projection {
             s: 1, rise: 1, width, height, depth,
             raster_w: width as u16, raster_h: (height + depth) as u16, base: (height + depth) as i32, cropped: false,
@@ -3405,7 +3412,10 @@ mod tests {
     fn a_locked_torus_opens_and_stays_under_one_world() {
         for size in [(1920, 1080), (3840, 2160), (1080, 1920)] {
             let aspect = size.0 as f32 / size.1 as f32;
-            let p = world_params(512, 128, 512, true);
+            // World 5's map: 512 voxels of 0.125 m. The ceiling follows the horizon's fade start,
+            // in metres since VIEW-DISTANCE (86.4 m: 1.35 widths here, as before); a coarser
+            // voxel on the same 512 voxels is a smaller map and closes it nearer.
+            let p = world_params_at(512, 128, 512, true, 0.125);
             let mut r = framed(&p, size, [256.0, 60.0, 256.0]);
             for side in 0..4 {
                 for top in [false, true] {

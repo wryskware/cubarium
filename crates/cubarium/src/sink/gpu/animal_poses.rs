@@ -70,6 +70,9 @@ struct Input {
     /// REMAINS-MODEL: the dead bodies, drawn as figures too ([`figure::remains_specs`]).
     remains: Vec<Remains>,
     config: FaunaConfig,
+    /// VEILHOUND-DISPLAY: the bodies at a meeting's display, ascending
+    /// ([`FaunaView::displaying_ids`]).
+    displaying: Vec<u64>,
     still: bool,
     changes: Changes<u64>,
 }
@@ -80,9 +83,11 @@ impl Input {
         let ids = fauna.animals.iter().map(|a| a.id).collect();
         let changes = Changes::between(previous, &ids, tick, still);
         *previous = ids;
+        let mut displaying = Vec::new();
+        fauna.displaying_ids(&mut displaying);
         Self {
             sequence, tick, at, animals: fauna.animals.to_vec(), remains: fauna.remains.to_vec(),
-            config: fauna.config.clone(), still, changes,
+            config: fauna.config.clone(), displaying, still, changes,
         }
     }
 }
@@ -148,6 +153,7 @@ impl Producer {
             tick: roster.tick, config: &roster.config, animals: &roster.animals,
             clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE, remains: &roster.remains,
             ledger: &Default::default(), colony_events: &[],
+            displays: cubarium_voxel_fauna::Displays::Ids(&roster.displaying),
         };
         let mut sample = self.build(generation, roster.sequence, roster.tick, roster.at, fauna);
         sample.still = roster.still;
@@ -472,6 +478,11 @@ mod handoff;
 #[cfg(test)]
 #[path = "tests/animal_poses_vanish_queue.rs"]
 mod vanish_queue;
+
+// TESTS-DISPLAY: every route of a meeting's display agrees (independent pass).
+#[cfg(test)]
+#[path = "tests/veilhound_display_routes_indep_tests.rs"]
+mod veilhound_display_routes_indep_tests;
 
 #[cfg(test)]
 mod tests {

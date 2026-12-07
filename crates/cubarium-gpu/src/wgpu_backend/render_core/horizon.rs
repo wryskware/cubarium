@@ -27,35 +27,38 @@ pub enum LandEnd {
     /// bend.
     #[default]
     Today,
-    /// The land fades into the sky behind it over [`Horizon::band_worlds`] before the draw
+    /// The land fades into the sky behind it over [`Horizon::band_vox`] before the draw
     /// distance.
     Haze,
     /// The ground drops away with distance as on a small world of
-    /// [`Horizon::curve_worlds`] map widths' radius; a plain cut at the draw distance.
+    /// [`Horizon::curve_vox`] voxels' radius; a plain cut at the draw distance.
     Curve,
-    /// [`Self::Curve`] on a smaller world ([`Horizon::deep_curve_worlds`]): the first copy of
+    /// [`Self::Curve`] on a smaller world ([`Horizon::deep_curve_vox`]): the first copy of
     /// the map sinks under the horizon.
     CurveDeep,
-    /// [`Self::Curve`] with a thin fade ([`Horizon::limb_worlds`]) at the draw distance.
+    /// [`Self::Curve`] with a thin fade ([`Horizon::limb_vox`]) at the draw distance.
     CurveHaze,
 }
 
-/// The horizon's settings (`[light] horizon*`), distances in map widths (the larger side).
+/// The horizon's settings (`[light] horizon*`), distances in voxels: the config's metres over
+/// the world's voxel size (VIEW-DISTANCE: the view is a fixed distance, never a share of the
+/// map, so a larger or smaller map shows the same 96 m before the haze is full).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Horizon {
     pub end: LandEnd,
-    /// The draw distance: ground distance from the eye past which nothing is drawn.
-    pub distance_worlds: f32,
+    /// The draw distance: ground distance from the eye past which nothing is drawn, where the
+    /// haze is full.
+    pub distance_vox: f32,
     /// [`LandEnd::Haze`]: the fade's width, ending at the draw distance.
-    pub band_worlds: f32,
+    pub band_vox: f32,
     /// [`LandEnd::CurveHaze`]: the thin fade's width, ending at the draw distance.
-    pub limb_worlds: f32,
+    pub limb_vox: f32,
     /// [`LandEnd::Curve`] and [`LandEnd::CurveHaze`]: the small world's radius.
-    pub curve_worlds: f32,
+    pub curve_vox: f32,
     /// [`LandEnd::CurveDeep`]: the smaller world's radius.
-    pub deep_curve_worlds: f32,
+    pub deep_curve_vox: f32,
     /// The curves: the radius round the focus that is never bent (the play area).
-    pub flat_worlds: f32,
+    pub flat_vox: f32,
 }
 
 impl Default for Horizon {
@@ -65,43 +68,58 @@ impl Default for Horizon {
 }
 
 impl Horizon {
-    /// `Today`, with the knobs' defaults for the other ends.
+    /// `Today`, with the knobs' defaults for the other ends, in 0.125 m voxels (the config's
+    /// 96, 32, 9.6, 128, 48 and 16 m).
     pub const TODAY: Horizon = Horizon {
         end: LandEnd::Today,
-        distance_worlds: 1.5,
-        band_worlds: 0.5,
-        limb_worlds: 0.15,
-        curve_worlds: 2.0,
-        deep_curve_worlds: 0.75,
-        flat_worlds: 0.25,
+        distance_vox: 768.0,
+        band_vox: 256.0,
+        limb_vox: 76.8,
+        curve_vox: 1024.0,
+        deep_curve_vox: 384.0,
+        flat_vox: 128.0,
     };
 
-    /// The torus fade's start and full ground distances (voxels from the eye) on a torus
-    /// `side` voxels across (its larger side), given `today`'s (the configured torus haze's,
-    /// `sky::torus_haze_depths`). Past the full distance nothing is drawn; a start equal to
-    /// it is a plain cut.
-    pub fn haze_depths(&self, side: f32, today: (f32, f32)) -> (f32, f32) {
-        let full = (self.distance_worlds * side).max(0.0);
-        let before = |worlds: f32| (full - worlds.max(0.0) * side).max(0.0);
-        match self.end {
-            LandEnd::Today => today,
-            LandEnd::Haze => (before(self.band_worlds), full),
-            LandEnd::Curve | LandEnd::CurveDeep => (full, full),
-            LandEnd::CurveHaze => (before(self.limb_worlds), full),
+    /// The config's distances in metres (`[light] horizon_distance_m`, `horizon_band_m`,
+    /// `horizon_limb_m`, `horizon_curve_m`, `horizon_deep_curve_m`, `horizon_flat_m`) on a world
+    /// of `voxel_m` metre voxels.
+    pub fn from_metres(end: LandEnd, [distance, band, limb, curve, deep_curve, flat]: [f32; 6], voxel_m: f64) -> Horizon {
+        let vox = |m: f32| (f64::from(m) / voxel_m) as f32;
+        Horizon {
+            end,
+            distance_vox: vox(distance),
+            band_vox: vox(band),
+            limb_vox: vox(limb),
+            curve_vox: vox(curve),
+            deep_curve_vox: vox(deep_curve),
+            flat_vox: vox(flat),
         }
     }
 
-    /// The bend on a torus `side` voxels across, centred on the ground point `at` (x, z: the
-    /// camera's focus). Flat (`k` 0) for `Today` and `Haze`, or without a radius.
-    pub fn bend(&self, side: f32, at: [f32; 2]) -> Bend {
-        let worlds = match self.end {
-            LandEnd::Curve | LandEnd::CurveHaze => self.curve_worlds,
-            LandEnd::CurveDeep => self.deep_curve_worlds,
+    /// The torus fade's start and full ground distances (voxels from the eye), given
+    /// `today`'s (the configured torus haze's, `sky::torus_haze_depths`). Past the full
+    /// distance nothing is drawn; a start equal to it is a plain cut. The same on any map.
+    pub fn haze_depths(&self, today: (f32, f32)) -> (f32, f32) {
+        let full = self.distance_vox.max(0.0);
+        let before = |width: f32| (full - width.max(0.0)).max(0.0);
+        match self.end {
+            LandEnd::Today => today,
+            LandEnd::Haze => (before(self.band_vox), full),
+            LandEnd::Curve | LandEnd::CurveDeep => (full, full),
+            LandEnd::CurveHaze => (before(self.limb_vox), full),
+        }
+    }
+
+    /// The bend centred on the ground point `at` (x, z: the camera's focus). Flat (`k` 0) for
+    /// `Today` and `Haze`, or without a radius.
+    pub fn bend(&self, at: [f32; 2]) -> Bend {
+        let radius = match self.end {
+            LandEnd::Curve | LandEnd::CurveHaze => self.curve_vox,
+            LandEnd::CurveDeep => self.deep_curve_vox,
             LandEnd::Today | LandEnd::Haze => 0.0,
         };
-        let radius = worlds * side;
         let k = if radius.is_finite() && radius > 0.0 { 0.5 / radius } else { 0.0 };
-        let flat = (self.flat_worlds * side).max(0.0);
+        let flat = self.flat_vox.max(0.0);
         Bend { at, k, flat: if flat.is_finite() { flat } else { 0.0 } }
     }
 }
@@ -209,43 +227,42 @@ impl Bend {
 mod tests {
     use super::*;
 
-    const SIDE: f32 = 512.0;
     const TODAY: (f32, f32) = (640.0, 1152.0);
 
     #[test]
     fn today_keeps_the_configured_haze_and_stays_flat() {
         let h = Horizon::default();
         assert_eq!(h.end, LandEnd::Today);
-        assert_eq!(h.haze_depths(SIDE, TODAY), TODAY);
-        assert_eq!(h.haze_depths(SIDE, (0.0, 0.0)), (0.0, 0.0), "haze off stays off");
-        assert!(h.bend(SIDE, [0.0; 2]).is_flat());
+        assert_eq!(h.haze_depths(TODAY), TODAY);
+        assert_eq!(h.haze_depths((0.0, 0.0)), (0.0, 0.0), "haze off stays off");
+        assert!(h.bend([0.0; 2]).is_flat());
     }
 
     #[test]
     fn every_other_end_stops_the_land_at_the_draw_distance() {
-        // 1.5 map widths of a 512 map: 768 voxels.
+        // 96 m of 0.125 m voxels: 768 voxels.
         for end in [LandEnd::Haze, LandEnd::Curve, LandEnd::CurveDeep, LandEnd::CurveHaze] {
             let h = Horizon { end, ..Horizon::default() };
-            let (start, full) = h.haze_depths(SIDE, TODAY);
+            let (start, full) = h.haze_depths(TODAY);
             assert_eq!(full, 768.0, "{end:?}");
             assert!(start <= full, "{end:?}");
         }
         let haze = Horizon { end: LandEnd::Haze, ..Horizon::default() };
-        assert_eq!(haze.haze_depths(SIDE, TODAY).0, 512.0, "a half-width band before 768");
+        assert_eq!(haze.haze_depths(TODAY).0, 512.0, "a half-width band before 768");
         let limb = Horizon { end: LandEnd::CurveHaze, ..Horizon::default() };
-        assert!((limb.haze_depths(SIDE, TODAY).0 - (768.0 - 0.15 * 512.0)).abs() < 1e-3);
+        assert!((limb.haze_depths(TODAY).0 - (768.0 - 76.8)).abs() < 1e-3);
         let cut = Horizon { end: LandEnd::Curve, ..Horizon::default() };
-        assert_eq!(cut.haze_depths(SIDE, TODAY), (768.0, 768.0), "a plain cut");
-        let wide = Horizon { band_worlds: 9.0, ..haze };
-        assert_eq!(wide.haze_depths(SIDE, TODAY).0, 0.0, "a band wider than the distance starts at the eye");
+        assert_eq!(cut.haze_depths(TODAY), (768.0, 768.0), "a plain cut");
+        let wide = Horizon { band_vox: 9.0 * 512.0, ..haze };
+        assert_eq!(wide.haze_depths(TODAY).0, 0.0, "a band wider than the distance starts at the eye");
     }
 
     #[test]
     fn the_bend_is_a_small_world_round_the_focus_beyond_the_play_area() {
-        // Radius R = 2 widths = 1024, play area 0.25 widths = 128 round the focus.
+        // Radius R = 1024, play area 128 round the focus.
         let focus = [300.0, 40.0];
-        let h = Horizon { end: LandEnd::Curve, curve_worlds: 2.0, flat_worlds: 0.25, ..Horizon::default() };
-        let b = h.bend(SIDE, focus);
+        let h = Horizon { end: LandEnd::Curve, curve_vox: 1024.0, flat_vox: 128.0, ..Horizon::default() };
+        let b = h.bend(focus);
         assert_eq!(b.at, focus, "measured from the focus, never the eye");
         // Nothing within the play area moves; past it, e^2 / (2R) with e the distance past it.
         for d in [0.0, 64.0, 128.0] {
@@ -253,10 +270,10 @@ mod tests {
         }
         assert!((b.drop(228.0) - 100.0 * 100.0 / (2.0 * 1024.0)).abs() < 1e-3);
         assert!(b.drop(512.0) < b.drop(768.0), "grows with distance");
-        let deep = Horizon { end: LandEnd::CurveDeep, ..h }.bend(SIDE, focus);
+        let deep = Horizon { end: LandEnd::CurveDeep, ..h }.bend(focus);
         assert!(deep.drop(512.0) > b.drop(512.0), "the deep curve bends harder");
-        assert!(Horizon { end: LandEnd::Haze, ..h }.bend(SIDE, focus).is_flat());
-        assert!(Horizon { curve_worlds: 0.0, ..h }.bend(SIDE, focus).is_flat(), "no radius: flat");
+        assert!(Horizon { end: LandEnd::Haze, ..h }.bend(focus).is_flat());
+        assert!(Horizon { curve_vox: 0.0, ..h }.bend(focus).is_flat(), "no radius: flat");
         // Only height changes, and only with ground distance from the focus.
         let near = [focus[0] + 50.0, 7.0, focus[1] - 60.0];
         assert_eq!(b.bent(near), near, "inside the play area");
@@ -312,8 +329,8 @@ mod tests {
             let mut cam = CoreCamera::perspective([256.0, 90.0, 256.0], 0.0, 45.0, 35.0, 139.0);
             cam.pitch_deg = pitch;
             let mut view = cam.view(size);
-            view.haze_full = h.haze_depths(512.0, TODAY).1;
-            view.bend = h.bend(512.0, view.bend.at);
+            view.haze_full = h.haze_depths(TODAY).1;
+            view.bend = h.bend(view.bend.at);
             let laps = laps_2d(&view, dims, true, 0.0);
             let kept: Vec<_> = laps.in_view(&view, dims, 0.0).collect();
             for &(kx, kz) in &kept {

@@ -27,8 +27,9 @@ const CL_CELL_SIGMA: f32 = 0.5;
 fn clLook() -> i32 { return i32(sk.c0.w + 0.5); }
 fn clView() -> i32 { return i32(sk.c1.y + 0.5); }
 fn clH() -> f32 { return max(sk.c0.y - sk.c0.x, 1.0); }
-// CLOUDS-R2: how far from the eye clouds are drawn, ground voxels (`Clouds::reach`).
-fn clReach() -> f32 { return max(sk.c2.w, 0.0) * f32(max(W, D)); }
+// How far from the eye clouds are drawn, ground voxels: the land's full haze distance
+// (VIEW-DISTANCE; `Clouds::rows`'s reach), 0 none.
+fn clReach() -> f32 { return max(sk.c2.w, 0.0); }
 
 // The cloud's colour: `lit` the sun reaching it (0..1), `up` how high in the cloud (0..1,
 // the sky's light). By day the painted clouds' body and shaded underside (storm-coloured as

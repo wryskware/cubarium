@@ -39,7 +39,7 @@ import re
 import statistics
 
 from .census_resume import latest_checkpoint
-from .core import Task
+from .core import Task, asked_threads
 from .preempt import frozen_seconds, live_of, paused_seconds
 
 OUTCOMES = ("done", "failed", "cancelled", "stopped-early", "spot-loss", "host-reboot", "tail-move", "limit",
@@ -50,6 +50,12 @@ WAIT_CLASSES = ("host full", "group room", "behind reservation", "reserved", "ou
 # from before the cause was stated, and for the quick pool (which holds no reservation).
 WAIT_CAUSES = {"host full": "host full", "no room in one l3 group": "group room",
                "behind a reservation": "behind reservation"}
+# A task held only by its own job's unfinished dependencies is not waiting (LAB-SCHED, 2026-12-07:
+# `phase` once held a prior phase's whole run time, 1,016 of the desktop's 2,357 thread-hours). That
+# time goes to the record's `dep_s`, never into the class totals, and the wait (`since`, the
+# execution's eligible_at) starts when the dependencies are done. `phase` keeps a pinned later phase
+# waiting for admission on its first phase's host.
+DEPENDS = "depends"
 WAIT_FLUSH_S = 60
 WAIT_GAP_S = 120
 UNCERTAIN_START = "start uncertain:"
@@ -179,13 +185,16 @@ def sim_progress(out, task, start):
 
 
 def classify(reason, job_state="running", dep_wait=False):
-    """A pending task's wait reason -> one of WAIT_CLASSES. The first clause decides (later
-    clauses are notes: idle overcommit, preemption)."""
+    """A pending task's wait reason -> one of WAIT_CLASSES, or DEPENDS for a task its job's own
+    unfinished dependencies hold (not a wait). The first clause decides (later clauses are notes:
+    idle overcommit, preemption)."""
     if job_state in ("inputs", "preflight", "submitted"):
         return "input"
+    if dep_wait:
+        return DEPENDS
     text = (reason or "").strip()
     if not text:
-        return "phase" if dep_wait else "host barred"
+        return "host barred"
     head = re.sub(r"^(prebuild|GPU|timing) phase: ", "", text.split(";")[0]).strip()
     low = head.lower()
     if low.startswith("paused"):
@@ -210,10 +219,7 @@ def classify(reason, job_state="running", dep_wait=False):
         return "gpu"
     if re.match(r"waiting for \d+ threads on", low):
         return "reserved"   # CPU threads: a reservation, or the quick pool (which holds none)
-    if (text.startswith(("prebuild phase:", "timing phase:", "GPU phase:")) and
-            (low.startswith("waiting for admission") or (low.startswith("waiting for ") and dep_wait))):
-        return "phase"
-    if dep_wait:
+    if text.startswith(("prebuild phase:", "timing phase:", "GPU phase:")) and low.startswith("waiting for admission"):
         return "phase"
     if low.startswith("staged;") or " is down" in low:
         return "host barred"
@@ -263,7 +269,7 @@ class History:
         fields = dict(source="live", job=job_id, task=task.name, job_name=name,
                       kind=task.meta.get("kind") or kind, host=host_name,
                       arch=host.arch if host else None, grp=json.dumps(group) if group is not None else None,
-                      attempt=attempt, threads=task.threads, instances=task.instances, mem_gb=task.mem_gb,
+                      attempt=attempt, threads=asked_threads(task), instances=task.instances, mem_gb=task.mem_gb,
                       est_h=task.est_h, timeout_h=task.timeout_h, quick=int(bool(task.quick)),
                       gpu=json.dumps(task.gpu) if task.gpu else None, spec_source="execution",
                       **workload(task, spec))
@@ -445,7 +451,12 @@ class History:
 
     def fold(self, record, now):
         gap = now - record["at"]
-        if record["cls"] is not None and gap > 0:
+        if record["cls"] == DEPENDS:
+            # Dependency time is not waiting: kept apart, and the wait starts after it.
+            if gap > 0:
+                record["dep_s"] = record.get("dep_s", 0.0) + gap
+            record["since"] = now
+        elif record["cls"] is not None and gap > 0:
             cls = record["cls"] if gap <= WAIT_GAP_S else "other"
             record["s"][cls] = record["s"].get(cls, 0.0) + gap
         record["at"] = now
@@ -518,7 +529,7 @@ def replay_rows(records, boundary, tasks=None, jobs=None, arch_of=None):
                       started=record["t"], spec_source="current" if task else None)
         fields["kind"] = (task.meta.get("kind") if task else None) or kinds.get(record["job"]) or job_kind
         if task:
-            fields.update(threads=task.threads, instances=task.instances, mem_gb=task.mem_gb, est_h=task.est_h,
+            fields.update(threads=asked_threads(task), instances=task.instances, mem_gb=task.mem_gb, est_h=task.est_h,
                           timeout_h=task.timeout_h, quick=int(bool(task.quick)),
                           gpu=json.dumps(task.gpu) if task.gpu else None, **workload(task, {}))
         open_[key] = dict(fields=fields, spans=[], frozen_at=None, frozen_by=None, paused_at=None, frozen_total=0.0)
@@ -797,6 +808,9 @@ WAIT_CAVEATS = (
     "timeline, so a wait that straddles the window edge is prorated evenly over [eligible_at, start].",
     "Host: where the execution started; a task still pending is counted on the host its reason names.",
     "`reserved` is a thread wait recorded before labd stated its cause (LAB-WAITWHY), or the quick pool.",
+    "Time a task's own dependencies were still running is not waiting and is not counted (LAB-SCHED); "
+    "`phase` is a later phase pinned to its first phase's host waiting there. Rows recorded before "
+    "2026-12-07 still count dependency time as `phase`.",
 )
 
 

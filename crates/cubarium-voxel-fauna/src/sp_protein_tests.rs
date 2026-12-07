@@ -79,7 +79,7 @@ mod perch {
 
     /// Every lineage awake at every hour; a short drop wait.
     pub fn config() -> FaunaConfig {
-        let mut c = FaunaConfig::default();
+        let mut c = crate::larva::insect_config();
         for f in Founder::ALL {
             c.founders[f.index()].active = Activity::Always;
         }
@@ -240,7 +240,7 @@ mod walled {
     /// Every lineage awake, no ground response, no troop pull, no bellwing catching; the
     /// pressed-walk re-plan off, so only the check's own bound can end the walk.
     pub fn config() -> FaunaConfig {
-        let mut c = FaunaConfig::default();
+        let mut c = crate::larva::insect_config();
         for p in &mut c.founders {
             p.active = Activity::Always;
             p.vigilance = crate::Vigilance::default();
@@ -426,7 +426,7 @@ fn larvae_and_fruit_at_one_mouth_are_bitten_in_proportion_to_what_each_holds() {
         flora.step(&mut world);
     }
     assert!(flora.view().stand_at(site).expect("the stand").fruit > 0.0, "fixture: nuts hang");
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     c.founders[SP.index()].larva_bite_half_stock = Some(1e-15);
     c.founders[SP.index()].fruit_bite_half_stock = Some(1e-15);
     c.founders[SP.index()].catch_bellwings = false;

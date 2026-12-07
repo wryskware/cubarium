@@ -108,6 +108,16 @@ mod veilhound_clips_tests;
 #[path = "veilhound_clips_indep_tests.rs"]
 mod veilhound_clips_indep_tests;
 
+/// VEILHOUND-DISPLAY: a meeting's display reaching the fine animal and the display clip.
+#[cfg(test)]
+#[path = "veilhound_display_tests.rs"]
+mod veilhound_display_tests;
+
+/// TESTS-DISPLAY: the display around the pose driver's order and the stale cases (independent pass).
+#[cfg(test)]
+#[path = "veilhound_display_indep_tests.rs"]
+mod veilhound_display_indep_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
@@ -2067,13 +2077,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// DEV-ROWS: a torus's distance haze and horizon from `light` (`[light] torus_haze_*`,
     /// `horizon*`), in the renderer's numbers and the render core's haze, from the next
     /// picture.
-    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig) -> Result<()> {
+    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig, voxel_m: f64) -> Result<()> {
         let mut params = self.renderer.params();
         params.torus_haze_enabled = light.torus_haze_enabled;
         params.torus_haze_start_worlds = light.torus_haze_start_worlds;
         params.torus_haze_ramp_worlds = light.torus_haze_ramp_worlds;
         params.torus_haze_curve = light.torus_haze_curve;
-        params.horizon = horizon_of(light);
+        params.horizon = horizon_of(light, voxel_m);
         self.renderer.set_params(params)?;
         if let Some((core, _)) = &mut self.core {
             core.set_torus_haze(light.torus_haze_enabled, light.torus_haze_start_worlds,
@@ -3399,9 +3409,11 @@ pub struct FineAnimal {
     /// (`alert_ticks`), or braced in the guard stance.
     pub alert: bool,
     /// VEILHOUND-FINE: the intent it holds (its lineage's menu name; empty: none), which a rig's
-    /// `upright_intents` may read as alert too (VEILHOUND-CLIPS: `display_intents` as showing
-    /// aggression).
+    /// `upright_intents` may read as alert too.
     pub intent: &'static str,
+    /// VEILHOUND-DISPLAY: it stands at a meeting's display now
+    /// ([`cubarium_voxel_fauna::FaunaView::displaying`]): a rig with a `display_clip` plays it.
+    pub displaying: bool,
     /// VEILHOUND-CLIPS: the call it made at its current decision sample (its lineage's call
     /// kind by name, `calls::kinds_of`; empty: none, or the sample is over), which a rig's
     /// `howl_calls` may read as calling its pack. The sim's call is one tick's emission; its
@@ -3429,7 +3441,7 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", call: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3468,6 +3480,7 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     asleep: a.state == cubarium_voxel_fauna::State::Asleep,
                     alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
+                    displaying: fauna.displaying(a.id),
                     call: call_of(&fauna, founder, a),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
                     lived: [a.age_ticks, a.lifespan_ticks],
@@ -3598,8 +3611,9 @@ fn pose_fine_animals(
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
             alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
             hanging: of().filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect(),
-            // VEILHOUND-CLIPS: the rig's own readings of the intent and the call.
-            display: of().filter(|a| !a.intent.is_empty() && r.driver.display_when().iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
+            // VEILHOUND-DISPLAY: the sim's meeting display (the driver plays it only for a rig
+            // with a display clip); VEILHOUND-CLIPS: the rig's own reading of the call.
+            display: of().filter(|a| a.displaying).map(|a| a.id).collect(),
             calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
@@ -5633,7 +5647,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
-        horizon: horizon_of(&cfg.light),
+        horizon: horizon_of(&cfg.light, cfg.sim.world.voxel_m),
         camera_pitch_min_deg: cfg.light.camera_pitch_min_deg,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
@@ -7561,25 +7575,20 @@ mod fine_rig_tests {
     }
 }
 
-/// HORIZON: the render core's horizon from the `[light]` knobs.
-pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
+/// HORIZON: the render core's horizon from the `[light]` knobs, on a world of `voxel_m` metre
+/// voxels (VIEW-DISTANCE: the distances are metres, the same on any map).
+pub fn horizon_of(light: &crate::voxel::LightConfig, voxel_m: f64) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
     use cubarium_gpu::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
     use cubarium_voxel::registry::Horizon as H;
-    Horizon {
-        end: match light.horizon {
-            H::Today => LandEnd::Today,
-            H::Haze => LandEnd::Haze,
-            H::Curve => LandEnd::Curve,
-            H::CurveDeep => LandEnd::CurveDeep,
-            H::CurveHaze => LandEnd::CurveHaze,
-        },
-        distance_worlds: light.horizon_worlds,
-        band_worlds: light.horizon_band_worlds,
-        limb_worlds: light.horizon_limb_worlds,
-        curve_worlds: light.horizon_curve_worlds,
-        deep_curve_worlds: light.horizon_deep_curve_worlds,
-        flat_worlds: light.horizon_flat_worlds,
-    }
+    let end = match light.horizon {
+        H::Today => LandEnd::Today,
+        H::Haze => LandEnd::Haze,
+        H::Curve => LandEnd::Curve,
+        H::CurveDeep => LandEnd::CurveDeep,
+        H::CurveHaze => LandEnd::CurveHaze,
+    };
+    Horizon::from_metres(end, [light.horizon_distance_m, light.horizon_band_m, light.horizon_limb_m,
+        light.horizon_curve_m, light.horizon_deep_curve_m, light.horizon_flat_m], voxel_m)
 }
 
 /// CLOUDS: the render core's clouds from the `[render]` knobs.
@@ -7612,6 +7621,5 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
         },
         clear_share: render.clouds_clear_share,
         far: render.clouds_far,
-        reach: render.clouds_reach,
     }
 }

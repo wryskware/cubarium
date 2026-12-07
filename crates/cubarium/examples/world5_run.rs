@@ -6,8 +6,13 @@
 //! cargo run --release -p cubarium --example world5_run -- out=DIR [minutes=M | days=D]
 //!     [census_min=2] [save_min=60] [max_wall_min=0] [threads=12] [check_load=1] [load=DIR]
 //!     [config=config/desktop/terrarium-512.toml] [terrain=terrain-stack] [size=512,256,512]
-//!     [seed=12185371085759828398] [log=PATH]
+//!     [seed=12185371085759828398] [log=PATH] [stop_at=LINEAGE:N]
 //! ```
+//!
+//! `stop_at=bellwing:1000` ends the run at the first census with more than N of that lineage
+//! alive (BELLWING-LIFE's old arm: the point is made). Every census carries an `eco` block
+//! (bellwings by age, deaths by cause; lanternberry flowers, visits and fruit set; seedporters
+//! and tree-guard colonies with what they ate; each lineage's share of body-ticks).
 //!
 //! **Founding** (no `load=`): the app's own path, driven headless. The picker
 //! (`game/ui/new_world.gd` `spec()`, `generate()`, `_pick()`) sends the `w512` size's config
@@ -177,12 +182,95 @@ fn census(sim: &Sim) -> (Value, String) {
             "checks": r.checks, "ready_checks": r.ready_checks, "ready_since_s": r.ready_since_s,
         }));
     }
+    let eco = eco(sim);
+    line.push_str(&format!(" | eco {}", eco_line(&eco)));
     let value = json!({
         "tick": tick, "minute": minute, "day": day, "clock": clock.time_of_day.clone(),
-        "populations": pops, "veilhound": vh,
+        "populations": pops, "veilhound": vh, "eco": eco,
         "roster": { "founded_s": roster.founded_s, "next_check_s": roster.next_check_s, "lineages": arrivals },
     });
     (value, line)
+}
+
+/// **The ecology block** (BELLWING-LIFE's run summary; the same on both arms): what the
+/// bellwing, the lanternberry, the seedporter and the tree-guard colony did, from the ledgers.
+fn eco(sim: &Sim) -> Value {
+    use cubarium_voxel_fauna::Food;
+    use cubarium_voxel_flora::{CropPhase, Species as Plant};
+    let (_, flora, fauna) = sim.layers();
+    let fv = flora.view();
+    let av = fauna.view();
+    let l = &av.ledger;
+    let fl = &fv.ledger;
+    let bw = Founder::Bellwing;
+    let deaths = |f: Founder| -> Value {
+        Departure::ALL
+            .iter()
+            .filter(|d| d.is_death())
+            .map(|&d| (d.name().to_string(), l.departed_founder(f, d)))
+            .filter(|(_, n)| *n > 0)
+            .map(|(c, n)| json!([c, n]))
+            .collect()
+    };
+    let eaten = |f: Founder| -> Value {
+        Food::ALL
+            .iter()
+            .map(|&food| (format!("{food:?}"), l.eaten_by_founder_food[f.index()][food.index()], l.bites_by_founder_food[f.index()][food.index()]))
+            .filter(|(_, kg, n)| *kg > 0.0 || *n > 0)
+            .map(|(food, kg, n)| json!([food, kg, n]))
+            .collect()
+    };
+    let count = |f: Founder| av.animals.iter().filter(|a| a.founder == Some(f)).count();
+    let adults = av.animals.iter().filter(|a| a.founder == Some(bw) && a.body >= fauna.config().founder(bw).core.birth_body).count();
+    let lb = Plant::Lanternberry;
+    let lantern_flowering = fv.stands.iter().filter(|s| s.species == lb && s.crop.phase == CropPhase::Flower).count();
+    let total_ticks: u64 = l.alive_ticks_by_founder.iter().sum();
+    let share: Value = Founder::ALL
+        .iter()
+        .filter(|f| l.alive_ticks_by_founder[f.index()] > 0)
+        .map(|f| json!([f.name(), l.alive_ticks_by_founder[f.index()] as f64 / total_ticks.max(1) as f64]))
+        .collect();
+    json!({
+        "bellwing": { "alive": count(bw), "adults": adults, "deaths": deaths(bw), "born": fauna.born_by_founder()[bw.index()],
+            "nectar_kg": l.eaten_by_founder_food[bw.index()][Food::Nectar.index()],
+            "lure_kills": l.lure_kills[bw.index()] },
+        "lanternberry": { "flowering_now": lantern_flowering,
+            "crops_set_unvisited_visited": fl.crops_set_by[lb.index()], "fruit_set_unvisited_visited": fl.fruit_set_by[lb.index()],
+            "fruit_made": fl.fruit_made[lb.index()], "flower_visits_stands_vines": fl.flower_visits, "sips_by_kind": l.sips_by_kind },
+        "seedporter": { "alive": count(Founder::Seedporter), "ate": eaten(Founder::Seedporter), "deaths": deaths(Founder::Seedporter) },
+        "colony": { "alive": count(Founder::Colony), "ate": eaten(Founder::Colony), "larvae_eaten": l.larva.eaten_colony,
+            "larvae_standing": av.larvae.count_of(bw), "deaths": deaths(Founder::Colony) },
+        "body_tick_share": share,
+        "nesting": nesting(sim),
+    })
+}
+
+/// BELLWING-LIFE's own block: the pairs, lone females and seats, floaters by sex, nests, eggs and
+/// nestlings, the flowering units and the share under a claim, and the nesting books.
+fn nesting(sim: &Sim) -> Value {
+    let (world, flora, fauna) = sim.layers();
+    let bw = Founder::Bellwing;
+    let Some(t) = fauna.config().founder(bw).nest else { return Value::Null };
+    let av = fauna.view();
+    let c = cubarium_voxel_fauna::nesting::census(&world.view(), &flora.view(), av.animals.iter(), bw, &t);
+    let lone_seats = c.lone_females;
+    // BELLWING-LIFE-FIX: the free patches the flowers hold beside the claims (what arrival reads).
+    let held = cubarium_voxel_fauna::nesting::held_discs(av.animals.iter(), bw);
+    let free = cubarium_voxel_fauna::nesting::free_patches(&world.view(), &flora.view(), &t, &held);
+    json!({
+        "census": c, "lone_male_seats_free": lone_seats, "free_patches": free,
+        "claimed_share": if c.units > 0 { c.units_claimed as f64 / c.units as f64 } else { 0.0 },
+        "books": av.ledger.nesting,
+    })
+}
+
+/// The ecology block in a few words for the text line.
+fn eco_line(e: &Value) -> String {
+    format!(
+        "bw={} adults={} lantern_flowering={} lantern_fruit_set={} sp={} colony={}",
+        e["bellwing"]["alive"], e["bellwing"]["adults"], e["lanternberry"]["flowering_now"], e["lanternberry"]["fruit_set_unvisited_visited"],
+        e["seedporter"]["alive"], e["colony"]["alive"]
+    )
 }
 
 /// The census's JSON with the float stocks (organic matter, cover) dropped: the counts alone.
@@ -343,6 +431,10 @@ fn main() {
     let mut stepping = Duration::ZERO;
     let mut last_checks = 0u32;
     let mut why = "length reached";
+    let stop_at: Option<(String, usize)> = arg(&args, "stop_at=").map(|s| {
+        let (n, c) = s.split_once(':').expect("stop_at=LINEAGE:N");
+        (n.to_string(), c.parse().expect("stop_at=LINEAGE:N"))
+    });
     while sim.world().tick() < end_tick {
         if stop.load(Ordering::Relaxed) {
             why = "signal";
@@ -375,6 +467,13 @@ fn main() {
                 began.elapsed().as_secs_f64()
             );
             writeln!(log, "{}", json!({ "at": "interval", "census": v, "ticks_per_s": tps, "wall_s": began.elapsed().as_secs_f64() })).unwrap();
+            if let Some((name, most)) = &stop_at
+                && let Some(f) = Founder::ALL.iter().find(|f| f.name() == name)
+                && sim.fauna().view().animals.iter().filter(|a| a.founder == Some(*f)).count() > *most
+            {
+                why = "stop_at";
+                break;
+            }
         }
         if save_every > 0 && done % save_every == 0 && tick < end_tick {
             save(&sim, &out);
