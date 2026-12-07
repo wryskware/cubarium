@@ -3167,6 +3167,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             ..
         } = cover;
         let mut sink = FacesDirect { e, ledger, litter: &mut litter };
+        let mut draws: Vec<(u32, SharedDraw)> = Vec::new();
         for s in slots {
             let owner = faces[s].owner;
             let Some(vi) = vine_at(vines, owner) else {
@@ -3177,7 +3178,15 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             let carry = rt.blooms.carry(s);
             let a = rt.aux[vi];
             let v = &mut vines[vi];
-            let moves = face_step(&pass, &mut faces[s], &mut v.reserve, v.dormant, v.root, &a, open, bloom, carry, &mut rt.extra[s].litter, &mut sink);
+            let mut f = faces[s];
+            let moves = {
+                let (blooms, faces) = (&rt.blooms, &*faces);
+                face_step(&pass, &mut f, &mut v.reserve, v.dormant, v.root, &a, open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut rt.extra[s].litter, &mut sink)
+            };
+            faces[s] = f;
+            if let Some(d) = moves.shared {
+                draws.push((s as u32, d));
+            }
             if let Some(on) = moves.flower {
                 if let Some(flowers) = rt.flower_slots.get_mut() {
                     if on { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
@@ -3195,6 +3204,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 contest_queue.push(faces[s].face);
             }
         }
+        settle_shared(vc, e, &draws, faces, vines, rt, ledger);
     } else {
         let Cover {
             vines,
@@ -3245,8 +3255,11 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                         let carry = blooms.carry(s);
                         let mut litter_at = extra[s].litter;
                         let v = &vines[vi];
-                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, carry, &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
+                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
                         part.faces.push((s as u32, f));
+                        if let Some(d) = moves.shared {
+                            part.shared.push((s as u32, d));
+                        }
                         if let (None, Some(site)) = (extra[s].litter, litter_at) {
                             part.litter_at.push((s as u32, site));
                         }
@@ -3269,6 +3282,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         };
         // The records back, each face's and each vine's its own.
         let mut events: Vec<(u32, FaceEvent)> = Vec::new();
+        let mut draws: Vec<(u32, SharedDraw)> = Vec::new();
         let (mut listed, mut contest) = (vec![false; slots.len()], vec![false; slots.len()]);
         for (k, part) in parts.iter().enumerate() {
             for &(s, f) in &part.faces {
@@ -3291,6 +3305,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 }
             }
             events.extend_from_slice(&part.events);
+            draws.extend_from_slice(&part.shared);
             for &at in &part.listed {
                 listed[at as usize] = true;
             }
@@ -3310,6 +3325,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 FaceEvent::Nectar(organic) => sink.nectar(organic),
             }
         }
+        // In slot order, as the one loop settles them.
+        draws.sort_by_key(|d| d.0);
+        settle_shared(vc, e, &draws, faces, vines, rt, ledger);
         for (at, &s) in slots.iter().enumerate() {
             if listed[at] {
                 rt.listed.push(s as u32);
@@ -3509,6 +3527,8 @@ struct FaceMoves {
     listed: bool,
     /// It crossed below the contest threshold, or is weak and due on the contest wheel.
     contest: bool,
+    /// BUNCH-FIX: what the bloom's other vines owe or get back ([`settle_shared`]).
+    shared: Option<SharedDraw>,
 }
 
 /// The regreening gate of the face in slot `s` of vine `owner`: it is rooted or at the root,
@@ -3536,6 +3556,11 @@ fn face_open(faces: &[CoveredFace], extra: &[FaceExtra], index: &FxHashMap<Face,
 /// ([`crate::bloom::BloomTree::carry`]): a face with none never starts a cycle, and a bunch
 /// opens with that many faces' nectar and sets that many faces' fruit. A face already in a
 /// cycle when it lost its bunch (its bloom re-cut) finishes it with its own share.
+///
+/// BUNCH-FIX: each vine pays for its own faces. `own_share` reads the share of the bunch's
+/// bloom its owner holds (1 with one owner; read only when a bunch pays or gives back); the
+/// face's vine pays that part here, and what the bloom's other vines owe or get back goes in
+/// [`FaceMoves::shared`] for [`settle_shared`].
 #[allow(clippy::too_many_arguments)]
 fn face_step(
     p: &FacePass<'_>,
@@ -3547,6 +3572,7 @@ fn face_step(
     open: bool,
     bloom: Face,
     carry: f64,
+    own_share: impl Fn() -> f64,
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
@@ -3587,6 +3613,9 @@ fn face_step(
     let was_flower_phase = f.spur == SpurPhase::Flower;
     // FRUIT-BUNCH: the faces this face's spur makes nectar and fruit for.
     let share_of = if carry > 0.0 { carry } else { 1.0 };
+    // BUNCH-FIX: the share of the bunch this face's vine pays for (its faces of the bloom).
+    let own = || if carry > 0.0 { own_share().clamp(0.0, 1.0) } else { 1.0 };
+    let mut shared = SharedDraw::default();
     // Spurs.
     match f.spur {
         SpurPhase::Bare => {
@@ -3651,7 +3680,11 @@ fn face_step(
             } else {
                 f.spur_timer_s -= dt;
                 if f.spur_timer_s <= EPS {
-                    let n = (nectar_amount * share_of).min(*reserve).max(0.0);
+                    let mine = own();
+                    let n = (nectar_amount * share_of * mine).min(*reserve).max(0.0);
+                    if mine < 1.0 {
+                        shared.open = nectar_amount * share_of;
+                    }
                     *reserve -= n;
                     f.nectar = n;
                     sink.nectar(n);
@@ -3663,7 +3696,9 @@ fn face_step(
         }
         SpurPhase::Flower => {
             if dormant {
-                *reserve += f.nectar;
+                let back = f.nectar * own();
+                *reserve += back;
+                shared.give_back = f.nectar - back;
                 f.nectar = 0.0;
                 f.spur = SpurPhase::Bare;
                 f.spur_timer_s = 0.0;
@@ -3673,11 +3708,17 @@ fn face_step(
                     // What the visitors left is taken back; the beads set by
                     // the visits (FLOWER-FRUIT) and are paid at `fruit_cost`, the
                     // overhead respired.
-                    *reserve += f.nectar;
+                    let mine = own();
+                    let back = f.nectar * mine;
+                    *reserve += back;
+                    shared.give_back = f.nectar - back;
                     f.nectar = 0.0;
                     let share = crate::pollinated_share(vc.pollination_floor, vc.pollination_visits, f64::from(f.visits));
                     let cost = vc.fruit_cost.max(1.0);
-                    let b = (share * fruit_amount * share_of).min(*reserve / cost).max(0.0);
+                    let b = (share * fruit_amount * share_of * mine).min(*reserve / cost).max(0.0);
+                    if mine < 1.0 {
+                        shared.set = Some((share * fruit_amount * share_of, f.visits > 0));
+                    }
                     *reserve -= cost * b;
                     let overhead = (cost - 1.0) * b;
                     sink.fruit_set(overhead, f.visits > 0, b);
@@ -3718,6 +3759,133 @@ fn face_step(
         // A face that crossed below the threshold this tick, or a weak one whose slot on
         // the contest wheel is due.
         contest: f.leafiness < thr && !f.rooted && (before >= thr || step::due_in_window(wheel - f.face.hash() % wheel, tick, span, wheel)),
+        shared: (shared.open > 0.0 || shared.give_back > 0.0 || shared.set.is_some()).then_some(shared),
+    }
+}
+
+/// BUNCH-FIX: what a bunch's step leaves to its bloom's other vines (their faces of the
+/// bloom, each paying for its own as before bunches): nectar to give back, the bunch's whole
+/// nectar to open with and its whole fruit to set (each other vine pays its faces' part).
+#[derive(Clone, Copy, Debug, Default)]
+struct SharedDraw {
+    give_back: f64,
+    open: f64,
+    /// The bunch's whole fruit and whether it was visited.
+    set: Option<(f64, bool)>,
+}
+
+/// BUNCH-FIX: the bloom of the bunch in `slot`: its faces (`total`), the share its own vine
+/// holds, and each other vine's faces in `others` (by id). With blooms off or unindexed the
+/// face is its own bloom: total 1, all its own.
+fn bloom_owners(blooms: &crate::bloom::BloomTree, faces: &[CoveredFace], slot: usize, others: &mut Vec<(VineId, u32)>) -> (u32, u32) {
+    others.clear();
+    let f = faces[slot];
+    let Some(name) = blooms.name(slot) else {
+        return (1, 1);
+    };
+    let (mut total, mut own) = (0u32, 0u32);
+    for &m in blooms.root_members(f.face) {
+        if blooms.name(m as usize) != Some(name) {
+            continue;
+        }
+        total += 1;
+        let o = faces[m as usize].owner;
+        if o == f.owner {
+            own += 1;
+        } else if let Some(e) = others.iter_mut().find(|e| e.0 == o) {
+            e.1 += 1;
+        } else {
+            others.push((o, 1));
+        }
+    }
+    if total == 0 {
+        return (1, 1);
+    }
+    others.sort_unstable();
+    (total, own)
+}
+
+/// BUNCH-FIX: the share of `slot`'s bloom the face's own vine holds ([`bloom_owners`]).
+fn own_bloom_share(blooms: &crate::bloom::BloomTree, faces: &[CoveredFace], slot: usize) -> f64 {
+    let mut others = Vec::new();
+    let (total, own) = bloom_owners(blooms, faces, slot, &mut others);
+    if own == total { 1.0 } else { f64::from(own) / f64::from(total) }
+}
+
+/// BUNCH-FIX: **the bloom's other vines settle a bunch's step**, in slot order after every
+/// face stepped (so one thread or many give the same): each gets back its part of the
+/// nectar returned, and, unless dormant or below `spur_reserve_min` a face (when its faces
+/// would not have started before bunches), pays its faces' part of the bunch's nectar and
+/// fruit from its own reserve, what it cannot pay missing from the bunch.
+#[allow(clippy::too_many_arguments)]
+fn settle_shared(
+    vc: &VineConfig,
+    e: f64,
+    draws: &[(u32, SharedDraw)],
+    faces: &mut [CoveredFace],
+    vines: &mut [Vine],
+    rt: &mut Runtime,
+    ledger: &mut FloraLedger,
+) {
+    let mut others: Vec<(VineId, u32)> = Vec::new();
+    let cost = vc.fruit_cost.max(1.0);
+    for &(s, d) in draws {
+        let s = s as usize;
+        let (total, own) = bloom_owners(&rt.blooms, faces, s, &mut others);
+        let owner_vi = vine_at(vines, faces[s].owner);
+        let rest = total - own;
+        let was_flower = faces[s].in_flower();
+        // Nectar back: by faces held, the last taking the remainder so none is lost; a gone
+        // vine's part (or all, with no other vine left) to the bunch's own vine.
+        let mut left = d.give_back;
+        for (k, &(o, c)) in others.iter().enumerate() {
+            let amt = if k + 1 == others.len() { left } else { d.give_back * f64::from(c) / f64::from(rest) };
+            left -= amt;
+            match vine_at(vines, o).or(owner_vi) {
+                Some(vi) => vines[vi].reserve += amt,
+                None => left += amt,
+            }
+        }
+        if left > 0.0 {
+            match owner_vi {
+                Some(vi) => vines[vi].reserve += left,
+                // No vine to take it: it falls as the vine's tissue would, respired.
+                None => book_respired(ledger, e, left),
+            }
+        }
+        for &(o, c) in &others {
+            let Some(vi) = vine_at(vines, o) else {
+                continue;
+            };
+            let faces_of = f64::from(rt.aux[vi].faces.max(1));
+            let v = &mut vines[vi];
+            if v.dormant || v.reserve / faces_of < vc.spur_reserve_min {
+                continue;
+            }
+            let part = f64::from(c) / f64::from(total);
+            if d.open > 0.0 {
+                let n = (d.open * part).min(v.reserve).max(0.0);
+                v.reserve -= n;
+                faces[s].nectar += n;
+                ledger.nectar_made += n;
+            }
+            if let Some((full, visited)) = d.set {
+                let b = (full * part).min(v.reserve / cost).max(0.0);
+                v.reserve -= cost * b;
+                let overhead = (cost - 1.0) * b;
+                if overhead > 0.0 {
+                    book_respired(ledger, e, overhead);
+                    ledger.fruit_overhead += overhead;
+                }
+                ledger.fruit_set[usize::from(visited)] += b;
+                faces[s].fruit += b;
+            }
+        }
+        if was_flower != faces[s].in_flower()
+            && let Some(flowers) = rt.flower_slots.get_mut()
+        {
+            if faces[s].in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+        }
     }
 }
 
@@ -3736,6 +3904,8 @@ struct FacesPart {
     contest: Vec<u32>,
     flower: Vec<(u32, bool)>,
     flower_phase: Vec<(u32, bool)>,
+    /// BUNCH-FIX: the bunches whose bloom's other vines settle after ([`settle_shared`]).
+    shared: Vec<(u32, SharedDraw)>,
 }
 
 /// One contested face: its owner keeps it unless an owner of an adjacent face has strictly
