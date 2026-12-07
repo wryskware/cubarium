@@ -3,13 +3,19 @@ extends SceneTree
 ## does not run, and a plant removed there leaves the picture at once. Through the real
 ## extension: the real session, the real world view and its renderer (headless; the renderer
 ## draws on the RTX 5090 through Vulkan, not Godot's GL), the smallest catalog size, Blank and
-## Add water as the editor runs them. A mound is raised and a velvetpad placed on it (through
+## Add water as the editor runs them. A mound is raised and an umbrellafrond placed on it (through
 ## the session, for the reply's editor id) on a ground face the view's pick finds; the camera
 ## closes in and the view's pointer is held on the plant's cell until the free pick names its
 ## stand; then the editor's own `edit` sends `life_remove`, and the pick at the still pointer
 ## must stop naming it within FRAMES process frames, the session's tick unchanged; Undo
 ## brings it back within FRAMES frames. With the renderer half of the fix reverted, the placed
 ## plant was never drawn (it grows in on the paused frame clock) and this test failed there.
+## A stand drawn as a plant (an umbrellafrond, as the renderer's own vanish tests use): since
+## the cover looks are on by default (712b531f7, COVER-WIRE-2 54e66f074) a velvetpad, springturf
+## or stonecushion stand is drawn only as ground cover by the fine pass, which no pick names a
+## stand of. Not a vaulttree: after Add water the editor refuses it even on the raised mound
+## ("the soil is waterlogged", its establish_saturated_max 0.2); an umbrellafrond takes
+## saturated soil (1.0) and needs no standing water.
 ##
 ##   godot --headless --path game --script res://tests/map_editor_vanish_test.gd -- [--maps DIR]
 
@@ -100,14 +106,20 @@ func run() -> void:
 	check(await until_idle(300.0), "Add water finishes")
 	# A dry ground face: the pointer walks down the picture's middle column, then the columns
 	# beside it, a pixel a few frames; each ground face picked is tried with the editor's
-	# placement (velvetpads refuse deep water) until one takes. Placed through the session to
+	# placement (a plant refuses deep water) until one takes. Placed through the session to
 	# read its reply's editor id; the removal and the undo below go through the editor's own
 	# `edit` (its life_remove).
 	var cell := Vector3i(-1, -1, -1)
 	var id := -1
 	var tried := {}
 	var last := {}
-	for k in 400:
+	# The walk is bounded by time, not a count: until the render core for the new world is
+	# built (45 s in a cold headless run) every pick says sky, and 400 steps of 3 frames had
+	# ended before then with no face tried.
+	var walk_end := Time.get_ticks_msec() + 150000
+	var k := -1
+	while Time.get_ticks_msec() < walk_end:
+		k += 1
 		var col := 0.5 + 0.08 * float((k / 25) % 5 - 2)
 		view._mouse = Vector2(view.size.x * col, view.size.y * (0.25 + 0.03 * float(k % 25)))
 		for f in 3:
@@ -126,12 +138,12 @@ func run() -> void:
 			last = raised
 			continue
 		c.y += 8
-		last = await reply_of(main.session.map_edit({"op": "life_place", "kind": "plant", "code": "velvetpad", "at": {"face": [c.x, c.y, c.z]}}))
+		last = await reply_of(main.session.map_edit({"op": "life_place", "kind": "plant", "code": "umbrellafrond", "at": {"face": [c.x, c.y, c.z]}}))
 		if int(last.get("id", -1)) >= 0:
 			cell = c
 			id = int(last["id"])
 			break
-	check(id >= 0, "a velvetpad is placed on a ground face the view picks (%d faces tried; last %s)" % [tried.size(), str(last)])
+	check(id >= 0, "an umbrellafrond is placed on a ground face the view picks (%d faces tried; last %s)" % [tried.size(), str(last)])
 	if id < 0:
 		await finish()
 		return
@@ -156,7 +168,7 @@ func run() -> void:
 			return -2
 		return int(d.get("stand", -1))
 	got = await frames_until(func(): return stand_at.call() >= 0, 60.0)
-	check(got >= 0, "the placed velvetpad is drawn and picked at the still pointer (%s; %s; camera %s)" % [editor.status_label.text, str(view.free_pick()), str(view.renderer.free_camera())])
+	check(got >= 0, "the placed umbrellafrond is drawn and picked at the still pointer (%s; %s; camera %s)" % [editor.status_label.text, str(view.free_pick()), str(view.renderer.free_camera())])
 	if got < 0:
 		await finish()
 		return
@@ -165,7 +177,7 @@ func run() -> void:
 	var steady := await frames_until(func():
 		held[0] = held[0] + 1 if stand_at.call() >= 0 else 0
 		return held[0] >= 10, 10.0)
-	check(steady >= 0, "fixture: the velvetpad stays picked for 10 frames before the removal (%s)" % str(view.free_pick()))
+	check(steady >= 0, "fixture: the umbrellafrond stays picked for 10 frames before the removal (%s)" % str(view.free_pick()))
 	var before := tick()
 	editor.edit({"op": "life_remove", "id": id})
 	var gone := await frames_until(func(): return stand_at.call() == -1, 10.0)

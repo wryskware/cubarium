@@ -6,8 +6,13 @@ extends SceneTree
 ## package's own test's fixture). Then, all through the editor's own `edit`: an animal (a
 ## frondgrazer) placed is picked at a still pointer within FRAMES process frames; removed, the
 ## pick names no animal within FRAMES; Undo brings it back within FRAMES; and a plant
-## (a velvetpad) placed on the mound once the animal is removed again is picked within FRAMES. The session's tick
+## (an umbrellafrond) placed on the mound once the animal is removed again is picked within FRAMES. The session's tick
 ## never moves. Expectations come from the requirement; the frame bound is the package's.
+## The plant is a stand drawn as a plant: since the cover looks are on by default (712b531f7,
+## COVER-WIRE-2 54e66f074) a velvetpad stand is drawn only as ground cover by the fine pass,
+## which no pick names a stand of. Not a vaulttree: after Add water the editor refuses it on
+## the mound ("the soil is waterlogged", its establish_saturated_max 0.2); an umbrellafrond
+## takes saturated soil (1.0) and needs no standing water.
 ##
 ##   godot --headless --path game --script res://tests/map_editor_vanish_indep_test.gd -- [--maps DIR]
 
@@ -102,7 +107,13 @@ func run() -> void:
 	var cell := Vector3i(-1, -1, -1)
 	var tried := {}
 	var last := {}
-	for k in 400:
+	# The walk is bounded by time, not a count: until the render core for the new world is
+	# built (45 s in a cold headless run) every pick says sky, and 400 steps of 3 frames had
+	# ended before then with no face tried.
+	var walk_end := Time.get_ticks_msec() + 150000
+	var k := -1
+	while Time.get_ticks_msec() < walk_end:
+		k += 1
 		var col := 0.5 + 0.08 * float((k / 25) % 5 - 2)
 		view._mouse = Vector2(view.size.x * col, view.size.y * (0.25 + 0.03 * float(k % 25)))
 		for f in 3:
@@ -166,7 +177,7 @@ func run() -> void:
 	check(gone >= 0 and gone <= FRAMES, "removed again, the animal leaves the pick within %d frames (%d frames; %s)" % [FRAMES, gone, str(view.free_pick())])
 	var site := Vector3i(cell.x + 2, cell.y, cell.z)
 	var plant := Vector3(site.x + 0.5, site.y + 1.5, site.z + 0.5)
-	editor.edit({"op": "life_place", "kind": "plant", "code": "velvetpad", "at": {"face": [site.x, site.y, site.z]}})
+	editor.edit({"op": "life_place", "kind": "plant", "code": "umbrellafrond", "at": {"face": [site.x, site.y, site.z]}})
 	var grew := await frames_until(func(): return int(pick_at.call(plant).get("stand", -2)) >= 0, 10.0)
 	check(grew >= 0 and grew <= FRAMES, "a plant placed with the editor is drawn and picked within %d frames, the world paused (%d frames; %s; %s)" % [FRAMES, grew, editor.status_label.text, str(view.free_pick())])
 	check(tick() == before, "no world step: the tick is %d before and %d after" % [before, tick()])
