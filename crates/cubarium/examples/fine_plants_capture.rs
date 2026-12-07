@@ -259,6 +259,9 @@ fn scene(cfg: &VoxelConfig, size: (u32, u32, u32), seeds: &[(i64, u32, Species, 
 
 struct Drawn {
     sink: VoxelGpuSink<Offscreen>,
+    /// The app's look with four samples (Wrysk 2026-12-05: the temporal resolve does not ship;
+    /// no picture is made with it).
+    look: cubarium_gpu::wgpu_backend::render_core::CoreLook,
     fed: FedCapture,
     film0: Instant,
 }
@@ -274,7 +277,9 @@ fn open(s: &Scene, stands: &[Stand], fine: bool) -> Result<Drawn> {
     let fv = FloraView { stands, crowns: CrownCache::none(), ..s.flora.view() };
     sink.set_clock(TICK0, 0.0);
     let fed = sink.feed_whole(&cfg, &s.world, fv, s.fauna.view(), TICK0 as f64 / HZ)?;
-    Ok(Drawn { sink, fed, film0: Instant::now() })
+    let mut look = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
+    cfg.light.apply_antialiasing(&mut look, cubarium_voxel::registry::Antialiasing::FourSamples, cfg.light.taa_render_ratio);
+    Ok(Drawn { sink, look, fed, film0: Instant::now() })
 }
 
 impl Drawn {
@@ -294,7 +299,7 @@ impl Drawn {
         let mut tries = 0;
         loop {
             self.sink.feed_meshes_asked(&mut self.fed);
-            match self.sink.free_frame(view, free_cam::app_look(), size, upload && tries == 0) {
+            match self.sink.free_frame(view, self.look, size, upload && tries == 0) {
                 Ok(f) => return Ok(f),
                 Err(e) if tries < 400 && format!("{e:#}").contains("withheld: true") => tries += 1,
                 Err(e) => return Err(e),
@@ -432,6 +437,9 @@ fn film(cfg: &VoxelConfig, run: &mut Run, species: Species, size: (u32, u32), sm
         let mut last_tick = 0u64;
         let (mut held, mut holds) = (Duration::ZERO, 0u32);
         let mut changes = 0usize;
+        // FINE-PLANTS-2: the plants' share of the frame thread (step, puts, instances), the
+        // most and in all, and the most bytes put in one frame.
+        let (mut plants_max, mut plants_sum, mut put_max) = (0.0f64, 0.0f64, 0usize);
         for f in 0..frames {
             let t = f as f64 / f64::from(FPS);
             let k = (t * HZ).floor() as u64;
@@ -455,15 +463,23 @@ fn film(cfg: &VoxelConfig, run: &mut Run, species: Species, size: (u32, u32), sm
             }
             if let Some(p) = d.sink.fine_plant_stats() {
                 changes = changes.max(p.changing);
+                put_max = put_max.max(p.put_bytes);
             }
+            plants_max = plants_max.max(d.sink.fine_laps.plants_ms);
+            plants_sum += d.sink.fine_laps.plants_ms;
             pipe.put(&frame.rgba)?;
         }
         pipe.finish()?;
         if fine {
             let p = d.sink.fine_plant_stats().unwrap_or_default();
+            let arena = d.sink.fine_stats().map_or(0, |s| s.arena_bytes);
             run.note(format!(
-                "  fine: held {holds} times, {:.2} s in all; models built {}, failed {}, in slots {} ({:.1} MiB), kept {:.1} MiB",
-                held.as_secs_f64(), p.built, p.failed, p.slots, p.slot_bytes as f64 / 1048576.0, p.kept_bytes as f64 / 1048576.0
+                "  fine: held {holds} times, {:.2} s in all; models built {}, failed {}, in slots {} ({:.1} MiB), kept {:.1} MiB; device model buffers {:.1} MiB",
+                held.as_secs_f64(), p.built, p.failed, p.slots, p.slot_bytes as f64 / 1048576.0, p.kept_bytes as f64 / 1048576.0, arena as f64 / 1048576.0
+            ));
+            run.note(format!(
+                "  fine: the plants on the frame thread {:.2} ms at most, {:.3} ms a frame on average; at most {:.2} MiB put in a frame",
+                plants_max, plants_sum / frames.max(1) as f64, put_max as f64 / 1048576.0
             ));
             ensure!(p.failed == 0, "{} plant models failed to build", p.failed);
         }
@@ -505,17 +521,32 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, size: (u32, u32), smoke: bool) -> Resu
     run.note(format!("cost: {} stands on {side} x {side}, {}x{}", stands.len(), size.0, size.1));
     let mid = side as f32 / 2.0;
     let mut text = format!("FINE-PLANTS cost: {} stands (bloomcrown, umbrellafrond, siphonreed, glowcap on a 3-voxel grid, sizes spread), {}x{}, app look\n", stands.len(), size.0, size.1);
+    let mut reports = Vec::new();
     for fine in [false, true] {
         let mut d = open(&s, &stands, fine)?;
         let before = vram(&d.sink);
-        for (name, across) in [("wide (64 voxels across)", 64.0f32), ("close (20 voxels across)", 20.0)] {
+        for (name, across) in [("far (512 voxels across)", 512.0f32), ("mid (192 voxels across)", 192.0), ("wide (64 voxels across)", 64.0), ("close (20 voxels across)", 20.0)] {
             let view = camera([mid, 6.0, mid], across, size);
             let warm = Instant::now();
+            let mut first_plants_ms = 0.0f64;
             for i in 0..4000 {
                 d.frame(0.0, &view, size, i == 0)?;
+                if i == 0 {
+                    first_plants_ms = d.sink.fine_laps.plants_ms;
+                }
                 if (i >= 30 && !d.building()) || warm.elapsed() > Duration::from_secs(120) {
                     break;
                 }
+            }
+            if fine && name.starts_with("far") {
+                let p = d.sink.fine_plant_stats().unwrap_or_default();
+                let line = format!(
+                    "fine plants on: the first list's {} models built on every core in {:.0} ms before its first frame; that frame's plants on the frame thread {:.1} ms",
+                    p.first_built, p.first_build_ms, first_plants_ms
+                );
+                run.note(&line);
+                text.push_str(&line);
+                text.push('\n');
             }
             let samples = if smoke { 3 } else { 30 };
             let mut ms = Vec::new();
@@ -529,8 +560,10 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, size: (u32, u32), smoke: bool) -> Resu
             }
             let st = d.sink.fine_stats();
             let line = format!(
-                "fine plants {:3} {name}: frame {:.2} ms GPU (figures {:.2} ms), fine instances {}, faces {}",
-                if fine { "on" } else { "off" }, median(ms), median(fig), st.map_or(0, |s| s.instances), st.map_or(0, |s| s.faces)
+                "fine plants {:3} {name}: frame {:.2} ms GPU (figures {:.2} ms), fine instances {} in view (plants drawn fine {} of {}), faces {}; device {:.1} MiB, model buffers {:.1} MiB",
+                if fine { "on" } else { "off" }, median(ms), median(fig), st.map_or(0, |s| s.instances),
+                d.sink.fine_plant_stats().map_or(0, |p| p.drawn), stands.len(), st.map_or(0, |s| s.faces),
+                vram(&d.sink) as f64 / 1048576.0, st.map_or(0, |s| s.arena_bytes) as f64 / 1048576.0
             );
             run.note(&line);
             text.push_str(&line);
@@ -538,13 +571,39 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, size: (u32, u32), smoke: bool) -> Resu
         }
         let p = d.sink.fine_plant_stats().unwrap_or_default();
         let line = format!(
-            "fine plants {:3}: device {:.1} MiB in all ({:+.1} MiB after the first frame), fine pass buffers {:.1} MiB; plant models in slots {} ({:.1} MiB), built and kept {} ({:.1} MiB), failed {}",
+            "fine plants {:3}: device {:.1} MiB in all ({:+.1} MiB after the first frame), fine pass buffers {:.1} MiB (model buffers {:.1} MiB); plant models in slots {} ({:.1} MiB), built and kept {} ({:.1} MiB), failed {}",
             if fine { "on" } else { "off" }, vram(&d.sink) as f64 / 1048576.0, (vram(&d.sink) as f64 - before as f64) / 1048576.0,
-            d.sink.fine_buffer_bytes().unwrap_or(0) as f64 / 1048576.0, p.slots, p.slot_bytes as f64 / 1048576.0, p.built, p.kept_bytes as f64 / 1048576.0, p.failed
+            d.sink.fine_buffer_bytes().unwrap_or(0) as f64 / 1048576.0, d.sink.fine_stats().map_or(0, |s| s.arena_bytes) as f64 / 1048576.0,
+            p.slots, p.slot_bytes as f64 / 1048576.0, p.built, p.kept_bytes as f64 / 1048576.0, p.failed
         );
         run.note(&line);
         text.push_str(&line);
         text.push('\n');
+        reports.push(d.sink.renderer_parts().0.memory_report().unwrap_or_default());
+    }
+    // Where the device bytes the fine plants add are: every label whose bytes differ, largest first.
+    if let [off, on] = &reports[..] {
+        let mut labels: Vec<&str> = off.labels.iter().chain(&on.labels).map(|l| l.label.as_str()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        let mut rows: Vec<(i64, String)> = labels
+            .into_iter()
+            .map(|l| {
+                let d = on.bytes_of(l) as i64 - off.bytes_of(l) as i64;
+                (d, format!("{:>+9.1} MiB  {:>8.1} -> {:>8.1} MiB  {:>4} -> {:>4}x  {l}", d as f64 / 1048576.0, off.bytes_of(l) as f64 / 1048576.0, on.bytes_of(l) as f64 / 1048576.0, off.count_of(l), on.count_of(l)))
+            })
+            .filter(|r| r.0 != 0)
+            .collect();
+        rows.sort_by_key(|r| -r.0.abs());
+        text.push_str(&format!(
+            "by label, on less off (allocated {:+.1} MiB, reserved in blocks {:+.1} MiB):\n",
+            (on.allocated as f64 - off.allocated as f64) / 1048576.0,
+            (on.reserved as f64 - off.reserved as f64) / 1048576.0
+        ));
+        for (_, r) in rows.iter().take(40) {
+            text.push_str(r);
+            text.push('\n');
+        }
     }
     std::fs::write(run.out.join("cost.txt"), text)?;
     Ok(())
@@ -574,7 +633,7 @@ fn models(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
         let (mut bytes, mut ms, mut faces, mut biggest) = (0usize, 0f64, 0usize, 0usize);
         for &(step, variant, state) in &files {
             let at = Instant::now();
-            let b = source.build(&Key::One(Req { shape: Shape { species, step, variant, state, fruit: None }, straw, thins }))?;
+            let b = source.build(&Key::One(Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw, thins }))?;
             ms += at.elapsed().as_secs_f64() * 1e3;
             bytes += b.bytes();
             biggest = biggest.max(b.bytes());
@@ -616,6 +675,7 @@ fn main() -> Result<()> {
     cfg.figures.plants = PlantDraw::Models;
     cfg.lighting = Lighting::Lit;
     cfg.render.fine.enabled = true;
+    cfg.light.antialiasing = cubarium_voxel::registry::Antialiasing::FourSamples;
     cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
     cfg.render.fine.plants_dir = rooted(&cfg.render.fine.plants_dir);
     cfg.models_dir = rooted(&cfg.models_dir);
