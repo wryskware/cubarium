@@ -3439,6 +3439,7 @@ fn figure_sight(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (min_p
     crate::voxel::figure::FigureSight {
         planes,
         bend: [b.at[0], b.at[1], if b.is_flat() { 0.0 } else { b.k }, b.flat].map(f64::from),
+        draw_distance: f64::from(view.haze_full.max(0.0)),
         eye: view.eye.map(f64::from),
         forward: view.forward.map(f64::from),
         focal_px: if step > 0.0 { 1.0 / step } else { 0.0 },

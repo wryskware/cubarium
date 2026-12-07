@@ -1873,6 +1873,9 @@ pub struct FigureSight {
     /// HORIZON's bend, `[at x, at z, k, flat]`: a point `g` voxels over the ground from `at` is
     /// drawn `k (g - flat)^2` lower past `flat` (k 0: flat).
     pub bend: [f64; 4],
+    /// The draw distance: nothing farther over the ground from the eye than this is drawn
+    /// (the torus haze's full distance, `CoreView::haze_full`), voxels; 0: none.
+    pub draw_distance: f64,
     /// The eye (a parallel view: any point on its ray plane), voxels.
     pub eye: [f64; 3],
     /// The view's forward axis (unit): view depth is `forward . (p - eye)`.
@@ -1916,15 +1919,31 @@ impl FigureSight {
 
     /// Whether a sphere `r` round world point `c` can be in the picture.
     pub fn sees(&self, c: [f64; 3], r: f64) -> bool {
-        let q = self.drawn(c);
-        self.planes.iter().all(|pl| Self::inside(pl, q) >= -r)
+        self.within_reach(c, c, r) && {
+            let q = self.drawn(c);
+            self.planes.iter().all(|pl| Self::inside(pl, q) >= -r)
+        }
     }
 
     /// Whether anything within `r` of the segment from world point `a` to `b` can be in the
     /// picture (conservative: unless both ends are outside one plane).
     pub fn sees_between(&self, a: [f64; 3], b: [f64; 3], r: f64) -> bool {
-        let (qa, qb) = (self.drawn(a), self.drawn(b));
-        self.planes.iter().all(|pl| Self::inside(pl, qa) >= -r || Self::inside(pl, qb) >= -r)
+        self.within_reach(a, b, r) && {
+            let (qa, qb) = (self.drawn(a), self.drawn(b));
+            self.planes.iter().all(|pl| Self::inside(pl, qa) >= -r || Self::inside(pl, qb) >= -r)
+        }
+    }
+
+    /// Whether the segment `a..b` (a point when they are equal) comes within the draw distance
+    /// and `r` of the eye over the ground.
+    fn within_reach(&self, a: [f64; 3], b: [f64; 3], r: f64) -> bool {
+        if !(self.draw_distance > 0.0) {
+            return true;
+        }
+        let (e, d) = ([a[0] - self.eye[0], a[2] - self.eye[2]], [b[0] - a[0], b[2] - a[2]]);
+        let len2 = d[0] * d[0] + d[1] * d[1];
+        let u = if len2 > 0.0 { (-(e[0] * d[0] + e[1] * d[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (e[0] + u * d[0]).hypot(e[1] + u * d[1]) - r < self.draw_distance
     }
 }
 
@@ -2969,6 +2988,29 @@ mod tests {
         assert!(!wide(0.25).keeps([35.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "bent out of view");
         assert!(wide(0.0).keeps([35.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "flat: in view");
         assert!(wide(0.25).keeps([15.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "at the bend's centre: not lowered");
+    }
+
+    /// POSE-FAR: nothing past the draw distance over the ground from the eye (its reach and the
+    /// margin aside) is in view, and a shadow's fall is measured at its nearest point. Eye at x
+    /// 0 z 15, draw distance 30, margin 4, reach 1: a body at x 34.5 is 34.5 away, 4.5 past
+    /// (kept); at x 35.5, 5.5 past (not). Light from +x at 45 degrees (stretch 2: 10 voxels
+    /// round the fall): a caster at x 45 y 12 falls back to x 29 (kept); at x 50 y 2 only to x
+    /// 44, 14 past (not).
+    #[test]
+    fn nothing_past_the_draw_distance_is_in_view() {
+        let k = |toward: [f64; 3]| FigureKeep {
+            grounds: vec![([-100.0, 100.0], [-100.0, 100.0])],
+            sight: Some(FigureSight { eye: [0.0, 50.0, 15.0], draw_distance: 30.0, focal_px: 1.0e6, ..FigureSight::default() }),
+            ..keep(toward, 4.0, Vec::new())
+        };
+        let down = k([0.0, 1.0, 0.0]);
+        assert!(down.keeps([34.5, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert!(!down.keeps([35.5, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let slant = k([s, s, 0.0]);
+        assert_eq!(slant.view_px([45.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0), None);
+        assert!(slant.keeps([45.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0), "its fall reaches x 29");
+        assert!(!slant.keeps([50.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), "its fall ends at x 44");
     }
 
     /// POSE-FAR: a caster outside the view's planes is kept while its shadow's fall crosses
