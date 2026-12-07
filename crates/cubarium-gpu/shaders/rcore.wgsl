@@ -101,6 +101,13 @@ struct RefineList {
 @group(2) @binding(6) var centreColour: texture_2d<f32>;
 @group(2) @binding(7) var centreSurface: texture_2d<u32>;
 
+// PICK-GROUND (`pickGround`): the surface output read, the one texel the pick answers, and
+// where (x, y the surface texel; z, w the picture pixel whose centre ray the camera block
+// now maps, the centred one after a temporal resolve).
+@group(2) @binding(60) var pickSurface: texture_2d<u32>;
+@group(2) @binding(61) var pickOut: texture_storage_2d<rgba32uint, write>;
+@group(2) @binding(62) var<uniform> pickAt: vec4<u32>;
+
 // What a brick holds (`rcore_bricks.wgsl`).
 const BIT_SOLID = 1u;
 const BIT_DRAWN = 2u;
@@ -1694,4 +1701,27 @@ fn refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     textureStore(refineOut, p, vec4(sum / 9.0, hits / 9.0));
+}
+
+// PICK-GROUND (the owner, 2026-12-07: a click on grass, moss or a building picks the ground
+// under it): the texel a pick reads, one thread. The surface output's own texel, except where
+// the figure composite wrote a fine model that follows no figure (ground cover, a building,
+// a fine plant: kind 3, its figure word all ones, which names nothing). There the pixel's
+// centre ray is walked again as the primary walks it (the fine models are not in the walk;
+// hidden cells and the slicer are), and the pick answers what it meets under the model:
+// its cell, face, kind, material and view depth, as the primary writes them for bare ground.
+// The picture's own surface output is left as it is.
+@compute @workgroup_size(1)
+fn pickGround() {
+    rcSetup();
+    var t = textureLoad(pickSurface, vec2<i32>(pickAt.xy), 0);
+    if (((t.y >> 11u) & 3u) == 3u && t.x == 0xFFFFFFFFu) {
+        let pr = rcProbe(vec2<f32>(pickAt.zw) + 0.5);
+        var depth = SKY_DEPTH;
+        if (pr.kind != KIND_SKY) { depth = pr.t * dot(pr.d, cam.fwd.xyz); }
+        var key = rcKey(pr);
+        if (pr.kind == KIND_TERRAIN) { key.y |= u32(matOf(pr.v)) << 13u; }
+        t = vec4(key, bitcast<u32>(depth), 0u);
+    }
+    textureStore(pickOut, vec2(0), t);
 }
