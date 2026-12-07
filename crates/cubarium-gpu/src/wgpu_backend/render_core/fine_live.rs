@@ -659,7 +659,7 @@ impl LivePipelines {
         let spec = Specialization(spec_bits);
         let draw_layout = life::layout(gpu, "live draw data", &[life::storage_entry(0), life::storage_entry(1)]);
         let cam_layout = life::cam_layout(gpu);
-        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
+        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false), life::texture_entry(29, T::Float { filterable: false }, false)]);
         let draw = gpu.validated("live draw pipeline", || {
             let source = live_draw_source()?;
             let constants = life::module_constants(&source, spec, params.wrap_z)?;

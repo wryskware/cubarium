@@ -124,6 +124,13 @@ pub struct PlantMorph {
     /// Its highest point and widest reach from its axis, model units (the grow order's ranks).
     pub top: f32,
     pub radius: f32,
+    /// FINE-PLANTS-2: what its glow is multiplied by this frame, 0..1 (a glowcap's candle,
+    /// `cubarium::voxel::candle`; 1 steady).
+    pub glow: f32,
+    /// FINE-PLANTS-2: how far its hand-over from its coarse cells has gone, 0..1 (1: fine
+    /// alone). Below 1 it is drawn at that opacity over its coarse cells, which stay drawn, and
+    /// only the terrain hides it (not its own coarse cells).
+    pub handover: f32,
 }
 
 /// **FINE-PLANTS: how a grown plant's voxels change** (`[plants] grow_s`, `jitter`, `order` and
@@ -211,6 +218,9 @@ pub struct FineStats {
     pub dropped: u32,
     /// The device bytes of every model's faces, skin and palette.
     pub model_bytes: u64,
+    /// FINE-PLANTS-2: the face and palette buffers' bytes, taken or free (what the device holds
+    /// for the models).
+    pub arena_bytes: u64,
     /// Bone rows this frame uploaded (48 B each), one pose an instance whichever style draws it.
     pub bones: u32,
     /// Instances drawn LIVE (in some layer), and those mid-fade between styles (in `fading`).
@@ -279,12 +289,19 @@ const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
 fn grown_words(m: &PlantMorph, from_pal: i32, t: &PlantTiming) -> [[u32; 4]; 5] {
     let f = f32::to_bits;
     [
-        [f(m.since), f(m.colour_share.clamp(0.0, 1.0)), from_pal as u32, 1 | u32::from(m.thins) << 1],
+        [f(m.since), f(m.colour_share.clamp(0.0, 1.0)), from_pal as u32, 1 | u32::from(m.thins) << 1 | u32::from(m.handover < 1.0) << 2],
         m.fill,
         m.from_fill,
         [m.id as u32, (m.id >> 32) as u32, f(m.top), f(m.radius)],
-        [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), u32::from(t.centre_out)],
+        // The glow's dimming (1 less the glow, 16 bits) above the order's bit: zero, steady.
+        [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), u32::from(t.centre_out) | glow_bits(m.glow) << 16],
     ]
+}
+
+/// FINE-PLANTS-2: a glow's dimming as `rcore_fine.wgsl`'s `fineGlow` reads it: `1 - glow` in
+/// 16 bits (0: steady, so every entry without a candle reads 1).
+fn glow_bits(glow: f32) -> u32 {
+    ((1.0 - glow.clamp(0.0, 1.0)) * 65535.0).round() as u32
 }
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1115,7 +1132,9 @@ impl FinePipelines {
             });
             let data_layout = life::layout(gpu, "core fine data", &data_entries);
             let cam_layout = life::cam_layout(gpu);
-            let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
+            // FINE-PLANTS-2: 29, the core's own depth (a plant handing over from its coarse cells is
+            // hidden by the terrain alone, not by its own coarse cells drawn under it).
+            let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false), life::texture_entry(29, T::Float { filterable: false }, false)]);
             let source = fine_source()?;
             let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
             let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -1157,6 +1176,7 @@ impl FinePass {
             mapped_at_creation: false,
         });
         let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, face_slots, palette_slots } = upload(gpu, &scene.models)?;
+        let arena_bytes = faces_buf.size() + palette_buf.size();
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
@@ -1199,7 +1219,7 @@ impl FinePass {
             book: LodBook::default(),
             now: 0.0,
             debug_levels: false,
-            stats: FineStats { model_bytes, ..FineStats::default() },
+            stats: FineStats { model_bytes, arena_bytes, ..FineStats::default() },
             cpu: FineCpu::default(),
             picks: Vec::new(),
             live: None,
@@ -1237,6 +1257,7 @@ impl FinePass {
         self.face_slots = up.face_slots;
         self.palette_slots = up.palette_slots;
         self.stats.model_bytes = up.bytes;
+        self.stats.arena_bytes = self.faces.size() + self.palette.size();
         self.scene.models = models;
         self.meadow_grid = None;
         Ok(())
@@ -1268,15 +1289,24 @@ impl FinePass {
             return Ok(false);
         }
         self.arena_grows += u32::from(grow_faces) + u32::from(grow_colours);
+        // FINE-PLANTS-2: a model put where a larger one was gives the rest of its room back
+        // (a slot keeps only what it holds, so a plant slot that once held a big change model
+        // never keeps its bytes from the next model that fits in fewer).
         let (first, face_room) = match old {
-            Some((at, room, _, _)) if faces <= room => (at, room),
+            Some((at, room, _, _)) if faces <= room => {
+                self.face_slots.give(at + faces, room - faces);
+                (at, faces)
+            }
             _ => {
                 if let Some((at, room, _, _)) = old { self.face_slots.give(at, room); }
                 (self.face_slots.take(faces).expect("room checked"), faces)
             }
         };
         let (palette, palette_room) = match old {
-            Some((_, _, at, room)) if colours <= room => (at, room),
+            Some((_, _, at, room)) if colours <= room => {
+                self.palette_slots.give(at + colours, room - colours);
+                (at, colours)
+            }
             _ => {
                 if let Some((_, _, at, room)) = old { self.palette_slots.give(at, room); }
                 (self.palette_slots.take(colours).expect("room checked"), colours)
@@ -1305,6 +1335,7 @@ impl FinePass {
         }
         let taken = |s: &Slots| u64::from(s.cap()) - s.free();
         self.stats.model_bytes = taken(&self.face_slots) * 8 + taken(&self.palette_slots) * 32;
+        self.stats.arena_bytes = self.faces.size() + self.palette.size();
         Ok(true)
     }
 
@@ -1469,7 +1500,7 @@ impl FinePass {
         let eye_dist2 = |q: [f32; 3]| (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>();
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
-        let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
+        let mut stats = FineStats { model_bytes: self.stats.model_bytes, arena_bytes: self.stats.arena_bytes, ..FineStats::default() };
         self.picks.clear();
         // FINE-RIG Arm LIVE: kept while the pass lives once it is made. LIVE-WARM-2: with the arm
         // promised (`set_live_arm`: its pipelines compiled, its buffers made and the rig
@@ -1619,7 +1650,9 @@ impl FinePass {
                         _ => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
                     };
                     let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
-                    (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
+                    // FINE-PLANTS-2: a plant handing over from its coarse cells, at its share.
+                    let alpha = morph.map_or(1.0, |m| m.handover.clamp(0.0, 1.0));
+                    (pos, [ax, [0.0, 1.0, 0.0], az], None, alpha, 0.0, -1, sway)
                 }
                 FinePlace::Meadow { pos, .. } => {
                     (pos, [[1.,0.,0.], [0.,1.,0.], [0.,0.,1.]], None, 1.0, 0.0, -1, [1.0, 0.0, -1.0, 0.0])
@@ -2120,8 +2153,13 @@ impl FinePass {
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
+        // FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it.
         let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
-            match i.place { FinePlace::Plant { plant, .. } | FinePlace::Grown { plant, .. } => plant, _ => None }
+            match i.place {
+                FinePlace::Plant { plant, .. } => plant,
+                FinePlace::Grown { plant, morph, .. } if morph.handover >= 1.0 => plant,
+                _ => None,
+            }
         }).collect();
         let mut plant_cell_bytes = 0;
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {
@@ -2301,6 +2339,20 @@ mod tests {
         assert!(a > 0.0 && b > 0.0);
         assert!((a / b - 2.0).abs() < 0.02, "{a} {b}");
         assert_eq!(px_per_voxel(&view, size, at(-120.0)), 0.0);
+    }
+
+    /// FINE-PLANTS-2: a glow's dimming rides above the order's bit and reads back as the glow
+    /// (`rcore_fine.wgsl`'s `fineGlow`); every entry without one reads steady.
+    #[test]
+    fn a_grown_plants_glow_reads_back_and_zero_words_read_steady() {
+        let read = |w: u32| 1.0 - (w >> 16) as f32 / 65535.0;
+        let morph = |glow| PlantMorph { look: 0, from_look: 0, colour_share: 1.0, since: 0.0, fill: [0; 4], from_fill: [0; 4], thins: false, id: 1, top: 1.0, radius: 1.0, glow, handover: 1.0 };
+        for glow in [1.0, 0.6, 0.25, 0.0] {
+            let w = grown_words(&morph(glow), 0, &PlantTiming { centre_out: true, ..PlantTiming::default() })[4][3];
+            assert!((read(w) - glow).abs() < 1e-4, "{glow}");
+            assert_eq!(w & 1, 1, "the order's bit kept");
+        }
+        assert_eq!(read(0), 1.0);
     }
 
     /// PIC-FINE: a range given back joins its free neighbours, and a model that outgrows its

@@ -309,18 +309,27 @@ impl ShapeLib {
     }
 
     /// FINE-PLANTS: the baked model (species index, step, variant, foliage state) shape `id`
-    /// is drawn from and the fruit dressed on it; a plant beneath moved in front of a trunk
-    /// counts as its own model. `None` for a dev glyph or an id past the library.
-    pub fn fine_shape(&self, mut id: u32) -> Option<(u8, u32, u32, u32, Option<crate::voxel::fruit::FruitDraw>)> {
+    /// is drawn from and the fruit dressed on it; FINE-PLANTS-2: for a plant beneath moved in
+    /// front of a trunk (RENDER-UNDER), the plant over it (its baked model, by the same walk) and
+    /// both quarters. `None` for a dev glyph or an id past the library.
+    pub fn fine_shape(&self, mut id: u32) -> Option<FineShape> {
         let mut fruit = None;
+        let mut under = None;
         for _ in 0..8 {
             match self.by_id.get(id as usize)? {
-                ShapeKey::Model { species, step, variant, state } => return Some((*species, *step, *variant, *state, fruit)),
+                ShapeKey::Model { species, step, variant, state } => {
+                    return Some(FineShape { model: (*species, *step, *variant, *state), fruit, under });
+                }
                 ShapeKey::Dressed { base, draw } => {
                     fruit = fruit.or(Some(*draw));
                     id = *base;
                 }
-                ShapeKey::Under { base, .. } => id = *base,
+                ShapeKey::Under { base, quarter, over, over_quarter } => {
+                    if under.is_none() {
+                        under = Some((self.fine_shape(*over)?.model, *over_quarter, *quarter));
+                    }
+                    id = *base;
+                }
                 ShapeKey::Glyph(_) => return None,
             }
         }
@@ -330,6 +339,19 @@ impl ShapeLib {
     fn get(&self, key: &ShapeKey) -> Option<u32> {
         self.index.get(key).copied()
     }
+}
+
+/// FINE-PLANTS: what [`ShapeLib::fine_shape`] reads off a shape: its baked model (species index,
+/// step, variant, foliage state), the fruit dressed on it, and for a plant beneath, the baked
+/// model of the plant over it, that plant's quarter and its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineShape {
+    pub model: (u8, u32, u32, u32),
+    pub fruit: Option<crate::voxel::fruit::FruitDraw>,
+    pub under: Option<((u8, u32, u32, u32), u8, u8)>,
+}
+
+impl ShapeLib {
 
     /// The shape's cells back as model cells (unturned offset, tag, material).
     fn model_cells(&self, id: u32) -> Vec<ModelCell> {
@@ -1278,17 +1300,30 @@ impl Encoder {
     /// FINE-PLANTS: what a stand's fine model draws, read off its record `r` (the shape's
     /// baked model and fruit, its look, its accent shown and its fills).
     fn fine_draw(&self, r: &Instance, species: Species) -> Option<crate::voxel::fine_plants::FineDraw> {
-        let (sp, step, variant, state, fruit) = self.shapes.fine_shape(r.shape)?;
-        let species_of = Species::ALL.iter().copied().find(|s| s.index() == usize::from(sp))?;
-        (species_of == species).then_some(())?;
+        let fs = self.shapes.fine_shape(r.shape)?;
+        let model = |(sp, step, variant, state): (u8, u32, u32, u32)| -> Option<crate::voxel::fine_plants::Baked> {
+            Some(crate::voxel::fine_plants::Baked {
+                species: Species::ALL.iter().copied().find(|s| s.index() == usize::from(sp))?,
+                step: u16::try_from(step).ok()?,
+                variant: u8::try_from(variant).ok()?,
+                state: u8::try_from(state).ok()?,
+            })
+        };
+        let baked = model(fs.model)?;
+        (baked.species == species).then_some(())?;
+        let under = match fs.under {
+            Some((over, over_quarter, quarter)) => Some(crate::voxel::fine_plants::Under { over: model(over)?, over_quarter, quarter }),
+            None => None,
+        };
         let thins = lib_has(&self.lib, species).is_some_and(|m| m.state_count() < 2);
         Some(crate::voxel::fine_plants::FineDraw {
             shape: crate::voxel::fine_plants::Shape {
                 species,
-                step: u16::try_from(step).ok()?,
-                variant: u8::try_from(variant).ok()?,
-                state: u8::try_from(state).ok()?,
-                fruit,
+                step: baked.step,
+                variant: baked.variant,
+                state: baked.state,
+                fruit: fs.fruit,
+                under,
             },
             look: (r.look & 0xFF) as u8,
             accent: r.accent >= FULL,

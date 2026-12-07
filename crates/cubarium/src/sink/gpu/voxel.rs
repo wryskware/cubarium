@@ -339,6 +339,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_plants: Option<crate::voxel::fine_plants::FinePlants>,
     fine_plant_species: Vec<cubarium_voxel_flora::Species>,
     fine_plant_timing: crate::voxel::fine_plants::Timing,
+    /// FINE-PLANTS-2: the plant models' finest voxels along a world voxel's edge.
+    fine_plant_per: u16,
     /// FINE-SKIN-APP, SHREDDER-APP: each rigged species' pose driver.
     fine_rigged: Vec<FineRigged>,
     /// FINE-RIG Arm LIVE's source: the frondgrazer's rig, for drawing its model by its mesh.
@@ -540,6 +542,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_plant_model: None,
             fine_plants: None,
             fine_plant_species: Vec::new(),
+            fine_plant_per: 1,
             fine_plant_timing: {
                 let t = encode::life_timing(cfg);
                 crate::voxel::fine_plants::Timing {
@@ -548,6 +551,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     jitter: t.jitter,
                     colour_fade_s: t.colour_fade_s,
                     centre_out: cfg.plants.order == crate::voxel::plant_motion::GrowOrder::CentreOut,
+                    hand_s: cubarium_gpu::fine::LodLook::default().fade_s,
                 }
             },
             fine_rigged: Vec::new(),
@@ -1410,7 +1414,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
             // models, said once.
-            let source = Arc::new(crate::voxel::fine_plants::Source::new(&self.fine_config.plants_dir, self.fine_voxel_m, self.fine_emission));
+            let source = Arc::new(crate::voxel::fine_plants::Source::new(&self.fine_config.plants_dir, self.fine_voxel_m, self.fine_emission).with_coarse(self.packer.models.clone()));
             self.fine_plant_species = crate::voxel::fine_plants::species_of(&self.fine_config).into_iter().filter(|&s| {
                 match source.has(s) {
                     Ok(()) => true,
@@ -1420,6 +1424,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     }
                 }
             }).collect();
+            self.fine_plant_per = source.per_world().max(1);
             if !self.fine_plant_species.is_empty() {
                 let c = &self.fine_config;
                 let slots = c.plant_slots.max(1) as usize;
@@ -1427,7 +1432,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 models.extend((0..slots).map(|k| cubarium_gpu::fine::Model {
                     name: format!("plant slot {k}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0,
                 }));
-                self.fine_plants = Some(crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing));
+                let mut fp = crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing);
+                fp.set_budget((f64::from(c.plant_put_mb.max(0.0)) * 1048576.0) as usize, f64::from(c.plant_first_build_s));
+                self.fine_plants = Some(fp);
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -1589,7 +1596,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let species = &self.fine_plant_species;
             let list: Vec<PlantSlot> = plants.iter().map(|(s, _)| *s).filter(|s| s.fine.is_some_and(|d| species.contains(&d.shape.species))).collect();
             fp.set_timing(self.fine_plant_timing);
-            fp.step(&list, now);
+            // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
+            // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
+            let p = self.renderer.params();
+            let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, (p.width as f32, p.depth as f32, p.wrap_z));
+            fp.step(&list, now, &near);
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
                 for (slot, model) in fp.puts(whole_set) {
@@ -1598,7 +1609,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     }
                 }
             }
-            grown = fp.instances(first, self.fine_exponent, self.fine_turn, now);
+            // FINE-PLANTS-2: a glowcap's candle, on the clock the coarse caps' emit gains take.
+            let (candle, clock) = (self.packer.candle, self.clock_s);
+            let glow = move |stand: u64, species: cubarium_voxel_flora::Species| match candle {
+                Some(c) if species == cubarium_voxel_flora::Species::Glowcap => c.brightness(stand, clock),
+                _ => 1.0,
+            };
+            grown = fp.instances(first, self.fine_exponent, self.fine_turn, now, &glow);
         }
         tick(&mut laps.plants_ms);
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
@@ -2619,6 +2636,39 @@ fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackS
         mirror.packed();
     }
     staged
+}
+
+/// **FINE-PLANTS-2: whether a fine plant is near enough to be drawn fine**: on some copy round
+/// the ring in view (its box from the root up its height, widened by its top and four voxels
+/// each way), the level the fine pass would pick for it at its anchor
+/// ([`cubarium_gpu::fine::ideal_level`] with the fine voxel's pixels, `target_px` aimed for) is
+/// finer than the world's own voxel (the last of `per`'s levels): it comes near once that level
+/// would be picked, half a level plus the levels' hysteresis past the world's, and goes far
+/// once the pass would pick the world's again (the same margin back). Its second argument:
+/// whether it is drawn fine now.
+pub(crate) fn plant_near_rule(
+    view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
+    size: (u32, u32),
+    target_px: f32,
+    per: u16,
+    (w, d, wrap_z): (f32, f32, bool),
+) -> impl Fn(&PlantSlot, bool) -> bool + '_ {
+    let world_level = f32::from(per.max(1)).log2();
+    let h = cubarium_gpu::fine::LodLook::default().hysteresis;
+    move |s: &PlantSlot, fine_now: bool| {
+        let edge = world_level - 0.5 + if fine_now { h } else { -h };
+        let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
+        let r = s.top.max(1) as f32 + 4.0;
+        let zs: &[f32] = if wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+        [-1.0f32, 0.0, 1.0].iter().flat_map(|&lx| zs.iter().map(move |&lz| (lx * w, lz * d))).any(|(dx, dz)| {
+            let p = [anchor[0] + dx, anchor[1], anchor[2] + dz];
+            if !cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]) {
+                return false;
+            }
+            let px = cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel(view, size, p);
+            px > 0.0 && cubarium_gpu::fine::ideal_level(px, 1.0 / f32::from(per.max(1)), target_px) < edge
+        })
+    }
 }
 
 /// FINE-PLANTS, for captures: a fed world driven on the calling thread

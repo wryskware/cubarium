@@ -1189,7 +1189,7 @@ impl LifePipelines {
                 });
                 // The figure pass's data layout (`geometry::Figures`), shared through the cache.
                 let data_layout = figure_data_layout(gpu);
-                let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false)]);
+                let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false), texture_entry(29, T::Float { filterable: false }, false)]);
                 let cube_storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
                     binding, visibility,
                     ty: wgpu::BindingType::Buffer {
@@ -1610,8 +1610,8 @@ impl Life {
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
         let occluder = image(gpu, "core occluder", size, occluder_format(), 1);
         let tv = wgpu::BindingResource::TextureView;
-        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
-        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
+        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view)), (29, tv(core.depth))]);
+        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth)), (29, tv(core.depth))]);
         let comp_images = self.comp_group(gpu, &a, &b, core.surface);
         let room = self.job_room.unwrap_or_else(|| plant_job_room(aa));
         let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) }, room);

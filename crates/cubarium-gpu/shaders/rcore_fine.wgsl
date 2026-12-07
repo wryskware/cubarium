@@ -87,6 +87,9 @@ struct FineSunU {
 @group(1) @binding(6) var<uniform> fineSunU: FineSunU;
 
 @group(3) @binding(16) var fineOccluder: texture_2d<f32>;
+// FINE-PLANTS-2: the core's own depth (the terrain alone): what hides a plant handing over
+// from its coarse cells, which are drawn under it meanwhile and must not hide it.
+@group(3) @binding(29) var fineCoreDepth: texture_2d<f32>;
 
 // `figure.wgsl`'s face tables (the faces' order and their unit-square corners).
 const FV_O = array(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0));
@@ -112,6 +115,16 @@ struct FineV {
     // FINE-PLANTS: the palette row the colour mixes from, and the share of `vInfo.x`'s.
     @location(6) @interpolate(flat) vFrom: i32,
     @location(7) @interpolate(flat) vShare: f32,
+    // FINE-PLANTS-2: what the entry's glow is multiplied by (a glowcap's candle; 1 steady).
+    @location(8) @interpolate(flat) vGlow: f32,
+    // FINE-PLANTS-2: 1 for a plant handing over from its coarse cells.
+    @location(9) @interpolate(flat) vHand: u32,
+}
+
+// FINE-PLANTS-2: entry `e`'s glow this frame (`fine.rs`'s `glow_bits`: its dimming above the
+// order's bit; zero, every entry that is not a grown plant, reads 1).
+fn fineGlow(e: FineEntry) -> f32 {
+    return 1.0 - f32(e.grown[4].w >> 16u) / 65535.0;
 }
 
 fn fineCull() -> FineV {
@@ -275,7 +288,7 @@ fn fineGrowScale(e: FineEntry, was0: bool, is0: bool, layer: u32, vm: vec3<f32>,
     let top = max(bitcast<f32>(e.grown[3].z), 1e-3);
     let reach = max(bitcast<f32>(e.grown[3].w), 1e-3);
     var rank = clamp(vm.y / top, 0.0, 1.0);
-    if (e.grown[4].w == 1u) {
+    if ((e.grown[4].w & 1u) == 1u) {
         rank = clamp(length(vm.xz) / reach, 0.0, 1.0);
     }
     let place = select(rank, 1.0 - rank, was);
@@ -302,6 +315,9 @@ struct FineCorner {
     toRow: i32,
     fromRow: i32,
     share: f32,
+    // FINE-PLANTS-2: a grown plant's voxel's middle in the world, unswayed (the world voxel it
+    // lies in), else a point below the world.
+    cell: vec3<f32>,
 }
 
 fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
@@ -334,6 +350,7 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     var fromRow = toRow;
     var share = 1.0;
     var cull = false;
+    var cell = vec3(0.0, -1.0, 0.0);
     if ((e.grown[0].w & 1u) != 0u) {
         // FINE-PLANTS: the voxel's part in its plant's change, and its colour pair's two rows.
         let pair = i32(w.y & 4095u);
@@ -349,6 +366,7 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
             share = 1.0;
         }
         let vm = base + (c + 0.5) * size;
+        cell = finePlace(e, row, vm);
         let s = fineGrowScale(e, part != 1u, part != 2u, (w.y >> 12u) & 7u, vm, c, size);
         cull = s <= 0.0;
         if (!cull && ((w.y >> 26u) & 3u) == 1u) {
@@ -385,7 +403,16 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     out.toRow = toRow;
     out.fromRow = fromRow;
     out.share = share;
+    out.cell = cell;
     return out;
+}
+
+// FINE-PLANTS-2: whether world point `p` lies in solid terrain (a grown plant's voxel there is
+// not drawn, as the coarse stamp drops a cell in solid terrain). Off the world's front or back:
+// not.
+fn fineInSolid(p: vec3<f32>) -> bool {
+    let c = vec3<i32>(floor(p));
+    return !offZ(c.z) && solidAt(c.x, c.y, c.z);
 }
 
 // World voxels of near-tip travel at unit wind. A near tier slides as one
@@ -403,7 +430,7 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
     let e = fineEntries[instanceIndex];
     let fc = fineCorner(instanceIndex, vertexIndex);
-    if (fc.cull || !lifeFacing(fc.n, fc.mid)) { return fineCull(); }
+    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }
     var q = fc.q;
     var gain = 1.0;
     var sheen = 0.0;
@@ -467,6 +494,8 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vInfo = vec4(fc.toRow, i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
     out.vFrom = fc.fromRow;
     out.vShare = fc.share;
+    out.vGlow = fineGlow(e);
+    out.vHand = select(0u, 1u, (e.grown[0].w & 5u) == 5u);
     out.vN = fc.n;
     if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
         // A meadow face is lit as the ground it grows from; x carries its sheen.
@@ -549,7 +578,9 @@ struct FineOut {
 fn rcFineFrag(f: FineV) -> FineOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
-    if (lifeFigureHidden(textureLoad(fineOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
+    var occluder = textureLoad(fineOccluder, px, 0).rg;
+    if (f.vHand == 1u) { occluder = textureLoad(fineCoreDepth, px, 0).rg; }
+    if (lifeFigureHidden(occluder, px, lifeDepth(f.vWorld))) { discard; }
     let pe = finePal[f.vInfo.x];
     if (f.vLevel > 0) {
         let colours = array(vec3(0.95, 0.12, 0.15), vec3(0.1, 0.8, 0.2), vec3(0.12, 0.35, 1.0),
@@ -574,12 +605,12 @@ fn rcFineFrag(f: FineV) -> FineOut {
     // Moving tips keep the light of their support instead of crossing a discrete
     // sky, canopy or shadow lookup boundary on the way through a wind crest.
     let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
-    let shown = fineShade(pe, base, lightingPoint, n, ao, hz);
+    let shown = fineShade(pe, base, lightingPoint, n, ao, hz, f.vGlow);
     out.colour = shown.colour;
     out.emit = shown.emit;
     if (f.vShare < 1.0 && f.vFrom != f.vInfo.x && f.vInfo.y >= 0) {
         // FINE-PLANTS: a grown plant's look changing: the colour it leaves mixed in.
-        let left = fineShade(finePal[f.vFrom], finePal[f.vFrom].base.rgb, lightingPoint, n, ao, hz);
+        let left = fineShade(finePal[f.vFrom], finePal[f.vFrom].base.rgb, lightingPoint, n, ao, hz, f.vGlow);
         out.colour = mix(left.colour, shown.colour, f.vShare);
         out.emit = mix(left.emit, shown.emit, f.vShare);
     }
@@ -591,12 +622,13 @@ struct FineShaded {
     emit: vec4<f32>,
 }
 
-// A face's colour in palette entry `pe` (its base colour `base`) lit at `p`, or its glow.
-fn fineShade(pe: FinePal, base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, hz: f32) -> FineShaded {
+// A face's colour in palette entry `pe` (its base colour `base`) lit at `p`, or its glow
+// (multiplied by `glow`, a glowcap's candle, as the coarse cells' emission gain does).
+fn fineShade(pe: FinePal, base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, hz: f32, glow: f32) -> FineShaded {
     var out: FineShaded;
     out.emit = vec4(0.0);
     if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
-        let drawn = hazed(pe.emit.rgb, hz);
+        let drawn = hazed(pe.emit.rgb * glow, hz);
         out.colour = vec4(drawn, 1.0);
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
         return out;
