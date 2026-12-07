@@ -210,8 +210,11 @@ impl RenderCore {
     }
 }
 
-pub(super) const WORDS_AT: u64 = fine_sun::HEIGHTS_AT + fine_sun::MAP as u64 * fine_sun::MAP as u64 * 2
-    + super::fine::MAX_ENTRIES as u64 * 4;
+/// Where the meadow's words start in the scene buffer: past the sun's heights and its casting
+/// plants (a word each, at most [`super::fine::max_entries`]).
+pub(super) fn words_at() -> u64 {
+    fine_sun::HEIGHTS_AT + fine_sun::MAP as u64 * fine_sun::MAP as u64 * 2 + super::fine::max_entries() as u64 * 4
+}
 
 #[cfg(test)]
 mod tests {

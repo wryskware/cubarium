@@ -149,6 +149,9 @@ pub struct FineStats {
     pub instances: u32,
     pub entries: u32,
     pub draws: u32,
+    /// FINE-CAP: the camera's candidate entries before the cap ([`max_entries`]) kept the
+    /// nearest; `candidates - entries` were left out (the sun's casts not counted).
+    pub candidates: u32,
     /// PIC-FINE: the draw calls the camera's layers and the sun map record for them (a
     /// multi-draw one, a direct draw one a chunk of [`QUAD_CHUNK`] faces).
     pub calls: u32,
@@ -195,14 +198,43 @@ const ENTRY_BYTES: u64 = 8 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
-pub(super) const MAX_ENTRIES: usize = 16384;
+/// The entries (instance x lap x level) one frame draws by default; past them the nearest are
+/// kept and the farthest left out ([`Cands::order`]).
+pub(super) const DEFAULT_MAX_ENTRIES: usize = 16384;
+/// FINE-CAP: the most entries the cap may be raised to (64 MiB of entries).
+const MAX_ENTRIES_LIMIT: usize = 1 << 19;
+
+/// FINE-CAP: the entries one frame can draw: [`DEFAULT_MAX_ENTRIES`], or the environment's
+/// `CUBARIUM_FINE_ENTRIES` (read once a process) for comparing caps. The entries buffer, the
+/// fine figure slots and the sun's casting-plant words are all sized from it.
+pub(super) fn max_entries() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let raw = std::env::var("CUBARIUM_FINE_ENTRIES").ok();
+        let cap = entries_cap(raw.as_deref());
+        if raw.is_some() {
+            eprintln!("cubarium render core: fine entries cap {cap} (CUBARIUM_FINE_ENTRIES)");
+        }
+        cap
+    })
+}
+
+/// The cap a `CUBARIUM_FINE_ENTRIES` value asks for: a whole number from 1 to
+/// [`MAX_ENTRIES_LIMIT`] (clamped), anything else the default.
+fn entries_cap(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().replace('_', "").parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .map_or(DEFAULT_MAX_ENTRIES, |n| n.min(MAX_ENTRIES_LIMIT))
+}
 /// COVER-FAULTS: the fine instances one frame can draw, in figure slots of their own past the
 /// animals' (the life pass's figure buffer holds both, `life.rs`). They used to share
 /// [`crate::figures::MAX_FIGS`] with every animal of the frame, in view or not: World 5's ~1,230
 /// animals left 820, and a wide or low view's cover bricks past them were left out in list
 /// order, so whole rectangles of moss and grass drew as flat paint, near ones too. Every drawn
-/// instance takes at least one entry, so more slots than [`MAX_ENTRIES`] would never fill.
-pub(super) const FINE_FIGS: usize = MAX_ENTRIES;
+/// instance takes at least one entry, so more slots than [`max_entries`] would never fill.
+pub(super) fn fine_figs() -> usize {
+    max_entries()
+}
 const MAX_FINE_BONES: usize = 32768;
 /// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
 const CULL_MARGIN: f32 = 4.0;
@@ -1228,7 +1260,7 @@ impl FinePass {
             mapped_at_creation: false,
         });
         let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, face_slots, palette_slots } = upload(gpu, &scene.models)?;
-        let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
+        let entries = storage(gpu, "core fine entries", max_entries() as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
         let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
@@ -1518,7 +1550,7 @@ impl FinePass {
     /// The device bytes of the pass's own buffers: the models' (faces, skin, palette), the
     /// entries and the bone rows.
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.stats.model_bytes + MAX_ENTRIES as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+        self.stats.model_bytes + max_entries() as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
             + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
@@ -1613,7 +1645,7 @@ impl FinePass {
         let now = self.now;
         let by_id: FxHashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut hidden = vec![false; frame.figures.len()];
-        let room = FINE_FIGS;
+        let room = fine_figs();
         let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
         // Each entry with its squared distance from the eye: past the entries' room the
         // nearest are kept ([`Cands::order`]).
@@ -2191,7 +2223,8 @@ impl FinePass {
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
         // 128-byte entries are moved once, into their place.
         let mut order = std::mem::take(&mut self.order_buf);
-        keyed.order(MAX_ENTRIES, &mut self.near_buf, &mut order);
+        stats.candidates = keyed.key.len() as u32;
+        keyed.order(max_entries(), &mut self.near_buf, &mut order);
         stage(&mut cpu, 2);
         let mut draws: Vec<Draw> = Vec::new();
         for (i, &(key, _)) in order.iter().enumerate() {
@@ -2214,7 +2247,7 @@ impl FinePass {
         let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
         let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
-            casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
+            casts.truncate(max_entries().saturating_sub(entries.len()));
             casts.sort_by_key(|c| c.0);
             let mut sun_draws: Vec<Draw> = Vec::new();
             let mut laps: Vec<(f32, f32)> = Vec::new();
@@ -2226,7 +2259,7 @@ impl FinePass {
                 let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
                 for &(sx, sz) in &laps {
                     if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
-                    if entries.len() >= MAX_ENTRIES {
+                    if entries.len() >= max_entries() {
                         break 'casts;
                     }
                     let mut e = *e;
@@ -2365,6 +2398,19 @@ impl FinePass {
 mod tests {
     use super::super::camera::CoreCamera;
     use super::*;
+
+    /// FINE-CAP: an unset, empty, zero or unreadable override keeps the default; a number is
+    /// taken (underscores allowed) up to the limit.
+    #[test]
+    fn the_entries_cap_reads_its_override() {
+        for raw in [None, Some(""), Some("0"), Some("-5"), Some("lots")] {
+            assert_eq!(entries_cap(raw), DEFAULT_MAX_ENTRIES, "{raw:?}");
+        }
+        assert_eq!(entries_cap(Some("32768")), 32768);
+        assert_eq!(entries_cap(Some(" 65_536 ")), 65536);
+        assert_eq!(entries_cap(Some("1")), 1);
+        assert_eq!(entries_cap(Some("99999999")), MAX_ENTRIES_LIMIT);
+    }
 
     #[test]
     fn skin_bounds_hold_translated_scaled_bones_and_the_widest_face() {
