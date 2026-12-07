@@ -134,6 +134,10 @@ pub struct FineCpu {
     pub live_build_ms: f64,
     /// LIVE's finish: its rows and jobs uploaded, its passes encoded and submitted.
     pub live_finish_ms: f64,
+    /// FINE-PREP: the prepare's stages, µs: setup (books, order, tiles), the instance walk,
+    /// keep-nearest and sort, draws and entries, the sun's casts, uploads and bind group,
+    /// the plants without fine replacements, the indirect plan.
+    pub stage_us: [u32; 8],
 }
 
 /// What the last frame drew.
@@ -1373,6 +1377,12 @@ impl FinePass {
         mut tiles: Option<&mut super::layer_b::FigureTiles>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
+        let mut stage_at = prepare_at;
+        let mut stage = |cpu: &mut FineCpu, i: usize| {
+            let t = std::time::Instant::now();
+            cpu.stage_us[i] += (t - stage_at).as_micros() as u32;
+            stage_at = t;
+        };
         let (frame, _, plant_pass) = renderer.life_inputs();
         let p = renderer.params();
         let (w, h, d) = (p.width, p.height, p.depth);
@@ -1470,6 +1480,7 @@ impl FinePass {
         let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
         let grid = self.meadow_grid.take().unwrap_or_else(|| MeadowGrid::new(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile));
         let tile_seen = grid.seen(view, &lap_shifts);
+        stage(&mut cpu, 0);
         for &index in &order {
             let inst = &self.scene.instances[index];
             if self.scene.models.get(inst.model).is_none() {
@@ -1939,8 +1950,10 @@ impl FinePass {
         self.lap_buf = lap_buf;
         self.layer_buf = layer_buf;
         self.meadow_grid = Some(grid);
+        stage(&mut cpu, 1);
         keep_nearest(&mut keyed, MAX_ENTRIES, |k| k.2);
         keyed.sort_by_key(|(k, _, _)| *k);
+        stage(&mut cpu, 2);
         let mut draws: Vec<Draw> = Vec::new();
         for (i, ((m, level, b), _, _)) in keyed.iter().enumerate() {
             let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
@@ -1951,6 +1964,7 @@ impl FinePass {
         }
         draws.retain(|d| d.faces > 0);
         let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e, _)| *e).collect();
+        stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
@@ -1992,6 +2006,7 @@ impl FinePass {
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
             SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces }
         });
+        stage(&mut cpu, 4);
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
         if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
             if !entries.is_empty() {
@@ -2020,6 +2035,7 @@ impl FinePass {
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
         let live = match (self.live.as_mut(), live_batch) {
             (Some(lp), Some(batch)) => Some(lp.finish(gpu, batch, lap_shifts)?),
@@ -2047,6 +2063,7 @@ impl FinePass {
             (buffer, cells.len() as u32)
         });
         let quads = self.indexed.then(|| self.quads.clone());
+        stage(&mut cpu, 6);
         // PIC-FINE: the draws as steps over one buffer of indirect records, written with the
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
@@ -2081,6 +2098,7 @@ impl FinePass {
                 + sun.as_ref().map_or(0, |s| calls(s.steps.as_deref().unwrap_or(&[]), &s.draws)),
             None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { 1 }).sum(),
         };
+        stage(&mut cpu, 7);
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
         let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
