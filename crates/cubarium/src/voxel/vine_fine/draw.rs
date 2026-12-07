@@ -266,6 +266,9 @@ struct Pass {
     requested: FxHashSet<Key>,
     reset: bool,
     demoted: bool,
+    /// VINE-GRID: the quads held back, during a whole admission, for the copies still to
+    /// come at their coarsest fine level ([`Presenter::admit_all`]).
+    reserve: u64,
 }
 
 /// VINE-PICK: what the watch's margins hold for; any change tests everything again.
@@ -556,6 +559,7 @@ impl Presenter {
             requested: FxHashSet::default(),
             reset: false,
             demoted: false,
+            reserve: 0,
         };
         let scan_at = std::time::Instant::now();
         self.dirty.clear();
@@ -1107,6 +1111,15 @@ impl Presenter {
 
     /// **Every visible copy admitted afresh**, in priority order, the totals counted from
     /// nothing (as every frame did before VINE-PICK); copies no longer visible taken away.
+    ///
+    /// VINE-GRID: the quad cap goes to the nearest copies first, but never at the price of a
+    /// copy further down the order drawn as its plain mark (a whole-voxel cube) while its
+    /// coarsest fine level would fit: each copy is admitted against the cap less what the
+    /// copies after it need at that level (its baked cost; nothing for a copy whose level is
+    /// the plain mark anyway, or not baked yet). When even the coarsest level of every copy
+    /// exceeds the cap, nothing is held back and the nearest win as before. The byte cap
+    /// holds nothing back: copies of one brick share its meshes, so a copy's own coarse
+    /// bytes may never be spent.
     fn admit_all(
         &mut self,
         source: &Arc<Source>,
@@ -1124,7 +1137,19 @@ impl Presenter {
         self.totals = Totals::default();
         pass.quads = 0;
         pass.bytes = 0;
-        for v in visible {
+        let coarse = WORLD - 1;
+        let floor: Vec<u64> = visible.iter().map(|v| {
+            let wanted = v.b.map_or(v.a, |b| v.a.min(b.0));
+            if wanted >= WORLD { 0 } else { self.cost(&(v.brick, v.rev, coarse)) }
+        }).collect();
+        let total: u64 = floor.iter().sum();
+        let hold = total <= pass.qcap;
+        let mut after = if hold { total } else { 0 };
+        for (v, need) in visible.into_iter().zip(floor) {
+            if hold {
+                after -= need;
+                pass.reserve = after;
+            }
             let id = (v.brick, v.lap);
             let before = old.remove(&id);
             let o = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
@@ -1132,6 +1157,7 @@ impl Presenter {
             self.counts.admitted += 1;
             self.record(id, before, o, out);
         }
+        pass.reserve = 0;
         for (_, o) in old {
             self.record_gone(o, out);
         }
@@ -1210,7 +1236,8 @@ impl Presenter {
             // An incomplete replacement and the held mesh may both need space.
             let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
                 if keys().any(|next| next == *k) { 0 } else { *extra });
-            if pass.qcap == 0 || pass.bcap == 0 || pass.quads + q > pass.qcap || pass.bytes + mem + reserve > pass.bcap {
+            if pass.qcap == 0 || pass.bcap == 0 || pass.quads + q + pass.reserve > pass.qcap
+                || pass.bytes + mem + reserve > pass.bcap {
                 if a == v.a && b == v.b { o.demoted += 1; }
                 a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                 b = None;
@@ -1302,7 +1329,7 @@ mod tests {
             let ids: Vec<CopyId> = visible.iter().map(|v| (v.brick, v.lap)).collect();
             let window = self.threads.max(1) * JOBS_PER_WORKER;
             let mut pass = Pass { quads: 0, bytes: 0, qcap, bcap, window, requests: Vec::new(),
-                requested: FxHashSet::default(), reset: false, demoted: false };
+                requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0 };
             let mut out = Picked::default();
             self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
             self.let_go(&mut out);
@@ -1544,6 +1571,39 @@ mod tests {
         assert_eq!(draws.len(), 1);
         assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
         assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (1, 8));
+    }
+
+    /// VINE-GRID: a quad cap the finest levels overrun goes to the nearest copies first, but
+    /// no copy further down is left as its plain mark (the whole-voxel cube at a wall's foot)
+    /// while the coarsest fine level of every copy fits; when even those overrun it, the
+    /// nearest still win.
+    #[test]
+    fn a_binding_quad_cap_coarsens_later_copies_before_leaving_any_plain() {
+        let source = Arc::new(empty_source(Config::default()));
+        let key = |level| ([0; 3], 1, level);
+        let fill = |p: &mut Presenter| {
+            // Finest 4 quads, then 2, then 1: three copies want 12 at the finest, 3 at the coarsest.
+            for (l, n) in [(0, 4), (1, 2), (2, 1)] {
+                p.ready.insert(key(l), Arc::new(vec![[0; 2]; n]));
+                p.costs.insert(key(l), n);
+            }
+        };
+        let three = || vec![copy(0, None), copy(1, None), copy(2, None)];
+        let cap = 8;
+        let mut p = Presenter::default();
+        fill(&mut p);
+        let draws = p.admit(&source, three(), cap, 1 << 20, |_, _| (true, 0));
+        assert_eq!(draws.len(), 3, "a copy was left plain though every coarsest level fits under {cap}");
+        assert_eq!(draws[0].layers[0].as_ref().unwrap().len(), 4, "the nearest copy keeps its finest level");
+        assert!(p.counts.submitted_quads <= cap);
+        assert_eq!(p.counts.copies_by_level[3], 0);
+        // Coarsest levels of 3 over a cap of 2: nothing is held back, the nearest is drawn.
+        let mut p = Presenter::default();
+        fill(&mut p);
+        let draws = p.admit(&source, three(), 2, 1 << 20, |_, _| (true, 0));
+        assert_eq!(draws.len(), 1);
+        assert_eq!(draws[0].origin, copy(0, None).origin);
+        assert!(p.counts.submitted_quads <= 2);
     }
 
     #[test]
