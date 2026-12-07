@@ -181,34 +181,11 @@ pub(crate) fn feeds_first(t: &Larva, a: &crate::Animal, sc: &crate::SpeciesConfi
 }
 
 impl Larva {
-    /// The bellwing's table (LARVA §3, §8).
-    ///
-    /// BW-CYCLE (Wrysk 2026-10-15: "id tune their life cycle around what gives good average
-    /// larval and adult numbers while fitting into the worlds ecology"). The budget
-    /// (`scripts/studies/bw-cycle/bw_budget.py`, `bw_model.py` on the 8-h PROTEIN A/B, m240-480): a
-    /// constant background death took 71 % of larvae and nothing in the cycle rose with
-    /// numbers (bloomcrowns alone could make ~130x the nectar adults drink, the standing leaf is
-    /// ~1500 h of the larvae's eating, and predators saturate), so the lineage sat at R0 ~ 1
-    /// and drifted with every change elsewhere (84, 268, 46, 34 adults). With crowding on
-    /// (BW-CYCLE's steady setting, off by default since Wrysk 2026-10-16) most larval death is
-    /// crowding: lower at low numbers (R0 ~ 2 at today's 34 adults), reaching
-    /// today's 0.55/h near 0.56 larvae/m², so larvae settle near 540 and adults near 90 on
-    /// the wide world (28/d72 against the band's nominal 90). The 4-h period (his) and the 12-h adult life stay: adults die of
-    /// predators and hunger at 4 h median, the lifespan takes 8 % of them.
-    /// Derive the bellwing larval table from `clocks`: 1/8 biological year larval period,
-    /// 1/8 period starvation window, and constant per-period survival/crowding/emergence rates.
-    pub fn bellwing_derived(clocks: cubarium_voxel::weather::EcologyClocks) -> Larva {
-        let period_s = clocks.bio_year_s / 8.0;
-        Larva {
-            period_s,
-            death_per_s: 0.72 / period_s,
-            crowd_death_per_s: 1.6 / period_s,
-            founding_emerge_per_h: 30.0 * (3600.0 / period_s),
-            starve_s: period_s / 8.0,
-            ..Larva::BELLWING
-        }
-    }
-
+    /// **The larva field's reference table**: the bellwing's crown-larva life as it stood
+    /// before BELLWING-LIFE (2026-12-07) retired it. No lineage carries a larva table by
+    /// default now; the field and its eaters stay for a lineage that lives as larvae on a
+    /// host's leaves (the rimling of the 2026-12-03 design note), and the field's tests install
+    /// this table to exercise it.
     pub const BELLWING: Larva = Larva {
         vaulttree_share: 1.0,
         // ECO-C4a (P4, 8-h bio-year, 4-h bellwing adult life): 1-h larval period so adults
@@ -1528,4 +1505,26 @@ impl cubarium_voxel::memory::HeapBytes for LarvaField {
         }
         r.vec(&child(p, "pool"), &self.pool);
     }
+}
+
+/// **Test plumbing** (BELLWING-LIFE): the bellwing as a larva lineage again — the retired
+/// insect life's table ([`Larva::BELLWING`], what the bellwing carried at the default clocks),
+/// its animal rule breeding, no nest — so the larva field's own tests have a lineage to run on.
+/// The game's bellwing has no larvae.
+#[cfg(test)]
+pub(crate) fn insect_life(p: &mut crate::FounderPhysiology) -> Larva {
+    p.larva = Some(Larva::BELLWING);
+    p.nest = None;
+    p.core.reproduction.breeds = true;
+    Larva::BELLWING
+}
+
+/// **Test plumbing** (BELLWING-LIFE): the default config with the bellwing as a larva lineage
+/// ([`insect_life`]), what the larva field's and its eaters' tests ran on before the bellwing's
+/// insect life was retired.
+#[cfg(test)]
+pub(crate) fn insect_config() -> crate::FaunaConfig {
+    let mut c = crate::FaunaConfig::default();
+    insect_life(&mut c.founders[crate::Founder::Bellwing.index()]);
+    c
 }

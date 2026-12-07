@@ -59,7 +59,7 @@ fn flora_config() -> FloraConfig {
 /// Every lineage awake, no ground response, no troop pull; the seedporter catches bellwings,
 /// any perched one under a ceiling well above the scene being prey at rest.
 fn config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     for p in &mut c.founders {
         p.active = crate::Activity::Always;
         p.vigilance = crate::Vigilance::default();
@@ -341,7 +341,7 @@ fn a_seedporter_on_a_ledge_lip_does_not_wait_for_a_bellwing_its_lunge_cannot_rea
 }
 
 fn fauna_replan_s() -> f64 {
-    let replan = FaunaConfig::default().teachers.press_replan_s;
+    let replan = crate::larva::insect_config().teachers.press_replan_s;
     assert!(replan > 0.0 && replan.is_finite(), "fixture: a pressed walk re-plans");
     2.0 * replan.max(1.0)
 }

@@ -811,6 +811,18 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             }
         }
     }
+    // BELLWING-LIFE-FIX: the nesting life's steering, over the light (which would hold a hungry
+    // body at a flower inside a patch it was driven from): a driven-off body flies out of the
+    // patch, a resident flies its chase, a mother flies back to feed her nestlings, a resident
+    // outside its patch flies home. A looming shadow still wins (`nesting::steer_own`).
+    if driven && !fled && flyer && fauna.config.founder(founder).nest.is_some() {
+        if let Some((go, up)) = crate::nesting::steer_own(fauna, view) {
+            actions = go;
+            lift = up;
+            lure = 0.0;
+            src = crate::Steer::Nest;
+        }
+    }
     // The stay-on-food readout: a heuristic body holding still to feed.
     if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
         fauna.claim(move |f| f.ledger_mut().feed_still_ticks_by_founder[founder.index()] += 1);

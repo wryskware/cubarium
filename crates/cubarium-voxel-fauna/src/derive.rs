@@ -50,7 +50,11 @@ pub const fn animal_spec(founder: Founder) -> Option<AnimalSpec> {
             bmr_per_earth_day: 0.045,
             endotherm: false,
             motor_over_upkeep: 3.0,
-            lifespan_bio_years: 0.50,
+            // BELLWING-LIFE (2026-12-07): a nesting adult, not a moth. At 0.5 a female raised
+            // two young in her life (two broods of two a year), one of each sex: replacement
+            // at best, so any loss of young would shrink the lineage below its patches. At 1.0
+            // she raises four and the patches, not her life, hold the numbers.
+            lifespan_bio_years: 1.0,
             growth_life_frac: 0.20,
         }),
         Founder::Seedporter => Some(AnimalSpec {
@@ -275,12 +279,10 @@ mod tests {
                 assert!((b.core.reproduction.birth_interval_s / a.core.reproduction.birth_interval_s - 2.0).abs() <= 1e-12);
             }
         }
-        let bw_a = base.founder(Founder::Bellwing).larva.unwrap();
-        let bw_b = slow_yr.founder(Founder::Bellwing).larva.unwrap();
-        assert!((bw_b.period_s / bw_a.period_s - 2.0).abs() <= 1e-12);
-        assert!((bw_b.starve_s / bw_a.starve_s - 2.0).abs() <= 1e-12);
-        assert!((bw_b.death_per_s / bw_a.death_per_s - 0.5).abs() <= 1e-12);
-        assert!((bw_b.founding_emerge_per_h / bw_a.founding_emerge_per_h - 0.5).abs() <= 1e-12);
+        // BELLWING-LIFE: the nesting table's brood interval is stated in biological years.
+        let bw_a = base.founder(Founder::Bellwing).nest.unwrap();
+        let bw_b = slow_yr.founder(Founder::Bellwing).nest.unwrap();
+        assert!((bw_b.brood_interval_s / bw_a.brood_interval_s - 2.0).abs() <= 1e-12);
 
         let sp_a = base.founder(Founder::Seedporter).nursing;
         let sp_b = slow_yr.founder(Founder::Seedporter).nursing;

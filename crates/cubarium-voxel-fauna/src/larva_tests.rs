@@ -98,8 +98,8 @@ fn flora_config() -> FloraConfig {
 
 /// The bellwing's larva table, adjusted.
 fn with_larva(f: impl Fn(&mut crate::larva::Larva)) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
-    let mut t = c.founders[BW.index()].larva.expect("the bellwing has a larva table");
+    let mut c = crate::larva::insect_config();
+    let mut t = crate::larva::insect_life(&mut c.founders[BW.index()]);
     f(&mut t);
     c.founders[BW.index()].larva = Some(t);
     c
@@ -219,7 +219,7 @@ fn hosted(fauna_config: FaunaConfig) -> (World, Flora, Fauna, (Site, u64), (u64,
 /// + litter + respired; and both layers' own books close through it, emergence included.
 #[test]
 fn the_books_close_every_step_for_organic_mineral_and_energy() {
-    let (world, mut flora, mut fauna, _, _) = hosted(FaunaConfig::default());
+    let (world, mut flora, mut fauna, _, _) = hosted(crate::larva::insect_config());
     layers_close(&fauna, &flora);
     let mut emerged = 0;
     let mut pooled = false;
@@ -561,7 +561,7 @@ fn a_hosts_death_drops_its_larvae_to_litter() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
     let inc = incubation(&fauna);
     put(&mut fauna, LarvaHost::Stand(tree.1), tree.0, None, (15.0, 3.0 * egg, inc + 50.0));
@@ -743,7 +743,7 @@ fn first_loaded_sample_reports_crown_area_and_larvae_outside_colony_reach() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let (site, id) = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
     let host = LarvaHost::Stand(id);
     let n = 11.5;
@@ -834,7 +834,7 @@ fn a_seedporter_larva_bite_carries_n_tissue_mineral_and_lowers_the_count() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
     let inc = incubation(&fauna);
     put(&mut fauna, LarvaHost::Stand(tree.1), tree.0, None, (20.0, 20.0 * egg, inc + 100.0));
@@ -882,13 +882,13 @@ fn a_seedporter_larva_bite_carries_n_tissue_mineral_and_lowers_the_count() {
 /// sight from nearer than its larva sight and not from farther.
 #[test]
 fn a_seedporter_beyond_larva_sight_does_not_see_the_larvae() {
-    let sight = FaunaConfig::default().founder(SP).larva_sight_m;
+    let sight = crate::larva::insect_config().founder(SP).larva_sight_m;
     assert!(sight > 0.0, "the seedporter looks for larvae");
     for (gap, seen) in [(0.6 * sight, true), (1.6 * sight, false)] {
         let world = world(40, 64, 16);
         let mut flora = Flora::new(flora_config());
         let vine = vine(&mut flora, &world);
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
         let inc = incubation(&fauna);
         let root = flora.view().cover.vine(vine.0).expect("the vine").root;
@@ -986,7 +986,7 @@ fn a_bellwing_lays_into_the_field_and_no_juvenile_body_is_made() {
 /// Every lineage awake, no ground response, no troop pull, no bellwing catching: a seedporter
 /// on its own heuristic forages and checks without other pulls.
 fn check_config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     for p in &mut c.founders {
         p.active = crate::Activity::Always;
         p.vigilance = crate::Vigilance::default();
@@ -1161,7 +1161,7 @@ fn seedporter_among_hosts(carcass: bool, ticks: u32) -> (World, Flora, Fauna, u6
 /// of the check).
 #[test]
 fn a_seedporter_eating_near_several_hosts_makes_no_check_walk_and_shuns_nothing() {
-    let press = FaunaConfig::default().teachers.press_replan_s;
+    let press = crate::larva::insect_config().teachers.press_replan_s;
     assert!(press > 0.0, "fixture: the pressed-walk rule is on");
     let ticks = (10.0 * press / DT).ceil() as u32;
     let (_, _, mut fauna, id) = seedporter_among_hosts(true, ticks);
@@ -1320,7 +1320,7 @@ fn founding_cohorts_across_many_hosts_do_not_all_share_one_mother() {
     let world = world(64, 64, 16);
     let mut flora = Flora::new(flora_config());
     let trees = vaulttrees(&mut flora, &world, &[12, 18, 24, 30, 36, 42, 48]);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     assert!(fauna.apply(
         &world,
         Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
