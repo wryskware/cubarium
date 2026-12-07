@@ -3014,6 +3014,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // POSE-PAR: the clock move before this submit, and its figure parts.
+                let f = st.sink.figure_laps;
+                let figs = serde_json::json!({"clocks_ms":f.clocks_ms,"figure_walk_ms":f.walk_ms,"figure_seen_ms":f.seen_ms,
+                    "figure_set_ms":f.set_ms,"figure_pick_ms":f.pick_ms});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), figs) {
+                    m.extend(v);
+                }
                 // FINE-SPIKE: where the fine models' share went this picture.
                 let l = st.sink.fine_laps;
                 let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,

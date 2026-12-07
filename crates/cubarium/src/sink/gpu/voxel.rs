@@ -144,6 +144,16 @@ pub const WORKER_RESERVE: usize = 4;
 /// `StyleFades::draw`) rather than push texels onto the overflow slot.
 const STYLE_FADE_ROOM: usize = 8;
 
+/// POSE-PAR (measurement): a clock move's CPU ms ([`VoxelGpuSink::figure_laps`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FigureLaps {
+    pub clocks_ms: f64,
+    pub walk_ms: f64,
+    pub seen_ms: f64,
+    pub set_ms: f64,
+    pub pick_ms: f64,
+}
+
 /// The knobs `cubarium voxel --sink gpu` takes.
 #[derive(Clone, Debug)]
 pub struct VoxelGpuSinkOptions {
@@ -367,6 +377,14 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     figure_pick: Arc<FigurePick>,
     /// The tick the flat tier last moved its figures at (it moves them at the tick rate).
     figure_tick: Option<u64>,
+    /// POSE-PAR (measurement): the last clock move's CPU ms on the calling thread: the whole
+    /// [`Self::set_clocks`], the figure walk ([`FigureTrack::frame`]), the fine animals' places,
+    /// the figures handed to the renderer, and the pick list.
+    pub(crate) figure_laps: FigureLaps,
+    /// POSE-PAR: the figure walk's helpers (`[figures] pose_threads`), made by the first move
+    /// that wants them, on the thread that moves the figures (the hosted presenter): its
+    /// own CPUs, not the sim's.
+    pose_pool: Option<rayon::ThreadPool>,
     /// GPU milliseconds of the model pass over the frames that drew it, and those frames.
     figure_ms: f64,
     figure_frames: u64,
@@ -552,6 +570,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figure_view: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
+            figure_laps: FigureLaps::default(),
+            pose_pool: None,
             figure_ms: 0.0,
             figure_frames: 0,
             walk_plant_ms: (0.0, 0.0, 0),
@@ -1779,6 +1799,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     fn set_clocks(&mut self, tick: u64, fraction: f64, pose_tick: f64) -> u64 {
+        let clocks_at = Instant::now();
         self.clock_s = (tick as f64 + fraction) / f64::from(cubarium_voxel::TICK_HZ);
         if let Some((preview, start)) = &mut self.weather_preview {
             let hz = f64::from(cubarium_voxel::TICK_HZ);
@@ -1816,6 +1837,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.set_particles(&frame.packet());
         let before_figures = self.renderer.content_version();
         self.move_figures(pose_tick);
+        self.figure_laps.clocks_ms = clocks_at.elapsed().as_secs_f64() * 1e3;
         before_figures
     }
 
@@ -1869,7 +1891,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let keep_seen = keep.clone().filter(|_| logged && size_log);
         track.keep_when_still(still);
         track.keep(keep);
-        let (frame, figures) = track.frame(t, self.figure_highlight, models);
+        // POSE-PAR: the walk split over the presenter's helpers. The calling thread waits in
+        // the pool, so `pose_threads` threads pose in all.
+        let threads = track.config().pose_threads.max(1);
+        if threads > 1 && self.pose_pool.is_none() {
+            self.pose_pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("cubarium-pose-{i}"))
+                .build()
+                .map_err(|e| eprintln!("cubarium: the figure walk's helpers: {e}; posing on one thread"))
+                .ok();
+        }
+        let walk_at = Instant::now();
+        let (frame, figures) = track.frame_on(t, self.figure_highlight, models, self.pose_pool.as_ref(), threads);
+        let seen_at = Instant::now();
+        self.figure_laps.walk_ms = (seen_at - walk_at).as_secs_f64() * 1e3;
         if logged {
             eprintln!("figure_keep posed={} unposed={} grounds={grounds}", frame.figures.len(), track.unposed().len());
             if let Some(k) = keep_seen {
@@ -1891,8 +1927,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // is mid-stride): the unposed figures' places too.
             self.fine_seen.extend(track.unposed().iter().filter_map(|&(id, pos)| Some((id, *rigged.get(&id)?, [pos[0], pos[2]]))));
         }
+        let set_at = Instant::now();
+        self.figure_laps.seen_ms = (set_at - seen_at).as_secs_f64() * 1e3;
         self.renderer.set_figures(frame);
         self.renderer.set_unposed_figures(track.unposed());
+        let pick_at = Instant::now();
+        self.figure_laps.set_ms = (pick_at - set_at).as_secs_f64() * 1e3;
         self.figure_pick = Arc::new(FigurePick {
             s: p.s,
             rise: p.rise,
@@ -1901,6 +1941,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figures,
             voxels,
         });
+        self.figure_laps.pick_ms = pick_at.elapsed().as_secs_f64() * 1e3;
     }
 
     /// PIC-COST: the free camera's `view` of the next picture (bent as the core draws it) and

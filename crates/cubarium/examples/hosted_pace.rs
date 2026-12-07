@@ -280,7 +280,13 @@ fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
     })?;
     eprintln!("hosted_pace: perf record of the presenter thread {tid} for {seconds:.0} s");
     std::process::Command::new("perf")
-        .args(["record", "-q", "-F", "499", "--call-graph", "dwarf,16384", "-t", &tid, "-o"])
+        .arg("record")
+        // POSE-PAR: `CUBARIUM_PACE_PERF_ARGS` replaces the sampling flags (`-F 999 -b`: branch
+        // stacks, where DWARF unwinding fails on this binary).
+        .args(std::env::var("CUBARIUM_PACE_PERF_ARGS").map_or_else(
+            |_| vec!["-F".to_owned(), "499".to_owned(), "--call-graph".to_owned(), "dwarf,16384".to_owned()],
+            |a| a.split_whitespace().map(str::to_owned).collect()))
+        .args(["-q", "-t", &tid, "-o"])
         .arg(out)
         .args(["--", "sleep", &format!("{seconds:.0}")])
         .spawn()
