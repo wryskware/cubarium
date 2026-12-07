@@ -54,7 +54,7 @@ fn a_reader_of_the_listed_slots_misses_no_moved_slot_however_rarely_it_reads() {
     let slices = crate::spread::SliceMap::new(2, 0, wrap);
     let all = candidates();
     let (mut renamed_reads, mut first_moved_reads, mut tail_reads) = (0, 0, 0);
-    for shape in [BloomShape::OFF, BloomShape { target: 2.0, root: 4 }, BloomShape { target: 1.5, root: 8 }] {
+    for shape in [BloomShape::OFF, BloomShape { target: 2.0, root: 4, bunch: 0 }, BloomShape { target: 1.5, root: 8, bunch: 0 }] {
         for every in [1u32, 2, 5, 13] {
             let mut rng = Rng(u64::from(every) * 31 + (shape.target * 10.0) as u64);
             let mut cover = Cover::default();

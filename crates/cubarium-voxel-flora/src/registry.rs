@@ -377,6 +377,10 @@ fn vine_rows() -> Vec<Row> {
             .prov("decision"),
         r("bloom_span_m", "m (a bloom's widest side)", nonneg, "POLLINATION-2: blooms are cut from cubes this wide (the largest power of two voxels within it), so thin cover makes smaller blooms, never wider ones; at or below one voxel every face flowers alone")
             .search(1.0, 4.0),
+        r("bunch_square", "covered faces (a square's side)", nonneg, "FRUIT-BUNCH (Wrysk 2026-12-07: fewer, bigger bunches): a bloom flowers and fruits only as bunches, one in each square of this many faces a side of its wall (and on its least face when it has none of those spots); each bunch makes the nectar and fruit of its share of the bloom's faces; 0: one bunch a bloom")
+            .search(0.0, 8.0),
+        r("bunch_handful", "ordinary bites", nonneg, "FRUIT-BUNCH: an eater's bite at a vine bunch is this many of its ordinary fruit bites (within its gut's room and the bunch's stock)")
+            .search(1.0, 6.0),
         r("fruit_per_face_s", "org-units/s per reference face", nonneg, "long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated")
             .scale(area).evolve().log().grade("C"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired")
