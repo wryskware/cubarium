@@ -217,9 +217,21 @@ impl Source {
         self.dir.join(species.name()).join(format!("s{step:02}-v{variant}-k{state}.fvx"))
     }
 
-    /// Whether the species' models are here (its adult's first file).
-    pub fn has(&self, species: Species) -> bool {
-        self.path(species, 0, 0, 0).is_file()
+    /// Whether the species' models are here and of this world's voxel size (a model's steps
+    /// are the plant library's of its size: another size's would be other plants); the first
+    /// file read for it.
+    pub fn has(&self, species: Species) -> Result<()> {
+        let path = self.path(species, 0, 0, 0);
+        let f = super::fine::read_fvx(&path)?;
+        let world = f64::from(f.voxel_m) * f64::from(f.per_world());
+        ensure!(
+            (world - self.world_voxel_m).abs() < 1e-6 * self.world_voxel_m.max(1e-9),
+            "{} is baked for {:.0} mm voxels, the world's are {:.0} mm",
+            path.display(),
+            world * 1e3,
+            self.world_voxel_m * 1e3
+        );
+        Ok(())
     }
 
     fn read(&self, species: Species, step: u16, variant: u8, state: u8) -> Result<(Vec<ModelCell>, u16, f32)> {

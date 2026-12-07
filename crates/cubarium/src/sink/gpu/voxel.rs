@@ -1153,6 +1153,87 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_shadows = on;
     }
 
+    /// FINE-PLANTS: what the fine plants did on the last frame (`None`: none are drawn fine).
+    pub fn fine_plant_stats(&self) -> Option<crate::voxel::fine_plants::Stats> {
+        self.fine_plants.as_ref().map(|p| p.stats)
+    }
+
+    /// FINE-PLANTS, for captures: this world's volume composed on the GPU as the hosted app's
+    /// is ([`Self::open_feed`]), so its plants are the fed instances the fine plants follow.
+    pub fn open_gpu_world(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
+        self.open_feed(cfg, world)
+    }
+
+    /// FINE-PLANTS, for captures: a fed world's first lists (`world`, `flora`, `fauna` at
+    /// frame-clock `now`, the hosted install's), staged; the encoder that goes on from them.
+    pub fn feed_whole(&mut self, cfg: &VoxelConfig, world: &World, flora: FloraView<'_>, fauna: FaunaView<'_>, now: f64) -> Result<FedCapture> {
+        let view = world.view();
+        let mut fields = feed::FieldDelta::default();
+        feed::FieldFeed::new(feed::shared_pool()).reset_from(&view, &mut fields);
+        let mut encoder = encode::Encoder::new(cfg, self.packer.models.clone().unwrap_or_default())?;
+        encoder.set_pool(Some(feed::shared_pool()));
+        encoder.set_vine_tiles(self.packer.vine_tiles);
+        encoder.set_species_faces(self.packer.species.clone());
+        encoder.set_sparse(false);
+        let whole = encoder.whole(&view, flora, fauna, fields, now);
+        self.feed_styles(&whole);
+        self.stage_fed(&view);
+        self.stage_lists(Box::new(whole));
+        // The core's whole meshes, and the plants, as a fed packet brings them
+        // (`PackSide::feed_meshes`): the pack's work, done here.
+        let mesh = encoder.mesh_prep(&view, world.config().wrap().wrap_z);
+        self.feed_plants_of(&encoder);
+        // The meshes' chunk grid, as a split sets it (`split_with`).
+        let p = self.renderer.params();
+        if let Some(s) = self.split.as_mut() {
+            s.meshes.set_grid((p.width, p.height, p.depth), p.wrap_z);
+        }
+        let mut fed = FedCapture { encoder, mesh, whole_done: None };
+        self.feed_meshes_asked(&mut fed);
+        self.feed_settle()?;
+        Ok(fed)
+    }
+
+    /// FINE-PLANTS, for captures: the core's whole meshes, when it asked for them since they
+    /// were last given (a core made, or remade), as the pack answers (`PackSide::feed_meshes`).
+    pub fn feed_meshes_asked(&mut self, fed: &mut FedCapture) {
+        let asked = self.split().map_or(0, |s| s.whole_asked);
+        if fed.whole_done.is_none_or(|d| asked > d) {
+            fed.whole_done = Some(asked);
+            self.put_whole(Box::new(fed.mesh.whole()));
+        }
+    }
+
+    /// FINE-PLANTS, for captures: `world`, `flora` and `fauna` at frame-clock `now` encoded
+    /// (`encoder` from [`Self::feed_whole`]; the terrain never changes) and taken in (the flip
+    /// and its compose), the world's weather and columns staged beside them.
+    pub fn feed_next(&mut self, fed: &mut FedCapture, world: &World, flora: FloraView<'_>, fauna: FaunaView<'_>, now: f64) -> Result<()> {
+        let view = world.view();
+        let lists = fed.encoder.encode(&view, flora, fauna, feed::FieldDelta::default(), now);
+        self.stage_lists(Box::new(lists));
+        self.feed_plants_of(&fed.encoder);
+        self.feed_meshes_asked(fed);
+        self.stage_fed(&view);
+        self.feed_settle()
+    }
+
+    fn feed_plants_of(&mut self, encoder: &encode::Encoder) {
+        self.packer.fine_bloomcrowns.clear();
+        self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
+        self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
+    }
+
+    fn feed_settle(&mut self) -> Result<()> {
+        self.feed_frame(true)?;
+        let mut frames = 0;
+        while self.feed_withholds() || self.feed_world.as_ref().is_some_and(|f| f.owed_compose()) {
+            self.feed_frame(false)?;
+            frames += 1;
+            anyhow::ensure!(frames < 256, "the GPU world's load or compose does not end");
+        }
+        Ok(())
+    }
+
     /// What the free camera's last frame drew of the fine trial (`None`: no fine pass).
     pub fn fine_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::FineStats> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
@@ -1331,11 +1412,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // models, said once.
             let source = Arc::new(crate::voxel::fine_plants::Source::new(&self.fine_config.plants_dir, self.fine_voxel_m, self.fine_emission));
             self.fine_plant_species = crate::voxel::fine_plants::species_of(&self.fine_config).into_iter().filter(|&s| {
-                let has = source.has(s);
-                if !has {
-                    eprintln!("cubarium: the {}'s fine models are not in {}, drawing it coarse", s.name(), self.fine_config.plants_dir.display());
+                match source.has(s) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("cubarium: the {}'s fine models are unavailable, drawing it coarse: {e:#}", s.name());
+                        false
+                    }
                 }
-                has
             }).collect();
             if !self.fine_plant_species.is_empty() {
                 let c = &self.fine_config;
@@ -2536,6 +2619,14 @@ fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackS
         mirror.packed();
     }
     staged
+}
+
+/// FINE-PLANTS, for captures: a fed world driven on the calling thread
+/// ([`VoxelGpuSink::feed_whole`]): its encoder and its terrain's meshes.
+pub struct FedCapture {
+    pub encoder: encode::Encoder,
+    mesh: cubarium_gpu::wgpu_backend::mesh_core::MeshPrep,
+    whole_done: Option<u64>,
 }
 
 /// Put the sky back where the palette had it, after the founding pulse.
