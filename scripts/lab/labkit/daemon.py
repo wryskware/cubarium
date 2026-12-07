@@ -104,6 +104,14 @@ def gpu_watch_card(task, host):
     return dict(path=amd_sysfs(host, lane), device=":".join(gpu_device_id(lane)))
 
 
+TIMEOUT_LIMIT = "exceeded its time limit"
+
+
+def timeout_limit_reason(task, elapsed_s):
+    return (f"{TIMEOUT_LIMIT}: ran {elapsed_s / 60:.1f} min against its {task.timeout_h * 60:g} min cap "
+            f"(the task's timeout_h; systemd RuntimeMaxSec stopped it): raise timeout_h or split the job")
+
+
 def timing_limit_reason(task):
     return f"timing phase exceeded its {task.timeout_h * 60:g} min cap (timing_max_min / timeout_h)"
 
@@ -1190,12 +1198,17 @@ class Daemon:
         elif task.quick and state != "done" and task.timeout_h \
                 and elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
             state, reason = "failed", quick_limit_reason(task, elapsed)  # systemd's RuntimeMaxSec got there first
+        elif row["launcher"] == "systemd" and state == "cancelled" and task.timeout_h \
+                and timing_elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
+            # RuntimeMaxSec's SIGTERM reaches taskwrap as a cancel; nobody cancelled it (RENDER-OFFDESK:
+            # two render checks read "cancelled" at exactly their 90 min cap).
+            state, reason = "failed", timeout_limit_reason(task, timing_elapsed)
         if reason is None and state != "done":
             reason = f"exit {code}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state, rc=code,
                           finished=rc.get("ended", self.clock()), reason=reason)
         outcome = state if state in ("done", "cancelled") else (
-            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded")) else "failed")
+            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded", TIMEOUT_LIMIT)) else "failed")
         self.history.close(row["job"], row["name"], outcome, reason, rc=rc, state=state)
         if host and host.kind != "local":
             self.cleanup_task(row)
