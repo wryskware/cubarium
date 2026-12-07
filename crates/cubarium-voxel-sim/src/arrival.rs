@@ -6,7 +6,9 @@
 //!   ([`cubarium_voxel_fauna::ArrivalMode`]) no animal lineage is placed at founding. Every
 //!   lineage the founding would have placed (bodies, packs or the egg bank) goes on the
 //!   pending roster with its group: `arrival_group`, or the count the founding would have
-//!   placed. The tree-guard colony (founded per host) is not on it.
+//!   placed. A pack lineage's unit is one group of its `pack.arrival_size` adults (VH-PAIR:
+//!   the Veilhound arrives as one mated pair). The tree-guard colony (founded per host) is
+//!   not on it.
 //! - **The check** ([`check`], once every `check_days` world days from
 //!   [`crate::Sim::step`]): production is metered from the plant layer's cumulative
 //!   ledger over the interval since the last check ([`Meter`]), so it is the last day's
@@ -114,11 +116,13 @@ pub fn on_roster(phys: &FounderPhysiology) -> bool {
     matches!(phys.founding, Founding::Bodies | Founding::Pack | Founding::Clutches)
 }
 
-/// A group of `units` (bodies, packs or clutches) in bodies.
+/// A group of `units` (bodies, packs or clutches) in bodies. A pack that arrives is its
+/// table's [`cubarium_voxel_fauna::Pack::arrival_bodies`] (VH-PAIR: the Veilhound's 2, a
+/// mated pair), not the founding `pack_size`.
 pub fn group_bodies(phys: &FounderPhysiology, b: &Budget, units: usize) -> f64 {
     units as f64
         * match phys.founding {
-            Founding::Pack => phys.pack.map_or(1, |k| k.pack_size) as f64,
+            Founding::Pack => phys.pack.map_or(1, |k| k.arrival_bodies()) as f64,
             Founding::Clutches => b.per_event,
             _ => 1.0,
         }

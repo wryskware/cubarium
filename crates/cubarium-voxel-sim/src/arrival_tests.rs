@@ -96,12 +96,14 @@ fn production_is_the_counters_growth_scaled_to_a_year() {
     assert_eq!(Production::between(&a, &a, 28_800.0).foliage[2], 0.0);
 }
 
-/// A larger group needs more: the group in bodies follows the founding mode.
+/// A larger group needs more: the group in bodies follows the founding mode. A pack that
+/// arrives is its table's `arrival_size` adults (VH-PAIR), not the founding `pack_size`.
 #[test]
 fn a_group_counts_packs_and_clutches_in_bodies() {
-    let cfg = FaunaConfig::default();
+    let mut cfg = FaunaConfig::default();
+    cfg.founders[Founder::Chorister.index()].pack.as_mut().expect("a pack table").arrival_size = 3;
     let pack = cfg.founder(Founder::Chorister);
-    let size = pack.pack.map_or(1, |k| k.pack_size) as f64;
+    let size = 3.0;
     let b = budget(1.0, 0.0, 0.0, 1.0);
     assert!(close(arrival::group_bodies(pack, &b, 2), 2.0 * size));
     let eggs = Budget { per_event: 6.0, ..b };
@@ -410,4 +412,129 @@ fn every_lineage_a_veilhounds_readiness_counts_fits_a_grown_packs_window() {
         let grown = p.size(p.core.body_max) * p.adult_size_window_factor.max(1.0);
         assert!(grown <= window, "{q:?} grown {grown} outside a full pack's window {window}");
     }
+}
+
+/// **VH-PAIR** (Wrysk 2026-12-07, "a pair is fine"): with the shipped arrival knobs the
+/// Veilhound's group is one group (`arrival_group` 1) of `pack.arrival_size` 2 adults, and
+/// readiness tests the pair's need, two bodies' (a quarter of the 8 bodies two packs of 4
+/// were). The fixture: the Veilhound alone on the roster (founding count 1, as the 512 preset
+/// now says), its table the frondgrazer alone, no young of its own, its costs scaled so that
+/// one hound needs 1.4 grown frondgrazers' yield. Two grown frondgrazers (2 against the pair's
+/// 2.8) do not carry it; a third does (3 against 2.8; the old 8 bodies would have needed
+/// 11.2). The pair that arrives is unrelated, each other's mate at full strength, one
+/// founding odour, one den, and it marks its ground. While it lives, no second group arrives
+/// however much prey stands, re-arrival on or off.
+#[test]
+fn the_veilhound_arrives_as_one_mated_pair_when_the_pairs_need_is_covered() {
+    use cubarium_voxel_fauna::bonds::BondKind;
+    use cubarium_voxel_fauna::{Command, Fauna, StartingStores};
+    let vh = Founder::Chorister;
+    let grazer = Founder::Browser;
+    let mut cfg = FaunaConfig::default();
+    for f in Founder::ALL {
+        cfg.founders[f.index()].founding_count = 0;
+    }
+    cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+    cfg.founding.arrival.sustain_days = 0.0;
+    cfg.founding.arrival.rearrive = true;
+    cfg.founding.reference_land_m2 = 0.0;
+    let shipped = *cfg.founder(vh);
+    assert_eq!(shipped.arrival_group, 1, "the shipped group is one group");
+    assert_eq!(shipped.pack.expect("a pack table").arrival_size, 2, "the shipped arriving group is a pair");
+    {
+        let p = &mut cfg.founders[vh.index()];
+        p.founding_count = 1;
+        p.core.reproduction.breeds = false;
+        p.catch_bellwings = false;
+        let h = p.hunter.as_mut().expect("the Veilhound hunts");
+        h.prey = [false; Founder::COUNT];
+        h.prey[grazer.index()] = true;
+        h.prey_min_body_ratio = 0.0;
+    }
+    // One grown frondgrazer's yearly yield to the hunter, and one hound's need, by hand.
+    let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+    let clocks = world.config().ecology_clocks();
+    let share = cfg.founding.arrival.hunter_take_share;
+    let gb = arrival::budget(grazer, cfg.founder(grazer), &clocks, &cfg.founding.arrival);
+    let y1 = share * crate::pyramid::prey_yield(1.0, gb.young, gb.carcass, 1.0);
+    assert!(y1 > 0.0, "fixture: a grown frondgrazer yields");
+    let one_hound = |cfg: &FaunaConfig| {
+        let p = cfg.founder(vh);
+        let b = arrival::budget(vh, p, &clocks, &cfg.founding.arrival);
+        assert_eq!(b.young_cost, 0.0, "fixture: no young");
+        crate::pyramid::swallowed_need(b.spend, 0.0, p.yield_for(Food::Carrion))
+    };
+    let s = 1.4 * y1 / one_hound(&cfg);
+    cfg.founders[vh.index()].core.maintenance_per_s *= s;
+    cfg.founders[vh.index()].motor_respiration_per_s *= s;
+    let n1 = one_hound(&cfg);
+    assert!(close(n1, 1.4 * y1), "fixture: one hound needs 1.4 frondgrazers: {n1} vs {y1}");
+
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    let mut fauna = Fauna::new(cfg);
+    crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+    let r = *fauna.arrivals().of(vh);
+    assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 1, 1), "{r:?}");
+    assert!(close(r.group_bodies, 2.0), "the group is two bodies: {r:?}");
+    let hounds = |fauna: &Fauna| -> Vec<u64> { fauna.view().animals.iter().filter(|a| a.founder == Some(vh)).map(|a| a.id).collect() };
+    assert!(hounds(&fauna).is_empty(), "fixture: no Veilhound at founding by capacity");
+    let place = |world: &cubarium_voxel::World, fauna: &mut Fauna, xs: &[i64]| {
+        for &x in xs {
+            let c = Command::IntroduceFounder { x, z: 2, founder: grazer, stores: StartingStores::FULL, heading_rad: 0.0 };
+            assert!(fauna.apply(world, c), "fixture: a frondgrazer placed at {x}");
+        }
+    };
+    let check = |world: &cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora, fauna: &mut Fauna| {
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(world));
+        arrival::check(world, flora, fauna);
+        *fauna.arrivals().of(vh)
+    };
+
+    place(&world, &mut fauna, &[8, 24]);
+    let two = check(&world, &mut flora, &mut fauna);
+    assert!(close(two.supply_kg_yr, 2.0 * y1), "two grown frondgrazers: {two:?}");
+    assert!(close(two.need_kg_yr, 2.0 * n1), "the need is the pair's: {two:?}");
+    assert_eq!((two.state, two.ready_checks), (ArrivalState::Pending, 0), "2 does not carry 2.8: {two:?}");
+    assert!(hounds(&fauna).is_empty(), "nothing arrives before the pair's need is covered");
+
+    place(&world, &mut fauna, &[40]);
+    let three = check(&world, &mut flora, &mut fauna);
+    assert!(three.supply_kg_yr < 8.0 * n1, "fixture: the old 8-body group would not have been carried: {three:?}");
+    assert_eq!(three.state, ArrivalState::Arrived, "3 carries 2.8: {three:?}");
+    assert_eq!((three.arrived_units, three.arrived_bodies), (1, 2), "{three:?}");
+    let pair = hounds(&fauna);
+    assert_eq!(pair.len(), 2, "one pair stands: {pair:?}");
+    let (a, b) = (pair[0], pair[1]);
+    assert_eq!(fauna.relatedness(a, b), Some(0.0), "the pair is unrelated");
+    for (me, other) in [(a, b), (b, a)] {
+        let bonds = fauna.bonds_of(me);
+        assert_eq!(bonds.len(), 1, "{me}: a pair knows only its mate: {bonds:?}");
+        assert_eq!((bonds[0].peer, bonds[0].kind), (other, BondKind::Mate), "{me}: {bonds:?}");
+        assert!(bonds[0].strength > 0.99, "{me}: a full tie: {bonds:?}");
+    }
+    let (oa, ob) = (fauna.odour_of(a), fauna.odour_of(b));
+    assert!(oa.is_some() && oa == ob, "one shared odour: {oa:?} {ob:?}");
+    assert_eq!(oa.and_then(|o| o.key()), Some(cubarium_voxel_fauna::FOUNDING_GROUP_TAG | a), "the founding key of the first member");
+    let den = fauna.den_of(a);
+    assert!(den.is_some() && den == fauna.den_of(b), "one den: {den:?} {:?}", fauna.den_of(b));
+
+    // No second group while they live, however much prey stands.
+    place(&world, &mut fauna, &[4, 12, 16, 20, 28, 32, 36, 44, 48, 52]);
+    for _ in 0..3 {
+        let again = check(&world, &mut flora, &mut fauna);
+        assert_eq!((again.state, again.arrived_units), (ArrivalState::Arrived, 1), "{again:?}");
+        assert_eq!(hounds(&fauna), pair, "no second group arrives");
+    }
+
+    // The arrived pair marks its den's ground (only a hound with a mate marks).
+    let den = den.expect("a den");
+    let mut marked = false;
+    for _ in 0..40 {
+        fauna.step_with(&world, &mut flora, 1);
+        if !fauna.fresh_markers_at(vh, den, &world.view()).is_empty() {
+            marked = true;
+            break;
+        }
+    }
+    assert!(marked, "the pair marked its den's ground");
 }

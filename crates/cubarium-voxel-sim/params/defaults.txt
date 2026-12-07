@@ -341,6 +341,7 @@ fauna.founders.bellwing.nursing.nurse_rate_per_s	0.0
 fauna.founders.bellwing.nursing.nurse_reserve_floor	0.0
 fauna.founders.bellwing.nursing.weaning_age_s	0.0
 fauna.founders.bellwing.organ_structure_fraction	0.1
+fauna.founders.bellwing.pack.arrival_size	(absent)
 fauna.founders.bellwing.pack.breed_reserve_fraction	(absent)
 fauna.founders.bellwing.pack.chase_give_up_s	(absent)
 fauna.founders.bellwing.pack.close_in_m	(absent)
@@ -918,6 +919,7 @@ fauna.founders.capgnawer.nursing.nurse_rate_per_s	0.0
 fauna.founders.capgnawer.nursing.nurse_reserve_floor	0.0
 fauna.founders.capgnawer.nursing.weaning_age_s	0.0
 fauna.founders.capgnawer.organ_structure_fraction	0.05
+fauna.founders.capgnawer.pack.arrival_size	(absent)
 fauna.founders.capgnawer.pack.breed_reserve_fraction	(absent)
 fauna.founders.capgnawer.pack.chase_give_up_s	(absent)
 fauna.founders.capgnawer.pack.close_in_m	(absent)
@@ -1229,7 +1231,7 @@ fauna.founders.chorister.amphibious.water_wander_leg_m	(absent)
 fauna.founders.chorister.amphibious.wet_ground_s	(absent)
 fauna.founders.chorister.armour	0.0
 fauna.founders.chorister.arrival_effort	1.48
-fauna.founders.chorister.arrival_group	0
+fauna.founders.chorister.arrival_group	1
 fauna.founders.chorister.bite_spill_fraction	0.0
 fauna.founders.chorister.bowel.age_drop	0.3
 fauna.founders.chorister.bowel.capacity_x	3.0
@@ -1495,6 +1497,7 @@ fauna.founders.chorister.nursing.nurse_rate_per_s	0.0
 fauna.founders.chorister.nursing.nurse_reserve_floor	0.0
 fauna.founders.chorister.nursing.weaning_age_s	0.0
 fauna.founders.chorister.organ_structure_fraction	0.1
+fauna.founders.chorister.pack.arrival_size	2
 fauna.founders.chorister.pack.breed_reserve_fraction	0.6
 fauna.founders.chorister.pack.chase_give_up_s	20.0
 fauna.founders.chorister.pack.close_in_m	2.5
@@ -2072,6 +2075,7 @@ fauna.founders.colonist.nursing.nurse_rate_per_s	0.0
 fauna.founders.colonist.nursing.nurse_reserve_floor	0.0
 fauna.founders.colonist.nursing.weaning_age_s	0.0
 fauna.founders.colonist.organ_structure_fraction	0.1
+fauna.founders.colonist.pack.arrival_size	(absent)
 fauna.founders.colonist.pack.breed_reserve_fraction	(absent)
 fauna.founders.colonist.pack.chase_give_up_s	(absent)
 fauna.founders.colonist.pack.close_in_m	(absent)
@@ -2649,6 +2653,7 @@ fauna.founders.colony.nursing.nurse_rate_per_s	0.0
 fauna.founders.colony.nursing.nurse_reserve_floor	0.0
 fauna.founders.colony.nursing.weaning_age_s	0.0
 fauna.founders.colony.organ_structure_fraction	0.05
+fauna.founders.colony.pack.arrival_size	(absent)
 fauna.founders.colony.pack.breed_reserve_fraction	(absent)
 fauna.founders.colony.pack.chase_give_up_s	(absent)
 fauna.founders.colony.pack.close_in_m	(absent)
@@ -3226,6 +3231,7 @@ fauna.founders.frondgrazer.nursing.nurse_rate_per_s	0.0
 fauna.founders.frondgrazer.nursing.nurse_reserve_floor	0.0
 fauna.founders.frondgrazer.nursing.weaning_age_s	0.0
 fauna.founders.frondgrazer.organ_structure_fraction	0.1
+fauna.founders.frondgrazer.pack.arrival_size	(absent)
 fauna.founders.frondgrazer.pack.breed_reserve_fraction	(absent)
 fauna.founders.frondgrazer.pack.chase_give_up_s	(absent)
 fauna.founders.frondgrazer.pack.close_in_m	(absent)
@@ -3803,6 +3809,7 @@ fauna.founders.lanternjaw.nursing.nurse_rate_per_s	0.0
 fauna.founders.lanternjaw.nursing.nurse_reserve_floor	0.0
 fauna.founders.lanternjaw.nursing.weaning_age_s	0.0
 fauna.founders.lanternjaw.organ_structure_fraction	0.1
+fauna.founders.lanternjaw.pack.arrival_size	(absent)
 fauna.founders.lanternjaw.pack.breed_reserve_fraction	(absent)
 fauna.founders.lanternjaw.pack.chase_give_up_s	(absent)
 fauna.founders.lanternjaw.pack.close_in_m	(absent)
@@ -4380,6 +4387,7 @@ fauna.founders.littershredder.nursing.nurse_rate_per_s	0.0
 fauna.founders.littershredder.nursing.nurse_reserve_floor	0.0
 fauna.founders.littershredder.nursing.weaning_age_s	0.0
 fauna.founders.littershredder.organ_structure_fraction	0.05
+fauna.founders.littershredder.pack.arrival_size	(absent)
 fauna.founders.littershredder.pack.breed_reserve_fraction	(absent)
 fauna.founders.littershredder.pack.chase_give_up_s	(absent)
 fauna.founders.littershredder.pack.close_in_m	(absent)
@@ -4957,6 +4965,7 @@ fauna.founders.loftstrider.nursing.nurse_rate_per_s	0.0
 fauna.founders.loftstrider.nursing.nurse_reserve_floor	0.0
 fauna.founders.loftstrider.nursing.weaning_age_s	0.0
 fauna.founders.loftstrider.organ_structure_fraction	0.1
+fauna.founders.loftstrider.pack.arrival_size	(absent)
 fauna.founders.loftstrider.pack.breed_reserve_fraction	(absent)
 fauna.founders.loftstrider.pack.chase_give_up_s	(absent)
 fauna.founders.loftstrider.pack.close_in_m	(absent)
@@ -5534,6 +5543,7 @@ fauna.founders.ripple-snail.nursing.nurse_rate_per_s	0.0
 fauna.founders.ripple-snail.nursing.nurse_reserve_floor	0.0
 fauna.founders.ripple-snail.nursing.weaning_age_s	0.0
 fauna.founders.ripple-snail.organ_structure_fraction	0.05
+fauna.founders.ripple-snail.pack.arrival_size	(absent)
 fauna.founders.ripple-snail.pack.breed_reserve_fraction	(absent)
 fauna.founders.ripple-snail.pack.chase_give_up_s	(absent)
 fauna.founders.ripple-snail.pack.close_in_m	(absent)
@@ -6111,6 +6121,7 @@ fauna.founders.seedporter.nursing.nurse_rate_per_s	0.00014423076923076922
 fauna.founders.seedporter.nursing.nurse_reserve_floor	0.25
 fauna.founders.seedporter.nursing.weaning_age_s	5760.0
 fauna.founders.seedporter.organ_structure_fraction	0.1
+fauna.founders.seedporter.pack.arrival_size	(absent)
 fauna.founders.seedporter.pack.breed_reserve_fraction	(absent)
 fauna.founders.seedporter.pack.chase_give_up_s	(absent)
 fauna.founders.seedporter.pack.close_in_m	(absent)
