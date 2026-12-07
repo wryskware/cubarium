@@ -961,6 +961,9 @@ pub struct HostedStats {
     pub vram_bytes: u64,
     pub vram_frame: u64,
     pub vram_peak_bytes: u64,
+    /// VRAM-GROW: the allocator's reserved bytes at the same sample (its memory blocks, live
+    /// or not): what the driver holds for it beyond `vram_bytes`.
+    pub vram_reserved_bytes: u64,
 }
 
 /// RF-VRAM: free frames between the VRAM samples ([`HostedStats::vram_bytes`]): about a
@@ -3050,6 +3053,7 @@ impl Shared {
                     s.vram_frame = s.free_frames;
                     let report = st.sink.gpu.device.generate_allocator_report();
                     s.vram_bytes = report.as_ref().map_or(0, |r| r.total_allocated_bytes);
+                    s.vram_reserved_bytes = report.as_ref().map_or(0, |r| r.total_reserved_bytes);
                     s.vram_peak_bytes = s.vram_peak_bytes.max(s.vram_bytes);
                     if let Some(r) = &report {
                         vram_labels(r);
