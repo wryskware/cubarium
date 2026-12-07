@@ -3413,7 +3413,32 @@ fn figure_sight(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (min_p
     // A perspective ray steps `dir_x` a pixel at unit view depth; parallel rays step their
     // origin `origin_x` a pixel, everywhere (`mesh_core::px_reach`).
     let (step, flat) = (len(view.rays.dir_x), len(view.rays.origin_x));
+    // The side and near planes from the view-projection's rows (clip x and y in -w..w, wgpu's
+    // z in 0..w): left, right, bottom, top, near; each scaled to a unit normal.
+    let m = view.view_proj;
+    let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]].map(f64::from);
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let planes = [
+        std::array::from_fn(|i| r3[i] + r0[i]),
+        std::array::from_fn(|i| r3[i] - r0[i]),
+        std::array::from_fn(|i| r3[i] + r1[i]),
+        std::array::from_fn(|i| r3[i] - r1[i]),
+        r2,
+    ]
+    .into_iter()
+    .filter_map(|p: [f64; 4]| {
+        let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        (n > 0.0).then(|| p.map(|v| v / n))
+    })
+    .collect::<Vec<_>>();
+    // A development switch for A/B timings: `CUBARIUM_FIGURE_KEEP_PLANES=0` leaves the plane
+    // test out (the copies' grounds alone, as before POSE-FAR).
+    static PLANES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let planes = if *PLANES.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_PLANES").map_or(true, |v| v != "0")) { planes } else { Vec::new() };
+    let b = view.bend;
     crate::voxel::figure::FigureSight {
+        planes,
+        bend: [b.at[0], b.at[1], if b.is_flat() { 0.0 } else { b.k }, b.flat].map(f64::from),
         eye: view.eye.map(f64::from),
         forward: view.forward.map(f64::from),
         focal_px: if step > 0.0 { 1.0 / step } else { 0.0 },
@@ -3442,7 +3467,7 @@ fn figure_size_table(
         rows.entry(name.clone()).or_default()[bin] += 1;
         rows.entry("all".into()).or_default()[bin] += 1;
     }
-    let mut out = String::from("figure_sizes px: <0.5 <1 <1.5 <2 <3 <4 <6 <8 <16 <32 >=32 shadow-only");
+    let mut out = String::from("figure_sizes px: <0.5 <1 <1.5 <2 <3 <4 <6 <8 <16 <32 >=32 not-in-view");
     for (name, n) in rows {
         out.push_str(&format!("\nfigure_sizes {name}: {}", n.map(|v| v.to_string()).join(" ")));
     }

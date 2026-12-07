@@ -1858,13 +1858,21 @@ pub struct FigureKeep {
     pub sight: Option<FigureSight>,
 }
 
-/// POSE-FAR: **how many pixels a body spans in the picture**, and how few leave it out: a body
-/// whose every drawn copy is smaller than [`FigureSight::min_px`] across (its sphere's
-/// diameter at its nearest point) is too small for the life pass to show, so it is not posed
-/// (nor drawn), and one whose shadow is smaller than [`FigureSight::shadow_min_px`] is not
-/// posed for its shadow.
+/// POSE-FAR: **where the picture looks and how many pixels a body spans in it**: a copy of a
+/// body whose sphere (widened by the keep's margin) lies wholly outside one of the view's side
+/// or near planes, where the picture draws it (lowered by HORIZON's bend), is not in view, nor
+/// is a shadow whose whole fall from its caster lies so; a body whose every copy in view is
+/// smaller than [`FigureSight::min_px`] across (its sphere's diameter at its nearest point) is
+/// too small for the life pass to show, so it is not posed (nor drawn), and one whose shadow is
+/// smaller than [`FigureSight::shadow_min_px`] is not posed for its shadow.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureSight {
+    /// The view's side and near planes as the picture draws the world: `[a, b, c, d]` with
+    /// `(a, b, c)` unit and `a x + b y + c z + d >= 0` inside. Empty: no plane test.
+    pub planes: Vec<[f64; 4]>,
+    /// HORIZON's bend, `[at x, at z, k, flat]`: a point `g` voxels over the ground from `at` is
+    /// drawn `k (g - flat)^2` lower past `flat` (k 0: flat).
+    pub bend: [f64; 4],
     /// The eye (a parallel view: any point on its ray plane), voxels.
     pub eye: [f64; 3],
     /// The view's forward axis (unit): view depth is `forward . (p - eye)`.
@@ -1889,6 +1897,34 @@ impl FigureSight {
         }
         let depth = (0..3).map(|i| self.forward[i] * (c[i] - self.eye[i])).sum::<f64>() - reach;
         if depth <= 1.0e-3 { f64::INFINITY } else { 2.0 * body * self.focal_px / depth }
+    }
+
+    /// Where the picture draws world point `p`: lowered by the bend.
+    pub fn drawn(&self, p: [f64; 3]) -> [f64; 3] {
+        let [ax, az, k, flat] = self.bend;
+        if !(k > 0.0) {
+            return p;
+        }
+        let e = ((p[0] - ax).hypot(p[2] - az) - flat).max(0.0);
+        [p[0], p[1] - k * e * e, p[2]]
+    }
+
+    /// How far drawn point `q` is inside `plane` (negative: outside), voxels.
+    fn inside(plane: &[f64; 4], q: [f64; 3]) -> f64 {
+        plane[0] * q[0] + plane[1] * q[1] + plane[2] * q[2] + plane[3]
+    }
+
+    /// Whether a sphere `r` round world point `c` can be in the picture.
+    pub fn sees(&self, c: [f64; 3], r: f64) -> bool {
+        let q = self.drawn(c);
+        self.planes.iter().all(|pl| Self::inside(pl, q) >= -r)
+    }
+
+    /// Whether anything within `r` of the segment from world point `a` to `b` can be in the
+    /// picture (conservative: unless both ends are outside one plane).
+    pub fn sees_between(&self, a: [f64; 3], b: [f64; 3], r: f64) -> bool {
+        let (qa, qb) = (self.drawn(a), self.drawn(b));
+        self.planes.iter().all(|pl| Self::inside(pl, qa) >= -r || Self::inside(pl, qb) >= -r)
     }
 }
 
@@ -1922,7 +1958,11 @@ impl FigureKeep {
         for &([x0, x1], [z0, z1]) in &self.grounds {
             for x in copies(c[0], x0 - rm, x1 + rm, width) {
                 for z in copies(c[2], z0 - rm, z1 + rm, depth) {
-                    let px = self.sight.as_ref().map_or(f64::INFINITY, |s| s.px([x, c[1], z], r, body));
+                    let p = [x, c[1], z];
+                    if self.sight.as_ref().is_some_and(|s| !s.sees(p, rm)) {
+                        continue;
+                    }
+                    let px = self.sight.as_ref().map_or(f64::INFINITY, |s| s.px(p, r, body));
                     best = Some(best.map_or(px, |b| b.max(px)));
                 }
             }
@@ -1955,8 +1995,14 @@ impl FigureKeep {
             let ([x0, x1], [z0, z1]) = (span(x, a), span(z, b));
             for fx in copies(px, x0 - ex, x1 + ex, width) {
                 for fz in copies(pz, z0 - ez, z1 + ez, depth) {
+                    let caster = [c[0] + (fx - px), c[1], c[2] + (fz - pz)];
+                    // Its fall: from the caster down the light to below the lowest ground.
+                    let fall = (c[1] - y0).max(0.0);
+                    let low = [caster[0] - fall * a, y0, caster[2] - fall * b];
+                    if self.sight.as_ref().is_some_and(|s| !s.sees_between(caster, low, rm * stretch)) {
+                        continue;
+                    }
                     let size = self.sight.as_ref().map_or(f64::INFINITY, |s| {
-                        let caster = [c[0] + (fx - px), c[1], c[2] + (fz - pz)];
                         s.px(caster, r, body * stretch).max(s.px([fx, 0.0, fz], r, body * stretch))
                     });
                     best = Some(best.map_or(size, |b| b.max(size)));
@@ -2798,7 +2844,7 @@ mod tests {
     /// POSE-FAR: a sight looking along `forward` from `eye`, `focal_px` pixels a voxel at unit
     /// depth, leaving out bodies under `min_px` across and shadows under `shadow_min_px`.
     fn sight(eye: [f64; 3], forward: [f64; 3], focal_px: f64, min_px: f64, shadow_min_px: f64) -> Option<FigureSight> {
-        Some(FigureSight { eye, forward, focal_px, flat_px: 0.0, min_px, shadow_min_px })
+        Some(FigureSight { eye, forward, focal_px, flat_px: 0.0, min_px, shadow_min_px, ..FigureSight::default() })
     }
 
     /// POSE-FAR: a body 1 voxel round (reach 1) at view depth 100 has its nearest point 99
@@ -2875,6 +2921,62 @@ mod tests {
         assert_eq!(at(f).view_px(c, 1.0, 1.0, 256.0, 0.0), None, "out of view");
         assert!(at(f * 1.01).keeps(c, 1.0, 1.0, 256.0, 0.0));
         assert!(!at(f * 0.99).keeps(c, 1.0, 1.0, 256.0, 0.0));
+    }
+
+    /// POSE-FAR: inside a copy's ground but wholly outside a side plane of the view (beyond its
+    /// own reach and the margin) a body is not in view; within them it is. One plane, x >= 12
+    /// (`[1, 0, 0, -12]`), margin 4, reach 1 (5 in all): x 6.5 is 5.5 out (not kept), x 7.5 is
+    /// 4.5 out (kept); the light straight down, its shadow is as far out.
+    #[test]
+    fn a_body_outside_a_side_plane_by_more_than_its_reach_and_margin_is_not_in_view() {
+        let k = FigureKeep {
+            sight: Some(FigureSight { planes: vec![[1.0, 0.0, 0.0, -12.0]], focal_px: 1.0e6, ..FigureSight::default() }),
+            ..keep([0.0, 1.0, 0.0], 4.0, Vec::new())
+        };
+        let r = 1.0;
+        assert!(!k.keeps([6.5, 1.0, 15.0], r, r, 256.0, 0.0), "5.5 outside");
+        assert!(k.keeps([7.5, 1.0, 15.0], r, r, 256.0, 0.0), "4.5 outside");
+        assert!(k.keeps([15.0, 1.0, 15.0], r, r, 256.0, 0.0), "inside");
+        // The same body a lap round (x 6.5 + 256) is the same body: not kept either.
+        assert!(!k.keeps([262.5, 1.0, 15.0], r, r, 256.0, 0.0));
+    }
+
+    /// POSE-FAR: the plane test is of where the picture draws a body, lowered by the bend. A
+    /// floor plane y >= 0 (`[0, 1, 0, 0]`), margin 4: a body at y 10 is drawn 100 lower when it
+    /// is 20 voxels over the ground past a bend k 1 / 4 measured from x 15 z 15 flat for 0
+    /// (k e^2 = 100): drawn at y -90, outside; with no bend it is inside.
+    #[test]
+    fn the_plane_test_is_of_where_the_bend_draws_a_body() {
+        let sight = |k: f64| FigureSight { planes: vec![[0.0, 1.0, 0.0, 0.0]], bend: [15.0, 15.0, k, 0.0], focal_px: 1.0e6, ..FigureSight::default() };
+        let wide = |k: f64| FigureKeep { grounds: vec![([0.0, 60.0], [0.0, 60.0])], sight: Some(sight(k)), ..keep([0.0, 1.0, 0.0], 4.0, Vec::new()) };
+        assert_eq!(sight(0.25).drawn([35.0, 10.0, 15.0]), [35.0, -90.0, 15.0]);
+        assert!(!wide(0.25).keeps([35.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "bent out of view");
+        assert!(wide(0.0).keeps([35.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "flat: in view");
+        assert!(wide(0.25).keeps([15.0, 10.0, 15.0], 1.0, 1.0, 256.0, 0.0), "at the bend's centre: not lowered");
+    }
+
+    /// POSE-FAR: a caster outside the view's planes is kept while its shadow's fall crosses
+    /// into the view, and not once the whole fall lies outside one plane. One plane x <= 10
+    /// (`[-1, 0, 0, 10]`), light from +x at 45 degrees (the fall runs toward -x as it drops,
+    /// to y -4: the margin below the ground), margin 4, reach 1 (stretch 2: 10 voxels round
+    /// the fall): a caster at x 33 y 12 falls to x 17, 7 outside: kept; at x 23 y 2 (inside the
+    /// ground's range, outside the plane) to x 17: kept; at x 30 y 2 to x 24, 14 outside: not,
+    /// though its footprint (x 28) is inside the grounds' reach.
+    #[test]
+    fn a_caster_out_of_view_is_kept_while_its_shadows_fall_crosses_into_it() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let k = FigureKeep {
+            grounds: vec![([0.0, 20.0], [10.0, 20.0])],
+            sight: Some(FigureSight { planes: vec![[-1.0, 0.0, 0.0, 10.0]], focal_px: 1.0e6, ..FigureSight::default() }),
+            ..keep([s, s, 0.0], 4.0, Vec::new())
+        };
+        assert_eq!(k.view_px([33.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "out of view itself");
+        assert!(k.keeps([33.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert_eq!(k.view_px([23.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "outside the plane");
+        assert!(k.keeps([23.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert!(!k.keeps([30.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        let grounds_only = FigureKeep { sight: None, ..k.clone() };
+        assert!(grounds_only.keeps([30.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), "the grounds alone keep it");
     }
 
     /// POSE-FAR: a followed (or highlighted) animal far too small to see is still posed in
