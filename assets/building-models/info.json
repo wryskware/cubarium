@@ -1,0 +1,1372 @@
+{
+ "models": [
+  {
+   "name": "store-tech-a",
+   "title": "Cargo pods",
+   "idea": "the landing's own fabricated supply containers, stacked and reused as the store, a small tote of fruit open beside; assumes the ship brought them and that a store is opened at a hatch",
+   "subject": "store",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 store A (cargo pods)",
+   "lo": [
+    0,
+    0,
+    -2
+   ],
+   "hi": [
+    132,
+    101,
+    65
+   ],
+   "size_voxels": [
+    132,
+    101,
+    67
+   ],
+   "size_m": [
+    1.031,
+    0.789,
+    0.523
+   ],
+   "world_cells": [
+    9,
+    7,
+    6
+   ],
+   "cells_lo": [
+    0,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    9,
+    7,
+    5
+   ],
+   "voxels": 472515,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 4252767
+  },
+  {
+   "name": "store-wood-a",
+   "title": "Lean-to shed",
+   "idea": "an open-fronted plank shed on corner posts under a sloping board roof, sacks, logs and stone inside and a shelf of food; assumes local timber and that the store is a place stock is set down in",
+   "subject": "store",
+   "make": "wood",
+   "letter": "a",
+   "parent": "round 1 store B (timber lean-to shed)",
+   "lo": [
+    -16,
+    0,
+    -18
+   ],
+   "hi": [
+    144,
+    152,
+    112
+   ],
+   "size_voxels": [
+    160,
+    152,
+    130
+   ],
+   "size_m": [
+    1.25,
+    1.188,
+    1.016
+   ],
+   "world_cells": [
+    10,
+    10,
+    9
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    9,
+    10,
+    7
+   ],
+   "voxels": 326549,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 2939154
+  },
+  {
+   "name": "store-stone-a",
+   "title": "Dry-stone granary",
+   "idea": "a round dry-stone bin on a wider footing under a thatch cap, with a small plank hatch behind a stone step and lintel; assumes stock is sealed against weather and animals, and thatch from dried fronds",
+   "subject": "store",
+   "make": "stone",
+   "letter": "a",
+   "parent": "round 1 store C (earth granary)",
+   "lo": [
+    -7,
+    0,
+    -14
+   ],
+   "hi": [
+    103,
+    160,
+    103
+   ],
+   "size_voxels": [
+    110,
+    160,
+    117
+   ],
+   "size_m": [
+    0.859,
+    1.25,
+    0.914
+   ],
+   "world_cells": [
+    8,
+    10,
+    8
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    7,
+    10,
+    7
+   ],
+   "voxels": 838069,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 7542762
+  },
+  {
+   "name": "bench-tech-a",
+   "title": "Fabricator bench",
+   "idea": "the ship's fabricator as a console with a lit print bed under a gantry and a part half made, an ore hopper feeding it; assumes making is printed, not hand-worked",
+   "subject": "bench",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 bench B (fabricator bench)",
+   "lo": [
+    -2,
+    0,
+    -2
+   ],
+   "hi": [
+    114,
+    126,
+    66
+   ],
+   "size_voxels": [
+    116,
+    126,
+    68
+   ],
+   "size_m": [
+    0.906,
+    0.984,
+    0.531
+   ],
+   "world_cells": [
+    9,
+    8,
+    6
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    8,
+    8,
+    5
+   ],
+   "voxels": 331861,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 2986927
+  },
+  {
+   "name": "bench-wood-a",
+   "title": "Trestle bench",
+   "idea": "a thick plank top on two A-frame trestles with a vise, a saw, a mallet and a log half hewn, tools hung on a board behind; assumes hand tools and local timber",
+   "subject": "bench",
+   "make": "wood",
+   "letter": "a",
+   "parent": "round 1 bench A (trestle bench)",
+   "lo": [
+    -2,
+    0,
+    -14
+   ],
+   "hi": [
+    114,
+    118,
+    59
+   ],
+   "size_voxels": [
+    116,
+    118,
+    73
+   ],
+   "size_m": [
+    0.906,
+    0.922,
+    0.57
+   ],
+   "world_cells": [
+    9,
+    8,
+    5
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    8,
+    8,
+    4
+   ],
+   "voxels": 86012,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 774244
+  },
+  {
+   "name": "bench-stone-a",
+   "title": "Stone workstand",
+   "idea": "a dressed stone slab on two dry-stone piers with a quern hollow and knapping flakes, a chopping stump with an axe in it and split wood beside; assumes heavy craft (knapping, grinding, splitting) outdoors",
+   "subject": "bench",
+   "make": "stone",
+   "letter": "a",
+   "parent": "round 1 bench C (stone workstand)",
+   "lo": [
+    0,
+    0,
+    -10
+   ],
+   "hi": [
+    137,
+    67,
+    61
+   ],
+   "size_voxels": [
+    137,
+    67,
+    71
+   ],
+   "size_m": [
+    1.07,
+    0.523,
+    0.555
+   ],
+   "world_cells": [
+    9,
+    5,
+    5
+   ],
+   "cells_lo": [
+    0,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    9,
+    5,
+    4
+   ],
+   "voxels": 146544,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 1319038
+  },
+  {
+   "name": "rack-tech-a",
+   "title": "Gear locker",
+   "idea": "a fabricated gear wall: a clip board holding the ship's spears and a bow case over a charging rail, an equipment locker at its side and a muster light on a mast; assumes the first hunting kit came off the ship",
+   "subject": "rack",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 rack C's locker and rack B's lamp, on rack A's layout",
+   "lo": [
+    -34,
+    0,
+    16
+   ],
+   "hi": [
+    84,
+    186,
+    40
+   ],
+   "size_voxels": [
+    118,
+    186,
+    24
+   ],
+   "size_m": [
+    0.922,
+    1.453,
+    0.188
+   ],
+   "world_cells": [
+    9,
+    12,
+    2
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    1
+   ],
+   "cells_hi": [
+    6,
+    12,
+    3
+   ],
+   "voxels": 125176,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 1126705
+  },
+  {
+   "name": "rack-wood-a",
+   "title": "Weapon rack",
+   "idea": "two bark-on posts and two lashed rails with spears leant on it, a bow, a quiver and a hide bag hung; assumes the equipment is what the rack shows, made by hand",
+   "subject": "rack",
+   "make": "wood",
+   "letter": "a",
+   "parent": "round 1 rack A (weapon rack)",
+   "lo": [
+    -37,
+    0,
+    9
+   ],
+   "hi": [
+    53,
+    167,
+    49
+   ],
+   "size_voxels": [
+    90,
+    167,
+    40
+   ],
+   "size_m": [
+    0.703,
+    1.305,
+    0.312
+   ],
+   "world_cells": [
+    7,
+    11,
+    4
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    0
+   ],
+   "cells_hi": [
+    4,
+    11,
+    4
+   ],
+   "voxels": 28920,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 260444
+  },
+  {
+   "name": "rack-stone-a",
+   "title": "Cairn rack",
+   "idea": "two dry-stone piers with timber rails socketed between them, spears leant on the top rail, a hide hung to dry and stone points laid on a slab; assumes stone uprights and that only the rails need timber",
+   "subject": "rack",
+   "make": "stone",
+   "letter": "a",
+   "parent": "new (round 1 rack A's layout in stone)",
+   "lo": [
+    -42,
+    0,
+    6
+   ],
+   "hi": [
+    58,
+    165,
+    53
+   ],
+   "size_voxels": [
+    100,
+    165,
+    47
+   ],
+   "size_m": [
+    0.781,
+    1.289,
+    0.367
+   ],
+   "world_cells": [
+    7,
+    11,
+    4
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    0
+   ],
+   "cells_hi": [
+    4,
+    11,
+    4
+   ],
+   "voxels": 98146,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 883448
+  },
+  {
+   "name": "rack-wood-b",
+   "title": "Muster pole",
+   "idea": "one tall bark-on pole with a lashed crossarm, cloth pennants, a caged tallow lantern on top, spears leant in a lashed bundle at its foot and a signal horn, on a ring of stones; assumes the rack is chiefly a gathering place seen from far off",
+   "subject": "rack",
+   "make": "wood",
+   "letter": "b",
+   "parent": "round 1 rack B (muster pole)",
+   "lo": [
+    -38,
+    0,
+    1
+   ],
+   "hi": [
+    54,
+    249,
+    56
+   ],
+   "size_voxels": [
+    92,
+    249,
+    55
+   ],
+   "size_m": [
+    0.719,
+    1.945,
+    0.43
+   ],
+   "world_cells": [
+    7,
+    16,
+    4
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    0
+   ],
+   "cells_hi": [
+    4,
+    16,
+    4
+   ],
+   "voxels": 36075,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 324889
+  },
+  {
+   "name": "latrine-tech-a",
+   "title": "Cloth screen",
+   "idea": "a curved screen of ship's fabric on light poles round a fabricated seat unit with its lid up, an occupied light on the back pole; assumes fabric from the ship and a latrine that packs down",
+   "subject": "latrine",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 latrine C (cloth screen)",
+   "lo": [
+    -39,
+    0,
+    -29
+   ],
+   "hi": [
+    55,
+    146,
+    58
+   ],
+   "size_voxels": [
+    94,
+    146,
+    87
+   ],
+   "size_m": [
+    0.734,
+    1.141,
+    0.68
+   ],
+   "world_cells": [
+    7,
+    10,
+    6
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    4,
+    10,
+    4
+   ],
+   "voxels": 78245,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 704357
+  },
+  {
+   "name": "latrine-wood-a",
+   "title": "Wattle screen",
+   "idea": "a woven-withy screen on bark stakes round three sides of the pit, open in front, boards round the pit, a heap of cover soil with a wooden scoop and a bundle of leaves on a peg; assumes privacy, not shelter",
+   "subject": "latrine",
+   "make": "wood",
+   "letter": "a",
+   "parent": "round 1 latrine A (wattle screen)",
+   "lo": [
+    -32,
+    0,
+    -16
+   ],
+   "hi": [
+    85,
+    110,
+    40
+   ],
+   "size_voxels": [
+    117,
+    110,
+    56
+   ],
+   "size_m": [
+    0.914,
+    0.859,
+    0.438
+   ],
+   "world_cells": [
+    8,
+    7,
+    4
+   ],
+   "cells_lo": [
+    -2,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    6,
+    7,
+    3
+   ],
+   "voxels": 114107,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 1027119
+  },
+  {
+   "name": "latrine-stone-a",
+   "title": "Stone screen",
+   "idea": "a horseshoe of dry-stone wall round the pit under flat capstones, two foot slabs at the pit, a heap of cover soil with a scoop; assumes a latrine built to last where stone is at hand",
+   "subject": "latrine",
+   "make": "stone",
+   "letter": "a",
+   "parent": "new (round 1 latrine A's layout in stone)",
+   "lo": [
+    -38,
+    0,
+    -22
+   ],
+   "hi": [
+    91,
+    98,
+    58
+   ],
+   "size_voxels": [
+    129,
+    98,
+    80
+   ],
+   "size_m": [
+    1.008,
+    0.766,
+    0.625
+   ],
+   "world_cells": [
+    9,
+    7,
+    6
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    6,
+    7,
+    4
+   ],
+   "voxels": 229087,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 2061887
+  },
+  {
+   "name": "latrine-wood-b",
+   "title": "Plank booth",
+   "idea": "a closed board booth over the pit under a sloping board roof, its door ajar with a moon cut in it, a stone step and a small tallow lamp by the door; assumes shelter from rain and a door",
+   "subject": "latrine",
+   "make": "wood",
+   "letter": "b",
+   "parent": "round 1 latrine B (plank booth)",
+   "lo": [
+    -42,
+    0,
+    -63
+   ],
+   "hi": [
+    58,
+    154,
+    58
+   ],
+   "size_voxels": [
+    100,
+    154,
+    121
+   ],
+   "size_m": [
+    0.781,
+    1.203,
+    0.945
+   ],
+   "world_cells": [
+    7,
+    10,
+    8
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    -4
+   ],
+   "cells_hi": [
+    4,
+    10,
+    4
+   ],
+   "voxels": 239621,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 2156694
+  },
+  {
+   "name": "beacon-a",
+   "title": "Survey stake",
+   "idea": "a slim fabricated stake with ground fins, a lit collar and a lit head under a cap; assumes a beacon is driven into the ground and reads as a point",
+   "subject": "beacon",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 beacon A (survey stake)",
+   "lo": [
+    -12,
+    0,
+    -12
+   ],
+   "hi": [
+    28,
+    146,
+    28
+   ],
+   "size_voxels": [
+    40,
+    146,
+    40
+   ],
+   "size_m": [
+    0.312,
+    1.141,
+    0.312
+   ],
+   "world_cells": [
+    3,
+    10,
+    3
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    2,
+    10,
+    2
+   ],
+   "voxels": 9840,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 88651
+  },
+  {
+   "name": "beacon-b",
+   "title": "Tripod pod",
+   "idea": "a small pod on three splayed legs with a lit ring, a sensor eye and an aerial with a lit tip; assumes a beacon is a device that stands on any ground",
+   "subject": "beacon",
+   "make": "tech",
+   "letter": "b",
+   "parent": "round 1 beacon B (tripod pod)",
+   "lo": [
+    -26,
+    0,
+    -31
+   ],
+   "hi": [
+    42,
+    140,
+    30
+   ],
+   "size_voxels": [
+    68,
+    140,
+    61
+   ],
+   "size_m": [
+    0.531,
+    1.094,
+    0.477
+   ],
+   "world_cells": [
+    5,
+    9,
+    4
+   ],
+   "cells_lo": [
+    -2,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    3,
+    9,
+    2
+   ],
+   "voxels": 30418,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 273873
+  },
+  {
+   "name": "beacon-c",
+   "title": "Ground disc and beam",
+   "idea": "a flat disc laid on the ground with a lit rim in segments and a short emitter raising a column of light; assumes a beacon marks an area more than a point",
+   "subject": "beacon",
+   "make": "tech",
+   "letter": "c",
+   "parent": "round 1 beacon C (ground disc and beam)",
+   "lo": [
+    -30,
+    0,
+    -30
+   ],
+   "hi": [
+    46,
+    116,
+    46
+   ],
+   "size_voxels": [
+    76,
+    116,
+    76
+   ],
+   "size_m": [
+    0.594,
+    0.906,
+    0.594
+   ],
+   "world_cells": [
+    5,
+    8,
+    5
+   ],
+   "cells_lo": [
+    -2,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    3,
+    8,
+    3
+   ],
+   "voxels": 37164,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 334562
+  },
+  {
+   "name": "marks-a-dig",
+   "title": "Flag stakes",
+   "idea": "slim fabricated stakes with a stiff lit flag whose shape and colour name the job (square amber: dig; pennant magenta: fell; swallowtail cyan: gather); assumes a drone plants a physical flag",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 markers A (flag stakes)",
+   "lo": [
+    3,
+    0,
+    3
+   ],
+   "hi": [
+    38,
+    80,
+    13
+   ],
+   "size_voxels": [
+    35,
+    80,
+    10
+   ],
+   "size_m": [
+    0.273,
+    0.625,
+    0.078
+   ],
+   "world_cells": [
+    3,
+    5,
+    1
+   ],
+   "cells_lo": [
+    0,
+    0,
+    0
+   ],
+   "cells_hi": [
+    3,
+    5,
+    1
+   ],
+   "voxels": 2632,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 23737
+  },
+  {
+   "name": "marks-a-fell",
+   "title": "Flag stakes",
+   "idea": "slim fabricated stakes with a stiff lit flag whose shape and colour name the job (square amber: dig; pennant magenta: fell; swallowtail cyan: gather); assumes a drone plants a physical flag",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 markers A (flag stakes)",
+   "lo": [
+    3,
+    0,
+    3
+   ],
+   "hi": [
+    43,
+    80,
+    13
+   ],
+   "size_voxels": [
+    40,
+    80,
+    10
+   ],
+   "size_m": [
+    0.312,
+    0.625,
+    0.078
+   ],
+   "world_cells": [
+    3,
+    5,
+    1
+   ],
+   "cells_lo": [
+    0,
+    0,
+    0
+   ],
+   "cells_hi": [
+    3,
+    5,
+    1
+   ],
+   "voxels": 2068,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 18664
+  },
+  {
+   "name": "marks-a-gather",
+   "title": "Flag stakes",
+   "idea": "slim fabricated stakes with a stiff lit flag whose shape and colour name the job (square amber: dig; pennant magenta: fell; swallowtail cyan: gather); assumes a drone plants a physical flag",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "a",
+   "parent": "round 1 markers A (flag stakes)",
+   "lo": [
+    3,
+    0,
+    3
+   ],
+   "hi": [
+    41,
+    80,
+    13
+   ],
+   "size_voxels": [
+    38,
+    80,
+    10
+   ],
+   "size_m": [
+    0.297,
+    0.625,
+    0.078
+   ],
+   "world_cells": [
+    3,
+    5,
+    1
+   ],
+   "cells_lo": [
+    0,
+    0,
+    0
+   ],
+   "cells_hi": [
+    3,
+    5,
+    1
+   ],
+   "voxels": 2372,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 21397
+  },
+  {
+   "name": "marks-b-dig",
+   "title": "Light brackets",
+   "idea": "flat lit brackets and rings laid on the ground round the target, the AI's own marks (amber corner brackets: dig; a magenta ring with ticks: fell; a dotted cyan ring: gather); assumes marks are light, not objects",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "b",
+   "parent": "round 1 markers B (light brackets)",
+   "lo": [
+    -28,
+    0,
+    -28
+   ],
+   "hi": [
+    44,
+    4,
+    44
+   ],
+   "size_voxels": [
+    72,
+    4,
+    72
+   ],
+   "size_m": [
+    0.562,
+    0.031,
+    0.562
+   ],
+   "world_cells": [
+    5,
+    1,
+    5
+   ],
+   "cells_lo": [
+    -2,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    3,
+    1,
+    3
+   ],
+   "voxels": 1872,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 16881
+  },
+  {
+   "name": "marks-b-fell",
+   "title": "Light brackets",
+   "idea": "flat lit brackets and rings laid on the ground round the target, the AI's own marks (amber corner brackets: dig; a magenta ring with ticks: fell; a dotted cyan ring: gather); assumes marks are light, not objects",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "b",
+   "parent": "round 1 markers B (light brackets)",
+   "lo": [
+    -44,
+    0,
+    -44
+   ],
+   "hi": [
+    60,
+    4,
+    60
+   ],
+   "size_voxels": [
+    104,
+    4,
+    104
+   ],
+   "size_m": [
+    0.812,
+    0.031,
+    0.812
+   ],
+   "world_cells": [
+    7,
+    1,
+    7
+   ],
+   "cells_lo": [
+    -3,
+    0,
+    -3
+   ],
+   "cells_hi": [
+    4,
+    1,
+    4
+   ],
+   "voxels": 3912,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 35244
+  },
+  {
+   "name": "marks-b-gather",
+   "title": "Light brackets",
+   "idea": "flat lit brackets and rings laid on the ground round the target, the AI's own marks (amber corner brackets: dig; a magenta ring with ticks: fell; a dotted cyan ring: gather); assumes marks are light, not objects",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "b",
+   "parent": "round 1 markers B (light brackets)",
+   "lo": [
+    -26,
+    0,
+    -26
+   ],
+   "hi": [
+    42,
+    3,
+    42
+   ],
+   "size_voxels": [
+    68,
+    3,
+    68
+   ],
+   "size_m": [
+    0.531,
+    0.023,
+    0.531
+   ],
+   "world_cells": [
+    5,
+    1,
+    5
+   ],
+   "cells_lo": [
+    -2,
+    0,
+    -2
+   ],
+   "cells_hi": [
+    3,
+    1,
+    3
+   ],
+   "voxels": 1704,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 15363
+  },
+  {
+   "name": "marks-c-dig",
+   "title": "Tokens",
+   "idea": "small physical things left on the spot: a stone cairn with an ochre cap stone (dig), a cloth band tied round a short post (fell), an empty woven basket (gather); assumes marks are objects in the world, no light",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "c",
+   "parent": "round 1 markers C (tokens)",
+   "lo": [
+    -11,
+    0,
+    -6
+   ],
+   "hi": [
+    26,
+    35,
+    25
+   ],
+   "size_voxels": [
+    37,
+    35,
+    31
+   ],
+   "size_m": [
+    0.289,
+    0.273,
+    0.242
+   ],
+   "world_cells": [
+    3,
+    3,
+    3
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    2,
+    3,
+    2
+   ],
+   "voxels": 10182,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 91711
+  },
+  {
+   "name": "marks-c-fell",
+   "title": "Tokens",
+   "idea": "small physical things left on the spot: a stone cairn with an ochre cap stone (dig), a cloth band tied round a short post (fell), an empty woven basket (gather); assumes marks are objects in the world, no light",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "c",
+   "parent": "round 1 markers C (tokens)",
+   "lo": [
+    3,
+    0,
+    3
+   ],
+   "hi": [
+    28,
+    58,
+    13
+   ],
+   "size_voxels": [
+    25,
+    58,
+    10
+   ],
+   "size_m": [
+    0.195,
+    0.453,
+    0.078
+   ],
+   "world_cells": [
+    2,
+    4,
+    1
+   ],
+   "cells_lo": [
+    0,
+    0,
+    0
+   ],
+   "cells_hi": [
+    2,
+    4,
+    1
+   ],
+   "voxels": 3575,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 32251
+  },
+  {
+   "name": "marks-c-gather",
+   "title": "Tokens",
+   "idea": "small physical things left on the spot: a stone cairn with an ochre cap stone (dig), a cloth band tied round a short post (fell), an empty woven basket (gather); assumes marks are objects in the world, no light",
+   "subject": "marks",
+   "make": "tech",
+   "letter": "c",
+   "parent": "round 1 markers C (tokens)",
+   "lo": [
+    -9,
+    0,
+    -9
+   ],
+   "hi": [
+    25,
+    51,
+    25
+   ],
+   "size_voxels": [
+    34,
+    51,
+    34
+   ],
+   "size_m": [
+    0.266,
+    0.398,
+    0.266
+   ],
+   "world_cells": [
+    3,
+    4,
+    3
+   ],
+   "cells_lo": [
+    -1,
+    0,
+    -1
+   ],
+   "cells_hi": [
+    2,
+    4,
+    2
+   ],
+   "voxels": 7700,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 69360
+  }
+ ],
+ "layout": {
+  "makes": [
+   [
+    "tech",
+    "SHIP TECH"
+   ],
+   [
+    "wood",
+    "WOOD"
+   ],
+   [
+    "stone",
+    "STONE"
+   ]
+  ],
+  "buildings": [
+   {
+    "key": "store",
+    "title": "Store",
+    "footprint": "2 x 2 cells (a placed footprint)",
+    "rows": [
+     {
+      "tech": "store-tech-a",
+      "wood": "store-wood-a",
+      "stone": "store-stone-a"
+     }
+    ]
+   },
+   {
+    "key": "bench",
+    "title": "Workbench",
+    "footprint": "2 x 1 cells (a placed footprint)",
+    "rows": [
+     {
+      "tech": "bench-tech-a",
+      "wood": "bench-wood-a",
+      "stone": "bench-stone-a"
+     }
+    ]
+   },
+   {
+    "key": "rack",
+    "title": "Hunter's rack",
+    "footprint": "the stand face and 1 timber cell behind it",
+    "rows": [
+     {
+      "tech": "rack-tech-a",
+      "wood": "rack-wood-a",
+      "stone": "rack-stone-a"
+     },
+     {
+      "wood": "rack-wood-b"
+     }
+    ]
+   },
+   {
+    "key": "latrine",
+    "title": "Latrine",
+    "footprint": "the pit face and 2 timber cells behind it",
+    "rows": [
+     {
+      "tech": "latrine-tech-a",
+      "wood": "latrine-wood-a",
+      "stone": "latrine-stone-a"
+     },
+     {
+      "wood": "latrine-wood-b"
+     }
+    ]
+   }
+  ],
+  "beacons": [
+   "beacon-a",
+   "beacon-b",
+   "beacon-c"
+  ],
+  "marks": [
+   [
+    "marks-a-dig",
+    "marks-a-fell",
+    "marks-a-gather"
+   ],
+   [
+    "marks-b-dig",
+    "marks-b-fell",
+    "marks-b-gather"
+   ],
+   [
+    "marks-c-dig",
+    "marks-c-fell",
+    "marks-c-gather"
+   ]
+  ]
+ }
+}
