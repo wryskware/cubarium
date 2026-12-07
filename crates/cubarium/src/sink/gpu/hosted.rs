@@ -4593,6 +4593,23 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// POSE-DIFF: whether the free camera's look traces its sun in hardware but its last frame
+    /// still marched it: the hardware sun's pipelines compiling off the frame path (a cold
+    /// driver cache takes tens of seconds), or its structures not yet made. The app draws the
+    /// march meanwhile (a first-frame fallback); a capture waits this out, or its still is
+    /// the march's picture on a cold start and the traced one on a warm start.
+    pub fn hardware_sun_pending(&self) -> bool {
+        let look = self.shared.controls.lock().ok().and_then(|c| c.free.as_ref().map(|f| f.look));
+        let Some(look) = look.map(super::sun_allowed) else { return false };
+        if look.hardware_sun_mode().is_none() {
+            return false;
+        }
+        let Ok(sink) = self.shared.sink.lock() else { return false };
+        sink.as_ref().is_some_and(|st| {
+            st.sink.gpu.ray_queries() && !st.sink.core.as_ref().is_some_and(|(core, _)| core.hardware_sun_drawn())
+        })
+    }
+
     /// The solar hour in the world uniform available to the free camera.
     pub fn rendered_solar_hour(&self) -> Option<f64> {
         let sink = self.shared.sink.lock().ok()?;
