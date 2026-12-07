@@ -1199,6 +1199,12 @@ ambient piece stays a mode.
     (`art/gen/runs/veilhound-model-2026-12-07/round-6/veilhound-fur-sheet.png`), same day: "nah this didnt help at all.
     lets move on i guess and leave round 5 for now." The model stays round 5 (round 3's head on round 4's
     body, with round 4's fur) for now; the fur is unsolved and parked by Wrysk, not accepted.
+  - On the rig and its clips (rest, walk, run, graze, asleep, lie-down, get-up, upright, rise, settle,
+    display, howl), 2026-12-07: "commit the rig folders to git. the poses are fine from the clips to include
+    in the game." and, when they were first added from under the ignored run-output folder: "wait wtf dont
+    add stuff from under an ignored folder! i assumed the final rigs live in some actual folder for game
+    files.." The final rigs are game files in `assets/fine-rigs/veilhound/` (young, old), tracked; nothing
+    the game loads lives under an ignored folder. The clips' poses are accepted for the game as they are.
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a

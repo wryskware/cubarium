@@ -2005,7 +2005,7 @@ impl FineRig {
     ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
     pub fn veilhound() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/veilhound-rig-2026-12-06/young/rig".into(),
+            dir: "assets/fine-rigs/veilhound/young".into(),
             per_world: 16,
             scale: 1.0,
             levels: 5,
@@ -2024,7 +2024,7 @@ impl FineRig {
             asleep_clip: "asleep".into(),
             upright_clip: "upright".into(),
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
-            old_dir: "art/gen/runs/veilhound-rig-2026-12-06/old/rig".into(),
+            old_dir: "assets/fine-rigs/veilhound/old".into(),
             old_at: 0.6,
         }
     }

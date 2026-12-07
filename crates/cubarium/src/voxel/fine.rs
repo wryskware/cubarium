@@ -1103,8 +1103,8 @@ mod tests {
         assert!(super::founder_named("chorister") == Some(cubarium_voxel_fauna::Founder::Chorister));
     }
 
-    /// VEILHOUND-FINE on the Veilhound's own rigs (not in git: `art/gen/tools/veilhound_rig.py`
-    /// writes them to `<root>/art/gen/runs/veilhound-rig-2026-12-06/{young,old}/rig`, `<root>`
+    /// VEILHOUND-FINE on the Veilhound's own rigs (made by `art/gen/tools/veilhound_rig.py`,
+    /// installed at `<root>/assets/fine-rigs/veilhound/{young,old}`, `<root>`
     /// the checkout or `CUBARIUM_RIG_ROOT`): both load with every clip the entry names, the
     /// same skeleton, the levels down to the world voxel, at most `MAX_BONES` bones; and the
     /// counts for the record (per level voxels, faces and device bytes; the skin's bytes; bone
