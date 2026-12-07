@@ -1234,6 +1234,11 @@ mod warm_key_tests;
 #[path = "warm_indep_tests.rs"]
 mod warm_indep_tests;
 
+// TEST-WAITS: the test deadline stops for compiles and runs for real waiting (independent pass).
+#[cfg(test)]
+#[path = "warm_deadline_indep_tests.rs"]
+mod warm_deadline_indep_tests;
+
 #[cfg(test)]
 mod completion_tests {
     use super::*;

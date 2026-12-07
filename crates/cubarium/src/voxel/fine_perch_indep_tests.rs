@@ -4,8 +4,8 @@
 //! reader (`VoxelConfig`), `load_rigs`, `bellwing_perch`, and the pose driver's `with_clips`,
 //! `set_perch`, `step_states`, `rows` and `act`.
 //!
-//! Geometry is read from the bellwing's own rig (`art/gen/runs/bellwing-rig-2026-12-06-perch`,
-//! not in git; the tests that need it are ignored by default and run with `--run-ignored all`):
+//! Geometry is read from the bellwing's own rig (the tracked game folder
+//! `assets/fine-rigs/bellwing`):
 //! bones found by name (`bell`, `vane_*`, `siphon`, `coil_*`), every vertex skinned by all
 //! four of its weights, in world voxels from the rig's origin (the body's anchor: what it is
 //! perched on is y = 0). A fine voxel is `1 / per_world` world voxels.
@@ -166,7 +166,6 @@ fn fine_of(_: &LoadedRig) -> f32 {
 ///   the bell stands the siphon's length up;
 /// - an asleep body is drawn as the perched one is.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn with_no_setting_written_a_landed_bellwing_folds_its_vanes_along_the_bell_and_sits_on_its_perch() {
     let fine_cfg = unwritten();
     assert_eq!(fine_cfg.bellwing_perch, BellwingPerch::Folded, "nothing written reads as folded");
@@ -268,7 +267,6 @@ fn with_no_setting_written_a_landed_bellwing_folds_its_vanes_along_the_bell_and_
 /// by more than a fine voxel: the sim holds the hovering body clear of the wall, so the folded
 /// one cannot sink into it.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn on_a_wall_the_folded_bell_stays_upright_at_its_anchor_and_reaches_no_further_out_than_hovering() {
     let l = bellwing(&unwritten());
     let (mut fold, mut hover) = (driver(&l), driver(&l));
@@ -306,7 +304,6 @@ fn on_a_wall_the_folded_bell_stays_upright_at_its_anchor_and_reaches_no_further_
 ///   folding frames showed, the first one within a folding frame's step of the last folded
 ///   one (no snap at the turn), and the unfold takes as long as the fold had run (two frames).
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn the_fold_takes_the_fold_time_each_way_and_a_short_landing_unfolds_along_its_own_path() {
     let l = bellwing(&unwritten());
     for fold_s in [0.25, 0.5] {
@@ -356,7 +353,6 @@ fn the_fold_takes_the_fold_time_each_way_and_a_short_landing_unfolds_along_its_o
 /// frame is the first's 8 frames earlier, and the two differ at the same instant. A clock that
 /// does not move (frames repeated at the same time) moves nothing.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn each_bellwing_folds_on_its_own_clock_and_a_held_clock_holds_the_pose() {
     let l = bellwing(&unwritten());
     let mut d = driver(&l);
@@ -396,7 +392,6 @@ fn each_bellwing_folds_on_its_own_clock_and_a_held_clock_holds_the_pose() {
 /// air, one sipping in the air, one sipping from the moment it is seen (not flying), and one
 /// that flies and then starts sipping, frame for frame, have the same rows under all three.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn flying_and_sipping_bellwings_pose_the_same_under_every_landed_look() {
     let l = bellwing(&unwritten());
     let mut runs = Vec::new();
@@ -428,7 +423,6 @@ fn flying_and_sipping_bellwings_pose_the_same_under_every_landed_look() {
 /// of a driver that never had a landing), then idle (neither of those), then folded again
 /// (the folded pose it had). A flying body keeps flying through every switch.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn switching_the_setting_reposes_landed_bellwings_and_back() {
     let l = bellwing(&unwritten());
     let mut d = driver(&l);
@@ -491,7 +485,6 @@ fn an_old_bellwing_rig_is_refused_by_the_settings_name() {
 /// the same clips (no landing) under the default (folded), hover and idle, so its landed,
 /// resting and asleep poses are the same whatever the setting.
 #[test]
-#[ignore = "needs the shipped rig folders (art/gen/runs, not in git)"]
 fn other_animals_load_the_same_under_every_landed_look() {
     let others = |perch: BellwingPerch| {
         let c = rooted(&FineConfig { bellwing_perch: perch, ..unwritten() }, &|k| k != "bellwing");

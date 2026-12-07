@@ -10,9 +10,14 @@
 #               a failure that must stop the job; record test exit codes and carry on.
 #   sheet.sh    the sheet and the film from $S/cap, on the desktop after the outputs are home (python
 #               PIL, ffmpeg and the fonts are there). Ends with `echo ok > $S/DONE`.
-# Literal /build or /home paths in capture.sh that are not the tree, the outputs folder or a `files`
-# entry keep the job on the desktop (`lab submit` names them). Each script also gets LAB_TREE, LAB_OUT
-# (where to write on this machine) and LAB_COMMIT (instead of `git rev-parse HEAD`).
+# Inputs (LAB-PORTABLE, 2026-12-07): list every save, config or other input outside the tree in `files`
+# and read it in capture.sh as "$LAB_FILES/NAME" (NAME = the listed path's last part), never by its
+# /build or /home path: on the desktop labd links it there, elsewhere it stages it there. Write only under
+# "$LAB_OUT". Any other literal /build or /home path in capture.sh keeps the job on one machine, and with
+# confine = "refuse" below `lab submit` refuses it and names the path (or the memory ask, or a named card).
+#   save="$LAB_FILES/world5"          # files = ["/build/scratch/HORIZON/world5"]
+#   target/release/examples/capture --save "$save" --out "$LAB_OUT/cap"
+# Each script also gets LAB_TREE and LAB_COMMIT (instead of `git rev-parse HEAD`).
 name = "LABEL"
 kind = "command"
 tree = "/build/cubarium-worktrees/LABEL"
@@ -20,13 +25,13 @@ argv = ["bash", "/build/scratch/LABEL/capture.sh"]
 home = ["bash", "/build/scratch/LABEL/sheet.sh"]
 outputs = "/build/scratch/LABEL"
 files = ["/build/scratch/HORIZON/world5"]   # saves, configs and other inputs outside the tree
-# tree_files = [...]   # default: the voxel textures and the fine models (art/gen/runs), which the
-#                      # commit's source archive leaves out
+# tree_files = [...]   # default: the voxel textures, which the commit's source archive leaves out
 gpu = true             # any card
 vram_gb = 6            # the capture's peak (+ 3 GB reserve must fit the card: 6 rules out the 8 GB 3070)
 threads = 4
-mem_gb = 12            # wardian takes at most 12, vesper 24, eidolon 48
+mem_gb = 12            # the measured peak plus headroom: wardian takes at most 14, vesper 24, eidolon 58
 est_h = 1.0
 timeout_h = 2.0
 done_marker = "DONE"
 fail_marker = "FAILED"
+confine = "refuse"     # refuse at submit if only one host could run it (labkit/spread.py names why)

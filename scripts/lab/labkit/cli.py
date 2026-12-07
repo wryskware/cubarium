@@ -89,12 +89,47 @@ def submit_spec(spec, paths):
     note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
     if note:
         print(f"lab: note: {note}", file=sys.stderr)
+    confined = submit_confinement(spec, kind, ctx)   # LAB-PORTABLE: a job one host only can run
+    if confined:
+        text = "; ".join(confined)
+        if spec.get("confine") == "refuse":
+            raise SpecError(f"confine = \"refuse\" and {text}. Lower the ask, stage the paths (files, "
+                            "a tree job), or ask for any card (scripts/lab/README.md, Needs, not hosts)")
+        print(f"lab: warning: {text}", file=sys.stderr)
+        spec["_confined"] = text
     job_id = new_id(spec["kind"], spec.get("name"))
     spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
     return job_id
 
 
 PLANNED_AT_SUBMIT = ("command", "cargo-test")   # kinds whose plan is pure (no preflight, no files)
+
+
+def dry_plan(spec, kind, ctx):
+    """The job's tasks from a dry plan, where the kind's plan is pure (PLANNED_AT_SUBMIT), else []."""
+    if spec.get("kind") not in PLANNED_AT_SUBMIT:
+        return []
+    job = SimpleNamespace(id="pin-note", spec=json.loads(json.dumps(spec)), state={}, tasks={}, inputs={},
+                          out=Path(ctx.paths.runs) / "pin-note")
+    try:
+        return kind.plan(job, ctx) or []
+    except Exception:  # noqa: BLE001 - advice only; labd plans for real
+        return []
+
+
+def submit_confinement(spec, kind, ctx):
+    """labkit/spread.py confinement for a spec at submit: notes for tasks only one host can run. Not
+    for a spec that names its hosts (a deliberate pin; the pin note judges it) or a quick command (run
+    in the caller's own tree by design: cargo-slot.sh, `lab quick`), unless it says confine = "refuse"."""
+    if ctx.inventory is None or spec.get("confine") == "allow":
+        return []
+    if spec.get("confine") != "refuse" and (spec.get("hosts") or spec.get("quick")):
+        return []
+    from .spread import confinement
+    try:
+        return confinement(spec, dry_plan(spec, kind, ctx), list(ctx.inventory.hosts.values()))
+    except Exception:  # noqa: BLE001 - advice only
+        return []
 
 
 def submit_pin_note(spec, kind, ctx):
@@ -181,7 +216,11 @@ def cmd_status(args, paths):
                 counts[key] += 1
         age = fmt_h((time.time() - (row["submitted"] or time.time())) / 3600)
         tasks = f"{counts['running']}/{counts['pending']}/{counts['done']}/{counts['bad']}"
-        print(f"{row['id'][:34]:34} {row['kind'][:10]:10} {row['state'][:10]:10} {tasks:17} {age:>6}  {(row['reason'] or '')[:70]}")
+        reason = row['reason'] or ''
+        if not reason and row['state'] not in TERMINAL:
+            confined = json.loads(row['spec'] or '{}').get('_confined')
+            reason = f"ONE HOST: {confined}" if confined else ''   # labkit/spread.py
+        print(f"{row['id'][:34]:34} {row['kind'][:10]:10} {row['state'][:10]:10} {tasks:17} {age:>6}  {reason[:110]}")
         for label in rule_labels(json.loads(row['spec'])):
             print(f"  {label}")
     for stem in spooled:

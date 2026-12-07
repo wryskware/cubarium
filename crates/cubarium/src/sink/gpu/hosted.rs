@@ -961,6 +961,9 @@ pub struct HostedStats {
     pub vram_bytes: u64,
     pub vram_frame: u64,
     pub vram_peak_bytes: u64,
+    /// VRAM-GROW: the allocator's reserved bytes at the same sample (its memory blocks, live
+    /// or not): what the driver holds for it beyond `vram_bytes`.
+    pub vram_reserved_bytes: u64,
 }
 
 /// RF-VRAM: free frames between the VRAM samples ([`HostedStats::vram_bytes`]): about a
@@ -2861,6 +2864,11 @@ impl Shared {
         st.sink.renderer.capture_day = fs.look.capture_day;
         st.sink.renderer.capture_year = fs.look.capture_year;
         st.sink.renderer.capture_clouds = fs.look.capture_clouds;
+        // PIC-COST: the clock's figure move poses only the animals this picture can show (the
+        // view as the core will draw it: bent, its haze's laps cut) and the followed one.
+        // Before the core is made, every animal.
+        let figure_view = st.sink.core.as_ref().map(|(core, _)| (core.drawn_view(&cam.view(size), &fs.look), fs.follow));
+        st.sink.set_figure_view(figure_view);
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();
@@ -2986,8 +2994,8 @@ impl Shared {
                     "uploads_ms":c.uploads_ms,"upload_record_ms":c.upload_record_ms,"feed_ms":c.feed_ms,"world_tick":sub.world_tick,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
                     // PIC-FINE: the fine models' host share, the fine pass's prepare (inside
                     // `record_ms`) and what it drew.
-                    "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),
-                    "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_instances":fine.map(|f| f.instances),
+                    "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),"fine_stage_us":c.fine.map(|f| f.stage_us),"fine_reused":c.fine.map(|f| f.reused),
+                    "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_candidates":fine.map(|f| f.candidates),"fine_instances":fine.map(|f| f.instances),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
                     "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds,
@@ -3001,9 +3009,17 @@ impl Shared {
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
-                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
+                    "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                // POSE-PAR: the clock move before this submit, and its figure parts.
+                let f = st.sink.figure_laps;
+                let figs = serde_json::json!({"clocks_ms":f.clocks_ms,"figure_walk_ms":f.walk_ms,"figure_seen_ms":f.seen_ms,
+                    "figure_set_ms":f.set_ms,"figure_pick_ms":f.pick_ms});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), figs) {
                     m.extend(v);
                 }
                 // FINE-SPIKE: where the fine models' share went this picture.
@@ -3016,6 +3032,13 @@ impl Shared {
                 }
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
+                }
+                // PIC-COST: which buffers and bind groups this picture made (CUBARIUM_CREATION_LABELS).
+                let labels = cubarium_gpu::wgpu_backend::take_creation_labels();
+                if !labels.is_empty()
+                    && let Some(m) = meter.as_object_mut()
+                {
+                    m.insert("created".into(), serde_json::json!(labels));
                 }
                 // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
                 #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
@@ -3050,6 +3073,7 @@ impl Shared {
                     s.vram_frame = s.free_frames;
                     let report = st.sink.gpu.device.generate_allocator_report();
                     s.vram_bytes = report.as_ref().map_or(0, |r| r.total_allocated_bytes);
+                    s.vram_reserved_bytes = report.as_ref().map_or(0, |r| r.total_reserved_bytes);
                     s.vram_peak_bytes = s.vram_peak_bytes.max(s.vram_bytes);
                     if let Some(r) = &report {
                         vram_labels(r);
@@ -4570,6 +4594,28 @@ impl Hosted {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
     }
 
+    /// POSE-DIFF: whether the free camera's look traces its sun in hardware but its last frame
+    /// still marched it: the hardware sun's pipelines compiling off the frame path (a cold
+    /// driver cache takes tens of seconds), or its structures not yet made. The app draws the
+    /// march meanwhile (a first-frame fallback); a capture waits this out, or its still is
+    /// the march's picture on a cold start and the traced one on a warm start.
+    #[cfg(not(feature = "rtx"))]
+    pub fn hardware_sun_pending(&self) -> bool { false }
+
+    /// See the build without the hardware sun above: nothing is ever pending there.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_pending(&self) -> bool {
+        let look = self.shared.controls.lock().ok().and_then(|c| c.free.as_ref().map(|f| f.look));
+        let Some(look) = look.map(super::sun_allowed) else { return false };
+        if look.hardware_sun_mode().is_none() {
+            return false;
+        }
+        let Ok(sink) = self.shared.sink.lock() else { return false };
+        sink.as_ref().is_some_and(|st| {
+            st.sink.gpu.ray_queries() && !st.sink.core.as_ref().is_some_and(|(core, _)| core.hardware_sun_drawn())
+        })
+    }
+
     /// The solar hour in the world uniform available to the free camera.
     pub fn rendered_solar_hour(&self) -> Option<f64> {
         let sink = self.shared.sink.lock().ok()?;
@@ -5946,6 +5992,17 @@ fn meter_pack(ms: f64) {
 #[cfg(test)]
 #[path = "present_pace_independent.rs"]
 mod present_pace_independent;
+
+// DEV-ROWS (independent pass): set-by-name options and the frame cap through a hosted
+// renderer with no world (no GPU).
+#[cfg(test)]
+#[path = "hosted_live_option_indep_tests.rs"]
+mod hosted_live_option_indep_tests;
+
+/// PIC-TESTS: the hardware sun's pending flag in both feature sets (no GPU).
+#[cfg(test)]
+#[path = "hosted_sun_pending_indep_tests.rs"]
+mod hosted_sun_pending_indep_tests;
 
 #[cfg(test)]
 mod core_wait_tests {

@@ -72,6 +72,10 @@ fn vine_wall(faces_per_bloom: f64) -> (World, Flora, Vec<Face>) {
     v.spur_share = 0.5;
     v.faces_per_bloom = faces_per_bloom;
     v.bloom_span_m = 4.0;
+    // FRUIT-BUNCH: every face a bunch of its own (a square of one face), as before bunches:
+    // this file is about the spur clock and the blooms, not where bunches hang
+    // (`vine_bunch.rs` is).
+    v.bunch_square = 1;
     let mut flora = Flora::new(c);
     let wf = |y: u32, z: u32| Face::new(6, y, z, FaceDir::NegX);
     let id = flora
@@ -367,6 +371,10 @@ fn patterned_wall(target: f64, covered: impl Fn(u32, u32) -> bool) -> (Flora, Ve
     let mut c = FloraConfig::default();
     c.latticevine.faces_per_bloom = target;
     c.latticevine.bloom_span_m = 16.0;
+    // FRUIT-BUNCH: every face a bunch of its own (a square of one face), as before bunches:
+    // this file is about the spur clock and the blooms, not where bunches hang
+    // (`vine_bunch.rs` is).
+    c.latticevine.bunch_square = 1;
     let mut flora = Flora::new(c);
     assert_eq!(flora.config().vine_bloom_shape().root, 64, "fixture: one root cube holds the wall");
     let wf = |y: u32, z: u32| Face::new(6, y, z, FaceDir::NegX);
@@ -459,6 +467,8 @@ fn a_small_patch_alone_is_one_smaller_bloom() {
         let mut c = FloraConfig::default();
         c.latticevine.faces_per_bloom = target;
         c.latticevine.bloom_span_m = 16.0;
+        // FRUIT-BUNCH: every face a bunch of its own, as before bunches (`vine_bunch.rs`).
+        c.latticevine.bunch_square = 1;
         let mut flora = Flora::new(c);
         let id = flora
             .seed_vine(&world, VineSeed { root: Site { x: 5, y: 2, z: 0 }, first: patch[0], reserve: 1.0, lineage: None })

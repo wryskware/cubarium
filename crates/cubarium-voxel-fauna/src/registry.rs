@@ -270,7 +270,7 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
         r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
             .prov("measured"),
@@ -652,6 +652,7 @@ fn founder_rows() -> Vec<Row> {
         // The pack table (`Pack`, roster R3): the chorister's only, optional on the others.
         r("pack.pack_radius_m", "m", nonneg, "the size window sums the bodies of packmates within this").optional().prov("decision"),
         r("pack.pack_size", "adults", nonneg, "adults per bonded group at founding (the first two a mated pair, the rest their grown young)").optional().prov("decision"),
+        r("pack.arrival_size", "adults", nonneg, "VH-PAIR: adults in a group arriving by capacity (the first two a mated pair, the rest their grown young); readiness tests this many bodies' need (0: pack_size; the Veilhound's 2, a dispersing pair)").optional().prov("decision"),
         r("pack.den_cover_m", "m", nonneg, "a den has solid within this over its face").optional().prov("decision"),
         r("pack.den_radius_m", "m", nonneg, "nursery/provisioning radius; resting adults use rest_radius_m").optional().prov("decision"),
         r("pack.pup_feast_m", "m", nonneg, "a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there").optional(),
@@ -793,9 +794,10 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.rival_factor", "fraction", fraction, "BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to").optional(),
         r("pack.tactics.rival_keep_s", "s", nonneg, "BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once)").optional(),
         r("pack.tactics.yield_keep_off_s", "s", nonneg, "BONDS-RIVAL-MEAT3: for this long after it yields, while it senses the one it yielded to, a hound does not come within meet_m of it (inside it breaks off again; within a body length beyond it stands facing it); its real need (reserve under border_cross_reserve) ends it early; a placeholder (0: it may come straight back)").optional(),
+        r("pack.tactics.keep_off_max", "records", nonneg, "VH-POINTS: the most yield records a hound holds at once, each kept off as yield_keep_off_s says and ending by its own clock (all at its real need); a new yield with this many held drops the oldest; read as 1 to 8 (1: the latest yield only); a placeholder").optional(),
         r("pack.tactics.feed_carrier", "switch", fraction, "BONDS-CARRIER: a giver home at its den feeds a hungry grown packmate carrying a litter there (BONDS-STAY: or a nursing mother, young under the travel age) by the paths, floors and ration that feed a wounded one, after the begging pups and before the wounded (false: only pups and the wounded)").optional(),
         r("pack.tactics.search_reserve", "fraction of reserve cap", fraction, "BONDS-GORGE: a hound whose appetite is open (empty stomach or eating latch) gets up to look for food (stays up or wakes out of its hours, patrols) only while its reserve, less what it holds back, is under this share of its cap; at or above it rests on an empty stomach (1: any reserve short of full; 0: only its emergency)").optional(),
-        r("pack.tactics.border_cross_reserve", "fraction of reserve cap", fraction, "BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). A prey chase, a meeting, a pack call, the walk home and a hound whose own den reads foreign are not turned back").optional(),
+        r("pack.tactics.border_cross_reserve", "fraction of reserve cap", fraction, "BONDS-BATCH2: a searching or patrolling hound standing on ground freshly marked by another pack (and not by its own) turns back home and patrols elsewhere while its reserve, less what it holds back, is at or above this share of its cap; under it, it crosses (0: never crosses; 1: crosses unless its reserve is full). VH-POINTS: a walk to a pack call (howl or cue) keeps off too, and does not set out for a place that reads foreign, except toward its own den or its own dependent young. A prey chase, a meeting, the walk home and a hound whose own den reads foreign are not turned back").optional(),
         r("pack.tactics.lean_reserve", "fraction of reserve cap", fraction, "BONDS-ODOUR: a parent at a kill whose reserve, less what it holds back, is under this share of its cap is lean and warns off a grown young of its own by display, never a strike (0: never lean)").optional(),
         r("pack.tactics.lean_warn_m", "m", nonneg, "BONDS-ODOUR: a lean parent at a kill warns off a grown young of its own (by the pedigree) within this").optional(),
         r("pack.tactics.lean_warn_hold_s", "s", nonneg, "BONDS-ODOUR: a warned grown young keeps clear of its lean parent (beyond 1.5 x lean_warn_m) for this long after the last warning it saw; it stays of the pack").optional(),
@@ -902,6 +904,9 @@ fn rows() -> Vec<Row> {
         r("fauna.parasite_tissue_yield", "fraction retained", Range::fraction(), "host meal incorporated by the rider; the remainder is egested"),
         r("fauna.hatchling_carcass_range_fraction", "fraction of scan radius", Range::fraction(), "lanternjaw carcass detection at hatch, rising with structure to adult range"),
         r("fauna.hatchling_carrion_throughput_fraction", "fraction of gut throughput", Range::fraction(), "lanternjaw meat digestion at hatch, rising with structure to ordinary size-adjusted throughput"),
+        // ECO-LJ-GROW (2026-12-02): the first instar ends at the shedding size, not at breeding size.
+        r("fauna.hatchling_ramp_end_fraction", "fraction of lineage body_max", Range::fraction(), "ECO-LJ-GROW: lanternjaw structure at which the two hatchling fractions reach the adult's, clamped to breeding size (1: C's ramp to breeding size)")
+            .search(0.05, 0.35).grade("N"),
         // LJ-QUEST (Wrysk 2026-10-27, "yes do A": a hostless hatchling looks for a host, then lives free).
         r("fauna.hatch_quest", "switch", Range::fraction(), "LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank)")
             .grade("N").prov("decision").optional(),

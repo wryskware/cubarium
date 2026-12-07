@@ -98,6 +98,31 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// VEILHOUND-CLIPS: the call and the held intent reaching the howl and the display.
+#[cfg(test)]
+#[path = "veilhound_clips_tests.rs"]
+mod veilhound_clips_tests;
+
+/// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
+#[cfg(test)]
+#[path = "veilhound_clips_indep_tests.rs"]
+mod veilhound_clips_indep_tests;
+
+/// VEILHOUND-DISPLAY: a meeting's display reaching the fine animal and the display clip.
+#[cfg(test)]
+#[path = "veilhound_display_tests.rs"]
+mod veilhound_display_tests;
+
+/// TESTS-DISPLAY: the display around the pose driver's order and the stale cases (independent pass).
+#[cfg(test)]
+#[path = "veilhound_display_indep_tests.rs"]
+mod veilhound_display_indep_tests;
+
+/// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
+#[cfg(test)]
+#[path = "figure_sight_indep_tests.rs"]
+mod figure_sight_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
@@ -143,6 +168,16 @@ pub const WORKER_RESERVE: usize = 4;
 /// on); one that does not fit waits (round 3: the cell keeps its old colours,
 /// `StyleFades::draw`) rather than push texels onto the overflow slot.
 const STYLE_FADE_ROOM: usize = 8;
+
+/// POSE-PAR (measurement): a clock move's CPU ms ([`VoxelGpuSink::figure_laps`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FigureLaps {
+    pub clocks_ms: f64,
+    pub walk_ms: f64,
+    pub seen_ms: f64,
+    pub set_ms: f64,
+    pub pick_ms: f64,
+}
 
 /// The knobs `cubarium voxel --sink gpu` takes.
 #[derive(Clone, Debug)]
@@ -360,10 +395,21 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     buildings: Buildings,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
+    /// PIC-COST: the next picture's view and the animal it follows
+    /// ([`Self::set_figure_view`]), taken by the next figure move.
+    figure_view: Option<(cubarium_gpu::wgpu_backend::render_core::CoreView, Option<u64>)>,
     /// The last frame's figures, for picking.
     figure_pick: Arc<FigurePick>,
     /// The tick the flat tier last moved its figures at (it moves them at the tick rate).
     figure_tick: Option<u64>,
+    /// POSE-PAR (measurement): the last clock move's CPU ms on the calling thread: the whole
+    /// [`Self::set_clocks`], the figure walk ([`FigureTrack::frame`]), the fine animals' places,
+    /// the figures handed to the renderer, and the pick list.
+    pub(crate) figure_laps: FigureLaps,
+    /// POSE-PAR: the figure walk's helpers (`[figures] pose_threads`), made by the first move
+    /// that wants them, on the thread that moves the figures (the hosted presenter): its
+    /// own CPUs, not the sim's.
+    pose_pool: Option<rayon::ThreadPool>,
     /// GPU milliseconds of the model pass over the frames that drew it, and those frames.
     figure_ms: f64,
     figure_frames: u64,
@@ -546,8 +592,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_shadows: true,
             buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
+            figure_view: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
+            figure_laps: FigureLaps::default(),
+            pose_pool: None,
             figure_ms: 0.0,
             figure_frames: 0,
             walk_plant_ms: (0.0, 0.0, 0),
@@ -1192,6 +1241,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
         // the same world version) keeps the core's vine draws as they are: no scan, no table.
         if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            // VINE-PREP: the meter's set counts are this picture's: none.
+            core.idle_vine_meter();
             return None;
         }
         let scope = self.gpu.fault_scope();
@@ -1272,8 +1323,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.fine_plant_model = None;
             self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
-            // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
-            // they were, said once, rather than failing the frame.
+            // lacks (tracked game files under assets/, so only a broken checkout) leave the
+            // animals as they were, said once, rather than failing the frame.
             let mut models = match crate::voxel::fine::load_plant(&self.fine_config, self.fine_emission, self.fine_voxel_m)
                 .and_then(|m| m.context("fine models"))
             {
@@ -1775,6 +1826,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     fn set_clocks(&mut self, tick: u64, fraction: f64, pose_tick: f64) -> u64 {
+        let clocks_at = Instant::now();
         self.clock_s = (tick as f64 + fraction) / f64::from(cubarium_voxel::TICK_HZ);
         if let Some((preview, start)) = &mut self.weather_preview {
             let hz = f64::from(cubarium_voxel::TICK_HZ);
@@ -1812,12 +1864,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.set_particles(&frame.packet());
         let before_figures = self.renderer.content_version();
         self.move_figures(pose_tick);
+        self.figure_laps.clocks_ms = clocks_at.elapsed().as_secs_f64() * 1e3;
         before_figures
     }
 
     /// The figures at clock `t` (ticks) to the renderer, and to picking. The lit tier moves
     /// them every frame; the flat tier, which redraws at the tick rate, once a tick.
     fn move_figures(&mut self, t: f64) {
+        // PIC-COST: only the animals the picture can show are posed (the followed and the
+        // highlighted ones wherever they are); without a view (the flat tier), every one.
+        let sizes = self.figure_track.as_ref().map_or((0.0, 0.0), |t| (t.config().pose_min_px, t.config().shadow_min_px));
+        let keep = self.figure_view.take().map(|(view, follow)| {
+            let p = self.renderer.params();
+            let margin = crate::voxel::figure::FigureKeep::MARGIN;
+            // The copies the life passes draw (their own lap law and margin), each one's ground.
+            let dims = (p.width, p.height, p.depth);
+            let laps = cubarium_gpu::wgpu_backend::render_core::life::life_laps(&view, dims, p.wrap_z, 48.0);
+            let grounds = cubarium_gpu::wgpu_backend::mesh_core::lap_grounds(&view, [p.width as f32, p.height as f32, p.depth as f32], &laps, margin as f32);
+            crate::voxel::figure::FigureKeep {
+                grounds,
+                height: f64::from(p.height),
+                toward: self.renderer.sun_direction().map(f64::from),
+                margin,
+                always: follow.into_iter().chain(self.figure_highlight.map(|h| h.0)).collect(),
+                sight: Some(figure_sight(&view, sizes)),
+            }
+        });
         let Some(track) = &mut self.figure_track else { return };
         let p = self.renderer.params();
         if !p.lit {
@@ -1828,7 +1900,47 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.figure_tick = Some(tick);
         }
         let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
-        let (frame, figures) = track.frame(t, self.figure_highlight, models);
+        let grounds = keep.as_ref().map_or(0, |k| k.grounds.len());
+        // PIC-COST: `CUBARIUM_FIGURE_KEEP_LOG=N` prints the posed and unposed figures every N
+        // moves (a development log; nothing drawn). POSE-FAR: with `CUBARIUM_FIGURE_SIZE_LOG=1`
+        // too, the posed bodies' sizes in the picture by species. `CUBARIUM_FIGURE_KEEP_STILL=1`
+        // applies the keep on a paused world (captures).
+        static KEEP_LOG: std::sync::OnceLock<(u64, bool, bool)> = std::sync::OnceLock::new();
+        let (every, size_log, still) = *KEEP_LOG.get_or_init(|| {
+            let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+            (std::env::var("CUBARIUM_FIGURE_KEEP_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                on("CUBARIUM_FIGURE_SIZE_LOG"), on("CUBARIUM_FIGURE_KEEP_STILL"))
+        });
+        let logged = every > 0 && {
+            static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            MOVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0
+        };
+        let keep_seen = keep.clone().filter(|_| logged && size_log);
+        track.keep_when_still(still);
+        track.keep(keep);
+        // POSE-PAR: the walk split over the presenter's helpers. The calling thread waits in
+        // the pool, so `pose_threads` threads pose in all.
+        let threads = track.config().pose_threads.max(1);
+        if threads > 1 && self.pose_pool.is_none() {
+            self.pose_pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("cubarium-pose-{i}"))
+                .build()
+                .map_err(|e| eprintln!("cubarium: the figure walk's helpers: {e}; posing on one thread"))
+                .ok();
+        }
+        let walk_at = Instant::now();
+        let (frame, figures) = track.frame_on(t, self.figure_highlight, models, self.pose_pool.as_ref(), threads);
+        let seen_at = Instant::now();
+        self.figure_laps.walk_ms = (seen_at - walk_at).as_secs_f64() * 1e3;
+        if logged {
+            eprintln!("figure_keep posed={} unposed={} grounds={grounds}", frame.figures.len(), track.unposed().len());
+            if let Some(k) = keep_seen {
+                let names: rustc_hash::FxHashMap<u64, String> =
+                    self.packer.fine_animals.iter().map(|a| (a.id, format!("{:?}", a.founder))).collect();
+                eprintln!("{}", figure_size_table(&k, &figures, &names, p.width, if p.wrap_z { p.depth } else { 0 }));
+            }
+        }
         // Frame-tagged picks retain the same model cells the frame drew.
         let voxels = models.voxels();
         self.fine_seen.clear();
@@ -1838,8 +1950,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .map(|a| (a.id, a.founder))
                 .collect();
             self.fine_seen.extend(frame.figures.iter().filter_map(|f| Some((f.id, *rigged.get(&f.id)?, [f.a.pos[0], f.a.pos[2]]))));
+            // PIC-COST: the fine poses walk on out of view (a body coming back mid-stride
+            // is mid-stride): the unposed figures' places too.
+            self.fine_seen.extend(track.unposed().iter().filter_map(|&(id, pos)| Some((id, *rigged.get(&id)?, [pos[0], pos[2]]))));
         }
+        let set_at = Instant::now();
+        self.figure_laps.seen_ms = (set_at - seen_at).as_secs_f64() * 1e3;
         self.renderer.set_figures(frame);
+        self.renderer.set_unposed_figures(track.unposed());
+        let pick_at = Instant::now();
+        self.figure_laps.set_ms = (pick_at - set_at).as_secs_f64() * 1e3;
         self.figure_pick = Arc::new(FigurePick {
             s: p.s,
             rise: p.rise,
@@ -1848,6 +1968,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figures,
             voxels,
         });
+        self.figure_laps.pick_ms = pick_at.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// PIC-COST: the free camera's `view` of the next picture (bent as the core draws it) and
+    /// the animal it follows: the next clock's figure move poses only the animals that view
+    /// can show or shade into, and the followed and highlighted ones. `None`: every animal.
+    pub fn set_figure_view(&mut self, view: Option<(cubarium_gpu::wgpu_backend::render_core::CoreView, Option<u64>)>) {
+        self.figure_view = view;
     }
 
     /// Whether animals are drawn as models (`[figures] animals = "models"`).
@@ -3277,6 +3405,15 @@ pub struct FineAnimal {
     /// VEILHOUND-FINE: the intent it holds (its lineage's menu name; empty: none), which a rig's
     /// `upright_intents` may read as alert too.
     pub intent: &'static str,
+    /// VEILHOUND-DISPLAY: it stands at a meeting's display now
+    /// ([`cubarium_voxel_fauna::FaunaView::displaying`]): a rig with a `display_clip` plays it.
+    pub displaying: bool,
+    /// VEILHOUND-CLIPS: the call it made at its current decision sample (its lineage's call
+    /// kind by name, `calls::kinds_of`; empty: none, or the sample is over), which a rig's
+    /// `howl_calls` may read as calling its pack. The sim's call is one tick's emission; its
+    /// intent record (`IntentRecord::executed.call`) holds it until the next sample, one
+    /// controller period on.
+    pub call: &'static str,
     /// VEILHOUND-FINE: the share of its drawn lifespan lived (`age_ticks / lifespan_ticks`),
     /// 0..255 for 0..1 (0 with no lifespan), rounded: a rig's `old_at` reads it only when
     /// `lived` is unknown (fixtures).
@@ -3298,7 +3435,7 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3337,6 +3474,8 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     asleep: a.state == cubarium_voxel_fauna::State::Asleep,
                     alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
+                    displaying: fauna.displaying(a.id),
+                    call: call_of(&fauna, founder, a),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
                     lived: [a.age_ticks, a.lifespan_ticks],
                     hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
@@ -3344,6 +3483,89 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                         .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
                 })
         }));
+}
+
+/// VEILHOUND-CLIPS: the call body `a` made at its current decision sample, by kind name
+/// ([`FineAnimal::call`]): its intent record's executed call while that sample is current (less
+/// than a controller period old), else none.
+fn call_of(fauna: &FaunaView<'_>, founder: cubarium_voxel_fauna::Founder, a: &cubarium_voxel_fauna::Animal) -> &'static str {
+    let Some(k) = usize::from(a.intent.executed.call).checked_sub(1) else { return "" };
+    let period = fauna.config.manifest(founder).controller_period_s;
+    let current = (fauna.tick.saturating_sub(a.intent.sample_tick) as f64) * cubarium_voxel::DT < period.max(cubarium_voxel::DT);
+    if current { cubarium_voxel_fauna::calls::kinds_of(founder).get(k).copied().unwrap_or("") } else { "" }
+}
+
+/// POSE-FAR: [`crate::voxel::figure::FigureSight`] of the free camera's `view`, with the
+/// `(pose, shadow)` least sizes in pixels.
+fn figure_sight(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (min_px, shadow_min_px): (f64, f64)) -> crate::voxel::figure::FigureSight {
+    let len = |v: [f32; 3]| f64::from(v.iter().map(|x| x * x).sum::<f32>().sqrt());
+    // A perspective ray steps `dir_x` a pixel at unit view depth; parallel rays step their
+    // origin `origin_x` a pixel, everywhere (`mesh_core::px_reach`).
+    let (step, flat) = (len(view.rays.dir_x), len(view.rays.origin_x));
+    // The side and near planes from the view-projection's rows (clip x and y in -w..w, wgpu's
+    // z in 0..w): left, right, bottom, top, near; each scaled to a unit normal.
+    let m = view.view_proj;
+    let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]].map(f64::from);
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let planes = [
+        std::array::from_fn(|i| r3[i] + r0[i]),
+        std::array::from_fn(|i| r3[i] - r0[i]),
+        std::array::from_fn(|i| r3[i] + r1[i]),
+        std::array::from_fn(|i| r3[i] - r1[i]),
+        r2,
+    ]
+    .into_iter()
+    .filter_map(|p: [f64; 4]| {
+        let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        (n > 0.0).then(|| p.map(|v| v / n))
+    })
+    .collect::<Vec<_>>();
+    // A development switch, off by default: `CUBARIUM_FIGURE_KEEP_PLANES=1` adds the plane and
+    // draw-distance tests. At World 5's opening view they leave out ~1 % of the animals, and
+    // the water's reflections showed some of those (up to 16 levels in a few hundred pixels):
+    // a look change, so not on until the reflections are part of the test.
+    static PLANES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *PLANES.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_PLANES").is_ok_and(|v| v == "1"));
+    let planes = if on { planes } else { Vec::new() };
+    let draw_distance = if on { f64::from(view.haze_full.max(0.0)) } else { 0.0 };
+    let b = view.bend;
+    crate::voxel::figure::FigureSight {
+        planes,
+        bend: [b.at[0], b.at[1], if b.is_flat() { 0.0 } else { b.k }, b.flat].map(f64::from),
+        draw_distance,
+        eye: view.eye.map(f64::from),
+        forward: view.forward.map(f64::from),
+        focal_px: if step > 0.0 { 1.0 / step } else { 0.0 },
+        flat_px: if step > 0.0 || flat <= 0.0 { 0.0 } else { 1.0 / flat },
+        min_px,
+        shadow_min_px,
+    }
+}
+
+/// POSE-FAR, the size log: the posed bodies (`picks`) by how many pixels across the largest
+/// copy of each spans in the picture `keep` describes, a row a species (`names`: the fine
+/// animals'; the rest by their sphere's radius).
+fn figure_size_table(
+    keep: &crate::voxel::figure::FigureKeep, picks: &[crate::voxel::figure::PickFigure], names: &rustc_hash::FxHashMap<u64, String>, width: u32, depth: u32,
+) -> String {
+    const EDGES: [f64; 10] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, 32.0];
+    let mut rows: std::collections::BTreeMap<String, [u32; EDGES.len() + 2]> = Default::default();
+    for p in picks {
+        let reach = f64::from(p.centre.iter().map(|v| v * v).sum::<f32>().sqrt() + p.radius);
+        let px = keep.view_px(p.pos.map(f64::from), reach, f64::from(p.radius), f64::from(width), f64::from(depth));
+        let bin = match px {
+            None => EDGES.len() + 1,
+            Some(px) => EDGES.iter().position(|&e| px < e).unwrap_or(EDGES.len()),
+        };
+        let name = names.get(&p.id).cloned().unwrap_or_else(|| format!("r{:.0}", p.radius));
+        rows.entry(name.clone()).or_default()[bin] += 1;
+        rows.entry("all".into()).or_default()[bin] += 1;
+    }
+    let mut out = String::from("figure_sizes px: <0.5 <1 <1.5 <2 <3 <4 <6 <8 <16 <32 >=32 not-in-view");
+    for (name, n) in rows {
+        out.push_str(&format!("\nfigure_sizes {name}: {}", n.map(|v| v.to_string()).join(" ")));
+    }
+    out
 }
 
 /// VEILHOUND-FINE: the share `age` of `lifespan` ticks, 0..255 for 0..1 (0 with no lifespan).
@@ -3383,6 +3605,10 @@ fn pose_fine_animals(
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
             alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
             hanging: of().filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect(),
+            // VEILHOUND-DISPLAY: the sim's meeting display (the driver plays it only for a rig
+            // with a display clip); VEILHOUND-CLIPS: the rig's own reading of the call.
+            display: of().filter(|a| a.displaying).map(|a| a.id).collect(),
+            calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
         if let Some((model, at)) = r.old {
@@ -7371,7 +7597,6 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
     Clouds {
         look: match render.clouds {
             C::Sky => CloudLook::Sky,
-            C::Soft => CloudLook::Soft,
             C::Blocky => CloudLook::Blocky,
             C::Decks => CloudLook::Decks,
         },
@@ -7379,6 +7604,9 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
         thickness: render.clouds_thickness,
         size: render.clouds_size,
         cell: render.clouds_cell,
+        opacity: render.clouds_opacity,
+        glow: render.clouds_glow,
+        glow_reach: render.clouds_glow_reach,
         shadow: render.clouds_shadow,
         shadow_from: match render.clouds_shadow_from {
             S::Smooth => ShadowFrom::Smooth,

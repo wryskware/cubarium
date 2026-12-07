@@ -3,7 +3,8 @@
 
     scripts/merge-checks/submit.py <sha> [--name LABEL] [--base REF] [--render auto|yes|no]
                                          [--gpu auto|5090|5080|3080ti|3070]
-                                         [--godot-tree DIR] [--only JOB,...] [--dry-run]
+                                         [--godot-tree DIR] [--only JOB,...] [--render-shards N]
+                                         [--dry-run]
 
 Prints one line per job: its name and labd's job id. Never waits: `lab wait <id>` (or one waiter
 for all of them) is the caller's.
@@ -14,11 +15,14 @@ Jobs (LABEL defaults to mc-<sha8>):
   LABEL-ws       cargo-test, CPU: cargo check --workspace --all-targets
   LABEL-rtx      cargo-test, CPU: cargo check of cubarium-gpu and cubarium with cubarium/rtx
   LABEL-release  cargo-test, CPU: cargo check --workspace --release --lib --bins --examples
-  LABEL-godot    command, 5090 lane (shared): the extension built at the commit (CPU prebuild),
-                 then shell_test, quit_test and cubarium-godot --lib
-  LABEL-render   cargo-test, 5090 lane (shared), when RENDER_PATHS changed: the gpu group of
-                 cubarium-gpu and cubarium
-  LABEL-water    cargo-test, 5090 lane (shared), when WATER_PATHS changed: cubarium-water-gpu with
+  LABEL-godot    command tree job, any card on any host with Godot (shared): the extension built at
+                 the commit, then shell_test, quit_test and cubarium-godot --lib
+  LABEL-render-KofN
+                 cargo-test, any card (shared), when RENDER_PATHS changed: the gpu group of
+                 cubarium-gpu and cubarium, split into N shards (--render-shards, default
+                 RENDER_SHARDS) by nextest's hash partition, each its own job on whatever card
+                 labd gives it; N = 1 is one job, LABEL-render
+  LABEL-water    cargo-test, any card (shared), when WATER_PATHS changed: cubarium-water-gpu with
                  CUBARIUM_WATER_GPU_TESTS=1 (its device tests; never set on the render suite)
 
 "Changed" is `git diff --name-only BASE SHA`, BASE defaulting to SHA's first parent (the previous
@@ -29,6 +33,10 @@ for a specific card.. the jobs should just be assigned"): the jobs ask labd for 
 shared, their VRAM peak) and labd gives each the first card that can run it when it starts
 (scripts/lab/README.md "Any card"); the card that looks open now is printed for information only. A card
 given by name (5090, 5080, 3080ti, 3070) is kept: such jobs never move.
+
+LAB-PORTABLE (Wrysk 2026-12-07: "STOP CONFINING JOBS TO A SINGLE MACHINE"): every job is submitted with
+confine = "refuse", so `lab submit` refuses one that only one host could run and says why (a memory or
+thread ask, a local path, a named card); a named --gpu allows it.
 """
 
 import argparse
@@ -44,6 +52,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lab"))
 from labkit.core import GPU_DEVICES  # noqa: E402  (the lanes' selectors, one table for labd and here)
+from labkit.kinds.command import PORTABLE_TREE_FILES  # noqa: E402
+
+GODOT_DATA_HOME = "/build/scratch/merge-checks-godot/data"   # the desktop Godot runs' user folder
 
 GPU_VRAM_GB = 4        # the render and water jobs' declared VRAM
 RESERVE_GB = 3         # labd keeps this free on a card beside the declared peaks (labkit/gpuguard.py)
@@ -67,6 +78,26 @@ WATER_PATHS = ["crates/cubarium-water-gpu/", "crates/cubarium-voxel/", "crates/c
                ".config/nextest.toml", "Cargo.toml", "Cargo.lock"]
 
 JOBS = ["suite", "ws", "rtx", "release", "godot", "render", "water"]
+
+# The render suite's device tests run one at a time (.config/nextest.toml's gpu group), so one job is
+# about 85 min on the 5090 and hours on the laptop cards: two checks were stopped at their 90 min cap
+# on 2026-12-07 (RENDER-OFFDESK). Split into shards, each its own labd job on any card, it runs
+# across the machines at once. `hash` partitioning puts a test in a shard by its name alone, so a
+# shard a watchdog stopped runs the same tests when `lab revive` leaves the passed ones out (`count`
+# would deal the remaining tests out again and skip some).
+RENDER_SHARDS = 4
+RENDER_TESTS = 1950     # the gpu group's size on 2026-12-07 (nextest's "N tests run")
+# Seconds a test, measured from full runs on 2026-12-07: the 5090 1934 tests in 4916 s; the
+# RTX 3070 (wardian) 1316 in about 5300 s with its build; the 3080 Ti (vesper) 1337 in 9041 s.
+TEST_S_FAST, TEST_S_SLOW = 2.6, 6.8
+BUILD_H_WARM, BUILD_H_COLD = 0.1, 0.75   # the tests' build: a warm desktop slot; a remote host's tree
+
+
+def render_hours(shards, tests=RENDER_TESTS):
+    """(est_h, timeout_h) of one render shard: the estimate on the 5090 with a warm build; the cap
+    on the slowest card with a cold build, half as long again for slack."""
+    share = tests / shards / 3600
+    return round(share * TEST_S_FAST + BUILD_H_WARM, 2), round(share * TEST_S_SLOW * 1.5 + BUILD_H_COLD, 2)
 
 
 def git(repo, *args):
@@ -151,14 +182,12 @@ def choose_lane(vram=GPU_VRAM_GB, free=free_gib, app=app_running, allow=ALLOW_50
     return "5090", f"{'; '.join(notes)}: no card has it now; labd waits on the 5090 and moves it when one does"
 
 
-def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=False):
+def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=False, shards=RENDER_SHARDS):
     gpu = gpu_filter(repo, sha)
     # The device jobs' lane. The RTX 5080 (Wrysk's display card) is for when ComfyUI fills the 5090:
     # labd admits a 5080 task only while the Godot app is closed and the card has the declared memory
     # plus 3 GiB free, one task at a time (no sharing on that lane).
-    # "3080ti" is vesper's card (Wrysk's laptop, an ssh host): for the cargo device jobs when the desktop
-    # is full. The godot job builds in one shared tree on the desktop, so it stays on the 5090.
-    # "3070" is wardian's card (the display PC, an ssh host), the same way (8 GB).
+    # "3080ti" is vesper's card (Wrysk's laptop, an ssh host), "3070" wardian's (the display PC, 8 GB).
     remote = card in ("3080ti", "3070")
     # `any`: labd places each job on a card (no selector here: labd sets the card's). A card the
     # caller named stays named (gpu_fallback = false: labd never moves it).
@@ -170,10 +199,12 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
         lane = {"gpu": card}
     if remote:
         lane["hosts"] = [FALLBACK[card][0]]
-    godot_lane = {"gpu": "5090", "gpu_share": True} if remote else lane
     # Hosted device fixtures refuse the display card unless the test lane is named as well.
     lane_env = {} if card == "any" else {
         "MESA_VK_DEVICE_SELECT": GPU_DEVICES[card], **({"CUBARIUM_TEST_GPU_LANE": card} if card != "5090" else {})}
+    # Memory asks from labd's measured peaks (executions.mem_peak_gb, 2026-11-23..12-07) plus headroom,
+    # within the smallest host they should reach (wardian takes 14, vesper 24): suite 11.5 -> 12;
+    # ws 4.4, rtx 2.5, release 2.9 -> 10; render 7.0 -> 10; water 1.6 -> 6; godot 6.9 -> 10.
     cargo_test = {"kind": "cargo-test", "repo": str(repo), "commit": sha, "profile": "debug", "gpu": False,
                   "threads": 8, "mem_gb": 10, "timeout_h": 1.5}
     s = {}
@@ -190,28 +221,39 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
     s["release"] = dict(cargo_test, est_h=0.4, priority=54, profile="release", command=[
         "cargo", "check", "--workspace", "--release", "--lib", "--bins", "--examples"])
     script = out / "godot-shell.sh"
+    # A labd tree job (scripts/lab/README.md "Tree jobs"; LAB-PORTABLE 2026-12-07): on the desktop it runs
+    # in godot_tree, which godot-shell.sh checks out at the commit under its lock; on any other host with
+    # a card and Godot labd unpacks the commit's source archive and links in tree_files (the fine models,
+    # the fonts), and the outputs come home to `out`. One phase: a tree job has no prebuild.
     s["godot"] = {
-        "kind": "command", **godot_lane, "vram_gb": 4,
-        "threads": 8, "mem_gb": 16, "l3": True, "local_only": True, "cwd": str(godot_tree),
+        "kind": "command", **lane, "vram_gb": 4,
+        "tree": str(godot_tree), "commit": sha, "outputs": str(out), "tree_files": godot_tree_files(godot_tree),
+        "threads": 8, "mem_gb": 10, "l3": True,
         "timeout_h": 1, "est_h": 0.4, "priority": 10, "done_marker": "DONE", "fail_marker": "FAILED",
         "env": {"LIBGL_ALWAYS_SOFTWARE": "1", "CARGO_BUILD_JOBS": "8",
-                **({"MESA_VK_DEVICE_SELECT": "10de:2b85!"} if remote else lane_env)},
-        "prebuild": ["bash", str(script), "build", sha, "{out}"],
+                # The desktop's runs share one user folder (a warm pipeline cache); elsewhere the
+                # script uses the job's own folder there and ignores this.
+                "CUBARIUM_CHECK_DATA_HOME": GODOT_DATA_HOME, **lane_env},
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
-    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env=lane_env)
+    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=10, env=lane_env)
     render_hits = changed(repo, base, sha, RENDER_PATHS)
     water_hits = changed(repo, base, sha, WATER_PATHS)
     notes = {}
     if render == "yes" or (render == "auto" and render_hits):
-        s["render"] = dict(gpu_test, est_h=0.5, command=[
-            "cargo", "nextest", "run", "-p", "cubarium-gpu", "-p", "cubarium", "--lib", "--tests",
-            "--no-fail-fast", "-E", gpu])
-        notes["render"] = f"{len(render_hits)} renderer/app files changed"
+        est_h, timeout_h = render_hours(shards)
+        command = ["cargo", "nextest", "run", "-p", "cubarium-gpu", "-p", "cubarium", "--lib", "--tests",
+                   "--no-fail-fast", "-E", gpu]
+        for k in range(1, shards + 1):
+            key = "render" if shards == 1 else f"render-{k}of{shards}"
+            part = [] if shards == 1 else ["--partition", f"hash:{k}/{shards}"]
+            s[key] = dict(gpu_test, est_h=est_h, timeout_h=timeout_h, command=[*command, *part])
+        notes["render"] = f"{len(render_hits)} renderer/app files changed" + (
+            f"; {shards} shards" if shards > 1 else "")
     else:
         notes["render"] = "skipped: no renderer/app files changed"
     if render == "yes" or (render == "auto" and water_hits):
-        s["water"] = dict(gpu_test, est_h=0.2, command=[
+        s["water"] = dict(gpu_test, est_h=0.2, mem_gb=6, command=[
             "cargo", "nextest", "run", "-p", "cubarium-water-gpu", "--lib", "--tests", "--no-fail-fast",
             # The device tests skip without it; nextest hands cargo config [env] to the tests.
             "--config", 'env.CUBARIUM_WATER_GPU_TESTS="1"'])
@@ -220,7 +262,22 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
         notes["water"] = "skipped: no water files changed"
     for k, spec in s.items():
         spec["name"] = f"{label}-{k}"
+        # A job that can run on one host only is refused at submit, naming why (labkit/spread.py),
+        # unless the caller named a card (a bench, a card's feature, a proof on one host).
+        spec["confine"] = "allow" if named else "refuse"
     return s, notes
+
+
+def godot_tree_files(tree):
+    """What the Godot job's tree needs that the commit's source archive leaves out: labd's default
+    (the voxel textures, the fine models) and the fonts (never committed). The fonts come from the
+    main checkout into the tree first, as godot-shell.sh does on the desktop."""
+    fonts = sorted(p.name for p in (main_checkout() / "game/fonts").glob("*.ttf"))
+    (tree / "game/fonts").mkdir(parents=True, exist_ok=True)
+    for name in fonts:
+        if not (tree / "game/fonts" / name).exists():
+            shutil.copy2(main_checkout() / "game/fonts" / name, tree / "game/fonts" / name)
+    return [*PORTABLE_TREE_FILES, *(f"game/fonts/{name}" for name in fonts)]
 
 
 def main():
@@ -234,7 +291,9 @@ def main():
     ap.add_argument("--gpu", choices=["auto", "5090", "5080", "3080ti", "3070"], default="auto",
                     help="the card for the godot, render and water jobs: auto (default) asks labd for any card "
                          "(labd places each job when it starts); a named card is kept (benches, a feature)")
-    ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS))
+    ap.add_argument("--only", help="comma-separated subset of " + ",".join(JOBS) + " (render: every shard)")
+    ap.add_argument("--render-shards", type=int, default=RENDER_SHARDS,
+                    help=f"split the render suite into N jobs, any card each (default {RENDER_SHARDS}; 1: one job)")
     ap.add_argument("--dry-run", action="store_true", help="write and print the specs, submit nothing")
     a = ap.parse_args()
 
@@ -261,26 +320,35 @@ def main():
         if only is None or only & {"godot", "render", "water"}:
             looks, why = choose_lane()
             print(f"{label}: GPU jobs ask labd for any card (open now: the {looks}; {why})")
-    s, notes = specs(repo, sha, label, base, a.render, tree, out, card, named)
+    if a.render_shards < 1:
+        sys.exit("submit.py: --render-shards takes 1 or more")
+    s, notes = specs(repo, sha, label, base, a.render, tree, out, card, named, a.render_shards)
     if only and not only <= set(JOBS):
         sys.exit(f"submit.py: --only takes {','.join(JOBS)}")
     lab = HERE.parent / "lab" / "lab"
-    for k in JOBS:
-        if only and k not in only:
+    for job_kind in JOBS:
+        if only and job_kind not in only:
             continue
-        if k not in s:
-            print(f"{label}-{k}: {notes[k]}")
+        keys = [k for k in s if job_kind_of(k) == job_kind]
+        if not keys:
+            print(f"{label}-{job_kind}: {notes[job_kind]}")
             continue
-        path = out / f"{k}.json"
-        path.write_text(json.dumps(s[k], indent=1) + "\n")
-        if a.dry_run:
-            print(f"{s[k]['name']}: {path}" + (f" ({notes[k]})" if k in notes else ""))
-            continue
-        r = subprocess.run([str(lab), "submit", str(path)], capture_output=True, text=True)
-        job = (r.stdout.strip().splitlines() or [""])[-1]
-        err = r.stderr.strip().replace("\n", " ")[-300:]
-        print(f"{s[k]['name']}: {job or 'NOT SUBMITTED'}" + (f" ({notes[k]})" if k in notes else "")
-              + (f" [{err}]" if err else ""))
+        for k in keys:
+            path = out / f"{k}.json"
+            path.write_text(json.dumps(s[k], indent=1) + "\n")
+            note = f" ({notes[job_kind]})" if job_kind in notes else ""
+            if a.dry_run:
+                print(f"{s[k]['name']}: {path}{note}")
+                continue
+            r = subprocess.run([str(lab), "submit", str(path)], capture_output=True, text=True)
+            job = (r.stdout.strip().splitlines() or [""])[-1]
+            err = r.stderr.strip().replace("\n", " ")[-300:]
+            print(f"{s[k]['name']}: {job or 'NOT SUBMITTED'}{note}" + (f" [{err}]" if err else ""))
+
+
+def job_kind_of(key):
+    """The JOBS entry a spec key belongs to: a render shard's key `render-2of4` is `render`."""
+    return "render" if key.startswith("render-") else key
 
 
 if __name__ == "__main__":

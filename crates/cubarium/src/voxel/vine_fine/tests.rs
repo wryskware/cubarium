@@ -135,7 +135,7 @@ fn runners_join_across_the_ring_and_both_torus_laps() {
         let shifted = bake(a, b);
         assert_eq!(first_leafy, shifted);
         let wall = Wall::new(&w, [a, b]);
-        assert!(shifted.values().any(|c| c.1 == Tone::Leaf));
+        assert!(shifted.values().any(|c| c.1.is_foliage()));
         for item in wall.faces.values() {
             assert!(item.draw.face.x < 32 && item.draw.face.z < 32);
         }
@@ -157,7 +157,7 @@ fn bare_is_only_wood_and_leaf_out_is_monotone_to_half() {
         let c = wall.cubes(&Look::default(), |p| p[2] <= 5);
         let leaves = c
             .iter()
-            .filter(|(_, v)| matches!(v.1, Tone::Leaf | Tone::Rim | Tone::Tip))
+            .filter(|(_, v)| v.1.is_foliage())
             .map(|(p, _)| *p)
             .collect();
         if leaf == 0.0 {
@@ -206,12 +206,68 @@ fn shared_front_voxel_is_the_existing_plain_cell_including_its_accent() {
 
 #[test]
 fn the_ball_mask_preserves_undrawn_child_weights() {
-    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bell)]);
+    // FRUIT-BUNCH: a leaf cell (an accent is held to its fill: the test below).
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Leaf)]);
     assert_eq!(quarter.grid.cover, vec![1.0 / 8.0]);
     assert_eq!(quarter.drawn, vec![true]);
     assert_eq!(half.grid.cover, vec![1.0 / 64.0]);
-    assert_eq!(half.grid.colour, vec![Tone::Bell as u16]);
+    assert_eq!(half.grid.colour, vec![Tone::Leaf as u16]);
     assert_eq!(half.drawn, vec![false]);
+}
+
+/// **FRUIT-BUNCH: a coarser level keeps a bead block about its size.** A 4 × 4 × 4 block of
+/// beads one finest cell off the quarter grid spans 3 × 3 × 3 quarter cells, each filled
+/// 1/2 or 1 along each axis: the ball rule alone draws all 27 (3.4 times its volume), held to
+/// half full only the 7 with at most one half axis (56 finest cells of its 64). On the half
+/// grid one finest cell off it fills one half cell 27/64 and the rest at most 9/64: one cell.
+/// A lone bead is gone at both. A leaf block is drawn by the ball alone: all 27 quarter
+/// cells, and the 4 half cells with at most one axis on the cell whose only finest row there
+/// (4) is an outer one.
+#[test]
+fn a_coarse_level_keeps_a_bead_block_about_its_size() {
+    let block = |tone: Tone| -> Vec<(Cell, Tone)> {
+        (1..5).flat_map(|x| (1..5).flat_map(move |y| (1..5).map(move |z| ([x, y, z], tone)))).collect()
+    };
+    let drawn = |l: &VineLevel| l.drawn.iter().filter(|&&d| d).count();
+    let [_, quarter, half] = levels(block(Tone::Bead));
+    assert_eq!(drawn(&quarter), 7, "quarter level: the cells at least half full");
+    assert_eq!(drawn(&half), 1, "half level: the one cell a quarter full");
+    let [_, quarter, half] = levels(block(Tone::Leaf));
+    assert_eq!((drawn(&quarter), drawn(&half)), (27, 4), "leaves keep the ball rule");
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bead)]);
+    assert_eq!((drawn(&quarter), drawn(&half)), (0, 0), "a lone bead is too small for a coarse cell");
+}
+
+/// **FRUIT-BUNCH: a bunch is drawn on the face that holds one, and nowhere else.** A patch of
+/// faces, one in fruit and one in flower, the rest bare: every bead is the fruiting face's and
+/// every bell the flowering face's; with every face bare there are none.
+#[test]
+fn a_bunch_is_drawn_where_the_sim_holds_one() {
+    let w = config();
+    // A wall of 4 × 4 faces looking along +z at z = 5.
+    let mut faces: Vec<_> = (4..8)
+        .flat_map(|x| (3..7).map(move |y| {
+            let mut f = face(x, 5, FaceDir::PosZ);
+            f.draw.face = Face::new(x, y, 5, FaceDir::PosZ);
+            f
+        }))
+        .collect();
+    let solid = |p: Cell| p[2] <= 5;
+    let bare = Wall::new(&w, faces.clone()).cubes(&Look::default(), solid);
+    assert!(!bare.values().any(|v| v.1.is_accent()), "bare faces: no bunch");
+    faces[5].draw.spur = SpurPhase::Fruit;
+    faces[10].draw.spur = SpurPhase::Flower;
+    let (fruit, flower) = (faces[5].draw.face, faces[10].draw.face);
+    let cubes = Wall::new(&w, faces).cubes(&Look::default(), solid);
+    assert!(cubes.values().any(|v| v.1 == Tone::Bead), "the fruiting face draws beads");
+    assert!(cubes.values().any(|v| v.1 == Tone::Bell), "the flowering face draws bells");
+    for (p, (f, tone)) in &cubes {
+        match tone {
+            Tone::Bead => assert_eq!(*f, fruit, "bead at {p:?} is the fruiting face's"),
+            Tone::Bell => assert_eq!(*f, flower, "bell at {p:?} is the flowering face's"),
+            _ => {}
+        }
+    }
 }
 
 #[test]
@@ -548,4 +604,123 @@ fn listed_slots_keep_the_source_a_fresh_build_whatever_the_threads() {
     assert_eq!(flora.clear_vines_at(root(xs[20])), 1);
     publish(&flora, &world, &mut kept, &mut last, &mut listed_reads);
     assert!(listed_reads >= 3, "the listed reads ran ({listed_reads})");
+}
+
+/// VINE-VARY (option 1): with no colour pull the leaves keep their three relief swatches;
+/// with a full pull a leaf's step is the field's at its world position, the same for any
+/// relief; the thickness factor is 1 with no density drift and spans 0..1 with a full one.
+#[test]
+fn drift_off_keeps_the_relief_swatches_and_full_follows_the_field() {
+    let off = Drift { colour: 0.0, ..Drift::default() };
+    for f in [0.0, 0.3, 0.77, 1.0] {
+        assert_eq!([0.0, 0.5, 1.0].map(|r| off.tone(r, f)), [Tone::Rim, Tone::Leaf, Tone::Tip]);
+        let full = Drift { colour: 1.0, ..Drift::default() };
+        let want = Tone::foliage((f * 8.0).round() as usize);
+        assert!([0.0, 0.5, 1.0].iter().all(|&r| full.tone(r, f) == want));
+        assert_eq!(Drift { density: 0.0, ..off }.thickness(f), 1.0);
+    }
+    let thin = Drift { density: 1.0, ..off };
+    assert_eq!((thin.thickness(0.0), thin.thickness(1.0)), (0.0, 1.0));
+    assert!(thin.thickness(0.3) < thin.thickness(0.6));
+    let look = Look::default();
+    let p = look.palette();
+    assert_eq!([p[0], p[4], p[8]], [look.rim, look.leaf, look.tip]);
+    let w = config();
+    let wall = Wall::new(&w, line_wall().into_iter().map(|mut i| { i.draw.leafiness = 1.0; i }));
+    let cubes = wall.cubes(&Look { drift: off, ..Look::default() }, |p| p[2] <= 5);
+    assert!(cubes.values().filter(|c| c.1.is_foliage()).all(|c| matches!(c.1, Tone::Rim | Tone::Leaf | Tone::Tip)));
+}
+
+/// VINE-VARY (options 1 and 3): a saturated face's leaves depend on where it is, not on
+/// whose it is or how it is linked: the middle of a 3x3 patch under another owner, with
+/// other parents and distances, grows the same leaves in the same tones.
+#[test]
+fn leaves_are_the_same_whichever_owner_grows_the_face() {
+    let w = config();
+    let middle = Face::new(9, 6, 5, FaceDir::PosZ);
+    let grow = |owner: u64, distance: u32| {
+        let patch = (8..11).flat_map(|x| (5..8).map(move |y| {
+            let mut i = face(x, 5, FaceDir::PosZ);
+            i.draw.face = Face::new(x, y, 5, FaceDir::PosZ);
+            i.draw.leafiness = 1.0;
+            i.draw.owner = owner;
+            i.distance = distance + x;
+            i.parent = (x > 8).then(|| Face::new(x - 1, y, 5, FaceDir::PosZ));
+            i
+        }));
+        Wall::new(&w, patch).cubes(&Look::default(), |p| p[2] <= 5)
+            .into_iter()
+            .filter(|(p, c)| c.0 == middle && c.1.is_foliage() && (72..80).contains(&p[0]) && (48..56).contains(&p[1]))
+            .map(|(p, c)| (p, c.1))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let first = grow(9, 0);
+    assert!(first.len() > 64, "a saturated face is carpeted: {}", first.len());
+    assert_eq!(first, grow(77_000_000_001, 5));
+}
+
+/// VINE-VARY (option 1): two faces on different planes of a stepped wall read one world
+/// field: with a full colour pull, every leaf's step is the field's at its column's world
+/// position, whichever face grew it (the field's continuity, across the seam too, is
+/// `patch_field`'s test).
+#[test]
+fn faces_on_two_planes_read_one_world_field() {
+    let w = config();
+    let look = Look { drift: Drift { colour: 1.0, density: 0.0, ..Drift::default() }, ..Look::default() };
+    let mut a = face(9, 5, FaceDir::PosZ);
+    let mut b = face(10, 4, FaceDir::PosZ);
+    for i in [&mut a, &mut b] {
+        i.draw.leafiness = 1.0;
+    }
+    b.draw.owner = 31;
+    let solid = |p: Cell| p[2] <= if p[0] >= 10 { 4 } else { 5 };
+    let cubes = Wall::new(&w, [a, b]).cubes(&look, solid);
+    let mut seen = [0; 2];
+    let mut steps = std::collections::BTreeSet::new();
+    for (p, (f, tone)) in &cubes {
+        // The face's own rows (the strands hang below them, read at their own cells).
+        if !tone.is_foliage() || !(48..56).contains(&p[1]) {
+            continue;
+        }
+        let column = [p[0] >> 1, p[1] >> 1, 4 * f.z as i32 + 4];
+        let want = look.drift.tone(0.0, look.drift.at(&w, centre(column, 4)));
+        assert_eq!(*tone, want, "leaf {p:?} of {f:?}");
+        seen[usize::from(*f == b.draw.face)] += 1;
+        steps.insert(*tone);
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    assert!(steps.len() > 1, "the field drifts over two faces");
+}
+
+/// VINE-VARY (option 3): a lone face bevels its edges, but not the edge toward a stair
+/// step (a vine face one plane back across that edge): there its carpet keeps full height.
+#[test]
+fn a_lone_face_does_not_bevel_toward_a_stair_step() {
+    let w = config();
+    let look = Look { drift: Drift { density: 0.0, ..Drift::default() }, ..Look::default() };
+    let solid = |p: Cell| p[2] <= if p[0] % 4 == 3 { 4 } else { 5 };
+    let lone: Vec<_> = (0..6).map(|k| {
+        let mut a = face(2 + 4 * k, 5, FaceDir::PosZ);
+        a.draw.leafiness = 1.0;
+        a
+    }).collect();
+    let steps: Vec<_> = (0..6).map(|k| {
+        let mut b = face(3 + 4 * k, 4, FaceDir::PosZ);
+        b.draw.leafiness = 1.0;
+        b.draw.owner = 10;
+        b
+    }).collect();
+    // The deepest quarter layer a lone face's last quarter column reaches toward +x.
+    let deepest = |inputs: Vec<Input>| {
+        let cubes = Wall::new(&w, inputs).cubes(&look, solid);
+        lone.iter().map(|a| {
+            let f = a.draw.face;
+            let x0 = 8 * f.x as i32 + 6;
+            cubes.iter()
+                .filter(|(p, c)| c.0 == f && c.1.is_foliage() && (x0..x0 + 2).contains(&p[0]))
+                .map(|(p, _)| (p[2] - 48) / 2).max().unwrap_or(-1)
+        }).max().unwrap()
+    };
+    assert!(deepest(lone.clone()) <= 1, "a lone edge is bevelled to at most two quarters");
+    assert_eq!(deepest(lone.iter().chain(&steps).copied().collect()), 2, "toward a step: full height");
 }

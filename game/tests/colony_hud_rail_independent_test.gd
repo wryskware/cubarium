@@ -2,6 +2,7 @@ extends SceneTree
 ## LIBGL_ALWAYS_SOFTWARE=1 timeout 270 godot --headless --path game --script res://tests/colony_hud_rail_independent_test.gd
 
 const HudScene := preload("res://ui/colony/colony_hud.tscn")
+const TopBarScene := preload("res://ui/top_bar.tscn")
 const InspectScene := preload("res://ui/inspect_panel.tscn")
 const Bindings := preload("res://ui/colony/colony_bindings.gd")
 const COLONIST := 731
@@ -92,6 +93,8 @@ class Fixture extends RefCounted:
 	var session := Session.new()
 	var view := View.new()
 	var hud = HudScene.instantiate()
+	## TOP-BAR: the shell's top bar, the clock frame the rail sits under.
+	var bar = TopBarScene.instantiate()
 
 
 func _initialize() -> void:
@@ -130,6 +133,7 @@ func setup(count := 3, canvas := Vector2i(1920, 1080)) -> Fixture:
 	f.viewport.add_child(f.view)
 	f.viewport.add_child(frame)
 	frame.add_child(f.hud)
+	frame.add_child(f.bar)
 	# Advance HUD frames explicitly so input, layout and animation samples have fixed ordering.
 	f.hud.set_process(false)
 	for i in count:
@@ -147,6 +151,10 @@ func setup(count := 3, canvas := Vector2i(1920, 1080)) -> Fixture:
 	frame.add_child(f.shell.inspect)
 	f.hud.avoid(f.shell.inspect)
 	f.hud.setup(f.session, f.view)
+	f.bar.setup(f.session)
+	f.bar.visible = true
+	f.hud.set_top_bar(f.bar)
+	f.shell.top_bar = f.bar
 	f.shell.colony_seen = true
 	f.shell._sync_colony_mode()
 	f.hud.refresh()

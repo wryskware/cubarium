@@ -96,12 +96,14 @@ fn production_is_the_counters_growth_scaled_to_a_year() {
     assert_eq!(Production::between(&a, &a, 28_800.0).foliage[2], 0.0);
 }
 
-/// A larger group needs more: the group in bodies follows the founding mode.
+/// A larger group needs more: the group in bodies follows the founding mode. A pack that
+/// arrives is its table's `arrival_size` adults (VH-PAIR), not the founding `pack_size`.
 #[test]
 fn a_group_counts_packs_and_clutches_in_bodies() {
-    let cfg = FaunaConfig::default();
+    let mut cfg = FaunaConfig::default();
+    cfg.founders[Founder::Chorister.index()].pack.as_mut().expect("a pack table").arrival_size = 3;
     let pack = cfg.founder(Founder::Chorister);
-    let size = pack.pack.map_or(1, |k| k.pack_size) as f64;
+    let size = 3.0;
     let b = budget(1.0, 0.0, 0.0, 1.0);
     assert!(close(arrival::group_bodies(pack, &b, 2), 2.0 * size));
     let eggs = Budget { per_event: 6.0, ..b };
@@ -210,15 +212,16 @@ fn a_ready_lineage_arrives_fed_and_a_hunter_without_prey_stays_pending() {
 
 /// ARRIVAL-2: a hunter's readiness counts only the prey its strike takes
 /// (`Hunter::prey_min_body_ratio`, the same test). The Veilhound's shipped 0.05 leaves the
-/// bellwing (a ninetieth of its size) out and keeps the frondgrazer, the lanternjaw, the
-/// loftstrider and the seedporter; with no minimum the bellwing is back. The lanternjaw,
-/// with no minimum, keeps its bellwings.
+/// bellwing (a ninetieth of its size) out and keeps the frondgrazer, the loftstrider and the
+/// seedporter; with no minimum the bellwing is back. The lanternjaw, with no minimum, keeps
+/// its bellwings. (VH-PAIR-TAKEABLE: the grown lanternjaw, on the Veilhound's table, is too
+/// big for the arriving pair and is not counted; see the next tests.)
 #[test]
 fn a_hunters_readiness_counts_only_prey_worth_its_while() {
     let cfg = FaunaConfig::default();
     let vh = arrival::prey_of(&cfg, Founder::Chorister);
     assert!(!vh.contains(&Founder::Bellwing), "{vh:?}");
-    for q in [Founder::Browser, Founder::Lanternjaw, Founder::Loftstrider, Founder::Seedporter] {
+    for q in [Founder::Browser, Founder::Loftstrider, Founder::Seedporter] {
         assert!(vh.contains(&q), "{q:?} in {vh:?}");
     }
     let mut off = cfg;
@@ -420,4 +423,361 @@ fn a_nesting_lineage_arrives_as_pairs_for_the_free_patches_and_not_without_flowe
     assert_eq!((state, n, f), (ArrivalState::Arrived, 2, 1), "at least one pair");
     let (state, free, n, _) = run(&[], 0.5);
     assert_eq!((state, free, n), (ArrivalState::Pending, 0.0, 0), "no flowers, no patch, no bellwing");
+}
+
+/// ARRIVAL-ADULTS: a hunter's prey yield counts **breeding adults** (bodies at their
+/// `birth_body`), the `n_adults` of [`crate::pyramid::prey_yield`]; young add nothing. One
+/// Veilhound pack pending on an otherwise empty roster; frondgrazers placed by hand: young
+/// ones alone (a fifth of `body_max`, under `birth_body`) yield nothing; three grown ones
+/// added (at `body_max`) yield `share × 3 × young × carcass` whatever the young number.
+#[test]
+fn a_hunters_prey_yield_counts_breeding_adults_and_young_add_nothing() {
+    use cubarium_voxel_fauna::{Command, StartingStores};
+    let mut cfg = FaunaConfig::default();
+    for f in Founder::ALL {
+        cfg.founders[f.index()].founding_count = 0;
+    }
+    cfg.founders[Founder::Chorister.index()].founding_count = 1;
+    cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+    cfg.founding.arrival.sustain_days = 1000.0;
+    cfg.founding.arrival.rearrive = false;
+    cfg.founding.reference_land_m2 = 0.0;
+    let grazer = Founder::Browser;
+    let gp = cfg.founder(grazer);
+    let young_fraction = 0.2;
+    assert!(young_fraction * gp.core.body_max < gp.core.birth_body, "fixture: the young are under birth_body");
+    assert!(arrival::prey_of(&cfg, Founder::Chorister).contains(&grazer), "fixture: the Veilhound hunts frondgrazers");
+    let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+    crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+    assert_eq!(fauna.arrivals().of(Founder::Chorister).state, ArrivalState::Pending, "fixture");
+    // The tree-guard colony is founded per host and is not on the roster, so the world may
+    // hold its body; the fixture needs only that no frondgrazer or Veilhound stands yet.
+    assert_eq!(
+        fauna.view().animals.iter().filter(|a| a.founder == Some(grazer) || a.founder == Some(Founder::Chorister)).count(),
+        0,
+        "fixture: no frondgrazer or Veilhound founded"
+    );
+    let place = |world: &cubarium_voxel::World, fauna: &mut cubarium_voxel_fauna::Fauna, xs: &[i64], body: f64| {
+        for &x in xs {
+            let stores = StartingStores { body, reserve: 1.0 };
+            assert!(fauna.apply(world, Command::IntroduceFounder { x, z: 2, founder: grazer, stores, heading_rad: 0.0 }), "placed at {x}");
+        }
+    };
+    let read = |world: &cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora, fauna: &mut cubarium_voxel_fauna::Fauna| {
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(world));
+        arrival::check(world, flora, fauna);
+        *fauna.arrivals().of(Founder::Chorister)
+    };
+    place(&world, &mut fauna, &[4, 8, 12, 16, 20], young_fraction);
+    let young_only = read(&world, &mut flora, &mut fauna);
+    assert_eq!(young_only.checks, 1);
+    assert_eq!(young_only.supply_kg_yr, 0.0, "five young frondgrazers yielded {young_only:?}");
+    assert!(young_only.need_kg_yr > 0.0);
+    place(&world, &mut fauna, &[28, 36, 44], 1.0);
+    assert_eq!(fauna.view().animals.iter().filter(|a| a.founder == Some(grazer)).count(), 8, "fixture: 5 young + 3 grown");
+    let with_adults = read(&world, &mut flora, &mut fauna);
+    let clocks = world.config().ecology_clocks();
+    let b = arrival::budget(grazer, cfg.founder(grazer), &clocks, &cfg.founding.arrival);
+    let want = cfg.founding.arrival.hunter_take_share * crate::pyramid::prey_yield(3.0, b.young, b.carcass, 1.0);
+    assert!(want > 0.0, "fixture: frondgrazers breed");
+    assert!(close(with_adults.supply_kg_yr, want), "{} against 3 adults' {want}", with_adults.supply_kg_yr);
+}
+
+/// ARRIVAL-ADULTS point 2, VH-PAIR-TAKEABLE: every lineage a Veilhound's readiness counts is
+/// one the ARRIVING GROUP can take grown, and every lineage of its table worth its while that
+/// the group cannot take is left out. The strike's window ([`cubarium_voxel_fauna::window_size`]
+/// against `prey_max_ratio ×` the window body) is measured for a pack against the summed size
+/// of the striker and its participating packmates (`pack::window_body`); the arriving group is
+/// `pack.arrival_size` grown hounds (the mated pair), so `arrival_size` grown bodies bound what
+/// it counts; a prey's grown body counts at `size(body_max) × adult_size_window_factor`. With
+/// the shipped numbers the grown lanternjaw (12 × its size) is on the table and out of the
+/// pair's window.
+#[test]
+fn every_lineage_a_veilhounds_readiness_counts_fits_the_arriving_groups_window() {
+    let cfg = FaunaConfig::default();
+    let vh = cfg.founder(Founder::Chorister);
+    let h = vh.hunter.expect("the Veilhound hunts");
+    let group = vh.pack.expect("a pack table").arrival_bodies();
+    assert_eq!(group, 2, "fixture: the shipped arriving group is a pair");
+    let own = vh.size(vh.core.body_max);
+    let window = h.prey_max_ratio * group as f64 * own;
+    let grown = |q: Founder| {
+        let p = cfg.founder(q);
+        p.size(p.core.body_max) * p.adult_size_window_factor.max(1.0)
+    };
+    let prey = arrival::prey_of(&cfg, Founder::Chorister);
+    assert!(!prey.is_empty());
+    for &q in &prey {
+        assert!(grown(q) <= window, "{q:?} grown {} outside the arriving group's window {window}", grown(q));
+    }
+    for q in Founder::ALL {
+        let p = cfg.founder(q);
+        let listed = q != Founder::Chorister && h.prey[q.index()];
+        if listed && h.worth_hunting(p.size(p.core.body_max), own) && grown(q) > window {
+            assert!(!prey.contains(&q), "{q:?} grown {} is outside the window {window} and still counted", grown(q));
+        }
+    }
+    assert!(h.prey[Founder::Lanternjaw.index()], "fixture: the lanternjaw is on the Veilhound's table");
+    assert!(grown(Founder::Lanternjaw) > window, "fixture: a grown lanternjaw is too big for the pair");
+    assert!(!prey.contains(&Founder::Lanternjaw), "{prey:?}");
+}
+
+/// **VH-PAIR-TAKEABLE, the size test at its edge, by hand.** The Veilhound's adult size set to
+/// 0.1 (structure over `mass_scale`), its window ratio 1.5, its table the frondgrazer alone,
+/// no minimum. The arriving pair's window is `1.5 × 2 × 0.1 = 0.3`. A frondgrazer grown to
+/// `0.3 (1 − 10⁻⁹)` counts, one at `0.3 (1 + 10⁻⁹)` does not; the same prey counts for an
+/// arriving group of 4 (window 0.6). A grown body is measured with its lineage's
+/// `adult_size_window_factor`: a frondgrazer of 0.0301 at factor 10 (0.301) is out for the
+/// pair, one of `0.03 (1 − 10⁻⁹)` is in. A hunter with no pack table strikes alone: the
+/// lanternjaw at adult size 0.1 and ratio 1.5 counts a grown body of 0.15 and not one of
+/// 0.15 (1 + 10⁻⁹).
+#[test]
+fn the_arriving_group_counts_a_prey_only_inside_its_grown_window() {
+    let vh = Founder::Chorister;
+    let grazer = Founder::Browser;
+    let mut base = FaunaConfig::default();
+    {
+        let p = &mut base.founders[vh.index()];
+        p.mass_scale = p.core.body_max / 0.1;
+        p.catch_bellwings = false;
+        let h = p.hunter.as_mut().expect("the Veilhound hunts");
+        h.prey = [false; Founder::COUNT];
+        h.prey[grazer.index()] = true;
+        h.prey_min_body_ratio = 0.0;
+        h.prey_max_ratio = 1.5;
+        p.pack.as_mut().expect("a pack table").arrival_size = 2;
+    }
+    let with = |size: f64, factor: f64, group: usize| {
+        let mut cfg = base;
+        cfg.founders[vh.index()].pack.as_mut().expect("a pack table").arrival_size = group;
+        let g = &mut cfg.founders[grazer.index()];
+        g.mass_scale = g.core.body_max / size;
+        g.adult_size_window_factor = factor;
+        arrival::prey_of(&cfg, vh).contains(&grazer)
+    };
+    let eps = 1e-9;
+    assert!(with(0.3 * (1.0 - eps), 1.0, 2), "just inside the pair's window");
+    assert!(!with(0.3 * (1.0 + eps), 1.0, 2), "just outside the pair's window");
+    assert!(with(0.3 * (1.0 + eps), 1.0, 4), "the same prey counts for a group of 4");
+    assert!(!with(0.6 * (1.0 + eps), 1.0, 4), "and not past a group of 4's window");
+    assert!(with(0.03 * (1.0 - eps), 10.0, 2), "grown at factor 10: just inside the pair's window");
+    assert!(!with(0.0301, 10.0, 2), "grown at factor 10: past the pair's window");
+
+    let lj = Founder::Lanternjaw;
+    let mut cfg = FaunaConfig::default();
+    {
+        let p = &mut cfg.founders[lj.index()];
+        assert!(p.pack.is_none(), "fixture: the lanternjaw hunts alone");
+        p.mass_scale = p.core.body_max / 0.1;
+        p.catch_bellwings = false;
+        let h = p.hunter.as_mut().expect("the lanternjaw hunts");
+        h.prey = [false; Founder::COUNT];
+        h.prey[grazer.index()] = true;
+        h.prey_min_body_ratio = 0.0;
+        h.prey_max_ratio = 1.5;
+    }
+    let lone = |size: f64| {
+        let mut c = cfg;
+        let g = &mut c.founders[grazer.index()];
+        g.mass_scale = g.core.body_max / size;
+        g.adult_size_window_factor = 1.0;
+        arrival::prey_of(&c, lj).contains(&grazer)
+    };
+    assert!(lone(0.15 * (1.0 - eps)), "a lone hunter's own window");
+    assert!(!lone(0.15 * (1.0 + eps)), "past a lone hunter's own window");
+}
+
+/// **VH-PAIR-TAKEABLE through the check**: the Veilhound's table the frondgrazer and the
+/// lanternjaw at the shipped sizes, no minimum. Three grown frondgrazers and three grown
+/// lanternjaws stand. The arriving pair's supply is the frondgrazers' alone
+/// (`share × prey_yield(3)`): the grown lanternjaws are past the pair's window. With an
+/// arriving group of 4 (window 0.549 against a grown lanternjaw's 0.42) the lanternjaws'
+/// yield is added.
+#[test]
+fn the_pairs_supply_leaves_out_grown_prey_too_big_for_the_pair() {
+    use cubarium_voxel_fauna::{Command, StartingStores};
+    let vh = Founder::Chorister;
+    let (grazer, lj) = (Founder::Browser, Founder::Lanternjaw);
+    let supply = |group: usize| {
+        let mut cfg = FaunaConfig::default();
+        for f in Founder::ALL {
+            cfg.founders[f.index()].founding_count = 0;
+        }
+        cfg.founders[vh.index()].founding_count = 1;
+        cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+        cfg.founding.arrival.sustain_days = 1000.0;
+        cfg.founding.arrival.rearrive = false;
+        cfg.founding.reference_land_m2 = 0.0;
+        {
+            let p = &mut cfg.founders[vh.index()];
+            p.catch_bellwings = false;
+            p.pack.as_mut().expect("a pack table").arrival_size = group;
+            let h = p.hunter.as_mut().expect("the Veilhound hunts");
+            h.prey = [false; Founder::COUNT];
+            h.prey[grazer.index()] = true;
+            h.prey[lj.index()] = true;
+            h.prey_min_body_ratio = 0.0;
+        }
+        let mut world =
+            crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+        let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+        assert_eq!(fauna.arrivals().of(vh).state, ArrivalState::Pending, "fixture");
+        for (founder, xs) in [(grazer, [4i64, 8, 12]), (lj, [40, 44, 48])] {
+            for x in xs {
+                let stores = StartingStores { body: 1.0, reserve: 1.0 };
+                assert!(fauna.apply(&world, Command::IntroduceFounder { x, z: 2, founder, stores, heading_rad: 0.0 }), "placed at {x}");
+            }
+        }
+        let grown = |f: Founder| {
+            fauna
+                .view()
+                .animals
+                .iter()
+                .filter(|a| a.founder == Some(f) && a.body >= cubarium_voxel_fauna::effective_config(fauna.config(), a).birth_body)
+                .count()
+        };
+        assert_eq!((grown(grazer), grown(lj)), (3, 3), "fixture: three grown of each");
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(&world));
+        arrival::check(&world, &mut flora, &mut fauna);
+        let clocks = world.config().ecology_clocks();
+        let yield_of = |f: Founder| {
+            let b = arrival::budget(f, cfg.founder(f), &clocks, &cfg.founding.arrival);
+            cfg.founding.arrival.hunter_take_share * crate::pyramid::prey_yield(3.0, b.young, b.carcass, 1.0)
+        };
+        (fauna.arrivals().of(vh).supply_kg_yr, yield_of(grazer), yield_of(lj))
+    };
+    let (pair, g, j) = supply(2);
+    assert!(g > 0.0 && j > 0.0, "fixture: both lineages breed ({g}, {j})");
+    assert!(close(pair, g), "the pair's supply {pair} against the frondgrazers' {g}");
+    let (four, g4, j4) = supply(4);
+    assert!(close(four, g4 + j4), "a group of 4's supply {four} against {}", g4 + j4);
+}
+
+/// **VH-PAIR** (Wrysk 2026-12-07, "a pair is fine"): with the shipped arrival knobs the
+/// Veilhound's group is one group (`arrival_group` 1) of `pack.arrival_size` 2 adults, and
+/// readiness tests the pair's need, two bodies' (a quarter of the 8 bodies two packs of 4
+/// were). The fixture: the Veilhound alone on the roster (founding count 1, as the 512 preset
+/// now says), its table the frondgrazer alone, no young of its own, its costs scaled so that
+/// one hound needs 1.4 grown frondgrazers' yield. Two grown frondgrazers (2 against the pair's
+/// 2.8) do not carry it; a third does (3 against 2.8; the old 8 bodies would have needed
+/// 11.2). The pair that arrives is unrelated, each other's mate at full strength, one
+/// founding odour, one den, and it marks its ground. While it lives, no second group arrives
+/// however much prey stands, re-arrival on or off.
+#[test]
+fn the_veilhound_arrives_as_one_mated_pair_when_the_pairs_need_is_covered() {
+    use cubarium_voxel_fauna::bonds::BondKind;
+    use cubarium_voxel_fauna::{Command, Fauna, StartingStores};
+    let vh = Founder::Chorister;
+    let grazer = Founder::Browser;
+    let mut cfg = FaunaConfig::default();
+    for f in Founder::ALL {
+        cfg.founders[f.index()].founding_count = 0;
+    }
+    cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+    cfg.founding.arrival.sustain_days = 0.0;
+    cfg.founding.arrival.rearrive = true;
+    cfg.founding.reference_land_m2 = 0.0;
+    let shipped = *cfg.founder(vh);
+    assert_eq!(shipped.arrival_group, 1, "the shipped group is one group");
+    assert_eq!(shipped.pack.expect("a pack table").arrival_size, 2, "the shipped arriving group is a pair");
+    {
+        let p = &mut cfg.founders[vh.index()];
+        p.founding_count = 1;
+        p.core.reproduction.breeds = false;
+        p.catch_bellwings = false;
+        let h = p.hunter.as_mut().expect("the Veilhound hunts");
+        h.prey = [false; Founder::COUNT];
+        h.prey[grazer.index()] = true;
+        h.prey_min_body_ratio = 0.0;
+    }
+    // One grown frondgrazer's yearly yield to the hunter, and one hound's need, by hand.
+    let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+    let clocks = world.config().ecology_clocks();
+    let share = cfg.founding.arrival.hunter_take_share;
+    let gb = arrival::budget(grazer, cfg.founder(grazer), &clocks, &cfg.founding.arrival);
+    let y1 = share * crate::pyramid::prey_yield(1.0, gb.young, gb.carcass, 1.0);
+    assert!(y1 > 0.0, "fixture: a grown frondgrazer yields");
+    let one_hound = |cfg: &FaunaConfig| {
+        let p = cfg.founder(vh);
+        let b = arrival::budget(vh, p, &clocks, &cfg.founding.arrival);
+        assert_eq!(b.young_cost, 0.0, "fixture: no young");
+        crate::pyramid::swallowed_need(b.spend, 0.0, p.yield_for(Food::Carrion))
+    };
+    let s = 1.4 * y1 / one_hound(&cfg);
+    cfg.founders[vh.index()].core.maintenance_per_s *= s;
+    cfg.founders[vh.index()].motor_respiration_per_s *= s;
+    let n1 = one_hound(&cfg);
+    assert!(close(n1, 1.4 * y1), "fixture: one hound needs 1.4 frondgrazers: {n1} vs {y1}");
+
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    let mut fauna = Fauna::new(cfg);
+    crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+    let r = *fauna.arrivals().of(vh);
+    assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 1, 1), "{r:?}");
+    assert!(close(r.group_bodies, 2.0), "the group is two bodies: {r:?}");
+    let hounds = |fauna: &Fauna| -> Vec<u64> { fauna.view().animals.iter().filter(|a| a.founder == Some(vh)).map(|a| a.id).collect() };
+    assert!(hounds(&fauna).is_empty(), "fixture: no Veilhound at founding by capacity");
+    let place = |world: &cubarium_voxel::World, fauna: &mut Fauna, xs: &[i64]| {
+        for &x in xs {
+            let c = Command::IntroduceFounder { x, z: 2, founder: grazer, stores: StartingStores::FULL, heading_rad: 0.0 };
+            assert!(fauna.apply(world, c), "fixture: a frondgrazer placed at {x}");
+        }
+    };
+    let check = |world: &cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora, fauna: &mut Fauna| {
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(world));
+        arrival::check(world, flora, fauna);
+        *fauna.arrivals().of(vh)
+    };
+
+    place(&world, &mut fauna, &[8, 24]);
+    let two = check(&world, &mut flora, &mut fauna);
+    assert!(close(two.supply_kg_yr, 2.0 * y1), "two grown frondgrazers: {two:?}");
+    assert!(close(two.need_kg_yr, 2.0 * n1), "the need is the pair's: {two:?}");
+    assert_eq!((two.state, two.ready_checks), (ArrivalState::Pending, 0), "2 does not carry 2.8: {two:?}");
+    assert!(hounds(&fauna).is_empty(), "nothing arrives before the pair's need is covered");
+
+    place(&world, &mut fauna, &[40]);
+    let three = check(&world, &mut flora, &mut fauna);
+    assert!(three.supply_kg_yr < 8.0 * n1, "fixture: the old 8-body group would not have been carried: {three:?}");
+    assert_eq!(three.state, ArrivalState::Arrived, "3 carries 2.8: {three:?}");
+    assert_eq!((three.arrived_units, three.arrived_bodies), (1, 2), "{three:?}");
+    let pair = hounds(&fauna);
+    assert_eq!(pair.len(), 2, "one pair stands: {pair:?}");
+    let (a, b) = (pair[0], pair[1]);
+    assert_eq!(fauna.relatedness(a, b), Some(0.0), "the pair is unrelated");
+    for (me, other) in [(a, b), (b, a)] {
+        let bonds = fauna.bonds_of(me);
+        assert_eq!(bonds.len(), 1, "{me}: a pair knows only its mate: {bonds:?}");
+        assert_eq!((bonds[0].peer, bonds[0].kind), (other, BondKind::Mate), "{me}: {bonds:?}");
+        assert!(bonds[0].strength > 0.99, "{me}: a full tie: {bonds:?}");
+    }
+    let (oa, ob) = (fauna.odour_of(a), fauna.odour_of(b));
+    assert!(oa.is_some() && oa == ob, "one shared odour: {oa:?} {ob:?}");
+    assert_eq!(oa.and_then(|o| o.key()), Some(cubarium_voxel_fauna::FOUNDING_GROUP_TAG | a), "the founding key of the first member");
+    let den = fauna.den_of(a);
+    assert!(den.is_some() && den == fauna.den_of(b), "one den: {den:?} {:?}", fauna.den_of(b));
+
+    // No second group while they live, however much prey stands.
+    place(&world, &mut fauna, &[4, 12, 16, 20, 28, 32, 36, 44, 48, 52]);
+    for _ in 0..3 {
+        let again = check(&world, &mut flora, &mut fauna);
+        assert_eq!((again.state, again.arrived_units), (ArrivalState::Arrived, 1), "{again:?}");
+        assert_eq!(hounds(&fauna), pair, "no second group arrives");
+    }
+
+    // The arrived pair marks its den's ground (only a hound with a mate marks).
+    let den = den.expect("a den");
+    let mut marked = false;
+    for _ in 0..40 {
+        fauna.step_with(&world, &mut flora, 1);
+        if !fauna.fresh_markers_at(vh, den, &world.view()).is_empty() {
+            marked = true;
+            break;
+        }
+    }
+    assert!(marked, "the pair marked its den's ground");
 }

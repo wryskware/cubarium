@@ -85,7 +85,9 @@ func found() -> bool:
 		print("founding: ", main.session.founding())
 		return false
 	main.on_founded(main.session.founding())
-	return await until(func(): return main.has_world() and main.busy() == "", 30.0)
+	# The loading screen (UI-LOAD) covers the shell and takes every key until the new world's
+	# first picture; the page is used as a player would use it, after that.
+	return await until(func(): return main.has_world() and main.busy() == "" and not main.loading.visible, 90.0)
 
 
 ## Open the pause menu, wait for its readiness answer, and choose Summon colonists.

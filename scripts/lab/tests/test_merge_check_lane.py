@@ -104,5 +104,64 @@ def lane_of(card, named):
             specs, _ = submit.specs(Path("."), "a" * 40, "t", "b" * 40, "yes", Path(out), Path(out), card, named)
     finally:
         submit.gpu_filter, submit.changed = real
-    render = specs["render"]
+    shards = [v for k, v in specs.items() if submit.job_kind_of(k) == "render"]
+    render = shards[0]
+    assert all({k: v for k, v in s.items() if k not in ("name", "command")}
+               == {k: v for k, v in render.items() if k not in ("name", "command")} for s in shards)
     return {k: render[k] for k in ("gpu", "gpu_share", "gpu_fallback", "hosts", "env") if k in render}
+
+
+class RenderShardTests(unittest.TestCase):
+    """RENDER-OFFDESK (2026-12-07): the render suite runs its ~1950 device tests one at a time, about
+    85 min on the 5090 and hours on the laptop cards, and two checks were stopped at the old 90 min
+    cap. Split into N shards (nextest --partition hash:K/N), each a job on any card, every shard's cap
+    must hold its share on the slowest card measured (the 3080 Ti: 1337 tests in 9041 s)."""
+
+    def render_specs(self, shards):
+        real = submit.gpu_filter, submit.changed
+        submit.gpu_filter = lambda repo, sha: "package(cubarium-gpu)"
+        submit.changed = lambda repo, base, sha, paths: ["crates/cubarium-gpu/src/lib.rs"]
+        try:
+            with tempfile.TemporaryDirectory() as out:
+                specs, notes = submit.specs(Path("."), "a" * 40, "t", "b" * 40, "yes", Path(out), Path(out),
+                                            "any", False, shards)
+        finally:
+            submit.gpu_filter, submit.changed = real
+        return {k: v for k, v in specs.items() if submit.job_kind_of(k) == "render"}
+
+    def test_four_shards_are_four_jobs_that_partition_the_same_suite(self):
+        render = self.render_specs(4)
+        self.assertEqual(sorted(s["name"] for s in render.values()),
+                         ["t-render-1of4", "t-render-2of4", "t-render-3of4", "t-render-4of4"])
+        parts = []
+        for spec in render.values():
+            command = spec["command"]
+            at = command.index("--partition")
+            parts.append(command[at + 1])
+            # the rest of the command is the one-job suite's: same packages, same device-test filter
+            self.assertEqual(command[:at], self.render_specs(1)["render"]["command"])
+            self.assertIs(spec["gpu"], True)          # any card, never one named
+            self.assertEqual(spec["confine"], "refuse")
+        # hash, not count: a revived shard keeps its own tests when the passed ones are filtered out
+        self.assertEqual(sorted(parts), ["hash:1/4", "hash:2/4", "hash:3/4", "hash:4/4"])
+
+    def test_one_shard_is_the_old_single_job(self):
+        render = self.render_specs(1)
+        self.assertEqual(list(render), ["render"])
+        self.assertNotIn("--partition", render["render"]["command"])
+
+    def test_each_shards_cap_holds_its_share_on_the_slowest_measured_card(self):
+        slow_s = 9041 / 1337          # vesper's 3080 Ti, 2026-12-07
+        for shards in (1, 2, 4, 6):
+            with self.subTest(shards=shards):
+                est_h, timeout_h = submit.render_hours(shards)
+                share_h = submit.RENDER_TESTS / shards * slow_s / 3600
+                self.assertGreater(timeout_h, share_h)
+                self.assertLess(est_h, timeout_h)
+        # the old single job's 90 min cap could not hold the suite even on the 5090 (4916 s of tests
+        # plus the build reached it on 2026-12-07); one job's cap now does
+        self.assertGreater(submit.render_hours(1)[1], 4916 / 3600 * 1.2)
+
+    def test_only_render_names_every_shard(self):
+        self.assertEqual({submit.job_kind_of(k) for k in ("render", "render-1of4", "render-4of4")}, {"render"})
+        self.assertEqual(submit.job_kind_of("godot"), "godot")

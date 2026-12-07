@@ -3015,8 +3015,9 @@ pub fn introduce_packs(
 
 /// **A lineage's group arrives** (arrival by capacity, [`crate::arrival`]): `units` of it
 /// (bodies, packs or clutches) placed as the founding places them — bodies by the
-/// lineage's founding site rule on the support faces with the water standing now, packs on
-/// covered dens, an egg bank among its prey — arriving as founders do
+/// lineage's founding site rule on the support faces with the water standing now, packs of
+/// the table's `arrival_size` adults on covered dens (the Veilhound's mated pair), an egg
+/// bank among its prey — arriving as founders do
 /// ([`founder_arrival`]) and fed ([`FoundingConfig::arrival_stomach`]). A family founded
 /// together is recorded as one, and a larva lineage's founding cohorts go on its hosts.
 /// Faces holding a stand or a body are kept clear as the founding keeps its plant founders'.
@@ -3034,9 +3035,12 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
     // this call placed are exactly the lineage's living ids at or above its value now.
     let births_before = fauna.view().ledger.births;
     let placed = match phys.founding {
+        // VH-PAIR: each arriving group is the table's `arrival_size` adults (the Veilhound's
+        // mated pair), not the founding `pack_size`.
         Founding::Pack => {
             let stores = founder_arrival(&fauna.config().founding);
-            let _ = found_packs(world, flora, fauna, founder, units, stores, None);
+            let size = phys.pack.map(|k| k.arrival_bodies());
+            let _ = found_packs(world, flora, fauna, founder, units, stores, size);
             fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
         }
         Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
@@ -5513,7 +5517,11 @@ mod tests {
         assert_eq!(social.pairs(), 1);
         let newcomers = &social.groups[0].grown;
         assert_eq!(newcomers.len(), n);
-        assert!(n > 2);
+        // VH-PAIR: the arriving group is the table's `arrival_size` (the mated pair), no longer
+        // a whole pack; what the test protects is the den below.
+        let arriving = fauna.config().founder(founder).pack.expect("a pack table").arrival_bodies();
+        assert_eq!(n, arriving);
+        assert!(n >= 2, "a group, not a loner");
         let new_den = fauna.den_of(newcomers[0]).unwrap();
         assert!(newcomers.iter().all(|&id| fauna.den_of(id) == Some(new_den)));
         let c = world.config();

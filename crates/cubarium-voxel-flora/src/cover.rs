@@ -907,6 +907,30 @@ impl Cover {
             .collect()
     }
 
+    /// **FRUIT-BUNCH: the faces the bunch on the face in `slot` carries** (its bloom's faces
+    /// over the bloom's bunches, [`crate::bloom`]); 0 where no bunch hangs and past the end.
+    /// Only a bunch flowers and fruits. On a layer not yet indexed every face reads as a bloom
+    /// and a bunch of its own (1), as [`Cover::bloom_of`] reads it.
+    pub fn bunch_carry(&self, slot: usize) -> f64 {
+        if slot >= self.faces.len() {
+            0.0
+        } else if self.rt.built {
+            self.rt.blooms.carry(slot)
+        } else {
+            1.0
+        }
+    }
+
+    /// Whether a bunch hangs on the face in `slot` ([`Cover::bunch_carry`]).
+    pub fn is_bunch(&self, slot: usize) -> bool {
+        self.bunch_carry(slot) > 0.0
+    }
+
+    /// The storage slot of covered `face` ([`Cover::in_slot`]), indexed or not.
+    pub fn slot(&self, face: Face) -> Option<usize> {
+        self.slot_any(face)
+    }
+
     /// The slot of `face`, indexed or not.
     fn slot_any(&self, face: Face) -> Option<usize> {
         if self.rt.built {
@@ -1777,7 +1801,9 @@ pub struct VineConfig {
     /// fruit and spent. The rest's mean is what makes this share:
     /// `(flower_s + fruit_s) / spur_share` is a face's mean cycle ([`VineConfig::spur_cycle_s`]),
     /// never shorter than the four phases back to back (1 or more: no rest at all). 0
-    /// never flowers.
+    /// never flowers. FRUIT-BUNCH: with blooms on only a bloom's bunches cycle
+    /// ([`VineConfig::bunch_square`]), each for its share of the bloom's faces, so this is the
+    /// share of bunches in flower or fruit; a bloom's nectar and fruit are unchanged.
     pub spur_share: f64,
     /// Phase lengths, seconds.
     pub bud_s: f64,
@@ -1822,6 +1848,22 @@ pub struct VineConfig {
     /// blooms no wider than this, holding fewer faces. At or below one voxel every face
     /// flowers on its own.
     pub bloom_span_m: f64,
+    /// **The side of a bunch's square**, covered faces (FRUIT-BUNCH, Wrysk 2026-12-07: "lets
+    /// do 3", fewer and bigger bunches; "if we cluster them more then animals wont have to move
+    /// as much to eat them and can get bigger handfuls"): a bloom flowers and fruits only as
+    /// bunches, about one in every square of this many faces a side of its wall (one face of
+    /// each square, picked by a hash of the square: [`crate::bloom::bunch_spot`]), and on its
+    /// least face when none of its faces is such a spot. Each bunch opens with the nectar and
+    /// sets the fruit of its share of the bloom's faces (the bloom's faces over its bunches),
+    /// so a bloom's production is what its faces made one by one. 0: one bunch a bloom. With
+    /// blooms off ([`VineConfig::faces_per_bloom`] 0) every face is a bunch of its own.
+    #[serde(default = "default_bunch_square")]
+    pub bunch_square: u32,
+    /// **A bite at a bunch, in ordinary bites** (FRUIT-BUNCH): an eater's mouthful from a vine
+    /// bunch is this many times its ordinary bite of fruit (still no more than its gut has room
+    /// for, nor than the bunch holds). 1: an ordinary bite.
+    #[serde(default = "default_bunch_handful")]
+    pub bunch_handful: f64,
     /// **Bead fruit a covered face sets per second over the long run**, organic units per
     /// reference face, the same way: a bunch sets holding this rate times the mean cycle —
     /// when its flower was pollinated; an unvisited flower sets `pollination_floor` of it.
@@ -1934,6 +1976,9 @@ impl VineConfig {
             // 0.125 m grid, 8 on the 0.25 m reference; a fully covered flat wall cut to ~30
             // needs 5–6 voxels a side, the census's thin cover (~7 faces in 6 × 6) ~13.
             bloom_span_m: 2.0,
+            // FRUIT-BUNCH (Wrysk 2026-12-07, the picture they chose): one bunch in a 4 × 4 square.
+            bunch_square: default_bunch_square(),
+            bunch_handful: default_bunch_handful(),
             fruit_per_face_s: 0.0,
             // FLOWER-FRUIT (Wrysk 2026-10-09), plausible starts, untuned: the lanternberry's
             // cost and floor; a vine flower is one flower, so one visit pollinates it.
@@ -2000,7 +2045,7 @@ impl VineConfig {
         };
         let root = 1u32 << (31 - (span as u32).leading_zeros());
         let target = if self.faces_per_bloom.is_finite() { self.faces_per_bloom.max(0.0) } else { 0.0 };
-        if target > 0.0 && root > 1 { crate::BloomShape { target, root } } else { crate::BloomShape::OFF }
+        if target > 0.0 && root > 1 { crate::BloomShape { target, root, bunch: self.bunch_square } } else { crate::BloomShape::OFF }
     }
 
     /// The fruit a bead bunch sets with: [`VineConfig::fruit_per_face_s`] times the mean
@@ -2022,6 +2067,16 @@ impl VineConfig {
 
 /// The site a face's litter lands on: the first solid under its front voxel, which is a
 /// support face by construction; `fallback` when there is none.
+/// FRUIT-BUNCH: one bunch in a square of 4 × 4 faces (the layout Wrysk chose, 2026-12-07).
+fn default_bunch_square() -> u32 {
+    4
+}
+
+/// FRUIT-BUNCH, a plausible start, untuned: a handful is a few mouthfuls.
+fn default_bunch_handful() -> f64 {
+    3.0
+}
+
 fn default_vine_mineral_fraction() -> f64 {
     VineConfig::default().mineral_fraction
 }
@@ -3119,9 +3174,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             };
             let open = face_open(faces, &rt.extra, &rt.index, s, owner);
             let bloom = rt.blooms.name(s).unwrap_or(faces[s].face);
+            let carry = rt.blooms.carry(s);
             let a = rt.aux[vi];
             let v = &mut vines[vi];
-            let moves = face_step(&pass, &mut faces[s], &mut v.reserve, v.dormant, v.root, &a, open, bloom, &mut rt.extra[s].litter, &mut sink);
+            let moves = face_step(&pass, &mut faces[s], &mut v.reserve, v.dormant, v.root, &a, open, bloom, carry, &mut rt.extra[s].litter, &mut sink);
             if let Some(on) = moves.flower {
                 if let Some(flowers) = rt.flower_slots.get_mut() {
                     if on { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
@@ -3186,9 +3242,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                         let mut f = faces[s];
                         let open = face_open(faces, extra, index, s, f.owner);
                         let bloom = blooms.name(s).unwrap_or(f.face);
+                        let carry = blooms.carry(s);
                         let mut litter_at = extra[s].litter;
                         let v = &vines[vi];
-                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
+                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, carry, &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
                         part.faces.push((s as u32, f));
                         if let (None, Some(site)) = (extra[s].litter, litter_at) {
                             part.litter_at.push((s as u32, site));
@@ -3474,6 +3531,11 @@ fn face_open(faces: &[CoveredFace], extra: &[FaceExtra], index: &FxHashMap<Face,
 /// `dormant`, and writes its own record `f`, its vine's `reserve` (the vine's faces step in
 /// slot order, each on what the one before left), where its litter lands (`litter_at`, read
 /// once and kept) and `sink`. Nothing else: so the faces of two vines step in any order.
+///
+/// FRUIT-BUNCH: `carry` is the share of its bloom the face's bunch carries
+/// ([`crate::bloom::BloomTree::carry`]): a face with none never starts a cycle, and a bunch
+/// opens with that many faces' nectar and sets that many faces' fruit. A face already in a
+/// cycle when it lost its bunch (its bloom re-cut) finishes it with its own share.
 #[allow(clippy::too_many_arguments)]
 fn face_step(
     p: &FacePass<'_>,
@@ -3484,6 +3546,7 @@ fn face_step(
     a: &VineAux,
     open: bool,
     bloom: Face,
+    carry: f64,
     litter_at: &mut Option<Site>,
     sink: &mut impl FaceSink,
 ) -> FaceMoves {
@@ -3522,6 +3585,8 @@ fn face_step(
 
     let was_flower = f.in_flower();
     let was_flower_phase = f.spur == SpurPhase::Flower;
+    // FRUIT-BUNCH: the faces this face's spur makes nectar and fruit for.
+    let share_of = if carry > 0.0 { carry } else { 1.0 };
     // Spurs.
     match f.spur {
         SpurPhase::Bare => {
@@ -3542,7 +3607,8 @@ fn face_step(
                 // ticks apart and start nearly together.
                 let (ka, kb, kc) = bloom.key();
                 let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
-                if rng.unit() < a.start_p {
+                // FRUIT-BUNCH: only the bloom's bunches start; its other faces stay bare.
+                if rng.unit() < a.start_p && carry > 0.0 {
                     let per_face = *reserve / f64::from(a.faces.max(1));
                     if per_face >= vc.spur_reserve_min {
                         f.spur = SpurPhase::Bud;
@@ -3585,7 +3651,7 @@ fn face_step(
             } else {
                 f.spur_timer_s -= dt;
                 if f.spur_timer_s <= EPS {
-                    let n = nectar_amount.min(*reserve).max(0.0);
+                    let n = (nectar_amount * share_of).min(*reserve).max(0.0);
                     *reserve -= n;
                     f.nectar = n;
                     sink.nectar(n);
@@ -3611,7 +3677,7 @@ fn face_step(
                     f.nectar = 0.0;
                     let share = crate::pollinated_share(vc.pollination_floor, vc.pollination_visits, f64::from(f.visits));
                     let cost = vc.fruit_cost.max(1.0);
-                    let b = (share * fruit_amount).min(*reserve / cost).max(0.0);
+                    let b = (share * fruit_amount * share_of).min(*reserve / cost).max(0.0);
                     *reserve -= cost * b;
                     let overhead = (cost - 1.0) * b;
                     sink.fruit_set(overhead, f.visits > 0, b);
@@ -4872,7 +4938,7 @@ fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
     use crate::BloomShape;
     let wrap = cubarium_voxel::Wrap { width: 8, depth: 8, wrap_z: true };
     let slices = crate::spread::SliceMap::new(2, 0, wrap);
-    for shape in [BloomShape::OFF, BloomShape { target: 3.0, root: 8 }] {
+    for shape in [BloomShape::OFF, BloomShape { target: 3.0, root: 8, bunch: 0 }] {
         let mut cover = Cover::default();
         cover.ensure_built(shape);
         cover.slice_by(&slices);
@@ -4903,7 +4969,7 @@ fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
             before = after;
         }
         let stamp = cover.reshapes();
-        cover.ensure_built(BloomShape { target: 2.0, root: 4 });
+        cover.ensure_built(BloomShape { target: 2.0, root: 4, bunch: 0 });
         assert!(!cover.reshapes_listed_since(stamp));
     }
 }

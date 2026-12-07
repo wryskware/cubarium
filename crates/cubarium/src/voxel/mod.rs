@@ -74,6 +74,8 @@ pub mod sparse;
 /// R3-PACKER-TESTS: the sparse grid against a dense `Vec` model.
 #[cfg(test)]
 mod sparse_model_tests;
+#[cfg(test)]
+mod assets_home_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
@@ -561,12 +563,12 @@ impl WaterConfig {
 /// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
 /// detail = "normal" # normal_px (4) or fine_px (2): pixels a fine voxel at 1080 rows, scaled
 ///                   # with the frame's height (8 or 4 at 4K)
-/// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
-/// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
+/// models_dir = "assets/fine-models"
+/// rig_dir = "assets/fine-rigs/frondgrazer"  # the frondgrazer's rig ("": static)
 /// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
 /// [render.buildings]  # MODELS-WORLD: the colony's buildings as fine models (`buildings`)
 /// enabled = true
-/// models_dir = "art/gen/runs/building-models/models"  # scripts/make-building-models.sh
+/// models_dir = "assets/building-models"  # tracked; scripts/make-building-models.sh remakes them
 /// store = "store-tech-a"   # each subject's candidate (info.json's names); working defaults
 /// workbench = "bench-tech-a"
 /// rack = "rack-tech-a"
@@ -595,8 +597,8 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
-    /// CLOUDS: how clouds are drawn (`blocky`, the default, `soft` and `decks` volumes in a
-    /// slab over the map; `sky` the painted clouds, as before;
+    /// CLOUDS: how clouds are drawn (`blocky`, the default, and `decks`: stored cloud cells in
+    /// a slab over the map, drawn as translucent cubes; `sky` the painted clouds, as before;
     /// [`cubarium_voxel::registry::clouds`]).
     pub clouds: cubarium_voxel::registry::Clouds,
     /// CLOUDS: the slab's floor, voxels above the map's top.
@@ -607,6 +609,12 @@ pub struct RenderConfig {
     pub clouds_size: f32,
     /// CLOUDS `blocky`, `decks`: a cloud cell's side, voxels.
     pub clouds_cell: f32,
+    /// CLOUD-VOXELS: how much each drawn cloud face covers.
+    pub clouds_opacity: f32,
+    /// CLOUD-VOXELS: the low sun's glow on the cloud faces.
+    pub clouds_glow: f32,
+    /// CLOUD-VOXELS: how far the glow reaches into a cloud, cells.
+    pub clouds_glow_reach: f32,
     /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
     pub clouds_shadow: f32,
     /// CLOUDS-R2: what the shadows are cast from (`smooth`, `cells`).
@@ -635,6 +643,10 @@ pub struct RenderConfig {
     /// [`cubarium_voxel::registry::rock_look`]): cap-grain's cap, grain and fleck share, and
     /// the strata's strength.
     pub rock: cubarium_voxel::registry::RockLookConfig,
+    /// VINE-VARY: the fine latticevine's world drift of leaf colour and density
+    /// (`[render.vine]`, [`vine_fine::Drift`]): `colour`, `density`, `wavelengths`,
+    /// `weights`, `contrast`. Read when a renderer starts.
+    pub vine: vine_fine::Drift,
 }
 
 impl RenderConfig {
@@ -676,6 +688,9 @@ impl RenderConfig {
             clouds_thickness: self.clouds_thickness,
             clouds_size: self.clouds_size,
             clouds_cell: self.clouds_cell,
+            clouds_opacity: self.clouds_opacity,
+            clouds_glow: self.clouds_glow,
+            clouds_glow_reach: self.clouds_glow_reach,
             clouds_shadow: self.clouds_shadow,
             clouds_shadow_from: self.clouds_shadow_from,
             clouds_view: self.clouds_view,
@@ -701,6 +716,9 @@ impl Default for RenderConfig {
             clouds_thickness: cubarium_voxel::registry::CloudsConfig::default().clouds_thickness,
             clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
             clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
+            clouds_opacity: cubarium_voxel::registry::CloudsConfig::default().clouds_opacity,
+            clouds_glow: cubarium_voxel::registry::CloudsConfig::default().clouds_glow,
+            clouds_glow_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_glow_reach,
             clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
             clouds_shadow_from: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow_from,
             clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
@@ -711,6 +729,7 @@ impl Default for RenderConfig {
             rock_look: Default::default(),
             rock_strata: Default::default(),
             rock: Default::default(),
+            vine: Default::default(),
         }
     }
 }

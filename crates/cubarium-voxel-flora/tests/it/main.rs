@@ -61,6 +61,7 @@ mod torus_flora_contract;
 mod vine_bloom;
 mod vine_bloom_groups;
 mod vine_bloom_patch_indep;
+mod vine_bunch;
 mod vine_patch;
 mod vine_seep;
 mod voxel_scale_geometry;

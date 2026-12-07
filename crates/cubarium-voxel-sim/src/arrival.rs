@@ -6,7 +6,9 @@
 //!   ([`cubarium_voxel_fauna::ArrivalMode`]) no animal lineage is placed at founding. Every
 //!   lineage the founding would have placed (bodies, packs or the egg bank) goes on the
 //!   pending roster with its group: `arrival_group`, or the count the founding would have
-//!   placed. The tree-guard colony (founded per host) is not on it.
+//!   placed. A pack lineage's unit is one group of its `pack.arrival_size` adults (VH-PAIR:
+//!   the Veilhound arrives as one mated pair). The tree-guard colony (founded per host) is
+//!   not on it.
 //! - **The check** ([`check`], once every `check_days` world days from
 //!   [`crate::Sim::step`]): production is metered from the plant layer's cumulative
 //!   ledger over the interval since the last check ([`Meter`]), so it is the last day's
@@ -124,11 +126,13 @@ pub fn on_roster(phys: &FounderPhysiology) -> bool {
     matches!(phys.founding, Founding::Bodies | Founding::Pack | Founding::Clutches)
 }
 
-/// A group of `units` (bodies, packs or clutches) in bodies.
+/// A group of `units` (bodies, packs or clutches) in bodies. A pack that arrives is its
+/// table's [`cubarium_voxel_fauna::Pack::arrival_bodies`] (VH-PAIR: the Veilhound's 2, a
+/// mated pair), not the founding `pack_size`.
 pub fn group_bodies(phys: &FounderPhysiology, b: &Budget, units: usize) -> f64 {
     units as f64
         * match phys.founding {
-            Founding::Pack => phys.pack.map_or(1, |k| k.pack_size) as f64,
+            Founding::Pack => phys.pack.map_or(1, |k| k.arrival_bodies()) as f64,
             Founding::Clutches => b.per_event,
             _ => 1.0,
         }
@@ -262,7 +266,8 @@ pub fn plant_eater_readiness(
 }
 
 /// **A hunter's readiness**: `share ×` its prey's yearly yield, each prey lineage's
-/// living bodies `n` making `young` a year grown to `carcass` ([`pyramid::prey_yield`],
+/// breeding adults `n` (bodies at `birth_body`; [`check`] counts them, young add nothing)
+/// making `young` a year grown to `carcass` ([`pyramid::prey_yield`],
 /// the whole carcass eaten), against `bodies ×` its yearly need of carrion
 /// ([`pyramid::swallowed_need`] at its carrion yield).
 pub fn hunter_readiness(phys: &FounderPhysiology, b: &Budget, bodies: f64, share: f64, prey: &[(f64, Budget)]) -> Readiness {
@@ -293,12 +298,15 @@ pub fn arriving_units(read: Readiness, group: usize, ceiling: usize, fill: bool)
     carried.clamp(group, most)
 }
 
-/// The lineages `founder` hunts under `config`: its prey table (itself left out) and the
-/// bellwings when it catches them (the pyramid tool's list), less every lineage whose grown
-/// body is not worth its while ([`cubarium_voxel_fauna::Hunter::worth_hunting`] on the size
-/// of the prey's `body_max`, the carcass the yield counts, against the hunter's adult size):
-/// the test its strike applies to each body, so its readiness counts only the prey it will
-/// hunt.
+/// The lineages `founder`'s readiness counts under `config`: its prey table (itself left
+/// out) and the bellwings when it catches them (the pyramid tool's list), less every lineage
+/// whose grown body is not worth its while ([`cubarium_voxel_fauna::Hunter::worth_hunting`]
+/// on the size of the prey's `body_max`, the carcass the yield counts, against the hunter's
+/// adult size), and less every lineage whose grown body the arriving group cannot take
+/// (VH-PAIR-TAKEABLE: [`cubarium_voxel_fauna::group_takes_grown`] with the window of
+/// [`arriving_strikers`] grown hunters, the strike's own size test). Both are the tests its
+/// strike applies to each body, so its readiness counts only the prey the group that arrives
+/// will hunt.
 pub fn prey_of(config: &FaunaConfig, founder: Founder) -> Vec<Founder> {
     let phys = config.founder(founder);
     let Some(h) = phys.hunter else { return Vec::new() };
@@ -306,11 +314,21 @@ pub fn prey_of(config: &FaunaConfig, founder: Founder) -> Vec<Founder> {
     if phys.catch_bellwings && !prey.contains(&Founder::Bellwing) {
         prey.push(Founder::Bellwing);
     }
+    let strikers = arriving_strikers(phys);
     prey.retain(|q| {
         let qp = config.founder(*q);
         h.worth_hunting(qp.size(qp.core.body_max), phys.size(phys.core.body_max))
+            && cubarium_voxel_fauna::group_takes_grown(config, founder, strikers, *q)
     });
     prey
+}
+
+/// **The hunters of an arriving group that strike together** (VH-PAIR-TAKEABLE): a pack
+/// lineage's [`cubarium_voxel_fauna::Pack::arrival_bodies`] (the Veilhound's mated pair; the
+/// strike's window sums a striker and its participating packmates), and 1 for a hunter with
+/// no pack table (each strikes alone, measured against its own size).
+pub fn arriving_strikers(phys: &FounderPhysiology) -> usize {
+    phys.pack.map_or(1, |k| k.arrival_bodies())
 }
 
 /// **Open the roster** at founding: `groups` is each lineage's group in `founding_count`'s
@@ -379,12 +397,18 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     let meter = meter_now(flora, now);
     let production = Production::between(&fauna.arrivals().meter, &meter, clocks.bio_year_s);
     let mut alive = [0usize; Founder::COUNT];
+    // The bodies at breeding size (`birth_body` of the physiology the body runs, the test
+    // its own births apply): the adults a prey yield counts ([`pyramid::prey_yield`]).
+    let mut adults = [0usize; Founder::COUNT];
     let mut clutches = [0usize; Founder::COUNT];
     {
         let v = fauna.view();
         for a in v.animals.iter() {
             if let Some(f) = a.founder {
                 alive[f.index()] += 1;
+                if a.body >= cubarium_voxel_fauna::effective_config(fauna.config(), a).birth_body {
+                    adults[f.index()] += 1;
+                }
             }
         }
         for c in v.clutches.iter() {
@@ -450,7 +474,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             plant_eater_readiness(phys, b, bodies, cfg.plant_take_share, &foods)
         } else {
             let prey: Vec<(f64, Budget)> =
-                prey_of(fauna.config(), f).into_iter().map(|q| (alive[q.index()] as f64, budgets[q.index()])).collect();
+                prey_of(fauna.config(), f).into_iter().map(|q| (adults[q.index()] as f64, budgets[q.index()])).collect();
             hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         };
         let r = &mut roster.lineages[f.index()];

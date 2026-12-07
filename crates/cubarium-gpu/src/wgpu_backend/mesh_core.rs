@@ -1056,6 +1056,30 @@ pub(crate) fn projected_extents(view: &CoreView, h: f32, d: Option<f32>, margin:
         planes.push(([0.0, 0.0, 1.0], m));
         planes.push(([0.0, 0.0, -1.0], f64::from(d + margin)));
     }
+    vertex_extents(planes, slope)
+}
+
+/// The frustum of `view` cut by the box `lo..hi` (world voxels): the x and z extents of that
+/// convex polytope, from its vertices; `None` when they do not meet.
+fn box_extents(view: &CoreView, lo: [f64; 3], hi: [f64; 3]) -> Option<([f64; 2], [f64; 2])> {
+    let m = &view.view_proj;
+    let row = |r: usize| ([f64::from(m[0][r]), f64::from(m[1][r]), f64::from(m[2][r])], f64::from(m[3][r]));
+    let (x, y, z, ww) = (row(0), row(1), row(2), row(3));
+    let add = |a: ([f64; 3], f64), b: ([f64; 3], f64), s: f64| ([a.0[0] + s * b.0[0], a.0[1] + s * b.0[1], a.0[2] + s * b.0[2]], a.1 + s * b.1);
+    let mut planes = vec![add(ww, x, 1.0), add(ww, x, -1.0), add(ww, y, 1.0), add(ww, y, -1.0), z, add(ww, z, -1.0)];
+    for k in 0..3 {
+        let mut n = [0.0; 3];
+        n[k] = 1.0;
+        planes.push((n, -lo[k]));
+        n[k] = -1.0;
+        planes.push((n, hi[k]));
+    }
+    vertex_extents(planes, [0.0; 2])
+}
+
+/// The x and z extents (x and z less y times `slope`) of the polytope of half-spaces `planes`
+/// (`a.p + b >= 0`), from its vertices; `None` when it is empty.
+fn vertex_extents(mut planes: Vec<([f64; 3], f64)>, slope: [f32; 2]) -> Option<([f64; 2], [f64; 2])> {
     for (a, b) in &mut planes {
         let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
         if n > 0.0 {
@@ -1245,6 +1269,73 @@ pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) 
         first..(last + 1).min(TORUS_LAPS).max(first)
     };
     Laps { x: axis(xs, w), z: axis(zs, d) }
+}
+
+/// PIC-COST: **the ground each drawn copy of the world shows**: for each lap pair of `laps`
+/// (the life passes' own, [`super::render_core::life::life_laps`]) the x and z ranges
+/// (`[lo, hi]` each, unwrapped voxels) of the view's frustum cut by that copy of a world
+/// `w x h x d` (z not wrapping when `wrap_z` is false: lap z 0, depth `0..d`), widened by
+/// `margin` every way and down by the most HORIZON's bend lowers any point of the copy. Every
+/// point of a copy the view draws (where the bend draws it) has its x and z inside its pair's
+/// ranges; a pair the frustum misses is left out. The presenter poses only the animals that
+/// can reach them.
+pub fn lap_grounds(view: &CoreView, [w, h, d]: [f32; 3], laps: &[(i32, i32)], margin: f32) -> Vec<([f64; 2], [f64; 2])> {
+    let (w, h, d, m) = (f64::from(w), f64::from(h), f64::from(d), f64::from(margin));
+    let [ax, az] = view.bend.at.map(f64::from);
+    laps.iter()
+        .filter_map(|&(kx, kz)| {
+            let (x0, z0) = (kx as f64 * w - m, kz as f64 * d - m);
+            let (x1, z1) = (x0 + w + 2.0 * m, z0 + d + 2.0 * m);
+            let far = ((x0 - ax).abs().max((x1 - ax).abs())).hypot((z0 - az).abs().max((z1 - az).abs()));
+            let sink = f64::from(view.bend.drop(far as f32).min(1.0e5));
+            box_extents(view, [x0, -m - sink, z0], [x1, h + m, z1])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod lap_grounds_tests {
+    use super::*;
+    use crate::wgpu_backend::render_core::CoreCamera;
+    use crate::wgpu_backend::render_core::horizon::Bend;
+
+    /// PIC-COST: every point of a 256 x 64 x 256 torus the view draws (where the bend draws it),
+    /// on any copy of 5 x 5, stands inside its own copy's ground; flat and bent. A copy far
+    /// from the camera shows none of the world, and the near one not all of it.
+    #[test]
+    fn every_point_the_view_draws_stands_inside_its_copys_ground() {
+        let size = (160, 90);
+        let (w, h, d) = (256.0f32, 64.0f32, 256.0f32);
+        let laps: Vec<(i32, i32)> = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, z))).collect();
+        for k in [0.0, 1.0 / 2000.0] {
+            let view = CoreCamera::framing([128.0, 20.0, 128.0], 30.0, 45.0, 35.0, 120.0, size).view(size);
+            let view = view.with_bend(Bend { at: view.bend.at, k, flat: 40.0 });
+            let grounds: Vec<Option<([f64; 2], [f64; 2])>> = laps.iter().map(|&l| lap_grounds(&view, [w, h, d], &[l], 0.0).pop()).collect();
+            let mut drawn = 0;
+            for i in 0..250 {
+                for j in 0..250 {
+                    for y in [0.0, h / 2.0, h] {
+                        let p = [i as f32 * 5.0 - 512.0 + 0.5, y, j as f32 * 5.0 - 512.0 + 0.5];
+                        let q = view.bend.bent(p);
+                        if !in_view(&view.view_proj, q, q) {
+                            continue;
+                        }
+                        drawn += 1;
+                        let lap = ((p[0] / w).floor() as i32, (p[2] / d).floor() as i32);
+                        let g = laps.iter().position(|&l| l == lap).and_then(|i| grounds[i]);
+                        let (x, z) = (f64::from(p[0]), f64::from(p[2]));
+                        assert!(g.is_some_and(|([x0, x1], [z0, z1])| x0 <= x && x <= x1 && z0 <= z && z <= z1),
+                            "bend {k}: {p:?} drawn on copy {lap:?}, outside its ground {g:?}");
+                    }
+                }
+            }
+            assert!(drawn > 100, "bend {k}: the grid meets the view ({drawn})");
+            let at = laps.iter().position(|&l| l == (0, 0)).unwrap();
+            let ([x0, x1], [z0, z1]) = grounds[at].expect("the camera's own copy is seen");
+            assert!((x1 - x0) * (z1 - z0) < f64::from(w * d), "bend {k}: not the whole copy: x {x0}..{x1} z {z0}..{z1}");
+            assert!(grounds.iter().any(Option::is_none), "bend {k}: some copy is out of view");
+        }
+    }
 }
 
 /// Whether a face wound counter-clockwise seen from outside is counter-clockwise on screen:

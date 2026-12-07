@@ -2289,8 +2289,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let sent = match recorded.and_then(|()| core.resolved().context("the render core resolved nothing")) {
             Err(e) => Err(e),
             Ok(texture) => {
+                // PICK-GROUND: each pick reads the texel `record_pick` answers (the ground under a
+                // fine model that follows no figure).
                 if flight.probe_middle
-                    && let Some((surface, at)) = core.surface_texel((size.0 / 2, size.1 / 2))
+                    && let Some((surface, at)) = core.record_pick(&self.gpu, &mut encoder, &self.renderer, (size.0 / 2, size.1 / 2))
                 {
                     let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
                     probes.record(&mut encoder, surface, at, (tag, ProbeKind::Middle));
@@ -2300,7 +2302,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     Some(p) if p.size == size => {
                         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
                         flight.probe_serial += 1;
-                        core.surface_texel(p.at).is_some_and(|(s, at)| probes.record(&mut encoder, s, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))))
+                        core.record_pick(&self.gpu, &mut encoder, &self.renderer, p.at).is_some_and(|(s, at)| probes.record(&mut encoder, s, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p))))
                     }
                     _ => false,
                 };
@@ -2491,12 +2493,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if flight.ring.as_ref().is_none_or(|(_, s)| *s != p.size) {
             return Ok(false);
         }
-        let Some((surface, at)) = self.core.as_ref().and_then(|(c, _)| c.surface_texel(p.at)) else { return Ok(false) };
+        let Some((core, _)) = self.core.as_ref() else { return Ok(false) };
+        if core.surface_texel(p.at).is_none() {
+            return Ok(false);
+        }
         // VRAM-FIT-3: the probes made and the pick recorded in a fault scope: a fault drops
         // the probes (made again on a later pick), submits nothing and reads nothing.
         let scope = self.gpu.fault_scope();
         let probes = flight.probes.get_or_insert_with(|| TexelProbe::new(&self.gpu, PROBE_SLOTS));
         let mut encoder = self.gpu.encoder("free camera pick");
+        // PICK-GROUND: the texel the pick answers (the ground under a fine model that follows
+        // no figure), recorded in the same encoder.
+        let Some((surface, at)) = core.record_pick(&self.gpu, &mut encoder, &self.renderer, p.at) else {
+            drop(scope.end());
+            return Ok(false);
+        };
         flight.probe_serial += 1;
         let recorded = probes.record(&mut encoder, surface, at, (tag, ProbeKind::Cursor(flight.probe_serial - 1, p)));
         // Closed before the submit, as the frame's: nothing invalid is submitted.
@@ -2539,12 +2550,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(n)
     }
 
-    /// The render core's surface texel at picture pixel `(x, y)` of the last free frame
-    /// submitted, decoded (`None`: sky, off the picture, or no free frame drawn yet). Waits
-    /// for the GPU: the tools' path; the app picks through [`FreeFlight::set_probe`] (ASTRA D4).
+    /// The render core's pick at picture pixel `(x, y)` of the last free frame submitted
+    /// (its surface texel, or PICK-GROUND's ground under a fine model that follows no figure:
+    /// `RenderCore::record_pick`), decoded (`None`: sky, off the picture, or no free frame
+    /// drawn yet). Waits for the GPU: the tools' path; the app picks through
+    /// [`FreeFlight::set_probe`] (ASTRA D4).
     pub fn free_surface_at(&self, x: u32, y: u32) -> Result<Option<SurfaceHit>> {
         let Some((core, _)) = &self.core else { return Ok(None) };
-        Ok(core.read_surface_at(&self.gpu, x, y)?.and_then(SurfaceHit::decode))
+        Ok(core.read_pick_at(&self.gpu, &self.renderer, x, y)?.and_then(SurfaceHit::decode))
     }
 }
 
@@ -3799,3 +3812,8 @@ mod horizon_indep_tests;
 #[cfg(test)]
 #[path = "free_cam_clouds_indep_tests.rs"]
 mod clouds_indep_tests;
+
+/// CLOUD-VOXELS: the cloud cells' settings through the config.
+#[cfg(test)]
+#[path = "cloud_voxels_config_tests.rs"]
+mod cloud_voxels_config_tests;

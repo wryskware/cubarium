@@ -103,11 +103,25 @@ fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
         // The settled plan consumes the terrain hit without lighting its texel.
         if (cam.dirY.w < 0.5) { s = rcSolidFace(h.c, h.n, v, f, d); }
     } else if (h.vine >= 2u) {
-        // Same eight sRGB swatches as vine_fine::Look. Lift the receiver out of the
-        // plain caster retained in the world's shadow representation.
-        let palette = array<u32,8>(0x1e2798u,0x2b6ad0u,0x42c5f8u,0x2a0e4au,0x3a1a7au,0x510b6du,0xb99be6u,0xff2afcu);
-        let rgb = palette[h.vine-2u];
-        let base = rcLinear(vec3<f32>(vec3<u32>(rgb >> 16u,rgb >> 8u,rgb) & vec3u(255u))/255.0);
+        // Same sRGB swatches as vine_fine::Look: tones 0..8 the foliage ramp (rim, leaf, tip
+        // with three sRGB blends between each pair, VINE-VARY), then the five stem and accent
+        // swatches. Lift the receiver out of the plain caster retained in the world's shadow
+        // representation.
+        let swatch = array<u32,8>(0x1e2798u,0x2b6ad0u,0x42c5f8u,0x2a0e4au,0x3a1a7au,0x510b6du,0xb99be6u,0xff2afcu);
+        let tone = h.vine - 2u;
+        var srgb: vec3<f32>;
+        if (tone < 9u) {
+            let t = f32(tone) * 0.25;
+            let lo = select(swatch[1], swatch[0], t <= 1.0);
+            let hi = select(swatch[2], swatch[1], t <= 1.0);
+            let a = vec3<f32>(vec3<u32>(lo >> 16u, lo >> 8u, lo) & vec3u(255u));
+            let b = vec3<f32>(vec3<u32>(hi >> 16u, hi >> 8u, hi) & vec3u(255u));
+            srgb = round(mix(a, b, select(t - 1.0, t, t <= 1.0)));
+        } else {
+            let rgb = swatch[tone - 6u];
+            srgb = vec3<f32>(vec3<u32>(rgb >> 16u, rgb >> 8u, rgb) & vec3u(255u));
+        }
+        let base = rcLinear(srgb / 255.0);
         var face = f;
         face.pc = h.p + vec3<f32>(h.n)*0.51;
         s.rgb = hazed(rcLit(base,h.c,h.n,face,canopyAt(h.c.x,h.c.z,h.c.y)),rcHaze(rcHazeZ(face,h.n)));

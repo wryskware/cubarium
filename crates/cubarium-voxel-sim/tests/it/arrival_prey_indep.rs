@@ -96,7 +96,8 @@ fn arrivals_prey_list_flips_at_the_size_ratio_and_ignores_demand_scales() {
 
 /// **With the minimum at 0 nothing changes from before the knob**: every hunter's list is its
 /// prey table less itself, plus the bellwing when it catches bellwings (the list as it was
-/// read before the knob), compared as sets.
+/// read before the knob), compared as sets. (VH-PAIR-TAKEABLE: every window opened as well,
+/// so the arriving group's size test leaves nothing out either.)
 #[test]
 fn with_no_minimum_every_hunters_prey_list_is_its_table() {
     let mut cfg = FaunaConfig::default();
@@ -104,6 +105,7 @@ fn with_no_minimum_every_hunters_prey_list_is_its_table() {
     assert!(hunters.len() >= 2, "fixture: several hunters {hunters:?}");
     for &f in &hunters {
         set_min(&mut cfg, f, 0.0);
+        cfg.founders[f.index()].hunter.as_mut().expect("a hunter").prey_max_ratio = 1e9;
     }
     for f in hunters {
         let p = cfg.founder(f);

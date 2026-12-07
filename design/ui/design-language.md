@@ -45,6 +45,7 @@ The grid is 400 units at 5200 upm, so 13 px per dot at 1×. Capitals are 7 dots 
 - The game needs a Rosetta licence before it ships. Wrysk is fine with the roughly €90 cost.
 - The Standard licence covers "App Projects", priced by app users, but doesn't name games, so confirm with Rosetta.
 - The trial is licensed for testing only. It also replaces 2, Q, X, q and x with a placeholder box.
+- Since 2026-12-07 the game uses the full variable font from Wrysk's Adobe Fonts subscription (`game/fonts/gridlite-pe-vf-all.ttf`, never committed) in place of the trial.
 - The Adobe web kit has no minus sign. The bought font has one.
 
 **Pixelify.** It is under the OFL. Its 5 reads like an S. Wrysk's call: "i kinda still want pixelify at 23px.. maybe revise later if it ends up being too distracting".

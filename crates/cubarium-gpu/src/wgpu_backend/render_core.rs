@@ -58,6 +58,8 @@ pub mod screen_water;
 pub mod sky;
 pub mod horizon;
 pub mod clouds;
+pub mod cloud_cells;
+pub mod cloud_layer;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -838,6 +840,37 @@ struct Bricks {
     build2: wgpu::BindGroup,
 }
 
+/// PICK-GROUND: the one-thread pick ([`RenderCore::record_pick`]): its pipeline, the texel it
+/// answers, and a ring of where each pick asks (one uniform each, by dynamic offset: picks
+/// recorded into one submission each keep their own).
+struct Pick {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+    at: wgpu::Buffer,
+    next: std::sync::atomic::AtomicU32,
+    out: Image,
+    /// The groups reading each surface output (dry, with water), for the targets' generation.
+    groups: std::sync::Mutex<Option<(u64, [wgpu::BindGroup; 2])>>,
+}
+
+impl Pick {
+    /// Slots in the ring: more than one submission's picks (the middle's and the cursor's).
+    const SLOTS: u32 = 16;
+    const STRIDE: u64 = 256;
+
+    fn new(gpu: &Gpu, pipeline: wgpu::ComputePipeline, layout: wgpu::BindGroupLayout) -> Self {
+        let at = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core pick at"),
+            size: Self::STRIDE * u64::from(Self::SLOTS),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let out = image(gpu, "core pick", (1, 1, 1), wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba32Uint, usage);
+        Self { pipeline, layout, at, next: Default::default(), out, groups: Default::default() }
+    }
+}
+
 pub struct RenderCore {
     plan_marks: plan_marks::PlanMarkLayer,
     plan_pass: Option<plan_pass::PlanPass>,
@@ -847,6 +880,7 @@ pub struct RenderCore {
     wrap_z: bool,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    pick: Pick,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
@@ -874,6 +908,9 @@ pub struct RenderCore {
     target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps, microseconds
+    /// from its start (0: not reached), whether or not the GPU stamps.
+    record_cpu_us: [u32; STAMPS as usize],
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
@@ -910,6 +947,8 @@ pub struct RenderCore {
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
+    /// CLOUD-VOXELS: the stored cloud cells and their pass, before the sky pass.
+    cloud_layer: cloud_layer::CloudLayer,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
@@ -960,6 +999,9 @@ pub struct RenderCore {
     /// so a mesh core made later counts too.
     counting: bool,
     drew_water: bool,
+    /// PICK-GROUND2: the last recorded frame's world is the renderer's now, so
+    /// [`Self::record_pick`] may walk it (false from [`Self::rebind`] to the next frame).
+    pick_walks: bool,
     water_none: bool,
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
@@ -1136,6 +1178,46 @@ fn image(gpu: &Gpu, label: &str, size: (u32, u32, u32), dim: wgpu::TextureDimens
     Image { texture, view }
 }
 
+/// Texel `at` of an Rgba32Uint `texture` copied through `encoder`, submitted and waited for.
+fn read_texel(gpu: &Gpu, mut encoder: wgpu::CommandEncoder, texture: &wgpu::Texture, at: (u32, u32)) -> Result<[u32; 4]> {
+    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("core surface texel"),
+        size: 256,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: at.0, y: at.1, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: Some(1),
+            },
+        },
+        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+    );
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
+    let px = {
+        let bytes = slice
+            .get_mapped_range()
+            .map_err(|e| anyhow::anyhow!("surface texel readback: {e:?}"))?;
+        let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+        [word(0), word(1), word(2), word(3)]
+    };
+    buffer.unmap();
+    Ok(px)
+}
+
 fn compute(gpu: &Gpu, label: &str, module: &wgpu::ShaderModule, entry_point: &str, layouts: &[Option<&wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
     let layout = gpu
         .device
@@ -1198,6 +1280,8 @@ pub struct CorePipelines {
     wrap_z: bool,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    /// PICK-GROUND: the one-thread pick ([`RenderCore::record_pick`]) and its group's layout.
+    pick: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
@@ -1210,8 +1294,10 @@ pub struct CorePipelines {
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
+    pick_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     life: life::LifePipelines,
     fine: fine::FinePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
@@ -1333,18 +1419,23 @@ impl CorePipelines {
         // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
         // the water layer's). CORE-3070: under `pipeline_cache::serial_compiles` each in turn
         // here instead (the fallbacks below).
-        let (primary, refine, life, mesh) = std::thread::scope(|s| {
+        let (primary, refine, pick, life, mesh) = std::thread::scope(|s| {
             use crate::pipeline_cache::spawn_compile;
             let life_build = || shared.life(gpu, world_layout, plant_models);
             let life = spawn_compile(s, "cubarium-core-life", life_build);
             let mesh_build = || shared.mesh(gpu, world_layout);
             let mesh = spawn_compile(s, "cubarium-core-mesh", mesh_build);
             let refine = spawn_compile(s, "cubarium-core-refine", || shared.refine(gpu, world_layout));
+            let pick = spawn_compile(s, "cubarium-core-pick", || shared.pick(gpu, world_layout));
             let primary = shared.primary(gpu, world_layout);
             let refine = match refine {
                 Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core refine compile panicked")).and_then(|r| r),
                 // No thread to spare: compile it here.
                 Err(_) => shared.refine(gpu, world_layout),
+            };
+            let pick = match pick {
+                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core pick compile panicked")).and_then(|r| r),
+                Err(_) => shared.pick(gpu, world_layout),
             };
             let life = match life {
                 Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core life compile panicked")).and_then(|r| r),
@@ -1354,11 +1445,11 @@ impl CorePipelines {
                 Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the core mesh compile panicked")).and_then(|r| r),
                 Err(_) => mesh_build(),
             };
-            (primary, refine, life, mesh)
+            (primary, refine, pick, life, mesh)
         });
-        let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
-        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
+        let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
+        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
+        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
             device: gpu.id(),
@@ -1367,6 +1458,7 @@ impl CorePipelines {
             wrap_z,
             primary,
             refine,
+            pick,
             flag,
             resolve,
             level1,
@@ -1379,8 +1471,10 @@ impl CorePipelines {
             build1_layout,
             build2_layout,
             region_layout,
+            pick_layout,
             sky,
             particles,
+            clouds,
             life,
             fine,
             temporal,
@@ -1409,10 +1503,11 @@ impl CorePipelines {
                 "full" => drop(Self::build(gpu, world_layout, p)?),
                 "primary" => drop(turn(|| shared.primary(gpu, world_layout))?),
                 "refine" => drop(turn(|| shared.refine(gpu, world_layout))?),
+                "pick" => drop(turn(|| shared.pick(gpu, world_layout))?),
                 "life" => drop(turn(|| shared.life(gpu, world_layout, plant_models))?),
                 "mesh" => drop(turn(|| shared.mesh(gpu, world_layout))?),
                 "rest" => drop(turn(|| gpu.validated("core rest", || shared.rest(gpu, world_layout, &constants)))?),
-                other => anyhow::bail!("no core part {other:?} (primary, refine, life, mesh, rest, full)"),
+                other => anyhow::bail!("no core part {other:?} (primary, refine, pick, life, mesh, rest, full)"),
             }
             gpu.check_alive()?;
             Ok((part.to_owned(), start.elapsed().as_secs_f64() * 1000.0))
@@ -1452,6 +1547,7 @@ struct Shared {
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
+    pick_layout: wgpu::BindGroupLayout,
 }
 
 /// What [`Shared::rest`] compiles: the core's small pipelines.
@@ -1459,6 +1555,7 @@ struct Rest {
     flag: wgpu::ComputePipeline,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     sky_cut: skycut::SkyCutPipelines,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
@@ -1521,6 +1618,11 @@ impl Shared {
             entry(1, storage(F::R32Uint, V::D3), CS),
         ]);
         let region_layout = layout(gpu, "core brick region", &[entry(0, uniform(true), CS)]);
+        let pick_layout = layout(gpu, "core pick", &[
+            entry(60, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(61, storage(F::Rgba32Uint, V::D2), CS),
+            entry(62, uniform(true), CS),
+        ]);
         Ok(Self {
             source,
             constants,
@@ -1537,6 +1639,7 @@ impl Shared {
             build1_layout,
             build2_layout,
             region_layout,
+            pick_layout,
         })
     }
 
@@ -1562,6 +1665,16 @@ impl Shared {
         })
     }
 
+    /// PICK-GROUND: the one-thread pick ([`RenderCore::record_pick`]): the primary's walk alone.
+    fn pick(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline> {
+        let constants = self.constants();
+        let (module, constants) = self.core_module.for_pipeline(gpu, &["pickGround"], &constants);
+        gpu.validated("core pick", || {
+            Ok(compute(gpu, "core pick", &module, "pickGround",
+                &[Some(world_layout), Some(&self.cam_layout), Some(&self.pick_layout)], constants))
+        })
+    }
+
     fn life(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, plant_models: bool) -> Result<life::LifePipelines> {
         life::LifePipelines::build(gpu, world_layout, Specialization(self.spec_bits), self.wrap_z, plant_models)
     }
@@ -1576,6 +1689,7 @@ impl Shared {
         let flag = compute(gpu, "core flag", &self.post_module, "flag", &[Some(&self.flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, self.core_module.wgsl(), world_layout, &self.cam_layout, constants);
         let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, constants))?;
+        let clouds = gpu.validated("core cloud cells", || cloud_layer::CloudPipelines::build(gpu, world_layout, constants))?;
         let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &self.source, constants))?;
         let level1 = compute(gpu, "core bricks 1", &self.bricks_module, "level1",
             &[Some(&self.build1_layout), None, Some(&self.region_layout)], &[]);
@@ -1618,7 +1732,7 @@ impl Shared {
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
         let temporal = temporal::Pipelines::build(gpu);
         let image_aa = image_aa::Pipelines::build(gpu);
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
+        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
 }
 
@@ -1700,6 +1814,7 @@ impl RenderCore {
         let CorePipelines {
             primary,
             refine,
+            pick,
             flag,
             resolve,
             level1,
@@ -1712,6 +1827,7 @@ impl RenderCore {
             build1_layout,
             build2_layout,
             region_layout,
+            pick_layout,
             sky: sky_pipes,
             mesh: mesh_pipes,
             fine: fine_pipes,
@@ -1775,6 +1891,7 @@ impl RenderCore {
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut, &fine_sun.buffer)?;
         let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
+        let cloud_layer = cloud_layer::CloudLayer::new(gpu, &pipes.clouds, &cam_buffer);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
@@ -1785,6 +1902,7 @@ impl RenderCore {
             wrap_z: p.wrap_z,
             primary,
             refine,
+            pick: Pick::new(gpu, pick, pick_layout),
             flag,
             resolve,
             level1,
@@ -1815,6 +1933,7 @@ impl RenderCore {
             target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
+            record_cpu_us: [0; STAMPS as usize],
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             prev_bend: None,
@@ -1838,6 +1957,7 @@ impl RenderCore {
             sky,
             sky_look: SkyLook::default(),
             particles,
+            cloud_layer,
             mesh_pipes,
             mesh: None,
             sample_offer: None,
@@ -1875,6 +1995,7 @@ impl RenderCore {
             water_far: 7,
             counting: false,
             drew_water: false,
+            pick_walks: false,
             water_none: false,
             water_weather: Default::default(),
             water_weather_wind: None,
@@ -2229,6 +2350,18 @@ impl RenderCore {
         }
     }
 
+    /// PIC-COST: `view` as a frame under `look` draws with it: its haze's lap cut (the full
+    /// haze's distance, when the haze and the sky are on) and HORIZON's bend measured from
+    /// `view.bend.at`. What the presenter culls the animals it poses by.
+    pub fn drawn_view(&self, view: &CoreView, look: &CoreLook) -> CoreView {
+        let full_haze = if look.haze && self.sky_look.on { self.torus_depths(look.horizon).1 } else { 0.0 };
+        CoreView {
+            haze_full: haze_cull_depth(*look, self.cull_haze_laps, full_haze),
+            bend: self.bend(look.horizon, view.bend.at),
+            ..*view
+        }
+    }
+
     fn haze_full(&self, look: &CoreLook) -> f32 {
         self.torus_depths(look.horizon).1
     }
@@ -2437,6 +2570,11 @@ impl RenderCore {
     /// What the sky passes draw from the next frame on ([`sky`]).
     pub fn set_sky(&mut self, look: SkyLook) {
         self.sky_look = look;
+    }
+
+    /// CLOUD-VOXELS: the stored cloud cells, and what their pass did last frame.
+    pub fn cloud_cells(&self) -> (&cloud_cells::CloudCells, cloud_layer::CloudStats) {
+        (self.cloud_layer.cells(), self.cloud_layer.stats)
     }
 
     pub fn sky_look(&self) -> SkyLook {
@@ -2825,6 +2963,13 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.style())
     }
 
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps (microseconds
+    /// from its start; 0 where a stamp was not reached): the CPU each pass's recording took,
+    /// as [`CoreTimes`] maps the GPU's stamps to passes.
+    pub fn record_cpu_us(&self) -> [u32; STAMPS as usize] {
+        self.record_cpu_us
+    }
+
     /// LIVE-WARM-2: the fine pass's CPU wall of its last frame (`None` without a fine pass).
     pub fn fine_cpu(&self) -> Option<FineCpu> {
         self.fine.as_ref().map(|f| f.cpu)
@@ -3059,6 +3204,7 @@ impl RenderCore {
         }
         self.water_layer.release_targets();
         self.particles.release_targets();
+        self.cloud_layer.release_targets();
     }
 
     /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
@@ -3288,11 +3434,7 @@ impl RenderCore {
         } else {
             0.0
         };
-        let haze_view = CoreView {
-            haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
-            bend: self.bend(look.horizon, view.bend.at),
-            ..*view
-        };
+        let haze_view = self.drawn_view(view, &look);
         let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()
@@ -3425,7 +3567,11 @@ impl RenderCore {
         self.prev_view_proj = Some(view.view_proj);
         self.prev_bend = Some(view.bend);
 
+        // VINE-PREP: the CPU's clock at each stamp too ([`Self::record_cpu_us`]).
+        let cpu_at = std::time::Instant::now();
+        let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = Default::default();
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
+            cpu_us[i as usize].set(cpu_at.elapsed().as_micros().max(1) as u32);
             if let Some(f) = timing {
                 f.stamp(encoder, i);
             }
@@ -3474,7 +3620,8 @@ impl RenderCore {
             // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
             // keeps the old pick on the render target, for the bench alone).
             let lod_size = if self.levels_by_render_px { size } else { output_size };
-            let frame = f.prepare(gpu, renderer, view, size, lod_size, life_tips, raster.as_ref(),
+            let centred = temporal.as_ref().map_or(*view, |t| *t.1);
+            let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
@@ -3729,6 +3876,7 @@ impl RenderCore {
         }
         stamp(encoder, 7);
         self.drew_water = look.water;
+        self.pick_walks = true;
         self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter);
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
@@ -3752,8 +3900,16 @@ impl RenderCore {
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, &params, look.water, jitter,
-                resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
+            let atmos_in = resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view));
+            let core_views = (&t.final_colour(look.water).view, &t.final_surface(look.water).view);
+            // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
+            let weather = renderer.look();
+            let (colour, surface) = atmos_in.unwrap_or(core_views);
+            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds,
+                [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
+                self.wrap_z, colour, surface, &self.sky.sky_buffer);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_inputs, core_views, &params,
+                look.water, jitter, atmos_in);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -3841,6 +3997,7 @@ impl RenderCore {
             self.image_aa = Some(f);
         }
         stamp(encoder, 10);
+        self.record_cpu_us = cpu_us.each_ref().map(std::cell::Cell::get);
         if let Some(ray) = &t.ray {
             encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
         }
@@ -3966,44 +4123,67 @@ impl RenderCore {
     /// under the cursor, one texel read back rather than the whole picture (RC-GODOT).
     pub fn read_surface_at(&self, gpu: &Gpu, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
-        let Some((_, (x, y))) = self.surface_texel((x, y)) else { return Ok(None) };
-        let buffer = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core surface texel"),
-            size: 256,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.encoder("core surface texel");
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &t.final_surface(self.drew_water).texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: Some(1),
-                },
-            },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        );
-        let submission = gpu.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
-        let px = {
-            let bytes = slice
-                .get_mapped_range()
-                .map_err(|e| anyhow::anyhow!("surface texel readback: {e:?}"))?;
-            let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
-            [word(0), word(1), word(2), word(3)]
-        };
-        buffer.unmap();
-        Ok(Some(px))
+        let Some((_, at)) = self.surface_texel((x, y)) else { return Ok(None) };
+        let encoder = gpu.encoder("core surface texel");
+        read_texel(gpu, encoder, &t.final_surface(self.drew_water).texture, at).map(Some)
+    }
+
+    /// PICK-GROUND (the owner, 2026-12-07: a click on grass, moss or a building picks the
+    /// ground under it): record into `encoder` the texel a pick at picture pixel `pixel` of
+    /// the last recorded frame answers, and name it for a copy after it (`None` off the
+    /// picture or before a frame). It is the surface output's
+    /// own texel ([`Self::surface_texel`]) except where a fine model that follows no figure
+    /// drew the pixel (ground cover, a building, a fine plant; the composite writes kind 3
+    /// with a figure word of all ones there, which names nothing): there it is what the
+    /// pixel's centre ray meets under the model, cell, face, kind, material and view depth as
+    /// the primary writes bare ground (`shaders/rcore.wgsl`'s `pickGround`). One thread; the
+    /// picture's targets are only read, so the picture is the same.
+    ///
+    /// PICK-GROUND2: the walk needs the world the shown frame was drawn from. Between a new
+    /// renderer taking the core ([`Self::rebind`]: a world loaded, its old volume destroyed)
+    /// and the core's next frame, or while the renderer has finished no frame, it is not
+    /// there: the pick is then the surface texel itself, recorded nothing, as before
+    /// PICK-GROUND (a plain pixel picks as it always did; a fine model that follows no
+    /// figure picks nothing until the next frame).
+    pub fn record_pick(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, renderer: &VoxelRenderer, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
+        let (surface, at) = self.surface_texel(pixel)?;
+        let Some((_, world)) = renderer.world_inputs().filter(|_| self.pick_walks) else { return Some((surface, at)) };
+        let t = self.targets.as_ref()?;
+        let pick = &self.pick;
+        let mut groups = pick.groups.lock().unwrap_or_else(|e| e.into_inner());
+        if groups.as_ref().is_none_or(|(g, _)| *g != t.generation) {
+            let make = |s: &Image| group(gpu, "core pick", &pick.layout, &[
+                (60, wgpu::BindingResource::TextureView(&s.view)),
+                (61, wgpu::BindingResource::TextureView(&pick.out.view)),
+                (62, wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pick.at, offset: 0, size: wgpu::BufferSize::new(16) })),
+            ]);
+            *groups = Some((t.generation, [make(&t.surface), make(&t.wet_surface)]));
+        }
+        let slot = pick.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % Pick::SLOTS;
+        let offset = u64::from(slot) * Pick::STRIDE;
+        // The texel read and the pixel whose centre ray the camera block maps now (after a
+        // temporal resolve the centred camera's, on the output grid).
+        let words = [at.0, at.1, pixel.0, pixel.1];
+        gpu.queue.write_buffer(&pick.at, offset, bytemuck::cast_slice(&words));
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("core pick"), timestamp_writes: None });
+            pass.set_pipeline(&pick.pipeline);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &self.cam_group, &[]);
+            let groups = &groups.as_ref().expect("made above").1;
+            pass.set_bind_group(2, &groups[usize::from(self.drew_water)], &[offset as u32]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        Some((&self.pick.out.texture, (0, 0)))
+    }
+
+    /// PICK-GROUND: [`Self::record_pick`]'s texel at picture pixel `(x, y)`, waited for (the
+    /// tools' read; `None` off the picture).
+    pub fn read_pick_at(&self, gpu: &Gpu, renderer: &VoxelRenderer, x: u32, y: u32) -> Result<Option<[u32; 4]>> {
+        ensure!(self.targets.is_some(), "nothing drawn yet");
+        let mut encoder = gpu.encoder("core pick texel");
+        let Some((texture, at)) = self.record_pick(gpu, &mut encoder, renderer, (x, y)) else { return Ok(None) };
+        read_texel(gpu, encoder, texture, at).map(Some)
     }
 }
 
@@ -4174,6 +4354,9 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        // PICK-GROUND2: the shown frame's world is gone; picks read the surface alone until
+        // the next frame.
+        self.pick_walks = false;
         self.temporal = None;
         self.shadow_cache = None;
         self.raster_cull = None;
@@ -4285,11 +4468,13 @@ mod tests {
         }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
+        validate(&super::cloud_layer::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.
         use crate::wgpu_backend::shader::assert_wrap_specialises;
         assert_wrap_specialises(&super::source().unwrap());
         assert_wrap_specialises(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         assert_wrap_specialises(&super::particles::source().unwrap());
+        assert_wrap_specialises(&super::cloud_layer::source().unwrap());
     }
 
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a

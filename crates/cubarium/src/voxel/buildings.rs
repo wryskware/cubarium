@@ -13,10 +13,10 @@
 //! corner of the air cell over the building's origin face, +y up, the front facing -z. The sim
 //! gives no building a facing, so every model stands with its x along the world's +x.
 //!
-//! **Where the files live**: generated, never committed (up to 7 MB each), in
-//! [`BuildingsConfig::models_dir`] (`art/gen/runs/building-models/models` by default, ignored by
-//! git): `scripts/make-building-models.sh` writes them, and the extension build and the run
-//! script call it when they are missing or older than their sources.
+//! **Where the files live**: tracked game files in [`BuildingsConfig::models_dir`]
+//! (`assets/building-models` by default). The game only reads them; whoever changes a building
+//! design runs `scripts/make-building-models.sh` (the art tool `art/buildings/build_r2.py`,
+//! writing into `assets/building-models`) and commits the result with the change.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -91,8 +91,8 @@ impl Subject {
 pub struct BuildingsConfig {
     /// Draw the buildings as fine models (false: today's picture, the interim marks and cells).
     pub enabled: bool,
-    /// The folder of `.fvx` files, `palette.json` and `info.json` (`art/buildings/build_r2.py`'s
-    /// output), from the repository's root when relative.
+    /// The folder of `.fvx` files, `palette.json` and `info.json` (tracked game files,
+    /// `assets/building-models`), from the repository's root when relative.
     pub models_dir: PathBuf,
     /// Each subject's candidate: a model's name in `info.json` (its file without `.fvx`).
     pub store: String,
@@ -108,7 +108,7 @@ impl Default for BuildingsConfig {
     fn default() -> Self {
         BuildingsConfig {
             enabled: true,
-            models_dir: "art/gen/runs/building-models/models".into(),
+            models_dir: "assets/building-models".into(),
             store: "store-tech-a".into(),
             workbench: "bench-tech-a".into(),
             rack: "rack-tech-a".into(),
@@ -265,7 +265,7 @@ impl Library {
 /// [`Library::failed`] and draws nothing (its buildings keep today's picture); only a folder
 /// with no palette or no candidates at all is an error.
 pub fn load(dir: &Path, world_voxel_m: f64) -> Result<Library> {
-    let palette = read_palette(&dir.join("palette.json")).with_context(|| format!("the building models in {} (scripts/make-building-models.sh makes them)", dir.display()))?;
+    let palette = read_palette(&dir.join("palette.json")).with_context(|| format!("the building models in {} (tracked in assets/building-models; scripts/make-building-models.sh remakes them)", dir.display()))?;
     let lists = candidates(dir)?;
     if lists.iter().all(|(_, l)| l.is_empty()) {
         bail!("{}: no building candidates", dir.display());

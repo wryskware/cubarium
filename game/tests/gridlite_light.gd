@@ -10,8 +10,8 @@ extends SceneTree
 ##       --resolution 1920x1080 --script res://tests/gridlite_light.gd -- [--out FILE]
 
 const ROLES := {
-	"chrome": {"size": 26, "elsh": 2.65, "baseline": -0.0765},
-	"title": {"size": 91, "elsh": 3.5, "baseline": -0.038},
+	"chrome": {"size": 26, "elsh": 2.65, "baseline": -0.038},
+	"title": {"size": 91, "elsh": 3.5, "baseline": 0.0},
 }
 const VALUES := [30.0, 71.0, 90.0, 120.0, 135.0, 180.0, 220.0, 240.0, 320.0, 450.0, 600.0, 691.0, 700.0, 900.0]
 ## Dots of each zone in one "A" (7 columns × 13 rows).
@@ -31,7 +31,7 @@ func _initialize() -> void:
 func _font(role: Dictionary, zone: String, v: float) -> FontVariation:
 	var ts := TextServerManager.get_primary_interface()
 	var fv := FontVariation.new()
-	fv.base_font = load("res://fonts/GridlitePEVFTRIAL-All.ttf")
+	fv.base_font = load("res://fonts/gridlite-pe-vf-all.ttf")
 	var ax := {"wght": 1.0, "BACK": 1.0, "RECT": 1.0, "ELSH": role.elsh}
 	ax[zone] = v
 	var ot := {}

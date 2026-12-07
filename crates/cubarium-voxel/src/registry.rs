@@ -1390,16 +1390,16 @@ pub fn horizon() -> &'static Registry {
 /// like a virtual layer above the actual sim volume"): how the clouds are drawn. `blocky` is
 /// the default (Wrysk, 2026-12-06: "i like the blocky clouds for the vibes but the shadows look
 /// way better off the solid ones": blocky volumes, shadows from the smooth shapes); `sky` is
-/// the painted sky's clouds as before; the others are real volumes in a slab above the map.
+/// the painted sky's clouds as before; the others are stored cloud cells in a slab above the
+/// map, drawn as translucent cubes (CLOUD-VOXELS, Wrysk 2026-12-07: "theyre objects in the sky
+/// now").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clouds {
     /// The painted, drifting clouds in the sky backdrop, as before CLOUDS.
     Sky,
-    /// Smooth raymarched volumes: flat-bottomed, domed puffs with soft edges.
-    Soft,
-    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit. The
-    /// default.
+    /// Cloud cells (`clouds_cell` voxels a side) in layers through the slab, drawn as
+    /// translucent cubes. The default.
     #[default]
     Blocky,
     /// Thin voxel decks: two sheets one cell thick at two heights in the slab, cut from the
@@ -1408,12 +1408,11 @@ pub enum Clouds {
 }
 
 impl Clouds {
-    pub const ALL: [Clouds; 4] = [Self::Sky, Self::Soft, Self::Blocky, Self::Decks];
+    pub const ALL: [Clouds; 3] = [Self::Sky, Self::Blocky, Self::Decks];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Sky => "sky",
-            Self::Soft => "soft",
             Self::Blocky => "blocky",
             Self::Decks => "decks",
         }
@@ -1466,10 +1465,10 @@ impl CloudView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CloudShadowFrom {
-    /// The field's smooth shapes: soft-edged shadows, the ones `soft` casts.
+    /// The cells' columns filtered between them: soft-edged shapes.
     #[default]
     Smooth,
-    /// The look's cells (`blocky`, `decks`): hard-edged square shadows.
+    /// The cells' columns as they stand: hard-edged square shadows.
     Cells,
 }
 
@@ -1543,8 +1542,19 @@ pub struct CloudsConfig {
     pub clouds_thickness: f32,
     /// The noise's largest feature, voxels (a cloud is about half this across).
     pub clouds_size: f32,
-    /// `blocky`, `decks`: a cloud cell's side, voxels.
+    /// `blocky`, `decks`: a cloud cell's side, voxels (the slab holds thickness / cell layers).
     pub clouds_cell: f32,
+    /// CLOUD-VOXELS: how much of what is behind it each drawn cloud face covers (a look through
+    /// n layers of cells crosses n + 1 faces): at a middling density; CLOUD-VOXELS-LOOK: less
+    /// at a cloud's thin edges, more in its dense middle.
+    pub clouds_opacity: f32,
+    /// CLOUD-VOXELS (Wrysk, 2026-12-07): how strongly the cloud faces turned toward a low sun
+    /// take its colour at dusk and dawn (the clouds' shading only; nothing else is lit).
+    pub clouds_glow: f32,
+    /// CLOUD-VOXELS (Wrysk, 2026-12-07: "some glow with color all teh way through"): how far
+    /// the glow reaches into a cloud, in cells toward the sun (31 or more: every cloud glows
+    /// all the way through).
+    pub clouds_glow_reach: f32,
     /// How dark a cloud's shadow makes the ground by full day (0: no shadows).
     pub clouds_shadow: f32,
     /// What the shadows are cast from.
@@ -1567,13 +1577,16 @@ impl Default for CloudsConfig {
             clouds_base: 8.0,
             clouds_thickness: 48.0,
             clouds_size: 160.0,
-            clouds_cell: 8.0,
+            clouds_cell: 4.0,
+            clouds_opacity: 0.41,
+            clouds_glow: 0.8,
+            clouds_glow_reach: 6.0,
             clouds_shadow: 0.5,
             clouds_shadow_from: CloudShadowFrom::default(),
             clouds_view: CloudView::default(),
             clouds_clear_share: 0.6,
             clouds_far: true,
-            clouds_reach: 2.5,
+            clouds_reach: 1.5,
             clouds_weather: CloudWeather::default(),
         }
     }
@@ -1583,8 +1596,8 @@ impl Default for CloudsConfig {
 pub fn clouds() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("render", vec![
-        Row::new("render.clouds", "mode (sky, soft, blocky, decks)", Range::any(),
-            "how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map"),
+        Row::new("render.clouds", "mode (sky, blocky, decks)", Range::any(),
+            "how clouds are drawn: sky keeps the painted clouds; the others are cloud cells over the map"),
         Row::new("render.clouds_base", "voxels", Range::nonneg(),
             "the cloud slab's floor above the map's top"),
         Row::new("render.clouds_thickness", "voxels", Range::positive(),
@@ -1592,7 +1605,13 @@ pub fn clouds() -> &'static Registry {
         Row::new("render.clouds_size", "voxels", Range::positive(),
             "the cloud field's largest feature (a cloud is about half this across)"),
         Row::new("render.clouds_cell", "voxels", Range::positive(),
-            "blocky, decks: a cloud cell's side"),
+            "blocky, decks: a cloud cell's side (the slab holds thickness / cell layers)"),
+        Row::new("render.clouds_opacity", "fraction", Range::fraction(),
+            "how much of what is behind it each cloud face covers at a middling density (less at thin edges, more in dense middles); a look through n layers crosses n + 1"),
+        Row::new("render.clouds_glow", "fraction", Range::fraction(),
+            "how strongly cloud faces turned toward a low sun take its colour at dusk and dawn; 0 none"),
+        Row::new("render.clouds_glow_reach", "cells", Range::nonneg(),
+            "how far the sunset glow reaches into a cloud toward the sun; thinner clouds glow all through (31+: all)"),
         Row::new("render.clouds_shadow", "fraction", Range::fraction(),
             "how dark a cloud's shadow makes the ground at full day; 0 no shadows"),
         Row::new("render.clouds_shadow_from", "mode (smooth, cells)", Range::any(),
@@ -1752,7 +1771,8 @@ pub struct FineConfig {
     pub normal_px: f32,
     /// `fine` detail: the same, smaller.
     pub fine_px: f32,
-    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    /// The folder of the fine plant model (`bloomcrown.fvx`), relative to the checkout's root:
+    /// a tracked game folder (`assets/fine-models`).
     pub models_dir: std::path::PathBuf,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
@@ -1793,7 +1813,7 @@ impl Default for FineConfig {
             detail: FineDetail::Normal,
             normal_px: 4.0,
             fine_px: 2.0,
-            models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            models_dir: "assets/fine-models".into(),
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -1820,7 +1840,8 @@ impl Default for FineConfig {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FineRig {
-    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root.
+    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root (the
+    /// shipped rigs are tracked game files under `assets/fine-rigs/`).
     pub dir: std::path::PathBuf,
     /// Fine voxels a world voxel along an edge at the finest level (a power of two).
     pub per_world: u32,
@@ -1878,6 +1899,40 @@ pub struct FineRig {
     /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
     /// body draws from `old_dir` (at the share it is old, a tick before young).
     pub old_at: f64,
+    /// VEILHOUND-CLIPS: the clip a still body plays, looping, while it stands at a meeting's
+    /// display (VEILHOUND-DISPLAY: the sim's `MeetPhase::Display`, read from its tactical
+    /// memory by `FaunaView::displaying`). Empty: not used.
+    pub display_clip: String,
+    /// VEILHOUND-CLIPS: the clip a still body plays when it calls one of `howl_calls`,
+    /// `howl_loops` loops of it a call, once it stands. Empty: not used.
+    pub howl_clip: String,
+    /// The call kinds (names in the lineage's list, `cubarium_voxel_fauna::calls::kinds_of`)
+    /// that read as calling its pack for `howl_clip`. Empty: none.
+    pub howl_calls: Vec<String>,
+    /// Loops of `howl_clip` a call plays (at least one).
+    pub howl_loops: u32,
+    /// VEILHOUND-CLIPS: the one-shot clips into and out of a state's clip ([`FineLead`]).
+    /// Empty: every state is entered and left by the cross-fade alone.
+    pub leads: Vec<FineLead>,
+}
+
+/// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
+/// leads]]`): entering the state plays `lead_in` (a one-shot clip from standing to `state`'s
+/// first pose) and then `state` from its start; leaving it plays `lead_out` (back to standing)
+/// and then the next clip. Two states with the same two leads are one posture: a change
+/// between them is a cross-fade.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FineLead {
+    pub state: String,
+    pub lead_in: String,
+    pub lead_out: String,
+}
+
+impl FineLead {
+    pub fn new(state: &str, lead_in: &str, lead_out: &str) -> FineLead {
+        FineLead { state: state.into(), lead_in: lead_in.into(), lead_out: lead_out.into() }
+    }
 }
 
 impl Default for FineRig {
@@ -1904,6 +1959,11 @@ impl Default for FineRig {
             upright_intents: Vec::new(),
             old_dir: std::path::PathBuf::new(),
             old_at: 0.6,
+            display_clip: String::new(),
+            howl_clip: String::new(),
+            howl_calls: Vec::new(),
+            howl_loops: 1,
+            leads: Vec::new(),
         }
     }
 }
@@ -1911,7 +1971,7 @@ impl Default for FineRig {
 impl FineRig {
     /// The frondgrazer's entry (FINE-SKIN-APP's rig, as it drew before entries existed).
     pub fn frondgrazer() -> FineRig {
-        FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
+        FineRig { dir: "assets/fine-rigs/frondgrazer".into(), ..FineRig::default() }
     }
 
     /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
@@ -1933,7 +1993,7 @@ impl FineRig {
     ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
+            dir: "assets/fine-rigs/littershredder".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -1967,7 +2027,7 @@ impl FineRig {
     ///   the row of its own nectar pigment.
     pub fn bellwing() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/bellwing-rig-2026-12-06-perch/rig".into(),
+            dir: "assets/fine-rigs/bellwing".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -2003,9 +2063,17 @@ impl FineRig {
     ///   1.4 m/s, is the run's own pace).
     /// - **Old**: from 0.6 of its lifespan, a placeholder ("the mane gets more pronounced
     ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
+    /// - **Leads** (VEILHOUND-CLIPS, Wrysk 2026-12-07: "go ahead and wire stuff in"): it lies
+    ///   down into `asleep` and gets up out of it; it rises into `upright` (and `display`, the
+    ///   same reared posture) and settles out of it.
+    /// - **Howl**: a still hound that calls `regroup_howl` (the sim's call to its pack: at a
+    ///   meeting's display, giving a hunt up, at its den hungry, at a kill) howls one loop.
+    /// - **Display**: `display` is named but no held intent reads as aggression (the sim's
+    ///   own display, a meeting's `MeetPhase::Display`, is in the hound's tactical memory, which
+    ///   the presenter's bodies do not carry): it never plays until one does.
     pub fn veilhound() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/veilhound-rig-2026-12-06/young/rig".into(),
+            dir: "assets/fine-rigs/veilhound/young".into(),
             per_world: 16,
             scale: 1.0,
             levels: 5,
@@ -2024,8 +2092,13 @@ impl FineRig {
             asleep_clip: "asleep".into(),
             upright_clip: "upright".into(),
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
-            old_dir: "art/gen/runs/veilhound-rig-2026-12-06/old/rig".into(),
+            old_dir: "assets/fine-rigs/veilhound/old".into(),
             old_at: 0.6,
+            display_clip: "display".into(),
+            howl_clip: "howl".into(),
+            howl_calls: vec!["regroup_howl".into()],
+            howl_loops: 1,
+            leads: vec![FineLead::new("asleep", "lie-down", "get-up"), FineLead::new("upright", "rise", "settle"), FineLead::new("display", "rise", "settle")],
         }
     }
 }
@@ -2085,6 +2158,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
         Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
@@ -2574,6 +2648,32 @@ mod shade_cap_tests {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod assets_home_tests {
+    use super::*;
+
+    /// ASSETS-HOME (Wrysk 2026-12-07: "make a rule that game is not allowed to import anything
+    /// from art/"): every folder the fine pass reads by default is a game folder under
+    /// `assets/`, never one with an `art` component. The full walk (every shipped config, the
+    /// folders loading) is `cubarium::voxel::assets_home_tests`.
+    #[test]
+    fn the_fine_defaults_read_from_assets_never_from_art() {
+        let c = FineConfig::default();
+        let mut paths = vec![("render.fine.models_dir".to_string(), c.models_dir.clone())];
+        for (name, r) in c.rig_entries() {
+            paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
+            if !r.old_dir.as_os_str().is_empty() {
+                paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            }
+        }
+        assert!(paths.len() >= 2, "the defaults name a model folder and at least one rig");
+        for (key, p) in paths {
+            assert!(!p.components().any(|c| c.as_os_str() == "art"), "{key} {} reads from art/", p.display());
+            assert!(p.starts_with("assets"), "{key} {} is not a game folder under assets/", p.display());
         }
     }
 }

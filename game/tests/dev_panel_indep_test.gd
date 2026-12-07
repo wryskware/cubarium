@@ -28,29 +28,12 @@ var failures := 0
 var scratch := ""
 
 
-## The implementer's renderer double with the Dev rows' renderer setters and getters added, so
-## those rows are enabled and actually apply.
+## The implementer's renderer double. It once lacked the Dev rows' renderer setters and getters
+## (edges, surface, readback sync, buildings), which this subclass added; DEV-ROWS (fd51c7718)
+## moved them into the double itself (free_set_sync returning void, as the extension's does),
+## and declaring them again here is a parse error. Those rows are enabled and apply through it.
 class FullRenderer extends Doubles.RendererDouble:
-	var buildings := true
-
-	func free_set_edges(value: String) -> String:
-		calls.append(["free_set_edges", value])
-		return ""
-
-	func free_set_primary(value: String) -> String:
-		calls.append(["free_set_primary", value])
-		return ""
-
-	func free_set_sync(value: bool) -> String:
-		calls.append(["free_set_sync", value])
-		return ""
-
-	func set_buildings_enabled(on: bool) -> void:
-		buildings = on
-		calls.append(["set_buildings_enabled", on])
-
-	func buildings_enabled() -> bool:
-		return buildings
+	pass
 
 
 func _initialize() -> void:

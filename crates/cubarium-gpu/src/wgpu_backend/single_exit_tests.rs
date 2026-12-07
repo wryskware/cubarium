@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::mesh_core::{glyph_raster_source, one_sample, shade_sources, terrain_raster_source, water};
-use super::render_core::{self, fine, fine_live, life, particles};
+use super::render_core::{self, cloud_layer, fine, fine_live, life, particles};
 use super::rtx3070_rules::{STORAGE_BUFFERS, loop_returns, multi_exit, parse, report, storage_buffers};
 use super::shader::ALL;
 
@@ -30,6 +30,7 @@ fn sources() -> Vec<(String, String)> {
         ("core bloom".to_owned(), include_str!("../../shaders/rcore_bloom.wgsl").to_owned()),
         ("core skycut".to_owned(), format!("{core}\n{}", render_core::strip_imports(render_core::skycut::SKYCUT))),
         ("core particles".to_owned(), particles::source().unwrap()),
+        ("core cloud cells".to_owned(), cloud_layer::source().unwrap()),
         ("core plan".to_owned(), render_core::plan_pass::SOURCE.to_owned()),
         ("core plan marks".to_owned(), include_str!("../../shaders/rcore_plan_marks.wgsl").to_owned()),
         ("fine".to_owned(), fine::fine_source().unwrap()),
@@ -120,6 +121,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/sky.rs", 1, "core bloom"),
     ("wgpu_backend/render_core/skycut.rs", 1, "core skycut"),
     ("wgpu_backend/render_core/particles.rs", 1, "core particles"),
+    ("wgpu_backend/render_core/cloud_layer.rs", 1, "core cloud cells"),
     ("wgpu_backend/render_core/plan_pass.rs", 1, "core plan"),
     ("wgpu_backend/render_core/plan_marks.rs", 1, "core plan marks"),
     ("wgpu_backend/render_core/plant_occupancy.rs", 1, "plant occupancy"),

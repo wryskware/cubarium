@@ -653,8 +653,9 @@ pub struct FounderPhysiology {
     /// unless founded per world). A positive group is a count as written, never scaled by
     /// land: the smallest group that can live, whatever the world's size. Defaults
     /// ([`arrival_group_of`]): the frondgrazer 6, the bellwing 9, the lanternjaw 2
-    /// clutches, the other small lineages founded by density 4; 0 (the founding count) for
-    /// the lineages founded per world. The fewest that arrive: with
+    /// clutches, the other small lineages founded by density 4; the Veilhound 1 group (of
+    /// its [`Pack::arrival_size`], a mated pair); 0 (the founding count) for the
+    /// loftstrider, founded per world. The fewest that arrive: with
     /// `fauna.founding.arrival.fill` on, up to the founding count arrive when the supply
     /// carries them.
     #[serde(default)]
@@ -842,6 +843,14 @@ pub struct Pack {
     pub pack_radius_m: f64,
     /// Adults per pack at founding ([`Founding::Pack`]); the first is the breeder. 4.
     pub pack_size: usize,
+    /// **VH-PAIR** (Wrysk 2026-12-07, asked whether a pair, one pack of four or two packs
+    /// arrive: "a pair is fine"): adults in a group that **arrives by capacity**
+    /// ([`crate::ArrivalConfig`]), bodies: the first two an unrelated mated pair, the rest
+    /// their grown young, as at founding. Readiness tests this many bodies' need. 0: `pack_size`.
+    /// 2: a dispersing pair, as wolves settle new ground (later packs come from their young
+    /// leaving and pairing). Founding at start still places `pack_size`.
+    #[serde(default = "pack_arrival_size")]
+    pub arrival_size: usize,
     /// A den is covered: solid within this over its face, metres. 3.
     pub den_cover_m: f64,
     /// Nursery and provisioning radius around the den, metres. Adults
@@ -1106,6 +1115,10 @@ fn pack_pup_feast_m() -> f64 {
     Pack::CHORISTER.pup_feast_m
 }
 
+fn pack_arrival_size() -> usize {
+    Pack::CHORISTER.arrival_size
+}
+
 fn pack_pup_travel_age_fraction() -> f64 {
     Pack::CHORISTER.pup_travel_age_fraction
 }
@@ -1135,6 +1148,12 @@ fn pack_pup_follow_lost_s() -> f64 {
 }
 
 impl Pack {
+    /// **Adults in a group arriving by capacity** ([`Pack::arrival_size`]; 0 reads as
+    /// `pack_size`).
+    pub fn arrival_bodies(&self) -> usize {
+        if self.arrival_size > 0 { self.arrival_size } else { self.pack_size }
+    }
+
     /// **A grown founder's age band** at arrival, seconds (BONDS-FOUNDERS):
     /// `[founder_age_min, founder_age_max] × independence_age_s`.
     pub fn founder_age_band_s(&self) -> (f64, f64) {
@@ -1166,6 +1185,7 @@ impl Pack {
     pub const CHORISTER: Pack = Pack {
         pack_radius_m: 6.0,
         pack_size: 4,
+        arrival_size: 2,
         den_cover_m: 3.0,
         den_radius_m: 4.0,
         pup_feast_m: 10.0,
@@ -2060,8 +2080,9 @@ fn default_arrival_effort() -> f64 {
 /// the parent's defaults, knobs): the frondgrazer a herd of 6; the bellwing 9 (a quarter of
 /// the wide, d96 and 512 presets' 36); the lanternjaw 2 clutches (ARRIVAL-2). The
 /// littershredder, ripple-snail, capgnawer and seedporter 4 (ARRIVAL-3, were 2: a group of
-/// 2 ended at one death and left the world empty for hours). The lineages founded per
-/// world (the Veilhound pack, the loftstrider pair) and those not on the roster: 0, the
+/// 2 ended at one death and left the world empty for hours). The Veilhound 1 group, its
+/// [`Pack::arrival_size`] bodies (VH-PAIR, Wrysk 2026-12-07: one pair arrives, "a pair is
+/// fine"). The loftstrider (founded per world) and those not on the roster: 0, the
 /// founding count. With `fauna.founding.arrival.fill` on, more than this arrive when the
 /// supply carries them, up to the founding count.
 pub fn arrival_group_of(founder: Founder) -> usize {
@@ -2070,7 +2091,8 @@ pub fn arrival_group_of(founder: Founder) -> usize {
         Founder::Bellwing => 9,
         Founder::Blind | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 4,
         Founder::Lanternjaw => 2,
-        Founder::Loftstrider | Founder::Chorister | Founder::Colony | Founder::Colonist => 0,
+        Founder::Chorister => 1,
+        Founder::Loftstrider | Founder::Colony | Founder::Colonist => 0,
     }
 }
 

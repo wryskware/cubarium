@@ -21,7 +21,7 @@ use super::*;
 use cubarium_voxel::year::{Season, YearSky};
 
 /// The renderer's two capture switches for `s` at day `phase`.
-fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phase: f64) -> ([f32; 3], [f32; 3]) {
+pub(super) fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phase: f64) -> ([f32; 3], [f32; 3]) {
     let sun = s.sun_at_phase(day, phase);
     (
         [sun.phase as f32, sun.daylight as f32, sun.elevation as f32],

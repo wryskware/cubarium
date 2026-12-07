@@ -19,6 +19,8 @@ type Bucket = BTreeMap<Face, (usize, Input)>;
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
+    /// VINE-VARY: the look the bricks are baked with (its drift from `[render.vine]`).
+    pub look: Arc<Look>,
     pub(super) world_id: Arc<()>,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
@@ -40,6 +42,8 @@ const CHANGE_LOG: usize = 32;
 
 #[derive(Default)]
 pub struct Publisher {
+    /// VINE-VARY: the look a new source bakes with ([`Source::look`]).
+    pub look: Arc<Look>,
     slots: Vec<Input>,
     revision: u64,
     pub source: Option<Arc<Source>>,
@@ -127,6 +131,11 @@ fn might_paint(c: &Config, b: Cell, f: Face, pad: i32) -> bool {
 }
 
 impl Publisher {
+    /// VINE-VARY: a publisher whose sources bake with `look`.
+    pub fn with_look(look: Look) -> Self {
+        Self { look: Arc::new(look), ..Self::default() }
+    }
+
     pub fn forget(&mut self) {
         self.source = None;
         self.slots.clear();
@@ -172,6 +181,7 @@ impl Publisher {
         let source = self.source.get_or_insert_with(|| {
             Arc::new(Source {
                 config: cfg.clone(),
+                look: self.look.clone(),
                 world_id: Arc::new(()),
                 bricks: Default::default(),
                 clusters: Default::default(),
@@ -385,7 +395,7 @@ impl Publisher {
 /// weighted majority (and low-colour tie break) as Grid::downsample.
 #[derive(Default)]
 struct Samples {
-    tone: [u64; 8],
+    tone: [u64; super::TONES],
     ball: bool,
 }
 impl Samples {
@@ -397,12 +407,19 @@ impl Samples {
         // In a half cube it passes iff at most one coordinate is in the outer pair.
         self.ball |= level < 2 || p.iter().filter(|&&v| matches!(v & 3, 0 | 3)).count() <= 1;
     }
+    /// Whether the cell is drawn at `level` in `colour` (FRUIT-BUNCH, [`super::levels`]): by
+    /// the ball, and in a bell's or bead's colour only when at least half its finest cells are
+    /// set.
+    fn drawn(&self, level: usize, colour: u32) -> bool {
+        let set = self.tone.iter().fold(0u64, |a, &b| a | b).count_ones();
+        self.ball && (!super::accent_colour(colour as u16) || set as f32 >= super::ACCENT_FILL[level] * (1u32 << (3 * level)) as f32)
+    }
     fn colour(&self, level: usize) -> u32 {
-        let winner = |votes: &[u32;8]| (0..8).rev().max_by_key(|&i| votes[i]).unwrap();
+        let winner = |votes: &[u32; super::TONES]| (0..super::TONES).rev().max_by_key(|&i| votes[i]).unwrap();
         if level < 2 {
             return winner(&self.tone.map(u64::count_ones)) as u32;
         }
-        let mut votes = [0;8];
+        let mut votes = [0; super::TONES];
         for child in 0..8 {
             let weights = self.tone.map(|bits| ((bits >> (child * 8)) as u8).count_ones());
             votes[winner(&weights)] += weights.iter().sum::<u32>();
@@ -543,13 +560,13 @@ impl Source {
             let i = cfg.index(x as i64, y as u32, z as u32);
             self.solid[i / 64] & (1 << (i % 64)) != 0
         };
-        let look = Look::default();
+        let look = &self.look;
         let cubes = wall.paint(&solid, |f| might_paint(cfg, b, f, 2),
             |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2,
             |input, stems, quarters| {
                 let f = input.draw.face;
                 let p = rock(f);
-                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, &look, &solid, a, b);
+                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, look, &solid, a, b);
                 // At most three more cells are needed for a neighbour, its front
                 // arbitration, and stair links. Never share a truncated halo seed.
                 if let Some(cache) = cache && reach(cfg, b, p) <= HALO - 3
@@ -572,18 +589,19 @@ impl Source {
             samples.add(local, level, paint.tone as usize);
             *current = (*current).min(owner);
         }
-        blocks.retain(|_, (samples, _)| samples.ball);
+        blocks.retain(|_, (samples, _)| samples.drawn(level, samples.colour(level)));
         let mut order: Vec<_> = blocks.keys().copied().collect();
         order.sort_unstable_by_key(|&[x,y,z]| x | (y << 6) | (z << 12));
-        let mut faces = Vec::new();
-        let mut runs: Vec<OwnerRun> = Vec::new();
+        // VINE-PREP: the quads grouped by side (`k`), each side's in the cubes' order, so a
+        // copy draws only the sides that can face the eye (`render_core::vine::side_runs`);
+        // each side keeps its own owner runs.
+        let mut sides: [(Vec<[u32; 2]>, Vec<OwnerRun>); 6] = Default::default();
         for q in order {
             let (samples, (_, pick, face)) = &blocks[&q];
             let face = *face;
             let colour = samples.colour(level);
             let p = q.map(|v| v << level);
             let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
-            let first = faces.len();
             let delta = |a: usize, period: i32| {
                 let mut d = pick[a] - air[a];
                 if period > 0 {
@@ -612,19 +630,32 @@ impl Source {
                     continue;
                 }
                 let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
+                let (faces, runs) = &mut sides[k];
+                // VINE-VARY: the tone takes four bits (23..27; `Tone`'s fourteen).
                 faces.push([
                     xyz | (k as u32) << 18
                         | (level as u32) << 21
                         | colour << 23,
                     owner,
                 ]);
-            }
-            if faces.len() != first {
                 let end = faces.len() as u32;
                 if let Some(last) = runs.last_mut().filter(|last| last.face == face) {
                     last.end = end;
                 } else {
                     runs.push(OwnerRun { end, face, owner: wall.faces[&face].draw.owner });
+                }
+            }
+        }
+        let mut faces = Vec::with_capacity(sides.iter().map(|s| s.0.len()).sum());
+        let mut runs: Vec<OwnerRun> = Vec::new();
+        for (side, side_runs) in sides {
+            let base = faces.len() as u32;
+            faces.extend(side);
+            for run in side_runs {
+                let end = base + run.end;
+                match runs.last_mut() {
+                    Some(last) if last.face == run.face => last.end = end,
+                    _ => runs.push(OwnerRun { end, ..run }),
                 }
             }
         }
@@ -636,6 +667,7 @@ impl Source {
 pub(super) fn empty_source(config: Config) -> Source {
     Source {
         config,
+        look: Default::default(),
         world_id: Arc::new(()),
         bricks: Default::default(),
         clusters: Default::default(),
@@ -703,6 +735,8 @@ mod tests {
                         }
                     }
                 }
+                // VINE-PREP: grouped by side, each side's quads in the cubes' order.
+                expected.sort_by_key(|w| (w >> 18) & 7);
                 let actual: Vec<_> = s.bake(b, level).into_iter().map(|p| p[0]).collect();
                 assert_eq!(actual, expected, "brick {b:?}, level {level}");
                 let (cached, _) = s.bake_with_owners(b, level, Some(&cache));

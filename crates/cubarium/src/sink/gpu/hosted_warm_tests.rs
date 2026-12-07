@@ -268,3 +268,8 @@ fn warm_a_world_waiting_on_a_lowered_core_build_sets_it_back_to_the_apps_priorit
 // noted once with its reason; a build no world waits on left lowered.
 #[path = "hosted_warm_indep_tests.rs"]
 mod indep;
+
+// LOAD-FAIL and DEV-ROWS (independent pass): the presenter's graphics state while a core
+// builds; options set from another thread while free pictures are drawn (GPU).
+#[path = "hosted_graphics_indep_tests.rs"]
+mod graphics_indep;

@@ -87,6 +87,7 @@ tests: `tests/test_needs.py`.
 | Need | How labd sees it | When it can't, the spec writes |
 | --- | --- | --- |
 | a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds labd's installed Rust toolchains and the host's available nextest | `needs = ["nextest"]` |
+| Godot | a tree job whose scripts run `godot`/`godot4`/`"$godot_bin"`/`$GODOT_BIN` (the merge checks' Godot job); a host has it when `godot` or `godot4` is on its PATH (the desktop's own, the remote probe's `godot` line; LAB-PORTABLE) | `needs = ["godot"]` |
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind); a tree job only when its scripts name a local path nothing stages (Tree jobs below) | `local_only = true`; better: a tree job |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
@@ -192,6 +193,26 @@ Code: `labkit/library.py`, `labkit/kinds/library.py`, `labkit/kinds/ab.py`; test
     `tests/test_band_stop.py`.
 
 ## Scheduling
+
+**Which host first (LAB-PORTABLE, 2026-12-07).** Wrysk: "we really need to prioritize eidolon for any
+compute that doesnt require gpu so that the desktop gpus stay available with cpu cores". A CPU-only task
+that may run anywhere (cargo-test suites and checks, builds, sims, a quick command without local inputs)
+tries the hosts without a card for labd's GPU work first (eidolon: its 5600 XT is for basic renders only),
+then the other hosts with a card (vesper, wardian), then the desktop, most free threads first within each;
+a host running a task of a timing job comes last for such filler, so it lands beside a measurement only
+when nothing else has room (a whole-host bench already leaves no threads). A task with local inputs or
+`local_only` tries the desktop first; a GPU task keeps the most-free-threads order (its card decides).
+Code: `labkit/hosts.py` (`cpu_host_order`, `card_rank`, `timing_task`); tests: `tests/test_lab_portable.py`.
+
+**One host only (LAB-PORTABLE).** `lab submit` dry-plans the job and warns (stderr, and `ONE HOST: ...` in
+`lab status`' REASON column while it is unfinished) when a task that is not a timing can run on one owned
+host only, naming the cause per other host: a memory or thread ask larger than the host (wardian takes
+14 GB and 12 threads, vesper 24 GB), `local_only`, local paths its argv or scripts name, a named card, a
+card's memory, a tool the host lacks. `confine = "refuse"` refuses such a job instead (the merge checks and
+the capture template set it); `confine = "allow"` silences it. A spec naming `hosts` and a quick command are
+judged only under `confine = "refuse"` (a deliberate pin; a command in the caller's own tree). An ssh host
+is assumed to have labd's toolchain, nextest and Godot at submit. Code: `labkit/spread.py`, `labkit/cli.py`
+(`submit_confinement`).
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
@@ -320,6 +341,37 @@ clears the job's `DONE`, and the job finishes again normally; nonzero exits and 
 as they are. Code: `labkit/daemon.py` (`shutdown_kill`, `recorded_shutdown_kills`, `revive`);
 tests: `tests/test_reboot.py`.
 
+## Remote disk
+
+A remote host's labd root holds per-commit trees (`trees/<commit16>`, the source of a cargo-test or
+tree command), one shared cargo target (`target`, every cargo task's `CARGO_TARGET_DIR` there) and
+staged artifacts (`artifacts`). Until 2026-12-07 nothing pruned them: vesper held 68 trees (214 GB
+apparent: each cargo-test tree carried a reflink seed of an older tree's `target/debug` that cargo
+never read; snaprun no longer seeds a tree whose build goes to `--target-dir`), eidolon 260 trees,
+a 251 GB target and 65 GB of artifacts.
+
+- Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
+  source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
+  oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree
+  locks, by a detached low-priority rm (no next delete while it runs, up to an hour).
+- Over the host's `disk_budget_gb` (hosts.toml; vesper 250, eidolon 600, wardian 400; none = no
+  budget pruning), artifacts no active task stages and older than `remote_artifact_min_age_h` (6)
+  go oldest first (their upload marks are cleared, so a later job stages them again), then, only
+  while no labd task runs there, the shared target's cargo units (all files of one hash) oldest
+  first. At most `remote_prune_max_gb` (50) a tick. Sizes are apparent bytes (reflinked data counts
+  in full), so the budget errs toward pruning.
+- No pruning on a host running a timing task or staging an upload; no task starts on a host while
+  a prune that may touch its target runs.
+- Placement: a task that builds in a tree needs the host's `tree_disk_gb` (40) free at its root,
+  any other task `min_free_gb` (5), less what tasks started since the reading may write. Free
+  space comes from the probe and the janitor. A host short of it is skipped; the task's reason says
+  `far: N GB free at its labd root, a job that builds in a tree needs 40 GB (hosts.toml tree_disk_gb)`.
+
+Events: `remote-pruned` (host, tree, artifacts, target_units, freed_gb, free_gb, over_gb,
+trees_left). A root labd no longer uses (a moved `root`) is not pruned: delete it by hand. Code:
+`labkit/remote_prune.py`, `labkit/daemon.py` (`prune_remotes`, `disk_refusal`); tests:
+`tests/test_remote_prune.py`.
+
 ## History
 
 labd records one row per **execution** (each start of a task) in the `executions` table of
@@ -405,7 +457,8 @@ another host's card; the template is `templates/capture-job.toml` (tests + captu
   uploaded with it.
 - `files`: what it reads outside the tree (saves, configs), staged to the host.
 - `tree_files`: what the tree needs that the source archive and git leave out; by default the voxel
-  textures and the fine models under `art/gen/runs` (`PORTABLE_TREE_FILES`, `[lab] tree_files`).
+  textures (`PORTABLE_TREE_FILES`, `[lab] tree_files`). The fine models, rigs and building models are
+  tracked under `assets/`, so the commit carries them.
 - `home` (optional): a CPU-only step on the desktop after the run's outputs are home, for sheets and
   films (PIL is not on the other hosts). It takes the job's `done_marker`.
 On the desktop the run is the spec as written, in `tree`. Elsewhere labd ships the commit's source
@@ -415,7 +468,10 @@ each whole literal local path in the job's scripts (the tree, `outputs`, every s
 there. A script that runs `cargo` or `nextest` runs under labd's toolchain there (the needs come from the
 scripts' text). A literal `/build` or `/home` path the scripts name that none of these cover keeps the job
 on the desktop, and `lab submit` names it: add it to `files`, or write under `outputs`. Every run gets
-`LAB_TREE`, `LAB_OUT` and `LAB_COMMIT`. No host keeps a git checkout of its own (vesper's `~/cubarium` is a
+`LAB_TREE`, `LAB_OUT`, `LAB_COMMIT` and `LAB_FILES`: each file of the list form of `files` is
+`$LAB_FILES/NAME` (NAME its last path part), linked there on the desktop and staged there elsewhere, so a
+script names no desktop path at all (templates/capture-job.toml; LAB-PORTABLE). A spec giving `commit`
+runs that commit elsewhere (the tree's working state is not snapshotted). No host keeps a git checkout of its own (vesper's `~/cubarium` is a
 deployed copy): the commit's tree under `~/cubarium-train/lab/trees/` is the up-to-date checkout there,
 built from exactly the submitted commit. Code: `labkit/kinds/command.py` (`portable`, `plan_portable`),
 `labkit/daemon.py` (`prepare`, `remote_out`), `labkit/portrun.py`, `labkit/snaprun.py` (`link_target`);

@@ -22,6 +22,8 @@ use crate::wgpu_backend::Gpu;
 mod plant_dispatch;
 mod temporal;
 mod vine_detail;
+/// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
+mod vine_sides_indep;
 mod image_aa;
 mod taa_independent;
 mod plant_face_coverage;
@@ -1674,6 +1676,9 @@ mod clouds;
 // CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
 mod clouds_indep;
 
+// CLOUD-VOXELS-TESTS: the stored cloud cells, their faces, drift, thickness, shadows and glow (independent pass).
+mod cloud_voxels_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 
@@ -2170,10 +2175,15 @@ mod torus_haze;
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
 
+// FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
+mod fine_prep;
+
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// PICK-GROUND: a pick on a fine model that follows no figure answers the ground under it.
+mod pick_ground;
 // SUN-MAP-OUT-TESTS: the sun's march skipping empty bricks answers what a walk of every cell does.
 mod skip_march;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
