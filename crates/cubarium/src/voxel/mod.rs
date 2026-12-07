@@ -635,6 +635,10 @@ pub struct RenderConfig {
     /// [`cubarium_voxel::registry::rock_look`]): cap-grain's cap, grain and fleck share, and
     /// the strata's strength.
     pub rock: cubarium_voxel::registry::RockLookConfig,
+    /// VINE-VARY: the fine latticevine's world drift of leaf colour and density
+    /// (`[render.vine]`, [`vine_fine::Drift`]): `colour`, `density`, `wavelengths`,
+    /// `weights`, `contrast`. Read when a renderer starts.
+    pub vine: vine_fine::Drift,
 }
 
 impl RenderConfig {
@@ -711,6 +715,7 @@ impl Default for RenderConfig {
             rock_look: Default::default(),
             rock_strata: Default::default(),
             rock: Default::default(),
+            vine: Default::default(),
         }
     }
 }

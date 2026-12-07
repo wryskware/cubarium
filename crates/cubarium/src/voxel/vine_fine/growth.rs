@@ -167,33 +167,17 @@ pub(super) fn tree(
     Tree { runs, buds, spot }
 }
 
-/// Periodic lattice on wrapped tangent axes. Choosing the nearest integer count of
-/// wavelengths gives the last and first faces exactly the same interpolating knots.
-fn noise(w: &Wall<'_>, f: Face, p: Cell, seed: i32, wavelength: f64) -> f64 {
-    let (u, v, _, _) = axis(f.dir);
-    let knot = |a: usize| {
-        let span = match a {
-            0 => Some(w.world.width),
-            2 if w.world.topology.wraps_z() => Some(w.world.depth),
-            _ => None,
-        };
-        let period = span.map(|n| (f64::from(n) * 4.0 / wavelength).round().max(1.0) as i32);
-        let t = span
-            .zip(period)
-            .map_or(f64::from(p[a]) / wavelength, |(n, k)| {
-                f64::from(p[a]) * f64::from(k) / (4.0 * f64::from(n))
-            });
-        let lo = t.floor() as i32;
-        let frac = t - t.floor();
-        (
-            [lo, lo + 1].map(|k| period.map_or(k, |n| k.rem_euclid(n))),
-            frac * frac * (3.0 - 2.0 * frac),
-        )
+/// VINE-VARY (option 3): leaf-height noise is one field in world space, the same for
+/// every face, plane and owner, so it runs on across faces and around rounded walls. `p` is
+/// a canonical quarter cell; `wavelength` is in quarter cells.
+fn noise(w: &Wall<'_>, p: Cell, salt: u64, wavelength: f32) -> f32 {
+    let field = PatchField {
+        scales: [0.0; 3],
+        weights: [0.0; 3],
+        periods: [w.world.width, if w.world.topology.wraps_z() { w.world.depth } else { 0 }],
+        contrast: Contrast::Smooth,
     };
-    let (x, tx) = knot(u);
-    let (y, ty) = knot(v);
-    let row = |b| unit(&[seed, x[0], b]) * (1.0 - tx) + unit(&[seed, x[1], b]) * tx;
-    row(y[0]) * (1.0 - ty) + row(y[1]) * ty
+    field.octave_3d(centre(p, 4), wavelength / 4.0, salt)
 }
 
 pub(super) fn clumps(
@@ -211,11 +195,12 @@ pub(super) fn clumps(
     }
     let near: [Option<Face>; 4] =
         std::array::from_fn(|s| w.neighbours(f, s).min_by_key(|g| (g.dir != f.dir, *g)));
-    let edges = near.map(|g| (own + g.map_or(0.0, |g| look.growth(w.faces[&g].draw))) * 0.5);
-    let (_, _, normal, _) = axis(f.dir);
-    let base = canonical(cell(f, 4, [0, 0], 0), 4, w.world);
-    let id = input.draw.owner;
-    let pk = hash(&[f.dir as i32, base[normal], id as i32, (id >> 32) as i32]) as i32;
+    // VINE-VARY (option 3): a side with no neighbour on the face's edge but a vine face one
+    // plane in or out (a stair step of a rounded wall) grows and bevels as a covered side.
+    let step: [Option<Face>; 4] = std::array::from_fn(|s| near[s].is_none().then(|| w.step(f, s)).flatten());
+    let edges: [f64; 4] = std::array::from_fn(|s|
+        (own + near[s].or(step[s]).map_or(0.0, |g| look.growth(w.faces[&g].draw))) * 0.5);
+    let drift = &look.drift;
     let mut depths = BTreeMap::new();
     for i in -2i32..6 {
         for j in -2i32..6 {
@@ -268,15 +253,19 @@ pub(super) fn clumps(
                 continue;
             }
             let p = canonical(cell(f, 4, uv, 0), 4, w.world);
-            let addr = |s| unit(&[pk, p[0], p[1], p[2], s]);
-            let n = 0.62 * noise(w, f, p, pk, 5.3) + 0.38 * noise(w, f, p, pk.wrapping_add(1), 2.3);
-            let field = (0.5 + 0.7 * l).min(1.0) * (0.45 + 4.0 * n + 0.6 * (addr(7) - 0.5));
+            let addr = |s| unit(&[p[0], p[1], p[2], s]);
+            let n = 0.62 * f64::from(noise(w, p, 1, 5.3)) + 0.38 * f64::from(noise(w, p, 2, 2.3));
+            // VINE-VARY (option 1): the world drift thins the carpet where its field is low.
+            let patch = drift.at(w.world, centre(p, 4));
+            let field = (0.5 + 0.7 * l).min(1.0) * (0.45 + 4.0 * n + 0.6 * (addr(7) - 0.5))
+                * f64::from(drift.thickness(patch));
             let mut height = field.min(dome).round().clamp(0.0, 3.0) as i32;
-            let wobble = 0.7 * noise(w, f, p, pk.wrapping_add(31), 2.3) + 0.3 * addr(32);
+            let wobble = 0.7 * f64::from(noise(w, p, 31, 2.3)) + 0.3 * addr(32);
             for (s, &margin) in margins.iter().enumerate() {
                 let limit = match (near[s], margin) {
                     (Some(g), m) if m < 0 && g.dir != f.dir => 2,
                     (Some(_), _) => 3,
+                    (None, m) if step[s].is_some() => if m < 0 { 2 } else { 3 },
                     (None, m) if m < 0 => i32::from(wobble > 0.55),
                     (None, 0) => {
                         if wobble < 0.3 {
@@ -293,7 +282,7 @@ pub(super) fn clumps(
                 height = height.min(limit);
             }
             if height > 0 {
-                depths.insert(uv, height);
+                depths.insert(uv, (height, patch));
             }
         }
     }
@@ -310,22 +299,23 @@ pub(super) fn clumps(
             );
         }
     };
-    for (&[i, j], &height) in &depths {
+    for (&[i, j], &(height, patch)) in &depths {
         let p = canonical(cell(f, 4, [i, j], 0), 4, w.world);
         let crest = height == 3
             || (height == 2
                 && [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]
                     .iter()
-                    .all(|n| depths.get(n).copied().unwrap_or(0) < 2));
-        let tip = crest && unit(&[pk, p[0], p[1], p[2], 9]) < 0.16;
+                    .all(|n| depths.get(n).map_or(0, |d| d.0) < 2));
+        let tip = crest && unit(&[p[0], p[1], p[2], 9]) < 0.16;
         for k in 0..height {
-            let tone = if k + 1 == height && tip {
-                Tone::Tip
+            let relief = if k + 1 == height && tip {
+                1.0
             } else if height >= 2 {
-                Tone::Leaf
+                0.5
             } else {
-                Tone::Rim
+                0.0
             };
+            let tone = drift.tone(relief, patch);
             put(
                 cell(f, 4, [i, j], k),
                 tone,
@@ -352,6 +342,7 @@ pub(super) fn clumps(
                 (hash(&[h, i, 52]) % 2) as i32
             };
             let mut p = cell(f, 4, [i, j], k);
+            let patch = drift.at(w.world, centre(canonical(p, 4, w.world), 4));
             let len = 1
                 + i32::from(under)
                 + (unit(&[h, i, j, 53]).powf(1.5) * 7.0 * (0.3 + 0.7 * own)) as i32;
@@ -362,7 +353,7 @@ pub(super) fn clumps(
                 if !w.air(p, 4, solid) || (!under && !w.air(behind, 4, solid)) {
                     break;
                 }
-                put(p, if m + 1 == len { Tone::Tip } else { Tone::Leaf }, 4);
+                put(p, drift.tone(if m + 1 == len { 1.0 } else { 0.5 }, patch), 4);
                 p[1] -= 1;
             }
         }
