@@ -1,6 +1,6 @@
 [gd_resource type="FontVariation" format=3]
 
-[ext_resource type="FontFile" path="res://fonts/GridlitePEVFTRIAL-All.ttf" id="1_gfkqw"]
+[ext_resource type="FontFile" path="res://fonts/gridlite-pe-vf-all.ttf" id="1_gfkqw"]
 
 [resource]
 base_font = ExtResource("1_gfkqw")
@@ -10,6 +10,6 @@ variation_opentype = {
 1380270932: 1.0,
 2003265652: 691.0
 }
-baseline_offset = -0.0765
+baseline_offset = -0.038
 metadata/dot_back = 320.0
 metadata/dot_rect = 220.0

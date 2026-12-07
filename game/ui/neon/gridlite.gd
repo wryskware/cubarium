@@ -3,9 +3,11 @@ extends RefCounted
 ## Gridlite PE's dot geometry, read from the font's own variable outlines, for drawing its
 ## unlit dots ourselves (NeonDotField; chrome-dots, 2026-10-11).
 ##
-## What the outlines say (measured from GridlitePEVFTRIAL-All.ttf):
+## What the outlines say (measured from gridlite-pe-vf-all.ttf, the full font v1.004):
 ## - Every glyph is 7 dots wide (2800 of 5200 units) and 13 dots tall: centres on a 400-unit
-##   lattice from the pen position and the baseline, columns 0..6, rows -3..9 (y -1200..3600).
+##   lattice that starts half a cell (ORIGIN) right of the pen position and above the
+##   baseline, columns 0..6 (x 200..2600), rows -3..9 (y -1000..3800). The cells tile the
+##   advance exactly.
 ## - Each of those 91 cells holds exactly one dot, which belongs to one zone: lit (`wght`),
 ##   BACK or RECT. The zones never overlap, so nothing is combined.
 ##   - BACK is a band of whole rows across the glyph's full advance, minus its lit cells:
@@ -22,6 +24,9 @@ extends RefCounted
 const UPM := 5200.0
 ## Units between dot centres.
 const PITCH := 400.0
+## Where the centre of column 0, row 0 sits from the pen position on the baseline, in units
+## (x right, y up).
+const ORIGIN := Vector2(200.0, 200.0)
 const COLUMNS := 7
 const ROW_LOW := -3
 const ROWS := 13
@@ -64,6 +69,12 @@ static func pitch_px(size: int) -> float:
 	return PITCH * size / UPM
 
 
+## The centre of column 0, row 0 from the pen position at font size `size`, in canvas px
+## (x right, y down: above the baseline is negative).
+static func origin_px(size: int) -> Vector2:
+	return Vector2(ORIGIN.x, -ORIGIN.y) * size / UPM
+
+
 ## The zone of every cell of a glyph, row-major from row ROW_LOW up, COLUMNS per row.
 static func cells(base_font: Font, glyph: int) -> PackedByteArray:
 	var key := "%d:%d" % [base_font.get_instance_id(), glyph]
@@ -77,12 +88,13 @@ static func cells(base_font: Font, glyph: int) -> PackedByteArray:
 	var ts := TextServerManager.get_primary_interface()
 	var c: Dictionary = ts.font_get_glyph_contours(probe.get_rids()[0], _PROBE_SIZE, glyph)
 	var p := pitch_px(_PROBE_SIZE)
+	var o := origin_px(_PROBE_SIZE)
 	for b in _contour_bounds(c):
 		var side := maxf(b.size.x, b.size.y)
 		if side < p * 0.25:
 			continue
-		var col := int(roundf(b.get_center().x / p))
-		var row := int(roundf(-b.get_center().y / p))
+		var col := int(roundf((b.get_center().x - o.x) / p))
+		var row := int(roundf(-(b.get_center().y - o.y) / p))
 		if col < 0 or col >= COLUMNS or row < ROW_LOW or row >= ROW_LOW + ROWS:
 			continue
 		res[(row - ROW_LOW) * COLUMNS + col] = Zone.LIT if side > p * 0.75 else Zone.BACK

@@ -4,8 +4,8 @@
 #   scripts/fetch-ui-fonts.sh
 #
 # - Pixelify Sans (OFL) is downloaded from Google Fonts' repository.
-# - Gridlite PE is copied from ~/Downloads/GridlitePEVFTRIAL-All.ttf if it is there. That
-#   file is Rosetta Type's trial, licensed for testing only.
+# - Gridlite PE (game/fonts/gridlite-pe-vf-all.ttf, the full variable font) cannot be fetched:
+#   it is put there by hand. This script only says whether it is present.
 # Prints what is still missing. Run `godot --headless --path game --import` afterwards.
 set -euo pipefail
 
@@ -29,15 +29,10 @@ else
   echo "have $pixelify"
 fi
 
-gridlite="GridlitePEVFTRIAL-All.ttf"
+gridlite="gridlite-pe-vf-all.ttf"
 if [ ! -s "$dest/$gridlite" ]; then
-  if [ -s "$HOME/Downloads/$gridlite" ]; then
-    cp "$HOME/Downloads/$gridlite" "$dest/$gridlite"
-    echo "copied $gridlite (trial: testing only)"
-  else
-    echo "missing: $gridlite (Rosetta Type's Gridlite PE trial; put it in ~/Downloads and rerun)"
-    missing=1
-  fi
+  echo "missing: $gridlite (Rosetta Type's full Gridlite PE variable font; copy it to $dest/$gridlite by hand)"
+  missing=1
 else
   echo "have $gridlite"
 fi
