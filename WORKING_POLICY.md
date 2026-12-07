@@ -242,6 +242,13 @@ and build job goes through `scripts/lab/lab submit SPEC`.
   approved EC2, and runs preflight, tripwires, liveness and `DONE`. A task that waits gets a `stuck` event
   at `[lab] stuck_after_min` (30, 120, 360 minutes); at the first one labd lifts a named card or host pin
   from a non-timing job by itself (`widened`).
+- **A running job is watched too (2026-12-07).** labd writes `overrun` when a running task passes 2x and 5x
+  its expected time, `idle` when it uses almost no CPU or holds a card it is not using (15 and 60 minutes),
+  and `test-failed` the first time a running test job logs a failure; `lab status` shows them and
+  `lab wait --job` returns on them. Whoever submitted the job reads its log then and cancels it if the rest
+  no longer matters. A test job never holds a card for a whole-workspace suite or for more than an hour:
+  `lab submit` refuses both; device tests go in their own job (`-p <crate> --lib --tests`, or
+  `scripts/merge-checks/submit.py`), the rest with `gpu = false`.
 - **Workers:** they write the spec and hand it back, or submit it when their brief says so, instead of
   launching. They don't start `systemd-run`, `setsid`, `run-study.py` batches or `ab.py` runs themselves.
   Codex and Gemini workers submit builds only (Wrysk, 2026-12-07).
