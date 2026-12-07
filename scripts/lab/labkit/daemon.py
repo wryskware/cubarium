@@ -249,6 +249,15 @@ class Daemon:
         extra = dict(caffeinate=host.caffeinate) if choice == "darwin" else {}
         self.launchers[host.name] = LAUNCHERS[choice](transport, python, **extra)
 
+    def remote_poll_interval(self, rows):
+        """How often a remote host's running tasks are polled: [lab] remote_poll_s, or the shorter
+        quick_remote_poll_s while any of them is a quick task (LAB-SLOT, 2026-12-07: a cargo-slot run on
+        eidolon finished in 0.2 s and its caller waited ~25 s more for the 30 s poll)."""
+        interval = float(self.inv.get("remote_poll_s", 30))
+        if any(json.loads(r["spec"] or "{}").get("quick") for r in rows):
+            interval = min(interval, float(self.inv.get("quick_remote_poll_s", 3)))
+        return interval
+
     def _due(self, name, interval):
         now = self.clock()
         if now - self.timers.get(name, -1e18) >= interval:
@@ -1016,7 +1025,7 @@ class Daemon:
             host = self.host(name)
             if host is None or not host.up:
                 continue
-            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.inv.get("remote_poll_s", 30))):
+            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.remote_poll_interval(items))):
                 continue
             launcher = self.launchers[name]
             try:
