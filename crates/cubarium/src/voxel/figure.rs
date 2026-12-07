@@ -1944,15 +1944,20 @@ impl FigureKeep {
     /// spans at least `shadow_min_px`.
     pub fn keeps(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> bool {
         let (min, shadow_min) = self.sight.as_ref().map_or((0.0, 0.0), |s| (s.min_px, s.shadow_min_px));
-        if self.view_px(c, r, body, width, depth).is_some_and(|px| px >= min) {
+        if self.view_best(c, r, body, width, depth, min).is_some_and(|px| px >= min) {
             return true;
         }
-        self.shadow_px(c, r, body, width, depth).is_some_and(|px| px >= shadow_min)
+        self.shadow_best(c, r, body, width, depth, shadow_min).is_some_and(|px| px >= shadow_min)
     }
 
     /// POSE-FAR: the most pixels across (infinite without a [`FigureSight`]) the body spans in
     /// any copy that can be in view ([`Self::keeps`]' terms); `None`: no copy can be.
     pub fn view_px(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> Option<f64> {
+        self.view_best(c, r, body, width, depth, f64::INFINITY)
+    }
+
+    /// [`Self::view_px`], ending at the first copy that spans `enough`.
+    fn view_best(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64, enough: f64) -> Option<f64> {
         let rm = r + self.margin;
         let mut best: Option<f64> = None;
         for &([x0, x1], [z0, z1]) in &self.grounds {
@@ -1964,6 +1969,9 @@ impl FigureKeep {
                     }
                     let px = self.sight.as_ref().map_or(f64::INFINITY, |s| s.px(p, r, body));
                     best = Some(best.map_or(px, |b| b.max(px)));
+                    if px >= enough {
+                        return best;
+                    }
                 }
             }
         }
@@ -1974,6 +1982,11 @@ impl FigureKeep {
     /// can span on anything in view, from any copy; `None`: none falls there (or the light is
     /// too low to cast).
     pub fn shadow_px(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> Option<f64> {
+        self.shadow_best(c, r, body, width, depth, f64::INFINITY)
+    }
+
+    /// [`Self::shadow_px`], ending at the first copy whose shadow spans `enough`.
+    fn shadow_best(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64, enough: f64) -> Option<f64> {
         let t = self.toward;
         if !(t[1] >= Self::LOW_LIGHT) {
             return None;
@@ -2006,6 +2019,9 @@ impl FigureKeep {
                         s.px(caster, r, body * stretch).max(s.px([fx, 0.0, fz], r, body * stretch))
                     });
                     best = Some(best.map_or(size, |b| b.max(size)));
+                    if size >= enough {
+                        return best;
+                    }
                 }
             }
         }
