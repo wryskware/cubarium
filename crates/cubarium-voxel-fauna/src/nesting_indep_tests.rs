@@ -497,7 +497,7 @@ fn floater_scene(extra: bool, float_col: i64) -> (World, Flora, Fauna, u64, u64,
         t.chase_sense_m = 20.0;
         t.chase_s = 3.0;
         t.shun_s = 2.0;
-        t.egg_fraction = 0.0;
+        t.egg_fraction = 1.0e6; // no brood in this scene: an egg no reserve can pay for (0 is outside the range)
     });
     c.founders[BW.index()].core.maintenance_per_s = 5e-4;
     let mut fauna = Fauna::new(c);
