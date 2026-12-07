@@ -510,7 +510,7 @@ fn main() -> Result<()> {
     if let Some(s) = flag("--keys") {
         let _ = KEYS.set(s.split(',').map(str::parse).collect::<Result<_, _>>()?);
     }
-    // The rig folders' relative paths are the main checkout's (`art/gen/runs/` is not in git):
+    // The rig folders' paths are relative to a checkout (the tracked `assets/` folders):
     // `--root` (default the main checkout) roots them, as the other capture examples do.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
     let rooted = |p: &Path| if p.is_relative() { root.join(p) } else { p.to_path_buf() };
