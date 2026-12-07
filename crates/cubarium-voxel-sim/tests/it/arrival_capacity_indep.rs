@@ -403,7 +403,13 @@ fn live_sim(cfg: FaunaConfig) -> Sim {
 /// read at every check, never ready, has no body, no arrival minute and stays pending; at
 /// the first check after the frondgrazers arrive (one of them taken out first, so the living
 /// count differs from the group and the founding count), the Veilhound's supply is its take
-/// share of the living frondgrazers' yearly yield (count × young a year × carcass).
+/// share of the frondgrazers' yearly yield (count × young a year × carcass).
+///
+/// ARRIVAL-ADULTS (independent pass): the count is the frondgrazers at breeding size (body at
+/// or above `birth_body`), the `n_adults` of `pyramid::prey_yield`, not every living body.
+/// This test first counted living bodies and still passed only because the group arrives at
+/// `arrival_body` (full grown) and no young is born before that check; it now counts adults,
+/// the rule's expectation, and keeps the living count for the take-one-out fixture.
 #[test]
 fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending() {
     let cfg = live_config();
@@ -412,7 +418,8 @@ fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending(
     let mut sim = live_sim(cfg);
     let clocks = sim.world().config().ecology_clocks();
     let b = arrival::budget(Founder::Browser, cfg.founder(Founder::Browser), &clocks, &cfg.founding.arrival);
-    let mut hound_read: Option<(usize, f64)> = None;
+    let birth_body = cfg.founder(Founder::Browser).core.birth_body;
+    let mut hound_read: Option<(usize, usize, f64)> = None;
     let mut taken_out = false;
     for _ in 0..1_500 {
         let grazers_arrived = sim.fauna().arrivals().of(Founder::Browser).state == ArrivalState::Arrived;
@@ -425,9 +432,10 @@ fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending(
         }
         let due = sim.fauna().arrivals().due(arrival::now_s(sim.world()));
         let grazers = bodies_of(sim.fauna(), Founder::Browser);
+        let grown = sim.fauna().view().animals.iter().filter(|a| a.founder == Some(Founder::Browser) && a.body >= birth_body).count();
         sim.step();
         if due && grazers_arrived && hound_read.is_none() {
-            hound_read = Some((grazers, sim.fauna().arrivals().of(Founder::Chorister).supply_kg_yr));
+            hound_read = Some((grazers, grown, sim.fauna().arrivals().of(Founder::Chorister).supply_kg_yr));
         }
     }
     let roster = sim.fauna().arrivals().clone();
@@ -440,12 +448,13 @@ fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending(
     assert_eq!(never.ready_checks, 0, "{never:?}");
     assert_eq!(roster.arrival_minute(SHREDDER), None);
     assert_eq!(bodies_of(sim.fauna(), SHREDDER), 0);
-    let (n, supply) = hound_read.expect("a check ran after the frondgrazers arrived");
+    let (n, adults, supply) = hound_read.expect("a check ran after the frondgrazers arrived");
     let group = roster.of(Founder::Browser).arrived_bodies;
     assert!(n > 0 && n + 1 == group, "fixture: one of the {group} arrived frondgrazers was taken out before that check ({n} stood)");
-    let want = cfg.founding.arrival.hunter_take_share * n as f64 * b.young * b.carcass;
+    assert!(adults > 0, "fixture: some frondgrazer is grown at that check ({adults} of {n})");
+    let want = cfg.founding.arrival.hunter_take_share * adults as f64 * b.young * b.carcass;
     assert!(want > 0.0, "fixture: frondgrazers breed");
-    assert!((supply - want).abs() <= 1e-9 * want, "hunter supply {supply} against {want} from {n} living prey");
+    assert!((supply - want).abs() <= 1e-9 * want, "hunter supply {supply} against {want} from {adults} grown prey of {n} living");
 }
 
 // ------------------------------------------------------------------ requirement 7

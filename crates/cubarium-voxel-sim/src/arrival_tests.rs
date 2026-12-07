@@ -357,7 +357,13 @@ fn a_hunters_prey_yield_counts_breeding_adults_and_young_add_nothing() {
     let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
     crate::habitat::seed(&mut world, &mut flora, &mut fauna);
     assert_eq!(fauna.arrivals().of(Founder::Chorister).state, ArrivalState::Pending, "fixture");
-    assert_eq!(fauna.view().animals.len(), 0, "fixture: nothing founded");
+    // The tree-guard colony is founded per host and is not on the roster, so the world may
+    // hold its body; the fixture needs only that no frondgrazer or Veilhound stands yet.
+    assert_eq!(
+        fauna.view().animals.iter().filter(|a| a.founder == Some(grazer) || a.founder == Some(Founder::Chorister)).count(),
+        0,
+        "fixture: no frondgrazer or Veilhound founded"
+    );
     let place = |world: &cubarium_voxel::World, fauna: &mut cubarium_voxel_fauna::Fauna, xs: &[i64], body: f64| {
         for &x in xs {
             let stores = StartingStores { body, reserve: 1.0 };
