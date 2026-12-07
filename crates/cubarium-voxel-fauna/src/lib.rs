@@ -254,6 +254,8 @@ mod flight;
 pub mod larva;
 pub mod nesting;
 #[cfg(test)]
+mod nesting_indep_tests;
+#[cfg(test)]
 mod larva_tests;
 #[cfg(test)]
 mod bw_crowns_indep_tests;
