@@ -2174,6 +2174,8 @@ mod fine_style;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// PICK-GROUND: a pick on a fine model that follows no figure answers the ground under it.
+mod pick_ground;
 // SUN-MAP-OUT-TESTS: the sun's march skipping empty bricks answers what a walk of every cell does.
 mod skip_march;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
