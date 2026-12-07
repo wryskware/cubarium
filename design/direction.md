@@ -876,6 +876,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   reference document)): "a pair is fine". Later packs come from their grown young leaving. Why it came
   up: in the 25-day World 5 run two packs of four arrived at once and were 16 by day 17, eating out
   the herd (/build/scratch/ECO-READ/report.md).
+- **A click on grass, moss or a building picks the ground under it** (2026-12-07, Wrysk; asked what
+  such a click should answer, since today it answers "sky" for every detailed-pass pixel that belongs
+  to no figure, with the options the ground under it / its position only / the cover plant itself):
+  "1" (the ground under it). Naming the cover plant itself may follow later as separate work.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
