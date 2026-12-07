@@ -9002,7 +9002,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
-| `render.fine.bellwing_perch` | "hover" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
+| `render.fine.bellwing_perch` | "folded" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
