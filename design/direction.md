@@ -1210,6 +1210,11 @@ ambient piece stays a mode.
     the webpage". Candidates on disk: the transitions, walk and upright films under
     `art/gen/runs/veilhound-fine-2026-12-06/` and the rig's clip previews under
     `art/gen/runs/veilhound-rig-2026-12-06/`.
+  - Howl and display at a pack meeting (2026-12-07, a leaning; asked whether a hound goes straight into its
+    display, dropping the howl the simulation makes as the display opens, or howls first): "uh can they howl
+    while displaying? but yah probably howl first i guess". Howl first, then the display. Howling while
+    displaying was asked about, not asked for: the rig has no such pose today (howl is a standing clip,
+    display a reared one).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
