@@ -306,9 +306,40 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function,
     return true;
 }
 
+// FINE-PLANTS-3: the plants handing over between their coarse cells and their fine models
+// (`fine.rs`'s `FineFrame::handing`): the count, then one word each, sorted, the plant's slot
+// over 8 bits of its fine share. The fine model's samples take the first share of a 4 x 4
+// dither on the layer's samples (`rcore_fine.wgsl`'s `rcFinePlantVis`), its coarse cells the
+// rest, so the one layer holds one plant's sample at each.
+@group(2) @binding(7) var<storage, read> plantHand: array<u32>;
+const PLANT_BAYER = array(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+
+fn plantHandShare(slot: u32) -> f32 {
+    let n = min(plantHand[0], arrayLength(&plantHand) - 1u);
+    var lo = 0u;
+    var hi = n;
+    loop {
+        if (lo >= hi) { break; }
+        let mid = (lo + hi) / 2u;
+        if ((plantHand[1u + mid] >> 8u) < slot) { lo = mid + 1u; } else { hi = mid; }
+    }
+    if (lo < n && (plantHand[1u + lo] >> 8u) == slot) { return f32(plantHand[1u + lo] & 255u) / 255.0; }
+    return 0.0;
+}
+
+// Whether the sample at layer pixel `px` of plant cell `inst` is its fine model's, not its own.
+fn plantHandedOver(px: vec2<f32>, inst: u32) -> bool {
+    if (!FEED_LIFE || plantHand[0] == 0u || inst >= arrayLength(&cells)) { return false; }
+    let h = plantHandShare(plantOf(cells[inst]));
+    if (h <= 0.0) { return false; }
+    let p = vec2<u32>(px) & vec2(3u);
+    return (f32(PLANT_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0 < h;
+}
+
 @fragment
 fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
+    if (plantHandedOver(in.position.xy, in.vId >> 3u)) { discard; }
     var out: vec2<u32>;
     var holeFree = false;
     if (!plantVisOf(in, &out, &holeFree)) { discard; }
@@ -371,6 +402,7 @@ fn rcPlantVisCount(in: PlantV) -> CountedPlant {
     }
     let pixel = vec2<i32>(in.position.xy) / pc.k.y;
     if (in.vDepth > textureLoad(plantCoreDepth, pixel, 0).x + life.k.y) { plantTally(9u, 1u); }
+    if (plantHandedOver(in.position.xy, in.vId >> 3u)) { discard; }
     var out: vec2<u32>;
     var holeFree = false;
     if (!plantVisOf(in, &out, &holeFree)) { discard; }
@@ -427,7 +459,8 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
             if (z > wz + life.k.y) { g.hidden += 1u; continue; }
             let texel = plantIdTexel(s.xy);
             var key = vec2(plantIdCell(s.xy), texel);
-            if (plantOneBox(z)) { key.y = key.y & 7u; }
+            // FINE-PLANTS-3: a grown plant's sample names a face of its own (its texel bits).
+            if (plantOneBox(z) && !plantIsFine(texel)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < g.m; e++) {
                 if (all(g.keys[e] == key)) { break; }
@@ -449,6 +482,7 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
 // One plant texel lit (`rcGlyphFace`): its colour and the light it sends the bloom, or false
 // where its glyph has a hole.
 fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f32>>) -> bool {
+    if (plantIsFine(texel)) { return plantFineShade(inst, texel, depth, rgb); }
     let c = cells[i32(inst) - 1];
     var v: vec4<u32>;
     plantVoxel(inst - 1u, c, &v);
@@ -628,12 +662,24 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.colour = vec4(col * inv, cover * inv);
     out.occluder = lifePlantLimit(depth.rg, zNear);
     if (cover * inv >= 0.5) {
-        let c = cells[i32(g.keys[best].x) - 1];
-        let p = plantCellAt(c);
         // Picks (RF-LIFE, plan §2.4): under FEED_LIFE the cell's instance slot plus one over
-        // the texel and kind (`life_feed::plant_pick_slot`).
-        var info = g.texel[best] | (2u << 11u);
-        if (FEED_LIFE) { info |= (plantOf(c) + 1u) << PLANT_PICK_SHIFT; }
+        // the texel and kind (`life_feed::plant_pick_slot`). FINE-PLANTS-3: a grown plant's
+        // face, its plant's slot and the world voxel its voxel lies in (its texel the top face's).
+        var p: vec3<i32>;
+        var slot: u32;
+        var texel = g.texel[best];
+        if (plantIsFine(texel)) {
+            let f = plantFineFace(g.keys[best].x, texel);
+            p = vec3<i32>(floor(f.cell));
+            slot = f.slot;
+            texel = 3u;
+        } else {
+            let c = cells[i32(g.keys[best].x) - 1];
+            p = plantCellAt(c);
+            slot = plantOf(c);
+        }
+        var info = texel | (2u << 11u);
+        if (FEED_LIFE) { info |= (slot + 1u) << PLANT_PICK_SHIFT; }
         textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
             pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
     }

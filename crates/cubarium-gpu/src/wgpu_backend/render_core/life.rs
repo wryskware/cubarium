@@ -52,6 +52,11 @@ const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
 const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
 /// FAR-COVER-2: the far blocks' draw, after the feed's cells.
 const PLANT_FAR: &str = include_str!("../../../shaders/rcore_plant_far.wgsl");
+/// FINE-PLANTS-3: a grown plant's samples lit in the plant shade.
+const PLANT_FINE: &str = include_str!("../../../shaders/rcore_plant_fine.wgsl");
+/// FINE-PLANTS-3: the most plants handing over between coarse and fine one frame lists
+/// (`rcore_plant.wgsl`'s `plantHand`); past it the rest show whole (fine or coarse by share).
+pub(super) const HAND_MAX: usize = 4095;
 
 /// `rcore.wgsl` for a pass beside the core's: its camera in group 2, its outputs in group 3.
 pub(super) fn regrouped(plant_pass: bool) -> String {
@@ -115,13 +120,14 @@ pub fn plant_source_for(feed_life: bool) -> Result<String> {
         include_str!("../../../shaders/rcore_plant_stamped.wgsl").to_owned()
     };
     let source = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         shader::compose("voxel.wgsl")?,
         regrouped(true),
         LIFE,
         shader::compose("plant.wgsl")?,
         PLANT_ID,
         PLANT,
+        PLANT_FINE,
         cells
     );
     // PLANT-WHY: a probe's edits (none unless `CUBARIUM_PLANT_WHY` names one).
@@ -291,6 +297,13 @@ pub(super) fn cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
         super::skycut::layout_entry(STAGES),
         crate::wgpu_backend::work_count::layout_entry(5, wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE)),
         super::fine_sun::layout_entry(STAGES),
+        // FINE-PLANTS-3: the plants handing over (`rcore_plant.wgsl`'s `plantHand`).
+        wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: STAGES,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        },
     ])
 }
 
@@ -341,7 +354,20 @@ fn plant_image_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         surface_entry(18),
         crate::wgpu_backend::work_count::layout_entry(19, rw),
         crate::wgpu_backend::work_count::layout_entry(20, rw),
+        // FINE-PLANTS-3: the fine pass's faces, entries and palette (`rcore_plant_fine.wgsl`).
+        fine_entry(40, rw),
+        fine_entry(41, rw),
+        fine_entry(42, rw),
     ]
+}
+
+fn fine_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    }
 }
 
 /// FAR-512: a compute pass of the plant passes' module (the split shade's plan and jobs).
@@ -856,6 +882,13 @@ pub(super) struct Life {
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
     hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
+    /// FINE-PLANTS-3: the plants handing over (`plantHand`), and how many it listed last.
+    hand: wgpu::Buffer,
+    hand_listed: u32,
+    /// FINE-PLANTS-3: what the plant images bind for the fine pass's buffers when it draws
+    /// nothing, and the buffers they bind now (`None`: made again before the next shade).
+    fine_none: [wgpu::Buffer; 3],
+    fine_bound: Option<[wgpu::Buffer; 3]>,
     /// Targets made so far (the hardware group's key).
     serial: u64,
     /// FAR-512: the plant shade split into its plan, its jobs and itself (on by default).
@@ -1309,8 +1342,10 @@ impl Life {
         cells: &wgpu::Buffer,
         counts: &crate::wgpu_backend::work_count::WorkCounter,
         extra: &wgpu::Buffer,
+        hand: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         group(gpu, "core life camera", layout, &[
+            (7, hand.as_entire_binding()),
             (0, core_cam.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&bricks.0)),
             (2, wgpu::BindingResource::TextureView(&bricks.1)),
@@ -1323,7 +1358,7 @@ impl Life {
 
     pub(super) fn set_scene_words(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64, extra: &wgpu::Buffer) {
         self.extra = extra.clone();
-        self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, extra);
+        self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, extra, &self.hand);
         self.sky_cut_gen = generation;
     }
 
@@ -1331,7 +1366,7 @@ impl Life {
     /// when it holds an older one (the first cut makes them, [`super::skycut::SkyCut::cells`]).
     pub(super) fn follow_sky_cut(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64) {
         if generation != self.sky_cut_gen {
-            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, &self.extra);
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, &self.extra, &self.hand);
             self.sky_cut_gen = generation;
         }
     }
@@ -1364,7 +1399,19 @@ impl Life {
         });
         let (cells, sky_cut_gen) = sky_cut.cells();
         let bricks = (bricks.0.clone(), bricks.1.clone());
-        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts, extra);
+        let hand = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core plant hand-overs"),
+            size: (4 * (HAND_MAX + 1)) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let fine_none = [0u32, 1, 2].map(|_| gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core plant fine (none)"),
+            size: 256,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts, extra, &hand);
         let sizes = [
             figures::MAX_TILES * 144,
             // The animals' figures, then the fine pass's own (COVER-FAULTS: `fine::FINE_FIGS`).
@@ -1432,6 +1479,10 @@ impl Life {
             last_draws: LifeDraws::default(),
             plant_shade_drawn: false,
             hw_images: None,
+            hand,
+            hand_listed: 0,
+            fine_none,
+            fine_bound: None,
             serial: 0,
             split_shade: true,
             cull_figure_laps: true,
@@ -1622,8 +1673,12 @@ impl Life {
                 (18, tv(core.surface)),
                 (19, plant_jobs.jobs.as_entire_binding()),
                 (20, plant_jobs.base.as_entire_binding()),
+                (40, self.fine_none[0].as_entire_binding()),
+                (41, self.fine_none[1].as_entire_binding()),
+                (42, self.fine_none[2].as_entire_binding()),
             ])
         });
+        self.fine_bound = None;
         self.targets = Some(Targets {
             size,
             generation: core.generation,
@@ -2034,6 +2089,35 @@ impl Life {
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         self.ensure_targets(gpu, size, &core);
+        // FINE-PLANTS-3: the plant shade reads the grown plants' samples from the fine pass's
+        // buffers (bound again when they are new), and the plants handing over this frame.
+        let fine_now = self.fine.as_ref().filter(|f| f.draws_any());
+        let fine_bufs = fine_now.map_or_else(|| self.fine_none.clone(), |f| f.buffers.clone());
+        if self.fine_bound.as_ref() != Some(&fine_bufs)
+            && let (Some(pl), Some(t)) = (&self.plant, self.targets.as_mut())
+        {
+            let tv = wgpu::BindingResource::TextureView;
+            t.plant_images = Some(group(gpu, "core plant images", &pl.images_layout, &[
+                (16, tv(&t.plant_ids.view)),
+                (17, tv(core.depth)),
+                (18, tv(core.surface)),
+                (19, t.plant_jobs.jobs.as_entire_binding()),
+                (20, t.plant_jobs.base.as_entire_binding()),
+                (40, fine_bufs[0].as_entire_binding()),
+                (41, fine_bufs[1].as_entire_binding()),
+                (42, fine_bufs[2].as_entire_binding()),
+            ]));
+            self.hw_images = None;
+            self.fine_bound = Some(fine_bufs.clone());
+        }
+        let handing: &[u32] = fine_now.map_or(&[], |f| &f.handing[..f.handing.len().min(HAND_MAX)]);
+        if !handing.is_empty() || self.hand_listed != 0 {
+            let mut words = Vec::with_capacity(handing.len() + 1);
+            words.push(handing.len() as u32);
+            words.extend_from_slice(handing);
+            gpu.queue.write_buffer(&self.hand, 0, bytemuck::cast_slice(&words));
+            self.hand_listed = handing.len() as u32;
+        }
         let lod_size = if self.lod_size.0 > 0 && self.lod_size.1 > 0 { self.lod_size } else { size };
         // FAR-512: the hardware plant shade's group, made again for new structures or targets.
         if let Some(h) = &hw
@@ -2047,6 +2131,9 @@ impl Life {
                 (18, tv(core.surface)),
                 (19, t.plant_jobs.jobs.as_entire_binding()),
                 (20, t.plant_jobs.base.as_entire_binding()),
+                (40, fine_bufs[0].as_entire_binding()),
+                (41, fine_bufs[1].as_entire_binding()),
+                (42, fine_bufs[2].as_entire_binding()),
                 (PLANT_TLAS, h.tlas.as_binding()),
             ]);
             self.hw_images = Some(((h.epoch, self.serial), h.shade.images_layout.clone(), g));
@@ -2252,6 +2339,13 @@ impl Life {
                 drew.plant_laps = laps.len() as u32;
                 drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32 + u32::from(far_group.is_some());
                 draw(&mut pass, counting.map_or(far_vis, |c| c.far_vis.as_ref()));
+                // FINE-PLANTS-3: the grown plants, world geometry in the same layer and depth
+                // (not under the counting build, whose second target their pipeline has not).
+                if counting.is_none()
+                    && let Some(f) = fine.as_ref()
+                {
+                    f.draw_plants(&mut pass, world, &self.cam_group);
+                }
             }
             if counting.is_some() {
                 self.counts.indirect_instances(encoder, 12, &ld.args, 0);

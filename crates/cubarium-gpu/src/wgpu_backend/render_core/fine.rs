@@ -248,7 +248,7 @@ pub struct FinePick {
     pub ndc: [f32; 2],
 }
 
-const ENTRY_BYTES: u64 = 13 * 16;
+const ENTRY_BYTES: u64 = 14 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
@@ -279,6 +279,9 @@ struct EntryGpu {
     cast: [f32; 4],
     /// FINE-PLANTS, a grown plant's change ([`grown_words`]); zero for every other entry.
     grown: [[u32; 4]; 5],
+    /// FINE-PLANTS-3: x, its level's first face in the face buffer (a grown plant's sample in
+    /// the plant pass names its face from there).
+    face: [u32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
@@ -429,6 +432,8 @@ impl Slots {
 #[derive(Clone, Copy, Debug)]
 struct Draw {
     b: bool,
+    /// FINE-PLANTS-3: a grown plant's, drawn into the plant pass's layer (never A or B).
+    plant: bool,
     first_face: u32,
     faces: u32,
     skin: i32,
@@ -539,13 +544,21 @@ impl MeadowGrid {
 /// One frame of the pass, made by [`FinePass::prepare`] and drawn by `life.rs`.
 pub(super) struct FineFrame {
     pipeline: wgpu::RenderPipeline,
+    /// FINE-PLANTS-3: the grown plants' pipeline into the plant pass's layer, the buffers the
+    /// plant shade reads their samples from (faces, entries, palette), and the plants handing
+    /// over between coarse and fine this frame (`rcore_plant.wgsl`'s `plantHand`: each plant's
+    /// slot over 8 bits of its fine share, sorted).
+    plant_pipeline: wgpu::RenderPipeline,
+    pub(super) buffers: [wgpu::Buffer; 3],
+    pub(super) handing: Vec<u32>,
     group: wgpu::BindGroup,
     draws: Vec<Draw>,
     /// The quads' index buffer, when drawn indexed.
     quads: Option<wgpu::Buffer>,
-    /// PIC-FINE: the frame's indirect records and each layer's steps (A, B), when drawn
-    /// indexed on a device that takes an indirect first instance (`None`: every draw direct).
-    indirect: Option<(wgpu::Buffer, [Vec<Step>; 2])>,
+    /// PIC-FINE: the frame's indirect records and each layer's steps (A, B; FINE-PLANTS-3 and the
+    /// grown plants'), when drawn indexed on a device that takes an indirect first instance
+    /// (`None`: every draw direct).
+    indirect: Option<(wgpu::Buffer, [Vec<Step>; 3])>,
     /// The composite's figure records for the fine instances (`figures::FigGpu`'s layout:
     /// anchor (-, -, layer B's weight, fade), tiles (-1, -1, the followed figure's frame index
     /// or -1, -), k (highlight, -, -, -)), after the frame's own.
@@ -657,6 +670,50 @@ impl FineFrame {
         }
     }
 
+    /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
+    /// depth, over the core's camera group `cam`).
+    pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup) {
+        if !self.draws.iter().any(|d| d.plant) {
+            return;
+        }
+        pass.set_pipeline(&self.plant_pipeline);
+        pass.set_bind_group(0, world, &[0]);
+        pass.set_bind_group(1, &self.group, &[]);
+        pass.set_bind_group(2, cam, &[]);
+        if let Some(q) = &self.quads {
+            pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        let direct = |pass: &mut wgpu::RenderPass<'_>, d: &Draw| {
+            let push = FinePush { k: [d.first_face as i32, 0, -1, i32::from(self.quads.is_some())], origin: [0; 4] };
+            pass.set_immediates(0, bytemuck::bytes_of(&push));
+            if self.quads.is_some() {
+                let mut at = 0;
+                while at < d.faces {
+                    let n = (d.faces - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            } else {
+                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
+            }
+        };
+        match &self.indirect {
+            Some((args, steps)) => {
+                for step in &steps[2] {
+                    match *step {
+                        Step::Multi { first, count } => {
+                            let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
+                            pass.set_immediates(0, bytemuck::bytes_of(&push));
+                            pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
+                        }
+                        Step::Direct(i) => direct(pass, &self.draws[i as usize]),
+                    }
+                }
+            }
+            None => self.draws.iter().filter(|d| d.plant).for_each(|d| direct(pass, d)),
+        }
+    }
+
     pub(super) fn use_receiver_pipelines(&mut self, fine: &wgpu::RenderPipeline, live: &wgpu::RenderPipeline) {
         self.pipeline = fine.clone();
         if let Some(f) = &mut self.live { f.pipeline = live.clone(); }
@@ -686,7 +743,7 @@ impl FineFrame {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
         }
-        if !self.draws.iter().any(|d| d.b == b) {
+        if !self.draws.iter().any(|d| d.b == b && !d.plant) {
             return;
         }
         pass.set_pipeline(&self.pipeline);
@@ -727,7 +784,7 @@ impl FineFrame {
             }
             return;
         }
-        for d in self.draws.iter().filter(|d| d.b == b) {
+        for d in self.draws.iter().filter(|d| d.b == b && !d.plant) {
             let push = FinePush {
                 k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
                 origin: [origin.0 as i32, origin.1 as i32, 0, 0],
@@ -751,6 +808,8 @@ impl FineFrame {
 
 pub(super) struct FinePass {
     pipeline: wgpu::RenderPipeline,
+    /// FINE-PLANTS-3: the grown plants into the plant pass's layer.
+    plant_pipeline: wgpu::RenderPipeline,
     /// MODELS-SHADOW: the sun map's pipeline and its frame's uniform ([`super::fine_sun`]).
     sun_pipeline: wgpu::RenderPipeline,
     sun_uniform: wgpu::Buffer,
@@ -1119,6 +1178,7 @@ pub(super) struct FinePipelines {
     wrap_z: bool,
     data_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    plant_pipeline: wgpu::RenderPipeline,
     sun_pipeline: wgpu::RenderPipeline,
 }
 
@@ -1163,7 +1223,19 @@ impl FinePipelines {
                 life::FIG_SAMPLES,
             );
             let sun_pipeline = sun_pipeline(gpu, &data_layout, &module, &constants);
-            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, sun_pipeline })
+            // FINE-PLANTS-3: the grown plants' samples into the plant pass's layer and depth.
+            let plant_pipeline = life::render_pipeline(
+                gpu,
+                "core fine plant visibility",
+                &[Some(world_layout), Some(&data_layout), Some(&cam_layout)],
+                32,
+                (&module, "rcFineVert", &constants),
+                (&module, "rcFinePlantVis", &constants),
+                &[Some(wgpu::ColorTargetState { format: F::Rg32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                true,
+                1,
+            );
+            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, plant_pipeline, sun_pipeline })
         })
     }
 
@@ -1202,6 +1274,7 @@ impl FinePass {
         gpu.check_alive()?;
         Ok(FinePass {
             pipeline: pipes.pipeline.clone(),
+            plant_pipeline: pipes.plant_pipeline.clone(),
             sun_pipeline: pipes.sun_pipeline.clone(),
             sun_uniform,
             shadow_plants: false,
@@ -1561,7 +1634,9 @@ impl FinePass {
         let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
         // Each entry with its squared distance from the eye: past the entries' room the
         // nearest are kept ([`keep_nearest`]).
-        let mut keyed: Vec<((usize, u8, bool), EntryGpu, f32)> = Vec::new();
+        // Each entry by (model, level, layer: 0 A, 1 B, 2 FINE-PLANTS-3 a grown plant's).
+        let mut keyed: Vec<((usize, u8, u8), EntryGpu, f32)> = Vec::new();
+        let mut handing: Vec<u32> = Vec::new();
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
         let eye_dist2 = |q: [f32; 3]| (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>();
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
@@ -1613,7 +1688,19 @@ impl FinePass {
         let mut casters = 0u32;
         let pal_of: Vec<i32> = self.models.iter().map(|m| m.palette as i32).collect();
         let timing = self.plant_timing;
-        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4], grown: [[u32; 4]; 5]| {
+        // FINE-PLANTS-3: each model's levels' first faces, flat (a model's from `face_start`).
+        let mut face_start: Vec<usize> = Vec::with_capacity(self.models.len() + 1);
+        let mut face_firsts: Vec<u32> = Vec::new();
+        for g in &self.models {
+            face_start.push(face_firsts.len());
+            face_firsts.extend(g.levels.iter().map(|l| l.0));
+        }
+        face_start.push(face_firsts.len());
+        let face_of = |m: usize, level: u8| match (face_start.get(m), face_start.get(m + 1)) {
+            (Some(&a), Some(&b)) if a + usize::from(level) < b => face_firsts[a + usize::from(level)],
+            _ => 0,
+        };
+        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4], grown: [[u32; 4]; 5], face: u32| {
             let lv = &lm.levels[level as usize];
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             EntryGpu {
@@ -1626,6 +1713,7 @@ impl FinePass {
                 k: [bone_base, local, pal, debug],
                 cast,
                 grown,
+                face: [face, 0, 0, 0],
             }
         };
         let mut meadow_projection = None;
@@ -1853,7 +1941,7 @@ impl FinePass {
                         };
                         let c = world_of(lm);
                         let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)], grown_of(inst.model)), c, r));
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)], grown_of(inst.model), face_of(inst.model, level)), c, r));
                         casters += 1;
                         if raster.is_some() && frame_index >= 0 {
                             hidden[frame_index as usize] = true;
@@ -2011,7 +2099,18 @@ impl FinePass {
             // A's SKIN bounds follow the actual uploaded pose, including skinned faces'
             // maximum widening; swaying plants use the full-screen fallback.
             let ma = &self.scene.models[model_a];
-            if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
+            // FINE-PLANTS-3: a grown plant is in neither animal layer.
+            let grown = morph.is_some();
+            if grown
+                && alpha > 0.0
+                && alpha < 1.0
+                && let FinePlace::Grown { plant: Some(slot), .. } = inst.place
+                && slot < (1 << 24)
+            {
+                handing.push(slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32);
+            }
+            if grown {
+            } else if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
                 .map(|l| ma.levels[l.1 as usize].size).reduce(f32::max)
             {
                 let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
@@ -2026,7 +2125,7 @@ impl FinePass {
                     if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                 }
             }
-            if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
+            if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2).filter(|_| !grown) {
                 let m = &self.scene.models[mb];
                 let c = world_of(m);
                 let rb = m.radius + CULL_MARGIN;
@@ -2053,12 +2152,12 @@ impl FinePass {
                     // Its own model's sphere: a switch's arriving model joins the window only
                     // once it draws a share.
                     let r = lm.radius + if bone_span.is_some() || posed.is_some() || sway[2] > 0.5 { CULL_MARGIN } else { 1.0 };
-                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]], grown_of(m)), world_of(lm), r));
+                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]], grown_of(m), face_of(m, level)), world_of(lm), r));
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
             }
-            if let Some(mask) = tiles.as_deref_mut() {
+            if let Some(mask) = tiles.as_deref_mut().filter(|_| !grown) {
                 if sway[2] > 0.5 {
                     mask.add(super::layer_b::Need::Full);
                 } else {
@@ -2095,8 +2194,8 @@ impl FinePass {
                         let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
                         let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
                         let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
-                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS, [[0; 4]; 5]);
-                        keyed.push(((inst.model, level, false), entry, eye_dist2(p)));
+                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS, [[0; 4]; 5], face_of(inst.model, level));
+                        keyed.push(((inst.model, level, 0), entry, eye_dist2(p)));
                     }
                     continue;
                 }
@@ -2106,8 +2205,19 @@ impl FinePass {
                     let lm = &self.scene.models[m];
                     let lv = &lm.levels[level as usize];
                     let at = [pos[0] + dx, pos[1], pos[2] + dz];
+                    // FINE-PLANTS-3: a grown plant's levels share the plant pass's one layer by
+                    // a dither: the level it reaches the first `weight_b` of its fine share, the
+                    // one it leaves the rest of it, its coarse cells what is left.
+                    let span = match (layer_b, layers.len() > 1) {
+                        (true, _) => [0.0, weight_b * alpha],
+                        (false, true) => [weight_b * alpha, alpha],
+                        (false, false) => [0.0, alpha],
+                    };
+                    if grown && span[1] <= span[0] {
+                        continue;
+                    }
                     keyed.push((
-                        (m, level, layer_b),
+                        (m, level, if grown { 2 } else { u8::from(layer_b) }),
                         EntryGpu {
                             pos: v(at, lv.size),
                             ax: v(axes[0], 0.0),
@@ -2116,8 +2226,9 @@ impl FinePass {
                             origin: v(lv.origin, lm.top),
                             sway,
                             k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
-                            cast: [0.0; 4],
+                            cast: if grown { [0.0, 0.0, span[0], span[1]] } else { [0.0; 4] },
                             grown: grown_of(m),
+                            face: [face_of(m, level), 0, 0, 0],
                         },
                         eye_dist2(at),
                     ));
@@ -2130,11 +2241,12 @@ impl FinePass {
         keep_nearest(&mut keyed, MAX_ENTRIES, |k| k.2);
         keyed.sort_by_key(|(k, _, _)| *k);
         let mut draws: Vec<Draw> = Vec::new();
-        for (i, ((m, level, b), _, _)) in keyed.iter().enumerate() {
+        for (i, ((m, level, layer), _, _)) in keyed.iter().enumerate() {
             let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
+            let (b, plant) = (*layer == 1, *layer == 2);
             match draws.last_mut() {
-                Some(dr) if dr.b == *b && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(Draw { b: *b, first_face, faces, skin, first: i as u32, count: 1 }),
+                Some(dr) if dr.b == b && dr.plant == plant && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
+                _ => draws.push(Draw { b, plant, first_face, faces, skin, first: i as u32, count: 1 }),
             }
         }
         draws.retain(|d| d.faces > 0);
@@ -2169,7 +2281,7 @@ impl FinePass {
                     entries.push(e);
                     match sun_draws.last_mut() {
                         Some(dr) if dr.first_face == first_face && dr.first + dr.count == at => dr.count += 1,
-                        _ => sun_draws.push(Draw { b: false, first_face, faces, skin, first: at, count: 1 }),
+                        _ => sun_draws.push(Draw { b: false, plant: false, first_face, faces, skin, first: at, count: 1 }),
                     }
                 }
             }
@@ -2245,10 +2357,11 @@ impl FinePass {
         let mut sun = sun;
         let indirect = (self.indexed && self.indirect).then(|| {
             let mut args: Vec<Args> = Vec::new();
-            let mut steps = [Vec::new(), Vec::new()];
+            let mut steps = [Vec::new(), Vec::new(), Vec::new()];
             for (layer, b) in steps.iter_mut().zip([false, true]) {
-                plan_steps(&draws, |d| d.b == b, &mut args, layer);
+                plan_steps(&draws, |d| d.b == b && !d.plant, &mut args, layer);
             }
+            plan_steps(&draws, |d| d.plant, &mut args, &mut steps[2]);
             if let Some(s) = &mut sun {
                 let mut list = Vec::new();
                 plan_steps(&s.draws, |_| true, &mut args, &mut list);
@@ -2270,7 +2383,7 @@ impl FinePass {
             Step::Direct(i) => chunks(&draws[i as usize]),
         }).sum::<u32>();
         self.stats.calls = match &indirect {
-            Some((_, steps)) => calls(&steps[0], &draws) + calls(&steps[1], &draws)
+            Some((_, steps)) => calls(&steps[0], &draws) + calls(&steps[1], &draws) + calls(&steps[2], &draws)
                 + sun.as_ref().map_or(0, |s| calls(s.steps.as_deref().unwrap_or(&[]), &s.draws)),
             None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { 1 }).sum(),
         };
@@ -2283,7 +2396,10 @@ impl FinePass {
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         casting_plants.sort_unstable();
         casting_plants.dedup();
-        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, indirect, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
+        handing.sort_unstable();
+        handing.dedup_by_key(|w| *w >> 8);
+        let buffers = [self.faces.clone(), self.entries.clone(), self.palette.clone()];
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), buffers, handing, group, draws, quads, indirect, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
     }
 }
 

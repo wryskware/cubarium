@@ -60,6 +60,9 @@ struct FineEntry {
     // [3] its id (low, high), top and reach (f32 bits); [4] the pass's window, grow seconds,
     // jitter and order (1: out from the axis).
     grown: array<vec4<u32>, 5>,
+    // FINE-PLANTS-3: x, the entry's level's first face in `fineFaces` (a grown plant's sample in
+    // the plant pass names its face from there).
+    face: vec4<u32>,
 }
 
 struct FinePal {
@@ -119,6 +122,10 @@ struct FineV {
     @location(8) @interpolate(flat) vGlow: f32,
     // FINE-PLANTS-2: 1 for a plant handing over from its coarse cells.
     @location(9) @interpolate(flat) vHand: u32,
+    // FINE-PLANTS-3: the entry and the face of its level (a grown plant's plant-pass sample), and
+    // the share of the 4 x 4 dither the entry covers (`[from, to)`).
+    @location(10) @interpolate(flat) vPick: vec2<u32>,
+    @location(11) @interpolate(flat) vSpan: vec2<f32>,
 }
 
 // FINE-PLANTS-2: entry `e`'s glow this frame (`fine.rs`'s `glow_bits`: its dimming above the
@@ -504,7 +511,39 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     }
     out.vLevel = e.k.w;
     out.vMeadowRoot = meadowRoot;
+    let per = select(6u, 4u, pc.k.w == 1);
+    out.vPick = vec2(instanceIndex, u32(pc.k.x) + vertexIndex / per - e.face.x);
+    out.vSpan = e.sunCast.zw;
     return out;
+}
+
+// --- FINE-PLANTS-3: a grown plant in the plant pass's visibility layer -----------------------
+//
+// A grown plant is world geometry like a coarse plant: its faces go into the plant pass's own
+// sample layer and depth (`rcore_plant_id.wgsl`, FEED_LIFE's layout), and the plant shade lights
+// them (`rcore_plant_fine.wgsl`). A sample names its entry and its face of the entry's level:
+// texel bits 0-2 are 6 + the face's lowest bit (a coarse cell's face is 0-5), bits 3-10 its next
+// eight; the cell index plus one holds the face's bits 9-18 and the entry's 14 above them (its top
+// three ride in the depth word's lowest bits, as a coarse cell's index does). While a plant hands
+// over from its coarse cells or changes level, each entry covers its share of a 4 x 4 dither on
+// the layer's samples (`vSpan`), and the coarse cells the rest (`rcore_plant.wgsl`'s
+// `plantHandedOver`): one layer, every sample one plant's.
+
+fn finePlantSample(entry: u32, face: u32, depth: f32) -> vec2<u32> {
+    let texel = (6u + (face & 1u)) | (((face >> 1u) & 255u) << 3u);
+    let cell1 = ((face >> 9u) & 1023u) | (entry << 10u);
+    let d = bitcast<u32>(depth);
+    return vec2((cell1 << 11u) | texel, (d & ~7u) | ((cell1 >> 21u) & 7u));
+}
+
+@fragment
+fn rcFinePlantVis(f: FineV) -> @location(0) vec2<u32> {
+    if (f.vSpan.x > 0.0 || f.vSpan.y < 1.0) {
+        let p = vec2<u32>(f.position.xy) & vec2(3u);
+        let t = (f32(FINE_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+        if (t < f.vSpan.x || t >= f.vSpan.y) { discard; }
+    }
+    return finePlantSample(f.vPick.x, f.vPick.y, lifeDepth(f.vWorld));
 }
 
 // --- MODELS-SHADOW: the fine sun map (`render_core/fine_sun.rs`) ------------------------------
