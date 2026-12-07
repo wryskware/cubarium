@@ -38,7 +38,7 @@ use cubarium_voxel_flora::Species;
 
 use super::FineConfig;
 use super::colours::{self, Lip};
-use super::fruit::{FruitDraw, dress};
+use super::fruit::{FruitDraw, dress_fine};
 use super::model::{self, ModelCell, Tag};
 use super::stand::{self, ModelKey};
 use crate::present::srgb_linear;
@@ -209,9 +209,12 @@ fn colour_of(species: Species, ck: Ck, looks: &Looks, block: usize, straw: u32, 
         cured: cured && crown && ck.tag != Tag::Fruit,
     };
     let (style, glow) = stand::model_colours(key, cured.then_some(straw), emission);
+    // FINE-PLANTS-3: a fruit's seam cells are the coarse glyph's marked seam rows: the plates'
+    // shadow colour, and the ripe fruit's seam glow over the whole cell.
+    let seam = ck.tag == Tag::Fruit && ck.material == 1;
     Colour {
-        base: if ck.tag == Tag::Trunk { style.wood } else { style.crown },
-        emit: glow.filter(|g| g.whole).map(|g| srgb_linear(g.rgb)),
+        base: if ck.tag == Tag::Trunk || seam { style.wood } else { style.crown },
+        emit: glow.filter(|g| g.whole || seam).map(|g| srgb_linear(g.rgb)),
     }
 }
 
@@ -403,7 +406,7 @@ fn under_moves(over: &[ModelCell], u: Under, own: &[[i32; 3]], extra: &[[i32; 3]
 /// `cells` (a baked model's, `top` its full state's top) with `fruit` dressed on, keyed for
 /// colour and thinning.
 fn colour_cells(cells: &[ModelCell], fruit: Option<FruitDraw>, top: i32, per_world: u16, voxel_m: f32, thins: bool) -> Cells {
-    let dressed = fruit.map(|d| dress(cells, d, f64::from(voxel_m)));
+    let dressed = fruit.map(|d| dress_fine(cells, d, f64::from(voxel_m), per_world));
     let (list, ramp) = match &dressed {
         Some(d) => (&d.cells[..], Some((d.base, d.top))),
         None => (cells, None),
@@ -419,8 +422,8 @@ fn colour_cells(cells: &[ModelCell], fruit: Option<FruitDraw>, top: i32, per_wor
                 }
                 t => (t, colours::band(m.offset[1], top)),
             };
-            // A plate's parity is not a colour (`colours::plant` ignores it): one key a band.
-            let material = if tag == Tag::Fruit { 0 } else { m.material };
+            // FINE-PLANTS-3: a plate's cell is its body (0) or its seam (1, `fruit::dress_fine`).
+            let material = if tag == Tag::Fruit { m.material.min(1) } else { m.material };
             let thin = match m.tag {
                 Tag::Foliage(i) | Tag::Drape(i) if thins => (i + 1).min(7),
                 _ => 0,

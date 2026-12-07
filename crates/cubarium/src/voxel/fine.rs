@@ -8,7 +8,7 @@ use cubarium_voxel_fauna::Founder;
 use cubarium_voxel_flora::Species;
 use crate::present::srgb_linear;
 use super::colours;
-use super::fruit::{FruitDraw, dress};
+use super::fruit::FruitDraw;
 use cubarium_voxel_flora::CropStage;
 use super::model::{self, ModelCell, Tag};
 const FILL: Fill = Fill::Ball;
@@ -225,7 +225,7 @@ pub fn bloomcrown(f: &Fvx, emission: bool) -> Result<Model> {
         .collect::<Result<_>>()?;
     let top = cells.iter().map(|m| m.offset[1]).max().unwrap_or(0);
     let draw = FruitDraw::new(CropStage::Ripe, 1.0, 1.0).context("a ripe fruit draws")?;
-    let dressed = dress(&cells, draw, f64::from(f.voxel_m));
+    let dressed = super::fruit::dress_fine(&cells, draw, f64::from(f.voxel_m), f.per_world());
     let mut pal = Pal::default();
     let grid: Vec<_> = dressed
         .cells
