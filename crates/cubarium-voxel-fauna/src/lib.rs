@@ -4707,9 +4707,60 @@ pub struct FaunaView<'a> {
     /// The most recent colony moments (COLONY-SHOW), oldest first, at most
     /// [`colony::COLONY_EVENT_CAP`]; presentation only, never saved (empty after a load).
     pub colony_events: &'a [colony::ColonyEvent],
+    /// VEILHOUND-DISPLAY: which Veilhounds stand at a meeting's display now
+    /// ([`FaunaView::displaying`]); presentation only, read from the tactical memory, never
+    /// saved.
+    pub displays: Displays<'a>,
+}
+
+/// **VEILHOUND-DISPLAY: who stands at a meeting's display** ([`Meeting::displaying`]), as a view
+/// carries it: read straight from the hounds' tactical memory, or the ids a presenter copied
+/// out of that. Read only; nothing of it is saved; no rule reads it (the layer's own views
+/// inside a tick carry [`Displays::None`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Displays<'a> {
+    /// Not carried by this view (the layer's own views inside a tick, a hand-built view).
+    None,
+    /// The hounds' tactical memory as the last frozen point left it ([`Fauna::view`]).
+    Memory(&'a side::SideMap<Hound>),
+    /// The ids already read out of it, ascending ([`FaunaView::displaying_ids`]).
+    Ids(&'a [u64]),
+}
+
+impl Displays<'_> {
+    /// Whether body `id` stands at a meeting's display.
+    pub fn of(&self, id: u64) -> bool {
+        match self {
+            Displays::None => false,
+            Displays::Memory(m) => m.get(&id).is_some_and(|h| h.meet.displaying()),
+            Displays::Ids(ids) => ids.binary_search(&id).is_ok(),
+        }
+    }
 }
 
 impl<'a> FaunaView<'a> {
+    /// **VEILHOUND-DISPLAY:** whether body `id` stands at a meeting's display now (its tactical
+    /// memory names a rival at [`MeetPhase::Display`]): what the presenter shows as its
+    /// display. False where the view does not carry it ([`Displays::None`]).
+    pub fn displaying(&self, id: u64) -> bool {
+        self.displays.of(id)
+    }
+
+    /// **VEILHOUND-DISPLAY:** every body [`FaunaView::displaying`] names, ascending, into `out`
+    /// (cleared first): what a presenter's copy of the view carries ([`Displays::Ids`]). One
+    /// pass over the hounds' memory.
+    pub fn displaying_ids(&self, out: &mut Vec<u64>) {
+        out.clear();
+        match self.displays {
+            Displays::None => {}
+            Displays::Memory(m) => {
+                out.extend(m.iter().filter(|(_, h)| h.meet.displaying()).map(|(&id, _)| id));
+                out.sort_unstable();
+            }
+            Displays::Ids(ids) => out.extend_from_slice(ids),
+        }
+    }
+
     /// The animal with this identity, if it is still alive.
     pub fn animal(&self, id: u64) -> Option<&'a Animal> {
         self.animals
@@ -6654,6 +6705,8 @@ impl FaunaCore {
             remains: &self.remains,
             ledger: &self.ledger,
             colony_events: &self.colony_events,
+            // VEILHOUND-DISPLAY: the layer's own views carry none ([`Fauna::view`] does).
+            displays: Displays::None,
         }
     }
 
@@ -8841,7 +8894,8 @@ impl Fauna {
     }
 
     pub fn view(&self) -> FaunaView<'_> {
-        self.core().view_of(self.roster())
+        // VEILHOUND-DISPLAY: with the hounds' tactical memory, for the presenter.
+        FaunaView { displays: Displays::Memory(&self.side().hounds), ..self.core().view_of(self.roster()) }
     }
 
     /// Apply a command now, between ticks, the way the plant layer's are applied. Returns

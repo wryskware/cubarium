@@ -544,6 +544,10 @@ mod bonds_p2_tests;
 #[cfg(test)]
 #[path = "../bonds_p4_tests.rs"]
 mod bonds_p4_tests;
+// VEILHOUND-DISPLAY: a meeting's display read out for the presenter.
+#[cfg(test)]
+#[path = "../bonds_display_tests.rs"]
+mod bonds_display_tests;
 // BONDS-RESOLVE: Veilhound meetings decided by numbers and old hounds; the chase anywhere; a
 // fight over food underfoot.
 #[cfg(test)]

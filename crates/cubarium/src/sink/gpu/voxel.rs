@@ -108,6 +108,11 @@ mod veilhound_clips_tests;
 #[path = "veilhound_clips_indep_tests.rs"]
 mod veilhound_clips_indep_tests;
 
+/// VEILHOUND-DISPLAY: a meeting's display reaching the fine animal and the display clip.
+#[cfg(test)]
+#[path = "veilhound_display_tests.rs"]
+mod veilhound_display_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
@@ -3393,9 +3398,11 @@ pub struct FineAnimal {
     /// (`alert_ticks`), or braced in the guard stance.
     pub alert: bool,
     /// VEILHOUND-FINE: the intent it holds (its lineage's menu name; empty: none), which a rig's
-    /// `upright_intents` may read as alert too (VEILHOUND-CLIPS: `display_intents` as showing
-    /// aggression).
+    /// `upright_intents` may read as alert too.
     pub intent: &'static str,
+    /// VEILHOUND-DISPLAY: it stands at a meeting's display now
+    /// ([`cubarium_voxel_fauna::FaunaView::displaying`]): a rig with a `display_clip` plays it.
+    pub displaying: bool,
     /// VEILHOUND-CLIPS: the call it made at its current decision sample (its lineage's call
     /// kind by name, `calls::kinds_of`; empty: none, or the sample is over), which a rig's
     /// `howl_calls` may read as calling its pack. The sim's call is one tick's emission; its
@@ -3423,7 +3430,7 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", call: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3462,6 +3469,7 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     asleep: a.state == cubarium_voxel_fauna::State::Asleep,
                     alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
+                    displaying: fauna.displaying(a.id),
                     call: call_of(&fauna, founder, a),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
                     lived: [a.age_ticks, a.lifespan_ticks],
@@ -3592,8 +3600,9 @@ fn pose_fine_animals(
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
             alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
             hanging: of().filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect(),
-            // VEILHOUND-CLIPS: the rig's own readings of the intent and the call.
-            display: of().filter(|a| !a.intent.is_empty() && r.driver.display_when().iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
+            // VEILHOUND-DISPLAY: the sim's meeting display (the driver plays it only for a rig
+            // with a display clip); VEILHOUND-CLIPS: the rig's own reading of the call.
+            display: of().filter(|a| a.displaying).map(|a| a.id).collect(),
             calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);

@@ -405,7 +405,6 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         asleep: entry.asleep_clip.clone(),
         upright: entry.upright_clip.clone(),
         display: entry.display_clip.clone(),
-        display_when: entry.display_intents.clone(),
         howl: entry.howl_clip.clone(),
         howl_loops: entry.howl_loops,
         howl_when: entry.howl_calls.clone(),

@@ -355,7 +355,9 @@ fn the_empty_new_fields_change_nothing() {
 
 #[test]
 fn the_signal_names_are_kept_for_the_caller() {
-    let clips = PoseClips { display_when: vec!["face_off".into()], howl_when: vec!["regroup_howl".into()], ..PoseClips::default() };
+    // VEILHOUND-DISPLAY: the display's signal is the sim's meeting display, not a name list:
+    // only the call names are kept.
+    let clips = PoseClips { howl_when: vec!["regroup_howl".into()], ..PoseClips::default() };
     let d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips);
-    assert_eq!((d.display_when(), d.howl_when()), (&["face_off".to_string()][..], &["regroup_howl".to_string()][..]));
+    assert_eq!(d.howl_when(), &["regroup_howl".to_string()][..]);
 }
