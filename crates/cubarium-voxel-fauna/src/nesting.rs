@@ -7,7 +7,8 @@
 //! A lineage with a [`Nesting`] table ([`crate::FounderPhysiology::nest`]) breeds only here
 //! (its animal rule is off, `reproduction.breeds = false`):
 //!
-//! - **Sex** ([`is_female`]): a keyed draw on the body's id, half and half, born 1:1.
+//! - **Sex** ([`female`]): a keyed draw on the body's id ([`is_female`]), half and half, born
+//!   1:1; an arriving group is set female and male in turn, so it arrives as pairs.
 //! - **The pair** (Wrysk 2026-12-07: "the male for that patch should also do chasing off"): a
 //!   patch has two seats, its female (the claimant) and one male. A male with no seat that is
 //!   inside a held patch whose male seat is free takes it at the next step (in id order); one
@@ -30,23 +31,32 @@
 //!   what a patch's female drinks (`/build/scratch/SPECIES/rimling-bird-bellwing-2026-12-03.md`
 //!   §7), so only the claim rule limits breeding: one female per patch, one brood at a time.
 //! - **The territory** ([`ClaimMap`], [`intrusion`]): either resident chases off another
-//!   bellwing that sips inside its patch (the sip is broken; both pay a chase's flight); the
-//!   residents never chase each other, nor their own fledged young inside
-//!   [`Nesting::young_grace_s`]. The driven-off
-//!   body shuns that patch for [`Nesting::shun_s`] and flies out of it. Where claims cover the
-//!   flowers, a floater goes hungry and dies of the starvation the layer already has; nothing
-//!   leaves the world (Wrysk 2026-12-07: "theres nowhere to leave to").
+//!   bellwing that sips inside its patch: the sip is broken, the resident takes the intruder as
+//!   its chase target ([`NestState::chase`]) and flies at it for [`Nesting::chase_s`], and the
+//!   intruder, shunning the patch for [`Nesting::shun_s`], flies straight out of it
+//!   ([`steer_own`]: both on their flight controllers, so the chase costs each the motor it
+//!   flies; there is no other charge). The residents never chase each other, nor their own
+//!   fledged young inside [`Nesting::young_grace_s`]. With [`Nesting::stay_home`] a resident
+//!   outside its patch flies back to it. Where claims cover the flowers, a floater goes hungry
+//!   and dies of the starvation the layer already has; nothing leaves the world (Wrysk
+//!   2026-12-07: "theres nowhere to leave to").
 //! - **The nest** ([`Nest`]): one at a time, on the flowering plant nearest her patch's centre
 //!   (the plant's support face), else on the face below her. She lays 2 eggs when her reserve
 //!   pays for them above her feeding floor, 1 once she has waited [`Nesting::lay_wait_s`] and
-//!   can pay one. Eggs incubate [`Nesting::incubation_s`], then the nestlings grow to
-//!   [`Nesting::fledge_fraction`] of an adult over [`Nesting::nestling_s`], fed from her
-//!   reserve above [`Nesting::feed_floor`] of its cap (she pays the mass: reserve to nest is a
-//!   move inside her stored totals, [`crate::Animal::stored_organic`]). Unfed for
+//!   can pay one. Eggs incubate [`Nesting::incubation_s`] (she need not sit on them), then the nestlings are owed growth toward
+//!   [`Nesting::fledge_fraction`] of an adult over [`Nesting::nestling_s`] ([`Nest::owed`]).
+//!   She feeds them only when she is at the nest (within [`Nesting::feed_m`], level distance),
+//!   from her reserve above [`Nesting::feed_floor`] of its cap (she pays the mass: reserve to
+//!   nest is a move inside her stored totals, [`crate::Animal::stored_organic`]). She flies back
+//!   to the nest when the young are owed [`Nesting::visit_share`] of their growth and her
+//!   reserve can pay it, and drinks in her patch between visits ([`steer_own`]). Unfed for
 //!   [`Nesting::brood_starve_s`] the brood fails to the litter at the nest; so does a nest
 //!   whose mother dies ([`lose_nest`]). Grown, the young fledge as bodies at the nest. A new
 //!   brood only after the last ended, and no sooner than [`Nesting::brood_interval_s`] after
 //!   the last began.
+//! - **Arrival** (`cubarium-voxel-sim`'s arrival check): the lineage arrives as pairs for
+//!   [`Nesting::arrival_share`] of the free patches the flowers hold when it is checked
+//!   ([`free_patches`], [`arriving_pairs`]), one female and one male each ([`NestState::female`]).
 //!
 //! The nest and its young are not bodies and are not drawn (no art exists yet).
 
@@ -105,7 +115,8 @@ pub struct Nesting {
     pub step_s: f64,
     /// A holder senses an intruder at her flowers within this of herself, metres. 8.
     pub chase_sense_m: f64,
-    /// A chase's flight, seconds of the motor at cruise, paid by both. 3.
+    /// A chase's length, seconds: the resident flies at the intruder this long (the intruder
+    /// flies out of the patch while it shuns it); each pays the motor it flies. 3.
     pub chase_s: f64,
     /// A driven-off body shuns the patch this long, seconds. 1 world day.
     pub shun_s: f64,
@@ -116,6 +127,19 @@ pub struct Nesting {
     pub brood_needs_male: bool,
     /// Nests can be preyed on. Off; the knob is here, nothing reads it yet (brief call 5).
     pub nest_predation: bool,
+    /// She feeds the nestlings only within this of the nest, metres (level distance from the
+    /// nest's plant). 1.
+    pub feed_m: f64,
+    /// She flies back to the nest when the nestlings are owed this share of their whole growth
+    /// (egg to fledging), or the rest of it, and her reserve can pay that. 0.05: about twenty
+    /// visits a brood, one every ~80 s at the default nestling time.
+    pub visit_share: f64,
+    /// A resident (a holder, or a patch's male) outside its patch flies back to it (the
+    /// parent's call, BELLWING-LIFE-FIX: "a pair holds a patch of flowers"). On.
+    pub stay_home: bool,
+    /// The share of the free patches an arriving group fills, as pairs (at least one pair, at
+    /// most the roster's ceiling). 0.5.
+    pub arrival_share: f64,
 }
 
 impl Default for Nesting {
@@ -152,6 +176,10 @@ impl Nesting {
             young_grace_s: day,
             brood_needs_male: true,
             nest_predation: false,
+            feed_m: 1.0,
+            visit_share: 0.05,
+            stay_home: true,
+            arrival_share: 0.5,
         }
     }
 
@@ -170,6 +198,22 @@ pub fn is_female(id: u64) -> bool {
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^= z >> 31;
     z & 1 == 0
+}
+
+/// **Whether body `a` is female**: its sex as set at arrival ([`NestState::female`]), else the
+/// keyed draw on its id ([`is_female`]).
+pub fn female(a: &Animal) -> bool {
+    a.nesting.female.unwrap_or_else(|| is_female(a.id))
+}
+
+/// **How many pairs arrive** for `free` free patches: `share` of them (floored), at least one,
+/// and no more than `ceiling` bodies hold (at least one pair still).
+pub fn arriving_pairs(free: usize, share: f64, ceiling: usize) -> usize {
+    if free == 0 {
+        return 0;
+    }
+    let want = if share.is_finite() && share > 0.0 { (share * free as f64).floor() as usize } else { 0 };
+    want.min(ceiling / 2).max(1)
 }
 
 /// **A held patch**: the disc a female claimed, and how long it has stood under its keep line.
@@ -199,6 +243,13 @@ pub struct Nest {
     /// Seconds the brood has gone short.
     #[serde(default)]
     pub unfed_s: f64,
+    /// The nestlings' growth owed and not yet fed, organic kg: it rises at their growth rate
+    /// and is paid only while she is at the nest.
+    #[serde(default)]
+    pub owed: f64,
+    /// She was at the nest at the last nesting step (a new arrival is a visit).
+    #[serde(default)]
+    pub present: bool,
 }
 
 /// **A body's nesting state** ([`crate::Animal::nesting`]), its own: default for a body of a
@@ -218,6 +269,11 @@ pub struct NestState {
     pub fledged: Option<(u64, u64)>,
     /// A male's seat: the holding female (her id) whose patch he is the male of.
     pub seat: Option<u64>,
+    /// Its sex as set at arrival (pairs: female and male in turn); `None`, the keyed draw on its
+    /// id ([`female`]).
+    pub female: Option<bool>,
+    /// A resident's chase: the intruder it flies at (its id), and the tick the chase ends.
+    pub chase: Option<(u64, u64)>,
 }
 
 impl NestState {
@@ -241,13 +297,16 @@ pub struct NestBooks {
     pub fledged: u64,
     pub failed_unfed: u64,
     pub failed_mother: u64,
+    /// Visits a mother made to her nestlings (arrivals at the nest), and the steps she fed them.
+    pub visits: u64,
+    pub feeds: u64,
     /// Young lost in failed broods (eggs or nestlings).
     pub young_lost: u64,
     /// Organic matter paid into nests (eggs and feeding), and out as fledglings and failures.
     pub paid_organic: f64,
     pub fledged_organic: f64,
     pub failed_organic: f64,
-    /// Territory: chases a holder made, sips they broke, sips a shunning body passed up.
+    /// Territory: chases a resident flew, sips they broke, sips a shunning body passed up.
     pub chases: u64,
     pub sips_broken: u64,
     pub sips_shunned: u64,
@@ -494,7 +553,7 @@ pub(crate) fn intrusion<'a>(
     if d.owner == me.id || d.male == Some(me.id) {
         return Intrusion::Free;
     }
-    if !is_female(me.id) && d.male.is_none() && me.nesting.seat.is_none() {
+    if !female(me) && d.male.is_none() && me.nesting.seat.is_none() {
         return Intrusion::Free;
     }
     if let Some((mother, at)) = me.nesting.fledged
@@ -652,7 +711,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             .iter()
             .filter_map(|&i| {
                 let a = &fauna.animals[i];
-                if a.nesting.patch.is_some() || !is_female(a.id) {
+                if a.nesting.patch.is_some() || !female(a) {
                     return None;
                 }
                 let r = u.kth_within(a.pose.x, a.pose.z, k, t.patch_radius_m, &mut scratch)?;
@@ -674,7 +733,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         // order: one male a patch, one patch a male.
         for &i in &members {
             let me = fauna.animals[i];
-            if is_female(me.id) || me.nesting.seat.is_some() {
+            if female(&me) || me.nesting.seat.is_some() {
                 continue;
             }
             let Some(k) = discs.iter().position(|d| d.male.is_none() && ring.dist2((me.pose.x, me.pose.z), (d.x_m, d.z_m)) <= d.r_m * d.r_m) else {
@@ -723,6 +782,8 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                         age_s: 0.0,
                         hatched: false,
                         unfed_s: 0.0,
+                        owed: 0.0,
+                        present: false,
                     });
                     a.nesting.last_brood_tick = Some(tick);
                     a.nesting.wait_s = 0.0;
@@ -743,20 +804,31 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 fauna.animals[i].nesting.nest = Some(nest);
                 continue;
             }
-            let n = f64::from(nest.count.max(1));
-            let target = n * t.fledge_fraction * sc.body_max;
-            let rate = n * ((t.fledge_fraction - t.egg_fraction).max(0.0) * sc.body_max) / t.nestling_s.max(DT);
-            let want = (rate * dt).min((target - nest.organic).max(0.0));
-            let can = (fauna.animals[i].reserve - floor).max(0.0);
-            let paid = crate::step::take_from_reserve(&mut fauna.animals[i], want.min(can));
+            // The nestlings are owed their growth as it falls due; she pays it only while she is
+            // at the nest (BELLWING-LIFE-FIX: "the mother feeds the nest by being there").
+            let (target, rate) = brood_growth(&t, &nest, sc.body_max);
+            nest.owed = (nest.owed + rate * dt).min((target - nest.organic).max(0.0));
+            let here = at_nest(&fauna.animals[i], &nest, &t, v, ring);
+            if here && !nest.present {
+                fauna.ledger_mut().nesting.visits += 1;
+            }
+            nest.present = here;
+            let owed = nest.owed;
+            let can = if here { (fauna.animals[i].reserve - floor).max(0.0) } else { 0.0 };
+            let paid = crate::step::take_from_reserve(&mut fauna.animals[i], owed.min(can));
             nest.organic += paid.organic;
             nest.mineral += paid.mineral;
             nest.energy += paid.energy;
+            nest.owed = (owed - paid.organic).max(0.0);
             fauna.animals[i].reproduction.given += paid.organic;
-            fauna.ledger_mut().nesting.paid_organic += paid.organic;
-            if paid.organic >= want * (1.0 - 1e-9) {
+            let l = fauna.ledger_mut();
+            l.nesting.paid_organic += paid.organic;
+            if paid.organic > 0.0 {
+                l.nesting.feeds += 1;
+            }
+            if paid.organic >= owed * (1.0 - 1e-9) {
                 nest.unfed_s = 0.0;
-            } else if paid.organic < t.feed_short_share * want {
+            } else if paid.organic < t.feed_short_share * owed {
                 nest.unfed_s += dt;
             }
             if nest.unfed_s >= t.brood_starve_s {
@@ -772,6 +844,21 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             fauna.animals[i].nesting.nest = Some(nest);
         }
     }
+}
+
+/// A brood's fledging matter (all its young at [`Nesting::fledge_fraction`] of `body_max`) and
+/// the rate its growth falls due, kg a second (egg to fledging over [`Nesting::nestling_s`]).
+fn brood_growth(t: &Nesting, nest: &Nest, body_max: f64) -> (f64, f64) {
+    let n = f64::from(nest.count.max(1));
+    let target = n * t.fledge_fraction * body_max;
+    let rate = n * ((t.fledge_fraction - t.egg_fraction).max(0.0) * body_max) / t.nestling_s.max(DT);
+    (target, rate)
+}
+
+/// Whether `a` is at `nest`: within [`Nesting::feed_m`] of its plant, level distance.
+fn at_nest(a: &Animal, nest: &Nest, t: &Nesting, voxel_m: f64, ring: cubarium_voxel::WrapM) -> bool {
+    let p = crate::Pose::at_site(nest.site, voxel_m);
+    ring.dist2((a.pose.x, a.pose.z), (p.x, p.z)) <= t.feed_m * t.feed_m
 }
 
 /// The phase the nesting clock runs on (off the larva and colony phase, 0).
@@ -882,7 +969,7 @@ pub fn census<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, animals: impl IntoIt
         if a.founder != Some(lineage) {
             continue;
         }
-        match (is_female(a.id), a.nesting.patch, a.nesting.seat) {
+        match (female(a), a.nesting.patch, a.nesting.seat) {
             (true, Some(p), _) if p.male.is_some() => c.pairs += 1,
             (true, Some(_), _) => c.lone_females += 1,
             (true, None, _) => c.floaters_female += 1,
@@ -904,6 +991,95 @@ pub fn census<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, animals: impl IntoIt
     c.units = u.list.len();
     c.units_claimed = u.list.iter().filter(|x| discs.iter().any(|d| ring.dist2((x.x_m, x.z_m), (d.x_m, d.z_m)) <= d.r_m * d.r_m)).count();
     c
+}
+
+/// **The nesting life's steering** (BELLWING-LIFE-FIX), over a nesting flyer's own heuristic
+/// and its light (a looming shadow still wins: it is left to the light's answer). In order:
+///
+/// 1. a body driven off a patch flies straight out of it while it shuns it ([`fly_out`]);
+/// 2. a resident on a chase ([`NestState::chase`]) flies at the intruder (its row in the frozen
+///    view, by id) until the chase ends or the intruder is gone;
+/// 3. a mother with nestlings that are owed [`Nesting::visit_share`] of their growth (or the
+///    rest of it), with that much reserve above her feeding floor, flies to the nest and holds
+///    over it, at her own height, until the nesting step has fed them (feeding is by level
+///    distance, [`Nesting::feed_m`]);
+/// 4. with [`Nesting::stay_home`], a resident outside its patch (a holder's own disc, a male's
+///    female's disc in the claim map) flies back toward its centre.
+///
+/// `None`: its own steering goes on. `(actions, lift)`. Reads its own body, the claim map and
+/// (for a chase) one other body by id; writes only its own chase when it ends.
+pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -> Option<(crate::controller::Actions, f64)> {
+    use crate::own::Layer;
+    let me = *fauna.me;
+    let founder = me.founder?;
+    let t = fauna.config.founder(founder).nest?;
+    if me.attached.is_some() || me.state == crate::State::Asleep {
+        return None;
+    }
+    if fauna.percept(me.id).is_some_and(|p| p.light.looming > 0.0) {
+        return None;
+    }
+    let ring = view.config.wrap_m();
+    let v = view.config.voxel_m;
+    let tick = fauna.tick;
+    let light = fauna.config.light;
+    let pace = (light.lift_per_m, light.near_m, light.near_forward);
+    // 1. Driven off: out of the patch.
+    if let Some(centre) = shunned_here(&fauna.base.get().claims, &me, tick) {
+        return Some((fly_out(&me, centre, ring), 0.0));
+    }
+    // 2. The chase: at the intruder.
+    if let Some((target, until)) = me.nesting.chase {
+        let at = if tick < until { fauna.layer().animals.index_of(target).map(|j| fauna.animal(j)) } else { None };
+        match at {
+            Some(o) => return Some(fly_to(&me, (o.pose.x, o.pose.y_m, o.pose.z), pace, ring, 0.0, 0.0)),
+            None => fauna.me.nesting.chase = None,
+        }
+    }
+    // 3. The nest: back to feed the young when they are owed a visit she can pay.
+    if let Some(nest) = me.nesting.nest
+        && nest.hatched
+    {
+        let sc = crate::body::effective_config(&fauna.config, &me);
+        let (target, _) = brood_growth(&t, &nest, sc.body_max);
+        let eggs = f64::from(nest.count.max(1)) * t.egg_fraction * sc.body_max;
+        let load = (t.visit_share.max(0.0) * (target - eggs).max(0.0)).min((target - nest.organic).max(0.0));
+        let spare = me.reserve - t.feed_floor * sc.reserve_of(me.body);
+        if load > 0.0 && nest.owed >= load * (1.0 - 1e-9) && spare >= load {
+            let p = crate::Pose::at_site(nest.site, v);
+            return Some(fly_to(&me, (p.x, me.pose.y_m, p.z), pace, ring, 1.0, t.feed_m));
+        }
+    }
+    // 4. Home: back inside its patch.
+    if t.stay_home {
+        let disc = match (me.nesting.patch, me.nesting.seat) {
+            (Some(p), _) => Some((p.x_m, p.z_m, p.r_m)),
+            (None, Some(f)) => fauna.base.get().claims.discs().iter().find(|d| d.owner == f).map(|d| (d.x_m, d.z_m, d.r_m)),
+            _ => None,
+        };
+        if let Some((x, z, r)) = disc
+            && ring.dist2((me.pose.x, me.pose.z), (x, z)) > r * r
+        {
+            return Some(fly_to(&me, (x, me.pose.y_m, z), pace, ring, 0.0, 0.0));
+        }
+    }
+    None
+}
+
+/// Toward `to` (x, y, z): full forward, `near_forward` inside `near_m`, held (no forward, no
+/// turn) inside `stop_m`; the lift toward `to`'s height at `lift_per_m`. `pace` is
+/// `(lift_per_m, near_m, near_forward)`, the light's approach.
+fn fly_to(me: &Animal, to: (f64, f64, f64), pace: (f64, f64, f64), ring: cubarium_voxel::WrapM, feed: f64, stop_m: f64) -> (crate::controller::Actions, f64) {
+    let (lift_per_m, near_m, near_forward) = pace;
+    let (dx, dz) = ring.delta((me.pose.x, me.pose.z), (to.0, to.2));
+    let dh = (dx * dx + dz * dz).sqrt();
+    let lift = (lift_per_m * (to.1 - me.pose.y_m)).clamp(-1.0, 1.0);
+    if dh <= stop_m {
+        return (crate::controller::Actions { forward: 0.0, turn: 0.0, feed }, lift);
+    }
+    let forward = if dh <= near_m { near_forward } else { 1.0 };
+    let want = if dh > 0.0 { dx.atan2(dz) } else { me.pose.heading_rad };
+    (crate::hunt::head(me.pose.heading_rad, want, forward, feed), lift)
 }
 
 /// **Flying out of a shunned patch** (the controller's override for a driven-off body inside

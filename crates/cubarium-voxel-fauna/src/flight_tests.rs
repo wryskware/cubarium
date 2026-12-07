@@ -2000,10 +2000,10 @@ fn a_bellwing_flying_to_a_vine_nest_records_the_nest() {
 fn a_ready_bellwing_lays_on_the_vine_into_the_larva_field() {
     let (world, mut flora, faces) = vine_wall(true, FloraConfig::default());
     let organic = flora.view().organic();
-    // BELLWING-LIFE: the retired insect life, installed to exercise the larva field's laying.
-    let mut cfg = nesting(40.0);
-    crate::larva::insect_life(&mut cfg.founders[BW.index()]);
-    let mut fauna = Fauna::new(cfg);
+    // BELLWING-LIFE: `nesting` runs on the retired insect life (test-only), which exercises the
+    // larva field's laying; a second install here reset its vine share (the shipped share lays
+    // on crowns only) and no clutch reached the vine.
+    let mut fauna = Fauna::new(nesting(40.0));
     let r = bellwing_flight(&fauna).span_m / 2.0;
     let (_, z) = centre(0, WALL_Z);
     let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V + 0.05, EAST, StartingStores::FULL);

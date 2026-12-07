@@ -372,3 +372,120 @@ fn no_bellwing_egg_or_larva_is_ever_placed_on_a_host() {
     assert!(v.clutches.iter().all(|c| c.lineage != BW), "no bellwing clutch");
     assert_eq!(v.ledger.larva.eggs_laid, 0);
 }
+
+/// **BELLWING-LIFE-FIX: the mother feeds the nest by being there.** Four crowns, a lone holder
+/// (the male rule off), eggs of 0.05 that hatch at once and nestlings owed their growth to 0.1
+/// over 40 ticks (a twelve-step test never fledges them; what she owes after ten steps away,
+/// 0.025 `body_max`, is well inside her reserve above the floor).
+/// At the nest (her claim's centre, 0.25 m from the nest's crown, `feed_m` 1 m) the first
+/// hatched step is a visit and feeds them. Moved 8 m away, ten steps feed nothing: the nest's
+/// matter stays, its owed growth and unfed clock rise, and her reserve is not touched. Back at
+/// the nest's plant, one step is one more visit, pays what is owed from her reserve (the matter
+/// moves from her to the nest) and stops the unfed clock.
+#[test]
+fn the_nestlings_are_fed_only_while_she_is_at_the_nest() {
+    let mut world = plain();
+    let mut flora = flowers(&mut world, 4);
+    let mut fauna = Fauna::new(config(4.0, |t| {
+        t.brood_needs_male = false;
+        t.egg_fraction = 0.05;
+        t.fledge_fraction = 0.1;
+        t.lay_wait_s = 1e9;
+        t.brood_interval_s = 1e9;
+        t.brood_starve_s = 1e9;
+        t.incubation_s = DT;
+        t.nestling_s = 40.0 * DT;
+        t.feed_m = 1.0;
+    }));
+    let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+    let mut steps = 0;
+    while !body(&fauna, her).nesting.nest.is_some_and(|n| n.hatched) {
+        assert!(steps < 10, "fixture: she lays and the eggs hatch");
+        nest_step(&mut fauna, &world, &mut flora);
+        steps += 1;
+    }
+    nest_step(&mut fauna, &world, &mut flora);
+    let fed = body(&fauna, her).nesting.nest.expect("the brood");
+    assert!(fed.present && fauna.view().ledger.nesting.visits == 1, "at the nest: a visit {fed:?}");
+    assert!(fed.unfed_s == 0.0 && fed.owed <= 1e-12, "fed in full at the nest: {fed:?}");
+
+    fauna.body_mut(her).pose.x = middle(4) + 8.0;
+    let away = body(&fauna, her);
+    for _ in 0..10 {
+        nest_step(&mut fauna, &world, &mut flora);
+    }
+    let left = body(&fauna, her);
+    let n = left.nesting.nest.expect("the brood still there");
+    assert_eq!(n.organic, fed.organic, "nothing fed while she is away");
+    assert!(n.owed > 0.0 && n.unfed_s > 0.0 && !n.present, "owed and going hungry: {n:?}");
+    assert_eq!(left.reserve, away.reserve, "her reserve untouched while away");
+
+    let site = crate::Pose::at_site(n.site, 0.25);
+    fauna.body_mut(her).pose.x = site.x;
+    fauna.body_mut(her).pose.z = site.z;
+    nest_step(&mut fauna, &world, &mut flora);
+    let back = body(&fauna, her);
+    let m = back.nesting.nest.expect("the brood");
+    assert_eq!(fauna.view().ledger.nesting.visits, 2, "back at the nest: one more visit");
+    assert!(m.organic > n.organic && m.unfed_s == 0.0 && m.owed <= 1e-12, "she pays what was owed: {m:?}");
+    assert!((back.reserve - (left.reserve - (m.organic - n.organic))).abs() <= 1e-9 * left.reserve, "paid from her reserve");
+}
+
+/// **BELLWING-LIFE-FIX: a chase has a chaser.** The held-patch scene of the test above (a hungry
+/// intruder held feeding over a crown of a holder's patch, both scripted to hover): when the
+/// sip is broken the holder takes the intruder as her chase target, ending `chase_s` (1 s) on,
+/// and the intruder shuns her patch.
+#[test]
+fn a_broken_sip_gives_the_resident_its_intruder_to_chase() {
+    let mut world = plain();
+    let mut flora = flowers(&mut world, 2);
+    let mut fauna = Fauna::new(config(1000.0, |t| t.chase_s = 1.0));
+    let fv = flora.view();
+    let crowns: Vec<(f64, f64, f64)> = fv
+        .stands
+        .iter()
+        .filter(|s| s.species == Species::Bloomcrown)
+        .map(|s| {
+            let head = fv.profile_layers(s).into_iter().filter(|l| l.kind.bears_foliage()).map(|l| l.cell).max().expect("a head");
+            ((f64::from(s.site.x) + 0.5) * 0.25, (f64::from(s.site.z) + 0.5) * 0.25, (head + 1) as f64 * 0.25)
+        })
+        .collect();
+    let place = |fauna: &mut Fauna, female: bool, (x, z, top): (f64, f64, f64)| -> u64 {
+        loop {
+            let id = fauna.view().ledger.births;
+            let ok = is_female(id) == female;
+            let placed = (0..40).any(|k| {
+                let pose = if ok { Pose { x, z, heading_rad: 0.0, y_m: top + 0.02 + 0.01 * f64::from(k) } } else { Pose { x: PARK_X, z: 1.0, heading_rad: 0.0, y_m: 2.0 } };
+                fauna.apply(&world, Command::IntroduceAloft { pose, founder: BW, stores: StartingStores::HUNGRY })
+            });
+            assert!(placed, "fixture: a bellwing over its crown");
+            if ok {
+                return id;
+            }
+        }
+    };
+    let intruder = place(&mut fauna, true, crowns[0]);
+    let holder = place(&mut fauna, true, crowns[1]);
+    for id in [intruder, holder] {
+        assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]).lifting(0.0))));
+        fauna.body_mut(id).eating = true;
+    }
+    let (x0, z0, _) = crowns[0];
+    let (x1, _, _) = crowns[1];
+    fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: 0.5 * (x0 + x1), z_m: z0, r_m: 1.5, low_s: 0.0, male: None });
+    nest_step(&mut fauna, &world, &mut flora);
+    let mut chased_at = None;
+    for _ in 0..200 {
+        fauna.step_with(&world, &mut flora, 1);
+        if fauna.view().ledger.nesting.chases >= 1 {
+            chased_at = Some(fauna.tick);
+            break;
+        }
+    }
+    let now = chased_at.expect("the holder breaks the intruder's sip");
+    let (target, until) = body(&fauna, holder).nesting.chase.expect("the holder has a chase");
+    assert_eq!(target, intruder, "she chases the intruder");
+    let ticks = cubarium_voxel::ticks_at_least_one(1.0);
+    assert!(until > now && until <= now + ticks, "the chase ends chase_s on: at {now}, until {until}, {ticks} ticks");
+    assert!(body(&fauna, intruder).nesting.shun.is_some_and(|(h, _)| h == holder), "the intruder shuns her patch");
+}

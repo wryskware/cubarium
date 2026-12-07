@@ -254,8 +254,11 @@ fn nesting(sim: &Sim) -> Value {
     let av = fauna.view();
     let c = cubarium_voxel_fauna::nesting::census(&world.view(), &flora.view(), av.animals.iter(), bw, &t);
     let lone_seats = c.lone_females;
+    // BELLWING-LIFE-FIX: the free patches the flowers hold beside the claims (what arrival reads).
+    let held = cubarium_voxel_fauna::nesting::held_discs(av.animals.iter(), bw);
+    let free = cubarium_voxel_fauna::nesting::free_patches(&world.view(), &flora.view(), &t, &held);
     json!({
-        "census": c, "lone_male_seats_free": lone_seats,
+        "census": c, "lone_male_seats_free": lone_seats, "free_patches": free,
         "claimed_share": if c.units > 0 { c.units_claimed as f64 / c.units as f64 } else { 0.0 },
         "books": av.ledger.nesting,
     })

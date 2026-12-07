@@ -414,12 +414,15 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         let bodies = roster.lineages[f.index()].group_bodies;
         let read = if let Some(t) = phys.nest {
             // BELLWING-LIFE: a nesting lineage reads free flower patches, not nectar (nectar is
-            // over a thousand times what a patch's female drinks): ready when the flowers hold
-            // a patch for each female of its group (half its bodies); one patch carries two
-            // bodies, its female and its male (`supply` and `need` are patches here).
+            // over a thousand times what a patch's female drinks). BELLWING-LIFE-FIX: ready when
+            // the flowers hold one free patch (a pair can settle); it arrives as pairs for its
+            // share of them ([`cubarium_voxel_fauna::nesting::arriving_pairs`]), not as the
+            // group the founding would have placed. It never arrived on the 512 world: it waited
+            // for a patch for each female of that group (5 for 9 bodies), the flowers held 0
+            // then 5, and the sustain day ran past the run (`supply` and `need` are patches).
             let held = cubarium_voxel_fauna::nesting::held_discs(fauna.view().animals.iter(), f);
             let free = cubarium_voxel_fauna::nesting::free_patches(&world.view(), &flora.view(), &t, &held);
-            Readiness { supply: free as f64, need: (0.5 * bodies).ceil() }
+            Readiness { supply: free as f64, need: 1.0 }
         } else if eats_plants(phys) {
             let leaf = if phys.diet.eats(Food::Foliage) || phys.diet.eats(Food::CapTissue) {
                 let shares = band_shares(&flora.view(), phys, voxel_m);
@@ -459,7 +462,11 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             r.ready_checks += 1;
             let since = *r.ready_since_s.get_or_insert(now);
             if now - since >= cfg.sustain_days * clocks.day_s - 1e-6 {
-                arriving.push((f, arriving_units(read, r.group, r.ceiling, cfg.fill)));
+                let units = match phys.nest {
+                    Some(t) => 2 * cubarium_voxel_fauna::nesting::arriving_pairs(read.supply as usize, t.arrival_share, r.ceiling),
+                    None => arriving_units(read, r.group, r.ceiling, cfg.fill),
+                };
+                arriving.push((f, units));
             }
         } else {
             r.ready_since_s = None;
@@ -469,7 +476,15 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     roster.next_check_s = Some(now + cfg.check_days * clocks.day_s);
     *fauna.arrivals_mut() = roster;
     for (f, units) in arriving {
+        let births_before = fauna.view().ledger.births;
         let placed = crate::habitat::arrive(world, flora, fauna, f, units);
+        // A nesting lineage arrives as pairs: its bodies female and male in turn, in id order.
+        if fauna.config().founder(f).nest.is_some() {
+            let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
+            for (k, id) in ids.into_iter().enumerate() {
+                fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
+            }
+        }
         // A group with nowhere to stand has not arrived: it stays pending, ready, and is
         // tried again at the next check.
         if placed == 0 {

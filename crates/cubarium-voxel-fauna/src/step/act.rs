@@ -1772,9 +1772,12 @@ pub(super) fn sip_take(
 }
 
 /// **The territory at a sip** (BELLWING-LIFE): whether body `i` may sip at the mouth point `p`.
-/// A chase breaks the sip, books it, costs both bodies [`crate::nesting::Nesting::chase_s`] of
-/// their motor at cruise (respired), and sets the intruder's shun on the patch for
-/// [`crate::nesting::Nesting::shun_s`].
+/// A chase breaks the sip and books it, sets the intruder's shun on the patch for
+/// [`crate::nesting::Nesting::shun_s`] (its steering then flies it out of the patch), and gives
+/// the resident that sensed it the intruder as its chase target for
+/// [`crate::nesting::Nesting::chase_s`] (its steering flies at it): the chase is flown, and each
+/// pays the motor it flies (BELLWING-LIFE-FIX; no flat charge). Serial: the act's own lane
+/// writes the resident's target.
 fn territory_lets_sip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, t: &crate::nesting::Nesting, p: (f64, f64, f64)) -> bool {
     let me = fauna.animals[i];
     let tick = fauna.tick;
@@ -1794,13 +1797,9 @@ fn territory_lets_sip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelVie
             let Some(d) = fauna.claims.at(p.0, p.2) else { return true };
             let until = tick + cubarium_voxel::ticks_at_least_one(t.shun_s.max(DT));
             fauna.animals[i].nesting.shun = Some((d.owner, until));
-            for id in [me.id, chaser] {
-                if let Ok(j) = fauna.animals.binary_search_by_key(&id, |a| a.id) {
-                    let a = fauna.animals[j];
-                    let Some(f) = a.founder else { continue };
-                    let want = t.chase_s * fauna.config.founder(f).motor_respiration_per_s * a.body;
-                    respire(fauna, j, want, Respiration::Motor);
-                }
+            if let Ok(j) = fauna.animals.binary_search_by_key(&chaser, |a| a.id) {
+                let end = tick + cubarium_voxel::ticks_at_least_one(t.chase_s.max(DT));
+                fauna.animals[j].nesting.chase = Some((me.id, end));
             }
             let l = fauna.ledger_mut();
             l.nesting.chases += 1;

@@ -331,6 +331,7 @@ fauna.founders.bellwing.motor_respiration_per_s	0.000382133152173913
 fauna.founders.bellwing.mouth_ceiling_fraction	1.33
 fauna.founders.bellwing.mouth_floor_fraction	0.0
 fauna.founders.bellwing.mouth_reach_length_fraction	0.25
+fauna.founders.bellwing.nest.arrival_share	0.5
 fauna.founders.bellwing.nest.brood_interval_s	14400.0
 fauna.founders.bellwing.nest.brood_lean	1
 fauna.founders.bellwing.nest.brood_needs_male	true
@@ -340,6 +341,7 @@ fauna.founders.bellwing.nest.chase_s	3.0
 fauna.founders.bellwing.nest.chase_sense_m	8.0
 fauna.founders.bellwing.nest.egg_fraction	0.1
 fauna.founders.bellwing.nest.feed_floor	0.25
+fauna.founders.bellwing.nest.feed_m	1.0
 fauna.founders.bellwing.nest.feed_short_share	0.25
 fauna.founders.bellwing.nest.fledge_body_share	0.85
 fauna.founders.bellwing.nest.fledge_fraction	0.6
@@ -352,7 +354,9 @@ fauna.founders.bellwing.nest.patch_grace_s	1440.0
 fauna.founders.bellwing.nest.patch_radius_m	6.0
 fauna.founders.bellwing.nest.patch_units	50.0
 fauna.founders.bellwing.nest.shun_s	720.0
+fauna.founders.bellwing.nest.stay_home	true
 fauna.founders.bellwing.nest.step_s	10.0
+fauna.founders.bellwing.nest.visit_share	0.05
 fauna.founders.bellwing.nest.young_grace_s	720.0
 fauna.founders.bellwing.nursing.follow_m	0.0
 fauna.founders.bellwing.nursing.follow_pull	0.0
@@ -930,6 +934,7 @@ fauna.founders.capgnawer.motor_respiration_per_s	0.000022644927536231884
 fauna.founders.capgnawer.mouth_ceiling_fraction	1.33
 fauna.founders.capgnawer.mouth_floor_fraction	0.0
 fauna.founders.capgnawer.mouth_reach_length_fraction	0.25
+fauna.founders.capgnawer.nest.arrival_share	(absent)
 fauna.founders.capgnawer.nest.brood_interval_s	(absent)
 fauna.founders.capgnawer.nest.brood_lean	(absent)
 fauna.founders.capgnawer.nest.brood_needs_male	(absent)
@@ -939,6 +944,7 @@ fauna.founders.capgnawer.nest.chase_s	(absent)
 fauna.founders.capgnawer.nest.chase_sense_m	(absent)
 fauna.founders.capgnawer.nest.egg_fraction	(absent)
 fauna.founders.capgnawer.nest.feed_floor	(absent)
+fauna.founders.capgnawer.nest.feed_m	(absent)
 fauna.founders.capgnawer.nest.feed_short_share	(absent)
 fauna.founders.capgnawer.nest.fledge_body_share	(absent)
 fauna.founders.capgnawer.nest.fledge_fraction	(absent)
@@ -951,7 +957,9 @@ fauna.founders.capgnawer.nest.patch_grace_s	(absent)
 fauna.founders.capgnawer.nest.patch_radius_m	(absent)
 fauna.founders.capgnawer.nest.patch_units	(absent)
 fauna.founders.capgnawer.nest.shun_s	(absent)
+fauna.founders.capgnawer.nest.stay_home	(absent)
 fauna.founders.capgnawer.nest.step_s	(absent)
+fauna.founders.capgnawer.nest.visit_share	(absent)
 fauna.founders.capgnawer.nest.young_grace_s	(absent)
 fauna.founders.capgnawer.nursing.follow_m	0.0
 fauna.founders.capgnawer.nursing.follow_pull	0.0
@@ -1529,6 +1537,7 @@ fauna.founders.chorister.motor_respiration_per_s	0.000053418803418803426
 fauna.founders.chorister.mouth_ceiling_fraction	1.33
 fauna.founders.chorister.mouth_floor_fraction	0.0
 fauna.founders.chorister.mouth_reach_length_fraction	0.25
+fauna.founders.chorister.nest.arrival_share	(absent)
 fauna.founders.chorister.nest.brood_interval_s	(absent)
 fauna.founders.chorister.nest.brood_lean	(absent)
 fauna.founders.chorister.nest.brood_needs_male	(absent)
@@ -1538,6 +1547,7 @@ fauna.founders.chorister.nest.chase_s	(absent)
 fauna.founders.chorister.nest.chase_sense_m	(absent)
 fauna.founders.chorister.nest.egg_fraction	(absent)
 fauna.founders.chorister.nest.feed_floor	(absent)
+fauna.founders.chorister.nest.feed_m	(absent)
 fauna.founders.chorister.nest.feed_short_share	(absent)
 fauna.founders.chorister.nest.fledge_body_share	(absent)
 fauna.founders.chorister.nest.fledge_fraction	(absent)
@@ -1550,7 +1560,9 @@ fauna.founders.chorister.nest.patch_grace_s	(absent)
 fauna.founders.chorister.nest.patch_radius_m	(absent)
 fauna.founders.chorister.nest.patch_units	(absent)
 fauna.founders.chorister.nest.shun_s	(absent)
+fauna.founders.chorister.nest.stay_home	(absent)
 fauna.founders.chorister.nest.step_s	(absent)
+fauna.founders.chorister.nest.visit_share	(absent)
 fauna.founders.chorister.nest.young_grace_s	(absent)
 fauna.founders.chorister.nursing.follow_m	0.0
 fauna.founders.chorister.nursing.follow_pull	0.0
@@ -2128,6 +2140,7 @@ fauna.founders.colonist.motor_respiration_per_s	0.00005982905982905983
 fauna.founders.colonist.mouth_ceiling_fraction	1.2
 fauna.founders.colonist.mouth_floor_fraction	0.0
 fauna.founders.colonist.mouth_reach_length_fraction	1.0
+fauna.founders.colonist.nest.arrival_share	(absent)
 fauna.founders.colonist.nest.brood_interval_s	(absent)
 fauna.founders.colonist.nest.brood_lean	(absent)
 fauna.founders.colonist.nest.brood_needs_male	(absent)
@@ -2137,6 +2150,7 @@ fauna.founders.colonist.nest.chase_s	(absent)
 fauna.founders.colonist.nest.chase_sense_m	(absent)
 fauna.founders.colonist.nest.egg_fraction	(absent)
 fauna.founders.colonist.nest.feed_floor	(absent)
+fauna.founders.colonist.nest.feed_m	(absent)
 fauna.founders.colonist.nest.feed_short_share	(absent)
 fauna.founders.colonist.nest.fledge_body_share	(absent)
 fauna.founders.colonist.nest.fledge_fraction	(absent)
@@ -2149,7 +2163,9 @@ fauna.founders.colonist.nest.patch_grace_s	(absent)
 fauna.founders.colonist.nest.patch_radius_m	(absent)
 fauna.founders.colonist.nest.patch_units	(absent)
 fauna.founders.colonist.nest.shun_s	(absent)
+fauna.founders.colonist.nest.stay_home	(absent)
 fauna.founders.colonist.nest.step_s	(absent)
+fauna.founders.colonist.nest.visit_share	(absent)
 fauna.founders.colonist.nest.young_grace_s	(absent)
 fauna.founders.colonist.nursing.follow_m	0.0
 fauna.founders.colonist.nursing.follow_pull	0.0
@@ -2727,6 +2743,7 @@ fauna.founders.colony.motor_respiration_per_s	0.000025475543478260868
 fauna.founders.colony.mouth_ceiling_fraction	1.33
 fauna.founders.colony.mouth_floor_fraction	0.0
 fauna.founders.colony.mouth_reach_length_fraction	0.25
+fauna.founders.colony.nest.arrival_share	(absent)
 fauna.founders.colony.nest.brood_interval_s	(absent)
 fauna.founders.colony.nest.brood_lean	(absent)
 fauna.founders.colony.nest.brood_needs_male	(absent)
@@ -2736,6 +2753,7 @@ fauna.founders.colony.nest.chase_s	(absent)
 fauna.founders.colony.nest.chase_sense_m	(absent)
 fauna.founders.colony.nest.egg_fraction	(absent)
 fauna.founders.colony.nest.feed_floor	(absent)
+fauna.founders.colony.nest.feed_m	(absent)
 fauna.founders.colony.nest.feed_short_share	(absent)
 fauna.founders.colony.nest.fledge_body_share	(absent)
 fauna.founders.colony.nest.fledge_fraction	(absent)
@@ -2748,7 +2766,9 @@ fauna.founders.colony.nest.patch_grace_s	(absent)
 fauna.founders.colony.nest.patch_radius_m	(absent)
 fauna.founders.colony.nest.patch_units	(absent)
 fauna.founders.colony.nest.shun_s	(absent)
+fauna.founders.colony.nest.stay_home	(absent)
 fauna.founders.colony.nest.step_s	(absent)
+fauna.founders.colony.nest.visit_share	(absent)
 fauna.founders.colony.nest.young_grace_s	(absent)
 fauna.founders.colony.nursing.follow_m	0.0
 fauna.founders.colony.nursing.follow_pull	0.0
@@ -3326,6 +3346,7 @@ fauna.founders.frondgrazer.motor_respiration_per_s	0.0000576923076923077
 fauna.founders.frondgrazer.mouth_ceiling_fraction	1.33
 fauna.founders.frondgrazer.mouth_floor_fraction	0.0
 fauna.founders.frondgrazer.mouth_reach_length_fraction	0.25
+fauna.founders.frondgrazer.nest.arrival_share	(absent)
 fauna.founders.frondgrazer.nest.brood_interval_s	(absent)
 fauna.founders.frondgrazer.nest.brood_lean	(absent)
 fauna.founders.frondgrazer.nest.brood_needs_male	(absent)
@@ -3335,6 +3356,7 @@ fauna.founders.frondgrazer.nest.chase_s	(absent)
 fauna.founders.frondgrazer.nest.chase_sense_m	(absent)
 fauna.founders.frondgrazer.nest.egg_fraction	(absent)
 fauna.founders.frondgrazer.nest.feed_floor	(absent)
+fauna.founders.frondgrazer.nest.feed_m	(absent)
 fauna.founders.frondgrazer.nest.feed_short_share	(absent)
 fauna.founders.frondgrazer.nest.fledge_body_share	(absent)
 fauna.founders.frondgrazer.nest.fledge_fraction	(absent)
@@ -3347,7 +3369,9 @@ fauna.founders.frondgrazer.nest.patch_grace_s	(absent)
 fauna.founders.frondgrazer.nest.patch_radius_m	(absent)
 fauna.founders.frondgrazer.nest.patch_units	(absent)
 fauna.founders.frondgrazer.nest.shun_s	(absent)
+fauna.founders.frondgrazer.nest.stay_home	(absent)
 fauna.founders.frondgrazer.nest.step_s	(absent)
+fauna.founders.frondgrazer.nest.visit_share	(absent)
 fauna.founders.frondgrazer.nest.young_grace_s	(absent)
 fauna.founders.frondgrazer.nursing.follow_m	0.0
 fauna.founders.frondgrazer.nursing.follow_pull	0.0
@@ -3925,6 +3949,7 @@ fauna.founders.lanternjaw.motor_respiration_per_s	0.000016983695652173917
 fauna.founders.lanternjaw.mouth_ceiling_fraction	1.33
 fauna.founders.lanternjaw.mouth_floor_fraction	0.0
 fauna.founders.lanternjaw.mouth_reach_length_fraction	0.25
+fauna.founders.lanternjaw.nest.arrival_share	(absent)
 fauna.founders.lanternjaw.nest.brood_interval_s	(absent)
 fauna.founders.lanternjaw.nest.brood_lean	(absent)
 fauna.founders.lanternjaw.nest.brood_needs_male	(absent)
@@ -3934,6 +3959,7 @@ fauna.founders.lanternjaw.nest.chase_s	(absent)
 fauna.founders.lanternjaw.nest.chase_sense_m	(absent)
 fauna.founders.lanternjaw.nest.egg_fraction	(absent)
 fauna.founders.lanternjaw.nest.feed_floor	(absent)
+fauna.founders.lanternjaw.nest.feed_m	(absent)
 fauna.founders.lanternjaw.nest.feed_short_share	(absent)
 fauna.founders.lanternjaw.nest.fledge_body_share	(absent)
 fauna.founders.lanternjaw.nest.fledge_fraction	(absent)
@@ -3946,7 +3972,9 @@ fauna.founders.lanternjaw.nest.patch_grace_s	(absent)
 fauna.founders.lanternjaw.nest.patch_radius_m	(absent)
 fauna.founders.lanternjaw.nest.patch_units	(absent)
 fauna.founders.lanternjaw.nest.shun_s	(absent)
+fauna.founders.lanternjaw.nest.stay_home	(absent)
 fauna.founders.lanternjaw.nest.step_s	(absent)
+fauna.founders.lanternjaw.nest.visit_share	(absent)
 fauna.founders.lanternjaw.nest.young_grace_s	(absent)
 fauna.founders.lanternjaw.nursing.follow_m	0.0
 fauna.founders.lanternjaw.nursing.follow_pull	0.0
@@ -4524,6 +4552,7 @@ fauna.founders.littershredder.motor_respiration_per_s	0.000025475543478260868
 fauna.founders.littershredder.mouth_ceiling_fraction	1.33
 fauna.founders.littershredder.mouth_floor_fraction	0.0
 fauna.founders.littershredder.mouth_reach_length_fraction	0.25
+fauna.founders.littershredder.nest.arrival_share	(absent)
 fauna.founders.littershredder.nest.brood_interval_s	(absent)
 fauna.founders.littershredder.nest.brood_lean	(absent)
 fauna.founders.littershredder.nest.brood_needs_male	(absent)
@@ -4533,6 +4562,7 @@ fauna.founders.littershredder.nest.chase_s	(absent)
 fauna.founders.littershredder.nest.chase_sense_m	(absent)
 fauna.founders.littershredder.nest.egg_fraction	(absent)
 fauna.founders.littershredder.nest.feed_floor	(absent)
+fauna.founders.littershredder.nest.feed_m	(absent)
 fauna.founders.littershredder.nest.feed_short_share	(absent)
 fauna.founders.littershredder.nest.fledge_body_share	(absent)
 fauna.founders.littershredder.nest.fledge_fraction	(absent)
@@ -4545,7 +4575,9 @@ fauna.founders.littershredder.nest.patch_grace_s	(absent)
 fauna.founders.littershredder.nest.patch_radius_m	(absent)
 fauna.founders.littershredder.nest.patch_units	(absent)
 fauna.founders.littershredder.nest.shun_s	(absent)
+fauna.founders.littershredder.nest.stay_home	(absent)
 fauna.founders.littershredder.nest.step_s	(absent)
+fauna.founders.littershredder.nest.visit_share	(absent)
 fauna.founders.littershredder.nest.young_grace_s	(absent)
 fauna.founders.littershredder.nursing.follow_m	0.0
 fauna.founders.littershredder.nursing.follow_pull	0.0
@@ -5123,6 +5155,7 @@ fauna.founders.loftstrider.motor_respiration_per_s	0.000036324786324786323
 fauna.founders.loftstrider.mouth_ceiling_fraction	1.03
 fauna.founders.loftstrider.mouth_floor_fraction	0.235
 fauna.founders.loftstrider.mouth_reach_length_fraction	0.25
+fauna.founders.loftstrider.nest.arrival_share	(absent)
 fauna.founders.loftstrider.nest.brood_interval_s	(absent)
 fauna.founders.loftstrider.nest.brood_lean	(absent)
 fauna.founders.loftstrider.nest.brood_needs_male	(absent)
@@ -5132,6 +5165,7 @@ fauna.founders.loftstrider.nest.chase_s	(absent)
 fauna.founders.loftstrider.nest.chase_sense_m	(absent)
 fauna.founders.loftstrider.nest.egg_fraction	(absent)
 fauna.founders.loftstrider.nest.feed_floor	(absent)
+fauna.founders.loftstrider.nest.feed_m	(absent)
 fauna.founders.loftstrider.nest.feed_short_share	(absent)
 fauna.founders.loftstrider.nest.fledge_body_share	(absent)
 fauna.founders.loftstrider.nest.fledge_fraction	(absent)
@@ -5144,7 +5178,9 @@ fauna.founders.loftstrider.nest.patch_grace_s	(absent)
 fauna.founders.loftstrider.nest.patch_radius_m	(absent)
 fauna.founders.loftstrider.nest.patch_units	(absent)
 fauna.founders.loftstrider.nest.shun_s	(absent)
+fauna.founders.loftstrider.nest.stay_home	(absent)
 fauna.founders.loftstrider.nest.step_s	(absent)
+fauna.founders.loftstrider.nest.visit_share	(absent)
 fauna.founders.loftstrider.nest.young_grace_s	(absent)
 fauna.founders.loftstrider.nursing.follow_m	0.0
 fauna.founders.loftstrider.nursing.follow_pull	0.0
@@ -5722,6 +5758,7 @@ fauna.founders.ripple-snail.motor_respiration_per_s	0.00003396739130434783
 fauna.founders.ripple-snail.mouth_ceiling_fraction	1.33
 fauna.founders.ripple-snail.mouth_floor_fraction	0.0
 fauna.founders.ripple-snail.mouth_reach_length_fraction	0.25
+fauna.founders.ripple-snail.nest.arrival_share	(absent)
 fauna.founders.ripple-snail.nest.brood_interval_s	(absent)
 fauna.founders.ripple-snail.nest.brood_lean	(absent)
 fauna.founders.ripple-snail.nest.brood_needs_male	(absent)
@@ -5731,6 +5768,7 @@ fauna.founders.ripple-snail.nest.chase_s	(absent)
 fauna.founders.ripple-snail.nest.chase_sense_m	(absent)
 fauna.founders.ripple-snail.nest.egg_fraction	(absent)
 fauna.founders.ripple-snail.nest.feed_floor	(absent)
+fauna.founders.ripple-snail.nest.feed_m	(absent)
 fauna.founders.ripple-snail.nest.feed_short_share	(absent)
 fauna.founders.ripple-snail.nest.fledge_body_share	(absent)
 fauna.founders.ripple-snail.nest.fledge_fraction	(absent)
@@ -5743,7 +5781,9 @@ fauna.founders.ripple-snail.nest.patch_grace_s	(absent)
 fauna.founders.ripple-snail.nest.patch_radius_m	(absent)
 fauna.founders.ripple-snail.nest.patch_units	(absent)
 fauna.founders.ripple-snail.nest.shun_s	(absent)
+fauna.founders.ripple-snail.nest.stay_home	(absent)
 fauna.founders.ripple-snail.nest.step_s	(absent)
+fauna.founders.ripple-snail.nest.visit_share	(absent)
 fauna.founders.ripple-snail.nest.young_grace_s	(absent)
 fauna.founders.ripple-snail.nursing.follow_m	0.0
 fauna.founders.ripple-snail.nursing.follow_pull	0.0
@@ -6321,6 +6361,7 @@ fauna.founders.seedporter.motor_respiration_per_s	0.00009615384615384615
 fauna.founders.seedporter.mouth_ceiling_fraction	1.33
 fauna.founders.seedporter.mouth_floor_fraction	0.0
 fauna.founders.seedporter.mouth_reach_length_fraction	0.25
+fauna.founders.seedporter.nest.arrival_share	(absent)
 fauna.founders.seedporter.nest.brood_interval_s	(absent)
 fauna.founders.seedporter.nest.brood_lean	(absent)
 fauna.founders.seedporter.nest.brood_needs_male	(absent)
@@ -6330,6 +6371,7 @@ fauna.founders.seedporter.nest.chase_s	(absent)
 fauna.founders.seedporter.nest.chase_sense_m	(absent)
 fauna.founders.seedporter.nest.egg_fraction	(absent)
 fauna.founders.seedporter.nest.feed_floor	(absent)
+fauna.founders.seedporter.nest.feed_m	(absent)
 fauna.founders.seedporter.nest.feed_short_share	(absent)
 fauna.founders.seedporter.nest.fledge_body_share	(absent)
 fauna.founders.seedporter.nest.fledge_fraction	(absent)
@@ -6342,7 +6384,9 @@ fauna.founders.seedporter.nest.patch_grace_s	(absent)
 fauna.founders.seedporter.nest.patch_radius_m	(absent)
 fauna.founders.seedporter.nest.patch_units	(absent)
 fauna.founders.seedporter.nest.shun_s	(absent)
+fauna.founders.seedporter.nest.stay_home	(absent)
 fauna.founders.seedporter.nest.step_s	(absent)
+fauna.founders.seedporter.nest.visit_share	(absent)
 fauna.founders.seedporter.nest.young_grace_s	(absent)
 fauna.founders.seedporter.nursing.follow_m	0.4
 fauna.founders.seedporter.nursing.follow_pull	0.8
