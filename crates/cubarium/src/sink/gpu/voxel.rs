@@ -399,7 +399,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// POSE-PAR: the figure walk's helpers (`[figures] pose_threads`), made by the first move
     /// that wants them, on the thread that moves the figures (the hosted presenter): its
     /// own CPUs, not the sim's.
-    pose_pool: Option<rayon::ThreadPool>,
+    /// FINE-MOVE: shared with the free camera's core, whose fine pass walks its cover on it.
+    pose_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
     /// GPU milliseconds of the model pass over the frames that drew it, and those frames.
     figure_ms: f64,
     figure_frames: u64,
@@ -1917,10 +1918,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .thread_name(|i| format!("cubarium-pose-{i}"))
                 .build()
                 .map_err(|e| eprintln!("cubarium: the figure walk's helpers: {e}; posing on one thread"))
-                .ok();
+                .ok()
+                .map(std::sync::Arc::new);
+        }
+        // FINE-MOVE: the same helpers walk the fine pass's cover bricks (the core may be new).
+        if let Some((core, _)) = &mut self.core {
+            core.set_helpers(self.pose_pool.clone());
         }
         let walk_at = Instant::now();
-        let (frame, figures) = track.frame_on(t, self.figure_highlight, models, self.pose_pool.as_ref(), threads);
+        let (frame, figures) = track.frame_on(t, self.figure_highlight, models, self.pose_pool.as_deref(), threads);
         let seen_at = Instant::now();
         self.figure_laps.walk_ms = (seen_at - walk_at).as_secs_f64() * 1e3;
         if logged {

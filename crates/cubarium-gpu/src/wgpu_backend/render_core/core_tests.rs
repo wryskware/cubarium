@@ -2177,6 +2177,8 @@ mod fine_style;
 
 // FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
 mod fine_prep;
+// FINE-MOVE: the cover walk, its kept rows and its helpers.
+mod fine_move;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;

@@ -903,6 +903,8 @@ pub struct RenderCore {
     fine_pipes: fine::FinePipelines,
     /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
     fine: Option<fine::FinePass>,
+    /// FINE-MOVE: the presenter's helpers the fine pass walks its cover on ([`Self::set_helpers`]).
+    fine_helpers: Option<std::sync::Arc<rayon::ThreadPool>>,
     targets: Option<Targets>,
     /// The last [`Targets::generation`] handed out; it only grows.
     target_generation: u64,
@@ -1929,6 +1931,7 @@ impl RenderCore {
             life,
             fine_pipes,
             fine: None,
+            fine_helpers: None,
             targets: None,
             target_generation: 0,
             head_read,
@@ -2838,11 +2841,23 @@ impl RenderCore {
     pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
         self.fine = if let Some(scene) = scene {
             ensure!(self.fine_pipes.fits(renderer), "the fine pipelines were built for another world layout or effect set");
-            Some(fine::FinePass::new(gpu, &self.fine_pipes, scene)?)
+            let mut f = fine::FinePass::new(gpu, &self.fine_pipes, scene)?;
+            f.set_helpers(self.fine_helpers.clone());
+            Some(f)
         } else {
             None
         };
         Ok(())
+    }
+
+    /// FINE-MOVE: **the presenter's helper threads** (the app's `[figures] pose_threads` pool,
+    /// on the presenter's own CPUs) the fine pass walks its cover bricks on; `None`: the
+    /// calling thread alone. What is drawn is the same either way.
+    pub fn set_helpers(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
+        if let Some(f) = &mut self.fine {
+            f.set_helpers(pool.clone());
+        }
+        self.fine_helpers = pool;
     }
 
     /// MODELS-WORLD: the fine pass's models replaced by `models` (uploaded afresh; the pipeline,
