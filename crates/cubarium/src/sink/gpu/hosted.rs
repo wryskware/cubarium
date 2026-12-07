@@ -3017,6 +3017,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
                 }
+                // PIC-COST: which buffers and bind groups this picture made (CUBARIUM_CREATION_LABELS).
+                let labels = cubarium_gpu::wgpu_backend::take_creation_labels();
+                if !labels.is_empty()
+                    && let Some(m) = meter.as_object_mut()
+                {
+                    m.insert("created".into(), serde_json::json!(labels));
+                }
                 // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
                 #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]
                 let mut rtx = serde_json::json!({"rec_inputs_ms":c.inputs_ms,"rec_sun_ms":c.sun_ms});

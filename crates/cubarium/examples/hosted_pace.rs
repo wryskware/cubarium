@@ -12,7 +12,8 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4]
+//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
+//!     [--first-frame-s 900]
 //! ```
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -72,6 +73,11 @@ struct Args {
     film: Option<PathBuf>,
     #[arg(long, default_value_t = 8.0)]
     film_seconds: f64,
+    /// Seconds to wait for the loaded world's first free frame before giving up. Generous: a
+    /// cold shader cache compiles the render core and the hardware sun's pipelines first
+    /// (92 s on the laptop; 110 s of hardware sun compiles alone on a loaded desktop).
+    #[arg(long, default_value_t = 900.0)]
+    first_frame_s: f64,
 }
 
 /// A picture a quarter of the size each way (a 4x4 box), RGBA.
@@ -208,6 +214,25 @@ fn sched_delta(a: &std::collections::BTreeMap<String, (f64, f64, usize)>, b: &st
     serde_json::Value::Object(m)
 }
 
+/// PIC-COST: with `CUBARIUM_PACE_PERF=OUT.data`, `perf record` (DWARF call stacks) of the
+/// presenter thread over the measured seconds, so its record and submit can be broken down.
+fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
+    let out = std::env::var_os("CUBARIUM_PACE_PERF")?;
+    let tid = std::fs::read_dir("/proc/self/task").ok()?.flatten().find_map(|t| {
+        let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
+        (name.trim() == "cubarium-hosted").then(|| t.file_name().to_string_lossy().into_owned())
+            .filter(|_| std::fs::read_to_string(t.path().join("status")).unwrap_or_default().lines()
+                .find_map(|l| l.strip_prefix("Cpus_allowed_list:")).is_some_and(|c| c.trim().len() < 12))
+    })?;
+    eprintln!("hosted_pace: perf record of the presenter thread {tid} for {seconds:.0} s");
+    std::process::Command::new("perf")
+        .args(["record", "-q", "-F", "499", "--call-graph", "dwarf,16384", "-t", &tid, "-o"])
+        .arg(out)
+        .args(["--", "sleep", &format!("{seconds:.0}")])
+        .spawn()
+        .ok()
+}
+
 fn load_avg() -> String {
     std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split_whitespace().take(3).collect::<Vec<_>>().join(" ")
 }
@@ -250,7 +275,9 @@ fn main() -> Result<()> {
         while let Some(f) = host.take_frame() {
             frames += u64::from(f.free && !f.rgba.is_empty());
         }
-        ensure!(started.elapsed() < Duration::from_secs(150), "no free frame in 150 s");
+        ensure!(started.elapsed().as_secs_f64() < args.first_frame_s,
+            "no free frame in {} s (--first-frame-s): a cold shader cache's compiles (the render core, the hardware sun) \
+             come first; see the log's \"compiled in\" lines for how far they got", args.first_frame_s);
         std::thread::sleep(Duration::from_millis(8));
     }
     eprintln!("hosted_pace: first free frame at {:.1} s", started.elapsed().as_secs_f64());
@@ -279,6 +306,7 @@ fn main() -> Result<()> {
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
     let mut threads0 = threads.clone();
+    let mut perf: Option<std::process::Child> = None;
     while Instant::now() < run_until {
         check(&host)?;
         let now = Instant::now();
@@ -301,6 +329,7 @@ fn main() -> Result<()> {
                     first = Some((now, stats, tick));
                     threads = sched();
                     threads0 = threads.clone();
+                    perf = perf_presenter(args.seconds);
                 }
                 Some((at, s0, t0)) if (now - *at).as_secs_f64() >= 1.0 => {
                     let mut w = window(s0, &stats, (now - *at).as_secs_f64(), tick - t0);
@@ -315,6 +344,9 @@ fn main() -> Result<()> {
             }
         }
         std::thread::sleep(Duration::from_millis(8));
+    }
+    if let Some(mut p) = perf {
+        let _ = p.wait();
     }
     let (at, s0, t0) = first.expect("measured");
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
