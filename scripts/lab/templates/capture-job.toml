@@ -13,8 +13,9 @@
 # Inputs (LAB-PORTABLE, 2026-12-07): list every save, config or other input outside the tree in `files`
 # and read it in capture.sh as "$LAB_FILES/NAME" (NAME = the listed path's last part), never by its
 # /build or /home path: on the desktop labd links it there, elsewhere it stages it there. Write only under
-# "$LAB_OUT". Any other literal /build or /home path in capture.sh keeps the job on one machine, and with
-# confine = "refuse" below `lab submit` refuses it and names the path (or the memory ask, or a named card).
+# "$LAB_OUT". Any other literal /build or /home path in capture.sh keeps the job on one machine, and
+# `lab submit` refuses it and names the path (or the memory ask, or a named card). `lab submit --dry-run`
+# says where and when it would start without submitting; `lab submit` prints the job id, then the same.
 #   save="$LAB_FILES/world5"          # files = ["/build/scratch/HORIZON/world5"]
 #   target/release/examples/capture --save "$save" --out "$LAB_OUT/cap"
 # Each script also gets LAB_TREE and LAB_COMMIT (instead of `git rev-parse HEAD`).
@@ -34,4 +35,4 @@ est_h = 1.0
 timeout_h = 2.0
 done_marker = "DONE"
 fail_marker = "FAILED"
-confine = "refuse"     # refuse at submit if only one host could run it (labkit/spread.py names why)
+confine = "refuse"     # labd's default: refused at submit if only one host could run it (labkit/spread.py names why)

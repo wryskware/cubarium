@@ -40,10 +40,10 @@ cargo-test kind's), unpacks it under the host's labd root with its shared target
 --link-target), stages `files`, `tree_files` and the scripts in `outputs`, and labkit/portrun.py
 rewrites each literal local path (tree, outputs, staged files) in those scripts to its copy there; the
 outputs are mirrored home into `outputs`. A literal /build or /home path the job's scripts name that
-none of these cover keeps it on the desktop (`lab submit` says which). Both get LAB_TREE, LAB_OUT,
+none of these cover keeps it on the desktop (`lab submit` refuses it and says which). Both get LAB_TREE, LAB_OUT,
 LAB_COMMIT and LAB_FILES (each file of the list form of `files` as $LAB_FILES/NAME, here and there). A
 script that runs Godot needs a host with Godot (needs "godot": the desktop's PATH, the remote probe).
-Template: scripts/lab/templates/capture-job.toml.
+Templates: scripts/lab/templates/job.toml (any job), capture-job.toml (tests, capture, sheet).
 
 Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
 {input:KEY} any artifact, {python}, {lab}. Display variables are scrubbed for every

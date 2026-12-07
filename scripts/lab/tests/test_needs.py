@@ -240,7 +240,9 @@ class NeedsTests(unittest.TestCase):
         for spec, expected in cases:
             with self.subTest(spec=spec):
                 path = repo / "spec.json"
-                path.write_text(json.dumps(dict(spec, _cwd=str(repo))))
+                # LAB-GATE: a one-host pin is refused unless the spec says why; with one it is accepted
+                # and the pin note still says whether its needs require it.
+                path.write_text(json.dumps(dict(spec, _cwd=str(repo), confine="allow", why="pinned on purpose")))
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(self.cli("submit", str(path)), 0)

@@ -5,7 +5,7 @@ cpu cores". Expectations from those words and the brief, not from the code's out
 - CPU-only work that may run anywhere goes to the card-less host (eidolon) first and to the desktop
   last; a quick CPU command too; a host running a timing is the last choice for such filler; a task with
   local inputs still goes home first;
-- `lab submit` says when a job can run on one host only and why, and refuses it under confine = "refuse";
+- `lab submit` says when a job can run on one host only and why, and refuses it (the default since LAB-GATE);
 - a tree job whose script runs Godot needs a host with Godot; every host's probe reports it;
 - a tree job's scripts find their listed `files` as $LAB_FILES/NAME on the desktop as well as elsewhere.
 """
@@ -177,7 +177,8 @@ class SubmitGuardTests(unittest.TestCase):
             except cli.SpecError as e:
                 return "refused", str(e)
 
-    def test_refuse_names_the_cause_and_warn_only_warns(self):
+    def test_refuse_names_the_cause_and_is_the_default(self):
+        # LAB-GATE (2026-12-07): refusing is the default; confine = "allow" with a why accepts and notes it.
         from unittest.mock import patch
         with patch("labkit.cli.Inventory.load", return_value=self.case.d.inv), \
                 patch("labkit.cli.apply_spec", return_value=None):
@@ -185,6 +186,9 @@ class SubmitGuardTests(unittest.TestCase):
             self.assertEqual(outcome, "refused")
             self.assertIn("local_only", text)
             outcome, text = self.submit(local_only=True)
+            self.assertEqual(outcome, "refused")
+            self.assertIn("only on desktop", text)
+            outcome, text = self.submit(local_only=True, confine="allow", why="the owner's live world")
             self.assertEqual(outcome, "ok")
             self.assertIn("only on desktop", text)
             outcome, text = self.submit(confine="refuse")

@@ -237,7 +237,9 @@ def main():
         # host's labd lane it is that lane's shared, budgeted GPU task as well.
         if lane:
             spec.update(gpu=lane, vram_gb=a.vram_gb)
-        spec.update(hosts=[a.host], threads=hosts[a.host]["cpus"], l3=False,
+        # The host is what the bench measures: the pin is the point (labd refuses a one-host job without a why).
+        spec.update(hosts=[a.host], threads=hosts[a.host]["cpus"], l3=False, confine="allow",
+                    why=f"sim-bench measures {a.host}'s own speed",
                     files={str(prep / "bench"): "{job}/inputs/bench", str(prep / "src"): "{job}/inputs/src",
                            str(save): "{job}/inputs/save", **({str(tip_save): "{job}/inputs/save-tip"} if tip_save else {})},
                     argv=["python3", "{job}/inputs/bench/run.py", "{job}/inputs", "{out}"])

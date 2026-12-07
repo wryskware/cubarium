@@ -77,12 +77,13 @@ def submit(args):
     lab = HERE / "lab" / "lab"
     r = subprocess.run([str(lab), "submit", str(path)], capture_output=True, text=True)
     sys.stderr.write(r.stderr)
-    job = (r.stdout.strip().splitlines() or [""])[-1]
+    job = (r.stdout.strip().splitlines() or [""])[0]   # the id is the first line; where it starts follows
     if r.returncode or not job:
         print(f"not submitted (spec {path})", file=sys.stderr)
         return r.returncode or 1
     print(job)
     print(out)
+    sys.stderr.write("".join(line + "\n" for line in r.stdout.strip().splitlines()[1:]))
     return 0
 
 
