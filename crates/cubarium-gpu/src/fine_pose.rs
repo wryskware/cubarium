@@ -121,13 +121,10 @@ pub struct PoseClips {
     pub asleep: String,
     /// Still, awake and alert plays this clip (empty or missing: it rests).
     pub upright: String,
-    /// VEILHOUND-CLIPS: still and showing aggression plays this clip, looping (empty or
-    /// missing: not used, the body is upright or rests as before).
+    /// VEILHOUND-CLIPS: still and showing aggression ([`States::display`]; for the app, standing
+    /// at a meeting's display) plays this clip, looping (empty or missing: not used, the body
+    /// is upright or rests as before).
     pub display: String,
-    /// The caller's signals that read as showing aggression (for the app: held intents in the
-    /// lineage's menu); the driver keeps them for its caller ([`PoseDriver::display_when`]).
-    /// Empty: nothing does.
-    pub display_when: Vec<String>,
     /// VEILHOUND-CLIPS: still and calling its pack plays this clip (empty or missing: not
     /// used), `howl_loops` loops of it a call (at least one).
     pub howl: String,
@@ -192,7 +189,6 @@ impl Default for PoseClips {
             asleep: String::new(),
             upright: String::new(),
             display: String::new(),
-            display_when: Vec::new(),
             howl: String::new(),
             howl_loops: 1,
             howl_when: Vec::new(),
@@ -310,11 +306,10 @@ pub struct PoseDriver {
     upright: Option<usize>,
     rest_clip: Option<usize>,
     /// VEILHOUND-CLIPS: the display and howl clips, a call's howl in seconds, the caller's
-    /// signal names, and each act's lead.
+    /// call names, and each act's lead.
     display: Option<usize>,
     howl: Option<usize>,
     howl_s: f64,
-    display_when: Vec<String>,
     howl_when: Vec<String>,
     leads: [Option<Lead>; ACTS],
     /// Body lengths a second above which it runs.
@@ -417,7 +412,6 @@ impl PoseDriver {
             display: find(&clips.display),
             howl,
             howl_s: howl.map_or(0.0, |k| rig.clips[k].seconds() * f64::from(clips.howl_loops.max(1))),
-            display_when: clips.display_when.clone(),
             howl_when: clips.howl_when.clone(),
             leads: [None; ACTS],
             run_min_bl_s: clips.run_min_bl_s,
@@ -506,12 +500,8 @@ impl PoseDriver {
         self.perch.as_ref().map(|p| p.top)
     }
 
-    /// VEILHOUND-CLIPS: the caller's signals that read as showing aggression and as calling
-    /// its pack ([`PoseClips::display_when`], [`PoseClips::howl_when`]).
-    pub fn display_when(&self) -> &[String] {
-        &self.display_when
-    }
-
+    /// VEILHOUND-CLIPS: the caller's signals that read as calling its pack
+    /// ([`PoseClips::howl_when`]).
     pub fn howl_when(&self) -> &[String] {
         &self.howl_when
     }

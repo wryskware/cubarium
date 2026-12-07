@@ -1899,12 +1899,10 @@ pub struct FineRig {
     /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
     /// body draws from `old_dir` (at the share it is old, a tick before young).
     pub old_at: f64,
-    /// VEILHOUND-CLIPS: the clip a still body showing aggression plays, looping, when it holds
-    /// one of `display_intents`. Empty: not used.
+    /// VEILHOUND-CLIPS: the clip a still body plays, looping, while it stands at a meeting's
+    /// display (VEILHOUND-DISPLAY: the sim's `MeetPhase::Display`, read from its tactical
+    /// memory by `FaunaView::displaying`). Empty: not used.
     pub display_clip: String,
-    /// The held intents (names in the lineage's menu) that read as showing aggression for
-    /// `display_clip`. Empty: none (the clip never plays).
-    pub display_intents: Vec<String>,
     /// VEILHOUND-CLIPS: the clip a still body plays when it calls one of `howl_calls`,
     /// `howl_loops` loops of it a call, once it stands. Empty: not used.
     pub howl_clip: String,
@@ -1962,7 +1960,6 @@ impl Default for FineRig {
             old_dir: std::path::PathBuf::new(),
             old_at: 0.6,
             display_clip: String::new(),
-            display_intents: Vec::new(),
             howl_clip: String::new(),
             howl_calls: Vec::new(),
             howl_loops: 1,
@@ -2098,7 +2095,6 @@ impl FineRig {
             old_dir: "assets/fine-rigs/veilhound/old".into(),
             old_at: 0.6,
             display_clip: "display".into(),
-            display_intents: Vec::new(),
             howl_clip: "howl".into(),
             howl_calls: vec!["regroup_howl".into()],
             howl_loops: 1,
