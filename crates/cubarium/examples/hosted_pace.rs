@@ -280,7 +280,13 @@ fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
     })?;
     eprintln!("hosted_pace: perf record of the presenter thread {tid} for {seconds:.0} s");
     std::process::Command::new("perf")
-        .args(["record", "-q", "-F", "499", "--call-graph", "dwarf,16384", "-t", &tid, "-o"])
+        .arg("record")
+        // POSE-PAR: `CUBARIUM_PACE_PERF_ARGS` replaces the sampling flags (`-F 999 -b`: branch
+        // stacks, where DWARF unwinding fails on this binary).
+        .args(std::env::var("CUBARIUM_PACE_PERF_ARGS").map_or_else(
+            |_| vec!["-F".to_owned(), "499".to_owned(), "--call-graph".to_owned(), "dwarf,16384".to_owned()],
+            |a| a.split_whitespace().map(str::to_owned).collect()))
+        .args(["-q", "-t", &tid, "-o"])
         .arg(out)
         .args(["--", "sleep", &format!("{seconds:.0}")])
         .spawn()
@@ -356,8 +362,20 @@ fn main() -> Result<()> {
     if !args.paused {
         session.console("p off");
     }
+    // POSE-DIFF: the warm-up starts once the hardware sun asked for is drawn. The app marches
+    // the sun until its pipelines are compiled (a cold driver cache: 24-50 s each on a loaded
+    // desktop), so without this a cold start's still was the march's picture (and its timing
+    // the compiles') and a warm start's the traced one: 865 pixels of the game view apart.
+    while host.hardware_sun_pending() {
+        check(&host)?;
+        while host.take_frame().is_some() {}
+        ensure!(started.elapsed().as_secs_f64() < args.first_frame_s,
+            "the hardware sun not drawn in {} s (--first-frame-s): see the log's \"compiled in\" lines", args.first_frame_s);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    eprintln!("hosted_pace: the sun as asked from {:.1} s", started.elapsed().as_secs_f64());
     let mut last = Instant::now();
-    let tick_of = |s: &Session| s.status().tick as f64;
+    let tick_of =|s: &Session| s.status().tick as f64;
     let run_until = Instant::now() + Duration::from_secs_f64(args.warm + args.seconds);
     let measure_from = Instant::now() + Duration::from_secs_f64(args.warm);
     let mut lines = Vec::new();

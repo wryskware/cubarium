@@ -3014,6 +3014,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // POSE-PAR: the clock move before this submit, and its figure parts.
+                let f = st.sink.figure_laps;
+                let figs = serde_json::json!({"clocks_ms":f.clocks_ms,"figure_walk_ms":f.walk_ms,"figure_seen_ms":f.seen_ms,
+                    "figure_set_ms":f.set_ms,"figure_pick_ms":f.pick_ms});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), figs) {
+                    m.extend(v);
+                }
                 // FINE-SPIKE: where the fine models' share went this picture.
                 let l = st.sink.fine_laps;
                 let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,
@@ -4584,6 +4591,23 @@ impl Hosted {
     /// Whether the current camera is waiting for a retained plant tile or a projection.
     pub fn shadow_map_pending(&self) -> bool {
         self.shared.sink.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.sink.core.as_ref().map(|(c,_)| c.shadow_work_pending()))).unwrap_or(false)
+    }
+
+    /// POSE-DIFF: whether the free camera's look traces its sun in hardware but its last frame
+    /// still marched it: the hardware sun's pipelines compiling off the frame path (a cold
+    /// driver cache takes tens of seconds), or its structures not yet made. The app draws the
+    /// march meanwhile (a first-frame fallback); a capture waits this out, or its still is
+    /// the march's picture on a cold start and the traced one on a warm start.
+    pub fn hardware_sun_pending(&self) -> bool {
+        let look = self.shared.controls.lock().ok().and_then(|c| c.free.as_ref().map(|f| f.look));
+        let Some(look) = look.map(super::sun_allowed) else { return false };
+        if look.hardware_sun_mode().is_none() {
+            return false;
+        }
+        let Ok(sink) = self.shared.sink.lock() else { return false };
+        sink.as_ref().is_some_and(|st| {
+            st.sink.gpu.ray_queries() && !st.sink.core.as_ref().is_some_and(|(core, _)| core.hardware_sun_drawn())
+        })
     }
 
     /// The solar hour in the world uniform available to the free camera.
