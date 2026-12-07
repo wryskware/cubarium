@@ -342,7 +342,9 @@ def test_gpu_wait_handoff_runs_only_when_the_gpu_is_the_blocker(lab, comfy, bloc
     flush(lab)
     schedule(lab, live)
     assert not lab.launched
-    if blocked_by in ("slot", "vram"):
+    # LAB-SCHED: live memory short as well (an idle ComfyUI holds RAM beside the card) still asks:
+    # the unload is what frees both. Threads (cpu) can never be helped by it.
+    if blocked_by in ("slot", "vram", "memory"):
         assert reason(lab, "waiter").endswith("; asked comfyui to release")
         assert comfy.posts == [("/free", FREE)]
         record, = releases(lab)

@@ -312,6 +312,10 @@ def test_requeue_ids_and_waits(lab, loss):
 def test_wait_partitions_survive_restart(lab):
     """R5: twelve disjoint 10-second intervals remain 120 seconds across a fresh daemon."""
     lab.add()
+    # LAB-SCHED: time held by the task's own dependencies comes first and is not waiting: it is
+    # in no class, and the wait (eligible_at) starts when they are done.
+    lab.wait(None, dependency=True)
+    lab.now += 10
     intervals = [
         ("reserved", "waiting for 8 threads on home (reserved)", "running", False),
         ("outside load", "waiting for outside load to drop on home", "running", False),
@@ -320,7 +324,7 @@ def test_wait_partitions_survive_restart(lab):
         ("upload slot", "waiting for the upload slot on far", "running", False),
         ("memory", "waiting for 40 GB live memory on home", "running", False),
         ("paused", "paused (lab resume job)", "running", False),
-        ("phase", None, "running", True),
+        ("phase", "GPU phase: waiting for admission on home", "running", False),
         ("input", None, "inputs", False),
         ("preempt", "preempt: waiting for victims", "running", False),
         ("host barred", "far is down", "running", False),
@@ -474,7 +478,9 @@ def test_idle_report_clips_and_charges_builds_and_tests(lab, monkeypatch, capsys
 
 
 def scheduler_trace(lab):
-    """A full-host reservation, legal short backfill, blocked long backfill, remote work and GPU work."""
+    """A full-host reservation, legal short backfill, blocked long backfill, remote work and GPU work.
+    The stuck alarm is off: its widening (LAB-SCHED) would drop `long`'s pin once `far` has room."""
+    lab.d.inv.lab["stuck_after_min"] = []
     lab.add("blocker", threads=6, est_h=1, hosts=["home"])
     lab.start("blocker")
     lab.add("reserve", threads=7, est_h=2, hosts=["home"], job_priority=10)
