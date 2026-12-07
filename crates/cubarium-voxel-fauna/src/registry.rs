@@ -827,7 +827,9 @@ fn rows() -> Vec<Row> {
         rows.extend(species_rows().into_iter().map(|row| {
             let row = match (f, row.path.as_str()) {
                 (Founder::Lanternjaw, "reproduction.birth_interval_s") => {
-                    row.search(300.0, 86400.0).retired(&[7200.0])
+                    // 10,080 s: the derived 0.35-year gap before LJ-GROW (2026-12-07), so a
+                    // world saved then lays every two world days unless it chose its gap.
+                    row.search(300.0, 86400.0).retired(&[7200.0, 10080.0])
                 }
                 (Founder::Lanternjaw, "reproduction.egg_organic") => row.retired(&[0.156]),
                 _ => row,

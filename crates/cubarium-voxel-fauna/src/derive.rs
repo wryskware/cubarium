@@ -13,7 +13,10 @@
 //!   (gut `digestion_s` and `bite_per_body_s` are derived from `maintenance_per_s` via
 //!   `gut_mass_gut`, so they scale automatically with `EcologyClocks`).
 //! - Lanternjaw dormant-egg and first-instar parasite hooks (`DORMANT_EGGS_PLACEHOLDER`,
-//!   `lanternjaw_juvenile_factor`) kept clean for the separate `eco-lj-grow` branch.
+//!   `lanternjaw_juvenile_factor`, `hatchling_ramp_end_fraction`).
+//!
+//! The lanternjaw's laying gap follows the day rather than the year: it lays every two world
+//! days (`2 × day_s`; LJ-GROW, Wrysk 2026-12-02, "yah 2 days is fine").
 
 use cubarium_voxel::weather::EcologyClocks;
 
@@ -246,6 +249,10 @@ mod tests {
         let vh_a = base.founder(Founder::Chorister).pack.unwrap();
         let vh_b = slow_day.founder(Founder::Chorister).pack.unwrap();
         assert!((vh_b.provision_rate_per_s / vh_a.provision_rate_per_s - 0.5).abs() <= 1e-12);
+        // LJ-GROW (Wrysk 2026-12-02, "yah 2 days is fine"): the lanternjaw's laying gap is
+        // stated in world days, so it follows the day.
+        let lj = |c: &FaunaConfig| c.founder(Founder::Lanternjaw).core.reproduction.birth_interval_s;
+        assert!((lj(&slow_day) / lj(&base) - 2.0).abs() <= 1e-12, "lanternjaw gap follows the day");
     }
 
     /// Doubling `bio_year_s` (at fixed `day_s`) doubles lifespans, gestation/breeding intervals,
@@ -272,7 +279,9 @@ mod tests {
             if animal_spec(f).is_some() {
                 assert!((b.core.maintenance_per_s - a.core.maintenance_per_s).abs() <= 1e-12, "{f:?} upkeep invariant");
                 assert!((b.core.growth_max_per_s / a.core.growth_max_per_s - 0.5).abs() <= 1e-12, "{f:?} growth halves");
-                assert!((b.core.reproduction.birth_interval_s / a.core.reproduction.birth_interval_s - 2.0).abs() <= 1e-12);
+                // The lanternjaw's gap is stated in world days (LJ-GROW), not in years.
+                let want = if f == Founder::Lanternjaw { 1.0 } else { 2.0 };
+                assert!((b.core.reproduction.birth_interval_s / a.core.reproduction.birth_interval_s - want).abs() <= 1e-12, "{f:?} gap");
             }
         }
         let bw_a = base.founder(Founder::Bellwing).larva.unwrap();

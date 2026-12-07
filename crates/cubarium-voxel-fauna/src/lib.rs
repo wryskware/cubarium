@@ -2402,7 +2402,8 @@ impl Reproduction {
     /// Dormant eggs (Wrysk 2026-10-10: "as bugs, they should probably have a
     /// many-offspring-low-survival strategy"). At the shipped mass each egg costs 0.125, enough
     /// for 0.105 structure and up to 0.020 yolk. Laying draws only from surplus.
-    /// Six world days between cases, at the low end of mantis inter-case intervals.
+    /// The 43,200 s gap here is a placeholder: the lanternjaw's founder block sets its own
+    /// (two world days, `2 × clocks.day_s`; Wrysk 2026-12-02, "yah 2 days is fine").
     /// Recovery starts on laying; first reproduction still depends on growth and food.
     pub const DORMANT_EGGS_PLACEHOLDER: Reproduction = Reproduction {
         mode: BirthMode::Eggs,

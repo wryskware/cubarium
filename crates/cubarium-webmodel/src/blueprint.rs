@@ -728,7 +728,8 @@ pub fn build_params(setting: BlueprintSetting, p_world: f64) -> Params {
             };
             r.birth_interval_s = match spec.founder {
                 Founder::Bellwing => 0.04 * year_s,
-                Founder::Lanternjaw => 0.35 * year_s,
+                // LJ-GROW (Wrysk 2026-12-02): two world days, as the shipped lanternjaw.
+                Founder::Lanternjaw => 2.0 * DAY_S,
                 _ => 0.08 * year_s,
             };
             r.surplus_hold_s = 0.015 * year_s;
@@ -1260,7 +1261,8 @@ pub fn build_pacing_params(setting: PacingSetting, p_world: f64) -> Params {
             };
             r.birth_interval_s = match spec.founder {
                 Founder::Bellwing => 0.04 * bio_year_s,
-                Founder::Lanternjaw => 0.35 * bio_year_s,
+                // LJ-GROW (Wrysk 2026-12-02): two world days, as the shipped lanternjaw.
+                Founder::Lanternjaw => 2.0 * day_s,
                 _ => 0.08 * bio_year_s,
             };
             r.surplus_hold_s = 0.015 * bio_year_s;
