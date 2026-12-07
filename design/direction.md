@@ -880,6 +880,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   such a click should answer, since today it answers "sky" for every detailed-pass pixel that belongs
   to no figure, with the options the ground under it / its position only / the cover plant itself):
   "1" (the ground under it). Naming the cover plant itself may follow later as separate work.
+- **The lanternjaw keeps main's laying gap; only its young's growth changes** (2026-12-07). After a
+  25-day World 5 run in which no lanternjaw reached breeding size until day 24, asked whether to bring
+  the unmerged growth branch onto main: "yah merge lanternjaws". The branch's laying gap ("yah 2 days is
+  fine", 12-02) was said when a world day was two hours and the life 12 days; since the ecology series
+  the life is 80 world days and the gap 14, a ratio of 0.175 against the 0.167 chosen then. Offered
+  (1) keep main's 14 days, (2) two of today's days with the 80-day life (about 35 clutches a life),
+  (3) two days and a 12-day life (first breeding takes 8 to 16 days, longer than that life), with (1)
+  recommended: "sure". So the gap and the life stay as main derives them, and the change is that a
+  young lanternjaw's reduced carrion finding and digestion end when it is shed, not at breeding size.
+  A leaning for the lanternjaw's numbers.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
