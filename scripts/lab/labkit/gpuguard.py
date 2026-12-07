@@ -1247,6 +1247,43 @@ class GpuGuard:
             raise ValueError("invalid remote free VRAM reading")
         return free
 
+    def labd_vram(self, host, lane):
+        """GiB labd's own processes (LABD_TASK=1 in their environment, labkit/taskwrap.py) hold on the
+        NVIDIA card `lane` of `host` now, read beside its free memory. Anything unreadable is 0: the
+        admission then charges every peer's whole declared peak, as before."""
+        try:
+            if gpu_vendor(lane) != "nvidia":
+                return 0.0
+            if host.kind == "local":
+                done = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "-i",
+                                       "1" if lane == "5080" else "0", "--format=csv,noheader,nounits"],
+                                      capture_output=True, text=True, timeout=3)
+                if done.returncode:
+                    return 0.0
+                total = 0.0
+                for line in done.stdout.splitlines():
+                    cols = [c.strip() for c in line.split(",")]
+                    if len(cols) != 2 or not cols[0].isdigit() or not cols[1].replace(".", "", 1).isdigit():
+                        continue
+                    try:
+                        with open(f"/proc/{cols[0]}/environ", "rb") as stream:
+                            if b"LABD_TASK=1" in stream.read().split(b"\0"):
+                                total += float(cols[1])
+                    except OSError:
+                        continue
+                return total / 1024
+            done = self.d.transports[host.name].run(
+                "nvidia-smi --query-compute-apps=pid,used_memory -i 0 --format=csv,noheader,nounits | "
+                "while IFS=', ' read -r pid mb; do tr '\\0' '\\n' < /proc/$pid/environ 2>/dev/null | "
+                "grep -qx LABD_TASK=1 && echo \"labd $mb\"; done; true\n", timeout=5)
+            if done.returncode:
+                return 0.0
+            mb = [float(parts[1]) for parts in (line.split() for line in done.stdout.splitlines())
+                  if len(parts) == 2 and parts[0] == "labd" and parts[1].replace(".", "", 1).isdigit()]
+            return sum(mb) / 1024
+        except Exception:  # noqa: BLE001 - unknown use earns no credit
+            return 0.0
+
     def amd_free_vram(self, host, lane):
         """GiB free on a remote amdgpu card: its sysfs mem_info_vram_total minus mem_info_vram_used (bytes;
         a desktop session's own use counts). The card at the lane's PCI address must still be the lane's
@@ -1292,9 +1329,15 @@ class GpuGuard:
             from .hosts import gpu_waiting
             if gpu_waiting(task, host, usage):
                 return self.idle_reason(task, host) or f"waiting for the GPU on {host.name} (exclusive task or shared count limit)"
-            # Reserve full declared peaks, including tasks not yet allocating VRAM. Comparing
-            # against live free space is deliberately conservative when peers already allocate.
-            budget += sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
+            # Reserve full declared peaks, including tasks not yet allocating VRAM. Live free space
+            # already excludes what those peers hold now, so that much of their peaks is not
+            # charged twice (LAB-SCHED: neon-audit found it was). A shared task's declared peak is
+            # its upper bound (the contract it was admitted under), so the credit is at most their sum.
+            peaks = sum(t.vram_gb for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == lane)
+            # Read with the in-use probe's switch (LABD_GPU_IN_USE / [lab] gpu_in_use): off, no credit.
+            if peaks > 0 and self.in_use_enabled():
+                budget -= min(self.labd_vram(host, lane), peaks)
+            budget += peaks
         try:
             if lane == "5080" and self.game_running():
                 return "waiting for the Godot app to exit (5080 display GPU)"

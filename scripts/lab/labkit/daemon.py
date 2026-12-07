@@ -49,6 +49,7 @@ from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
 from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
+from .stuck import WaitClock, no_host_reason
 from .kinds.cargo_test import resume_skip
 from .learn import Learner, task_out
 from . import providers
@@ -258,6 +259,8 @@ class Daemon:
         self.preempt = Preemption(self)
         self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
+        self.wait_clock = WaitClock(self)   # per-task wait clock, `stuck` and `widened` (labkit/stuck.py)
+        self.stopped_tries = {}   # (job, task) -> failed final fetches of a stopped remote task (finish_jobs)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
         self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())
         self.job_facts_cache = {}
@@ -1719,6 +1722,19 @@ class Daemon:
         del self.fetched[key]
         return (result[1] is None, result[1])
 
+    def abandon_fetch(self, row, rc, why):
+        """A stopped remote task finishes without its final output (finish_jobs): any fetch still in
+        flight is fenced off, its rc recorded (1 when the host left none), its remote folder removed."""
+        key = (row["job"], row["name"])
+        self.fence_fetch(row)
+        self.stopped_tries.pop(key, None)
+        code = (rc or {}).get("rc", 1)
+        self.store.update("tasks", dict(job=row["job"], name=row["name"]), rc=code)
+        self.history.late_rc(row["job"], row["name"], code)
+        self.cleanup_task(row)
+        self.log(f"stopped task {row['job']}/{row['name']}: final output not fetched ({why})")
+        self.events.emit("fetch-abandoned", job=row["job"], task=row["name"], host=row["host"], why=why)
+
     def cleanup_task(self, row):
         host = self.host(row["host"])
         job = self.job(row["job"])
@@ -1851,6 +1867,9 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"timing phase: waiting for {task.meta['timing_for']}")
                 elif task.meta.get("prebuild"):
                     self.store.update("tasks", key, reason=f"prebuild phase: waiting for {task.meta['prebuild']}")
+                else:
+                    running = [d for d in task.deps if states[row["job"]].get(d) != "done"]
+                    self.store.update("tasks", key, reason=f"waiting for {', '.join(running)} to finish (dependency)")
                 continue
             # Tasks with local inputs try local hosts first; CPU-only work tries eidolon first and the
             # desktop last (labkit/hosts.py cpu_host_order); otherwise most free threads first.
@@ -1894,6 +1913,10 @@ class Daemon:
                 # LAB-ANY-GPU: a task that asked for any card (gpu = true) takes the 5090 only while it is
                 # really free; otherwise the first other card that can run it now (labkit/gpuguard.py).
                 anywhere = any_card(task, specs[row["job"]])
+                # Can a lane's host start the moved task now: threads, memory, L3, its upload slot, its
+                # disk and the reservations there. A lane refused here passes to the next one (LAB-SCHED).
+                room = lambda option, target: self.fallback_room(  # noqa: E731
+                    option, target, usage, live_mem, disk_claims, reservations, ends, now, row["job"])
                 for h in candidates:
                     if could_ever_fit(task, h):
                         lane_key = (h.name, gpu_lane(task.gpu))
@@ -1903,15 +1926,27 @@ class Daemon:
                                   else self.gpu.admission(task, h, usage[h.name]))
                         if reason and moved is None:
                             # The 5090 refused it for VRAM: another open lane may take it (labkit/gpuguard.py).
-                            room = lambda option, target: fits(  # noqa: E731
-                                option, target, usage[target.name],
-                                live_mem if target.kind == "local" else None) is not None
                             option, target, note = self.gpu.fallback(task, h, usage, reason, specs[row["job"]], room,
                                                                      owner=f"{row['job']}/{row['name']}")
                             if option is not None:
                                 moved, moved_host, moved_from = option, target, h
                             elif note:
                                 reason = f"{reason}; {note}"
+                        elif not reason and anywhere and moved is None and not room(task, h):
+                            # LAB-SCHED: the 5090 is free but its host has no room for the task now (threads,
+                            # memory, L3 or a reservation): the other open cards are tried in this pass. None
+                            # can take it: it stays a candidate here and waits (or reserves) as before.
+                            try:
+                                crowded = misfit(task, h, usage[h.name], live_mem if h.kind == "local" else None)
+                                crowded = f"waiting: {h.name} has no room for it now ({crowded or 'behind a reservation'})"
+                                option, target, _ = self.gpu.fallback(task, h, usage, crowded, specs[row["job"]], room,
+                                                                      owner=f"{row['job']}/{row['name']}")
+                            except Exception as error:  # noqa: BLE001 - never stops the pass
+                                self.log(f"any-card fallback {row['job']}/{row['name']}: {type(error).__name__}: {error}")
+                                option = None
+                            if option is not None:
+                                moved, moved_host, moved_from = option, target, h
+                                guard_reasons[h.name] = crowded
                         if not task.gpu_share and moved is None:
                             exclusive_waiters.add(lane_key)   # a moved exclusive task waits on no 5090
                         if reason:
@@ -2083,6 +2118,15 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
+                if not eligible and not any(h.up and could_ever_fit(task, h) for h in closed) \
+                        and not barred and not disk_notes:
+                    # No host can take it now (a pinned host down, every host out of reach): say why.
+                    try:
+                        why = no_host_reason(self, task)
+                    except Exception as error:  # noqa: BLE001 - never stops the pass
+                        why = f"waiting: no host can take it now ({type(error).__name__}: {error})"
+                    self.store.update("tasks", key, reason=why + (f"; {note}" if note else ""))
+                    continue
                 # While a GPU task waits on a reserve host, a CPU task neither waits in line there nor
                 # reserves it (its reservation would hold the GPU task's start back): it is held.
                 held = [h for h in eligible if h.name in held_on]
@@ -2156,17 +2200,55 @@ class Daemon:
                      "timing phase" if task.meta.get("timing_for") else "GPU phase")
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
         self.reservations = reservations
+        # Wait clocks, `stuck` and safe widening (labkit/stuck.py); it never raises into the pass.
+        self.wait_clock.pass_end(usage, live_mem, set(self.staging) | set(claimed))
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
+
+    def fallback_room(self, option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id):
+        """May GPU fallback option `option` start on `target` now: it fits there, and the start is not
+        held back by the host's upload slot, transport backoff, disk or an earlier task's reservation
+        (the checks the placement loop below makes once a host is chosen). `ends` is the pass's cache.
+        A failure here refuses the lane and is logged: it never stops the pass."""
+        try:
+            return self._fallback_room(option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id)
+        except Exception as error:  # noqa: BLE001
+            self.log(f"fallback room on {target.name}: {type(error).__name__}: {error}")
+            return False
+
+    def _fallback_room(self, option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id):
+        memory = live_mem if target.kind == "local" else None
+        group = fits(option, target, usage[target.name], memory)
+        if group is None:
+            return False
+        if target.kind != "local" and (self.backing_off(target.name) or self.stage_busy(target.name)):
+            return False
+        if self.disk_refusal(option, target, disk_claims.get(target.name, 0.0)):
+            return False
+        if target.name in reservations and not option.quick:
+            late = late_reservations(reservations[target.name], self.admission_h(option, target, job_id), now)
+            if late:
+                if target.name not in ends:
+                    ends[target.name] = self.running_ends(target, now)
+                group, blockers = self.backfill_group(option, target, usage[target.name], group, late,
+                                                      usage[target.name], ends[target.name], memory)
+                if blockers and not gpu_lane_ok(option, target, group, usage[target.name], blockers,
+                                                int(self.inv.get("gpu_lane_max_threads", 8))):
+                    return False
+        return True
 
     def gpu_evict_note(self, row, task, host, usage, live_mem, reason):
         lane = gpu_lane(task.gpu)
         if host.kind != "local" or not any(config.gpu == lane for config in host.evict):
             return ""
         # Fault holds, probe errors and the display's Godot guard cannot be helped by an unload.
+        # Live memory is not asked to fit: an idle ComfyUI holding the card holds RAM too, and the
+        # unload is what frees both (LAB-SCHED: asking only when RAM already fit never asked then; a
+        # render waited 2.4 h). Threads, labd's memory budget and L3 room must fit, as an unload
+        # cannot help those. A ComfyUI with work in its queue is never asked (evict.py, release).
         if (reason.startswith((f"waiting for {lane} VRAM:", "waiting for the GPU on ",
                                "waiting for an earlier exclusive GPU task on ", "waiting behind exclusive "))
-                and fits(replace(task, gpu=False, gpu_share=False), host, usage, live_mem) is not None):
+                and fits(replace(task, gpu=False, gpu_share=False), host, usage) is not None):
             return self.evictions.ask(host, row["job"], task.name, "gpu-wait", lane, task.vram_gb)
         return ""
 
@@ -2847,13 +2929,26 @@ class Daemon:
                     if rc is None and alive:
                         fetching = True
                         continue
+                    # LAB-SCHED: a stopped task finishes aborting in a bounded number of tries, its
+                    # output fetched or not. A caller that deleted the outputs folder after `lab
+                    # cancel` (cargo-slot.sh) made every fetch fail: seven jobs sat in `aborting` up to 5 h.
+                    tries = self.stopped_tries.get((job.id, view.name), 0)
+                    limit = max(1, int(self.inv.get("stopped_fetch_tries", 3)))
+                    if not view.out.parent.exists():
+                        self.abandon_fetch(stopped, rc, "its outputs folder was removed")
+                        continue
                     fetched = self.fetch_result(stopped, final=True)
                     if fetched is None or not fetched[0]:
                         if fetched:
                             self.log(f"stopped task fetch {job.id}/{view.name}: {fetched[1]}")
+                            tries = self.stopped_tries[(job.id, view.name)] = tries + 1
+                            if tries >= limit:
+                                self.abandon_fetch(stopped, rc, f"{tries} final fetches failed: {fetched[1]}")
+                                continue
                         self.fetch_async(stopped, final=True)
                         fetching = True
                         continue
+                    self.stopped_tries.pop((job.id, view.name), None)
                     self.store.update("tasks", dict(job=job.id, name=view.name), rc=(rc or {}).get("rc", 1))
                     self.history.late_rc(job.id, view.name, (rc or {}).get("rc", 1))
                     self.cleanup_task(stopped)
