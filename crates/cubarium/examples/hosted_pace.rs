@@ -60,6 +60,14 @@ struct Args {
     across: f32,
     #[arg(long, default_value_t = 45.0)]
     pitch: f32,
+    /// POSE-FAR: `orbit` (the probe's: `--across` voxels across at `--pitch`) or `game` (the
+    /// app's own opening view: the free camera as the hosted renderer frames a fresh world,
+    /// which the shell's `reset_framing` asks for; `--across` and `--pitch` unused).
+    #[arg(long, default_value = "orbit")]
+    view: String,
+    /// POSE-FAR: then zoom by this factor toward the focus (under 1 moves in), as the wheel.
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f32,
     #[arg(long)]
     vine_fine: Option<String>,
     #[arg(long)]
@@ -331,10 +339,17 @@ fn main() -> Result<()> {
     // The 45-degree view, perspective, over the world's middle.
     host.free_set_locked(false);
     host.free_set_perspective(true);
-    if let Some(cur) = host.free_camera() {
+    ensure!(matches!(args.view.as_str(), "orbit" | "game"), "--view: orbit or game");
+    if let Some(cur) = host.free_camera().filter(|_| args.view == "orbit") {
         let want = CoreCamera::framing(cur.focus, cur.yaw_deg, args.pitch, 35.0, args.across, size);
         host.free_orbit(0.0, want.pitch_deg - cur.pitch_deg);
         host.free_zoom(want.zoom / cur.zoom);
+    }
+    if args.zoom != 1.0 {
+        host.free_zoom(args.zoom);
+    }
+    if let Some(c) = host.free_camera() {
+        eprintln!("hosted_pace: camera ({}) focus {:?} yaw {:.1} pitch {:.1} zoom {:.1} {:?}", args.view, c.focus, c.yaw_deg, c.pitch_deg, c.zoom, c.projection);
     }
     host.free_set_pointer(Some((size.0 / 2, size.1 / 2)), 6.0);
     session.console(&format!("speed {}", args.speed));

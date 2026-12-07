@@ -227,6 +227,13 @@ pub struct FigureConfig {
     /// `[figures.idle.<founder>]` (RIG-STATES round 5): how often each founder's idle
     /// actions come and how likely each is ([`idle::IdleActions`]).
     pub idle: idle::IdleConfig,
+    /// POSE-FAR: the free camera's picture leaves out (does not pose or draw) an animal whose
+    /// body spans fewer pixels across than this in every copy of the world it draws (its
+    /// sphere's diameter; the followed and highlighted ones are always drawn). 0: every size.
+    pub pose_min_px: f64,
+    /// POSE-FAR: an animal out of view stays posed for its shadow only while the shadow spans
+    /// at least this many pixels on what is in view. 0: every size.
+    pub shadow_min_px: f64,
 }
 
 fn positive_supersample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -253,6 +260,8 @@ impl Default for FigureConfig {
             plants: PlantDraw::Models,
             rig: RigDraw::Turn,
             idle: idle::IdleConfig::default(),
+            pose_min_px: 1.5,
+            shadow_min_px: 1.5,
         }
     }
 }
@@ -415,6 +424,8 @@ mod preset_tests {
             plants: PlantDraw::Models,
             rig: super::RigDraw::Off,
             idle: super::idle::IdleConfig::default(),
+            pose_min_px: 3.0,
+            shadow_min_px: 2.0,
         }
     }
 
@@ -1819,6 +1830,8 @@ pub struct FigureTrack {
     last_t: Option<f64>,
     /// PIC-COST: the figures the last frame left unposed, each animal's id and place.
     unposed: Vec<(u64, [f32; 3])>,
+    /// POSE-FAR: [`FigureTrack::keep_when_still`].
+    keep_still: bool,
 }
 
 /// PIC-COST: **what a picture can show of the animals**: the ground each drawn copy of the
@@ -1841,6 +1854,42 @@ pub struct FigureKeep {
     pub margin: f64,
     /// Animals posed wherever they are (the followed one, the highlighted one).
     pub always: Vec<u64>,
+    /// POSE-FAR: how big a body is drawn, and the least that is posed (`None`: any size).
+    pub sight: Option<FigureSight>,
+}
+
+/// POSE-FAR: **how many pixels a body spans in the picture**, and how few leave it out: a body
+/// whose every drawn copy is smaller than [`FigureSight::min_px`] across (its sphere's
+/// diameter at its nearest point) is too small for the life pass to show, so it is not posed
+/// (nor drawn), and one whose shadow is smaller than [`FigureSight::shadow_min_px`] is not
+/// posed for its shadow.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FigureSight {
+    /// The eye (a parallel view: any point on its ray plane), voxels.
+    pub eye: [f64; 3],
+    /// The view's forward axis (unit): view depth is `forward . (p - eye)`.
+    pub forward: [f64; 3],
+    /// A perspective view: the pixels a voxel spans at a view depth of one voxel (0: parallel).
+    pub focal_px: f64,
+    /// A parallel view: the pixels a voxel spans everywhere (0: perspective).
+    pub flat_px: f64,
+    /// The least diameter, pixels, a body is posed at (`[figures] pose_min_px`).
+    pub min_px: f64,
+    /// The least diameter, pixels, a body's shadow keeps it posed at (`[figures]
+    /// shadow_min_px`).
+    pub shadow_min_px: f64,
+}
+
+impl FigureSight {
+    /// The diameter, pixels, of a body `body` voxels round whose sphere's nearest point is
+    /// `reach` voxels in front of `c` (infinite at or behind the eye: always kept).
+    pub fn px(&self, c: [f64; 3], reach: f64, body: f64) -> f64 {
+        if self.flat_px > 0.0 {
+            return 2.0 * body * self.flat_px;
+        }
+        let depth = (0..3).map(|i| self.forward[i] * (c[i] - self.eye[i])).sum::<f64>() - reach;
+        if depth <= 1.0e-3 { f64::INFINITY } else { 2.0 * body * self.focal_px / depth }
+    }
 }
 
 impl FigureKeep {
@@ -1854,27 +1903,42 @@ impl FigureKeep {
 
     /// Whether a body centred at `c` that reaches `r` voxels round it, on any copy of a world
     /// `width` round in x and (`depth > 0`, a torus) `depth` round in z, can be in view or cast
-    /// a shadow onto anything in view.
-    pub fn keeps(&self, c: [f64; 3], r: f64, width: f64, depth: f64) -> bool {
-        let r = r + self.margin;
-        // `v` moved by whole periods into `lo..=hi`, if it can be (a period of 0: not moved).
-        let within = |v: f64, lo: f64, hi: f64, period: f64| {
-            if period > 0.0 {
-                v + ((lo - v) / period).ceil() * period <= hi
-            } else {
-                lo <= v && v <= hi
-            }
-        };
-        let seen = |[x0, x1]: [f64; 2], [z0, z1]: [f64; 2]| {
-            within(c[0], x0 - r, x1 + r, width) && within(c[2], z0 - r, z1 + r, depth)
-        };
-        if self.grounds.iter().any(|&(x, z)| seen(x, z)) {
+    /// a shadow onto anything in view; with a [`FigureSight`], only one that `body` voxels
+    /// round (its sphere's radius) spans at least `min_px` in a copy in view, or whose shadow
+    /// spans at least `shadow_min_px`.
+    pub fn keeps(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> bool {
+        let (min, shadow_min) = self.sight.as_ref().map_or((0.0, 0.0), |s| (s.min_px, s.shadow_min_px));
+        if self.view_px(c, r, body, width, depth).is_some_and(|px| px >= min) {
             return true;
         }
+        self.shadow_px(c, r, body, width, depth).is_some_and(|px| px >= shadow_min)
+    }
+
+    /// POSE-FAR: the most pixels across (infinite without a [`FigureSight`]) the body spans in
+    /// any copy that can be in view ([`Self::keeps`]' terms); `None`: no copy can be.
+    pub fn view_px(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> Option<f64> {
+        let rm = r + self.margin;
+        let mut best: Option<f64> = None;
+        for &([x0, x1], [z0, z1]) in &self.grounds {
+            for x in copies(c[0], x0 - rm, x1 + rm, width) {
+                for z in copies(c[2], z0 - rm, z1 + rm, depth) {
+                    let px = self.sight.as_ref().map_or(f64::INFINITY, |s| s.px([x, c[1], z], r, body));
+                    best = Some(best.map_or(px, |b| b.max(px)));
+                }
+            }
+        }
+        best
+    }
+
+    /// POSE-FAR: the most pixels across (infinite without a [`FigureSight`]) the body's shadow
+    /// can span on anything in view, from any copy; `None`: none falls there (or the light is
+    /// too low to cast).
+    pub fn shadow_px(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64) -> Option<f64> {
         let t = self.toward;
         if !(t[1] >= Self::LOW_LIGHT) {
-            return false;
+            return None;
         }
+        let rm = r + self.margin;
         // Along the light onto y = 0 (MODELS-SHADOW's footprint): a caster and every point it
         // shades meet there, on the same copy. What is in view, y in -margin..height + margin,
         // covers x - y a over its x range; the body's sphere, stretched by the slant.
@@ -1882,12 +1946,35 @@ impl FigureKeep {
         let (y0, y1) = (-self.margin, self.height + self.margin);
         let span = |[lo, hi]: [f64; 2], s: f64| [lo - (y0 * s).max(y1 * s), hi - (y0 * s).min(y1 * s)];
         let (px, pz) = (c[0] - c[1] * a, c[2] - c[1] * b);
-        let (ex, ez) = (r * (1.0 + a.abs()), r * (1.0 + b.abs()));
-        self.grounds.iter().any(|&(x, z)| {
+        let (ex, ez) = (rm * (1.0 + a.abs()), rm * (1.0 + b.abs()));
+        // The shadow lies on the light's line between the caster and its footprint: no nearer
+        // the eye than the nearer of the two, and stretched by the slant.
+        let stretch = 1.0 + a.abs().max(b.abs());
+        let mut best: Option<f64> = None;
+        for &(x, z) in &self.grounds {
             let ([x0, x1], [z0, z1]) = (span(x, a), span(z, b));
-            within(px, x0 - ex, x1 + ex, width) && within(pz, z0 - ez, z1 + ez, depth)
-        })
+            for fx in copies(px, x0 - ex, x1 + ex, width) {
+                for fz in copies(pz, z0 - ez, z1 + ez, depth) {
+                    let size = self.sight.as_ref().map_or(f64::INFINITY, |s| {
+                        let caster = [c[0] + (fx - px), c[1], c[2] + (fz - pz)];
+                        s.px(caster, r, body * stretch).max(s.px([fx, 0.0, fz], r, body * stretch))
+                    });
+                    best = Some(best.map_or(size, |b| b.max(size)));
+                }
+            }
+        }
+        best
     }
+}
+
+/// POSE-FAR: `v` moved by whole periods into `lo..=hi`, each way it can be (a period of 0: `v`
+/// itself, if it is inside).
+fn copies(v: f64, lo: f64, hi: f64, period: f64) -> impl Iterator<Item = f64> {
+    let first = if period > 0.0 { v + ((lo - v) / period).ceil() * period } else { v };
+    let step = if period > 0.0 { period } else { f64::INFINITY };
+    let first = if first >= lo { first } else { f64::INFINITY };
+    // A ground is about a world's copy wide: a few copies at most.
+    std::iter::successors(Some(first), move |&x| Some(x + step)).take(8).take_while(move |&x| x <= hi)
 }
 
 /// One figure as a frame draws it, for picking.
@@ -1918,6 +2005,18 @@ impl FigureTrack {
     /// The live settings it draws with.
     pub fn motion(&self) -> FigureMotion {
         self.cfg.motion()
+    }
+
+    /// Its `[figures]` settings.
+    pub fn config(&self) -> &FigureConfig {
+        &self.cfg
+    }
+
+    /// POSE-FAR, a development switch for captures (`CUBARIUM_FIGURE_KEEP_STILL`): a frame at
+    /// the clock of the one before it (a paused world) poses only what its keep says too, so a
+    /// paused picture shows what a running one leaves out.
+    pub fn keep_when_still(&mut self, on: bool) {
+        self.keep_still = on;
     }
 
     /// Draw with the live settings `m` from the next frame on. Returns whether they
@@ -2081,7 +2180,7 @@ impl FigureTrack {
         let mut clip_ats: Vec<rig::ClipAt> = Vec::new();
         let mut picks = Vec::with_capacity(figures_n);
         // PIC-COST: a frame at the last one's clock poses everything (see `last_t`).
-        let keep = self.keep.take().filter(|_| self.last_t != Some(t));
+        let keep = self.keep.take().filter(|_| self.keep_still || self.last_t != Some(t));
         self.last_t = Some(t);
         self.unposed.clear();
         let Some(cur) = &self.cur else { return (frame, picks) };
@@ -2158,7 +2257,10 @@ impl FigureTrack {
                         Orient::Axes(a) => frame_scale(a).max(1.0),
                     };
                     let r = reach(spec.model).max(swap.as_ref().map_or(0.0, |s| reach(s.0))) * scale;
-                    k.keeps(pos, r, width, depth)
+                    // POSE-FAR: the body's own sphere, for its size in the picture.
+                    let body = |m: ModelId| f64::from(models.info(m).radius);
+                    let body = body(spec.model).max(swap.as_ref().map_or(0.0, |s| body(s.0))) * scale;
+                    k.keeps(pos, r, body, width, depth)
                 }
             });
             // Turn steps keep a state from frame to frame (the step shown, the blend under
@@ -2614,7 +2716,7 @@ mod tests {
     /// PIC-COST: a keep with one copy's ground (x and z 10..20), a world 256 round, the light
     /// straight down unless given, `margin` voxels round each body.
     fn keep(toward: [f64; 3], margin: f64, always: Vec<u64>) -> FigureKeep {
-        FigureKeep { grounds: vec![([10.0, 20.0], [10.0, 20.0])], height: 32.0, toward, margin, always }
+        FigureKeep { grounds: vec![([10.0, 20.0], [10.0, 20.0])], height: 32.0, toward, margin, always, sight: None }
     }
 
     fn posed_ids(frame: &FigureFrame) -> Vec<u64> {
@@ -2675,13 +2777,13 @@ mod tests {
         let mut models = FigureModels::default();
         let m = one_cell(&mut models, 1);
         // The ground across the ring's seam: x -6..4 of a world 64 round.
-        let seam = FigureKeep { grounds: vec![([-6.0, 4.0], [10.0, 20.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new() };
+        let seam = FigureKeep { grounds: vec![([-6.0, 4.0], [10.0, 20.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new(), sight: None };
         let mut ring = FigureTrack::new(FigureConfig::default(), 64);
         ring.push(100, &[spec(1, m, [62.0, 1.0, 15.0], 0.0), spec(2, m, [30.0, 1.0, 15.0], 0.0)], 5.0);
         ring.keep(Some(seam));
         assert_eq!(posed_ids(&ring.frame(100.0, None, &models).0), [1], "x 62 is x -2 a lap round");
         // z 60..70 of a torus 64 deep holds z 3 (67 a lap round); a ring's z does not wrap.
-        let deep = FigureKeep { grounds: vec![([10.0, 20.0], [60.0, 70.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new() };
+        let deep = FigureKeep { grounds: vec![([10.0, 20.0], [60.0, 70.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new(), sight: None };
         let body = [spec(1, m, [15.0, 1.0, 3.0], 0.0)];
         let mut torus = FigureTrack::new(FigureConfig::default(), 64).wrapping_z(Some(64));
         torus.push(100, &body, 5.0);
@@ -2691,6 +2793,138 @@ mod tests {
         ring.push(100, &body, 5.0);
         ring.keep(Some(deep));
         assert_eq!(posed_ids(&ring.frame(100.0, None, &models).0), Vec::<u64>::new());
+    }
+
+    /// POSE-FAR: a sight looking along `forward` from `eye`, `focal_px` pixels a voxel at unit
+    /// depth, leaving out bodies under `min_px` across and shadows under `shadow_min_px`.
+    fn sight(eye: [f64; 3], forward: [f64; 3], focal_px: f64, min_px: f64, shadow_min_px: f64) -> Option<FigureSight> {
+        Some(FigureSight { eye, forward, focal_px, flat_px: 0.0, min_px, shadow_min_px })
+    }
+
+    /// POSE-FAR: a body 1 voxel round (reach 1) at view depth 100 has its nearest point 99
+    /// voxels in front: it spans 2 f / 99 pixels. At f = 74.25 that is exactly 1.5: just over
+    /// it is posed, just under it is not (its shadow's least set out of reach).
+    #[test]
+    fn a_body_just_over_the_least_size_is_kept_and_just_under_it_is_not() {
+        let at = |f: f64| FigureKeep {
+            sight: sight([15.0, 1.0, -85.0], [0.0, 0.0, 1.0], f, 1.5, 1.0e9),
+            ..keep([0.0, 1.0, 0.0], 4.0, Vec::new())
+        };
+        let f = 1.5 * 99.0 / 2.0;
+        let px = at(f).view_px([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0).unwrap();
+        assert!((px - 1.5).abs() < 1e-9, "{px}");
+        assert!(at(f * 1.01).keeps([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert!(!at(f * 0.99).keeps([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        // A least size of 0 keeps any body in view; a parallel view sizes it the same anywhere.
+        let none = FigureKeep { sight: sight([15.0, 1.0, -85.0], [0.0, 0.0, 1.0], f * 0.01, 0.0, 0.0), ..at(f) };
+        assert!(none.keeps([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        let flat = |px_a_voxel: f64| FigureKeep {
+            sight: Some(FigureSight { flat_px: px_a_voxel, ..at(f).sight.unwrap() }),
+            ..at(f)
+        };
+        assert!(flat(0.76).keeps([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0), "2 x 0.76 = 1.52 px");
+        assert!(!flat(0.74).keeps([15.0, 1.0, 15.0], 1.0, 1.0, 256.0, 0.0), "2 x 0.74 = 1.48 px");
+    }
+
+    /// POSE-FAR: a body behind the eye's plane (or at it) is never left out for its size.
+    #[test]
+    fn a_body_at_the_eye_is_kept_whatever_its_size() {
+        let k = FigureKeep { sight: sight([15.0, 1.0, 15.0], [0.0, 0.0, 1.0], 1.0e-6, 1.5, 1.5), ..keep([0.0, 1.0, 0.0], 4.0, Vec::new()) };
+        assert!(k.keeps([15.0, 1.0, 15.5], 1.0, 1.0, 256.0, 0.0));
+    }
+
+    /// POSE-FAR: the size is the nearest drawn copy's, across the ring's seam (x) and the
+    /// torus's (z). The eye looks along +x from x -102: the copy of x 62 at x -2 (a world 64
+    /// round) is 100 deep, the body's own place 164. At f = 79.2 the copy spans 1.6 px (kept at
+    /// 1.5) and x 62 itself 0.97 (not).
+    #[test]
+    fn the_size_is_the_nearest_copys_across_the_seams() {
+        let ring = FigureKeep {
+            grounds: vec![([-6.0, 4.0], [10.0, 20.0]), ([58.0, 68.0], [10.0, 20.0])],
+            sight: sight([-102.0, 1.0, 15.0], [1.0, 0.0, 0.0], 79.2, 1.5, 1.0e9),
+            ..keep([0.0, 1.0, 0.0], 1.0, Vec::new())
+        };
+        let px = ring.view_px([62.0, 1.0, 15.0], 1.0, 1.0, 64.0, 0.0).unwrap();
+        assert!((px - 2.0 * 79.2 / 99.0).abs() < 1e-9, "the copy at x -2: {px}");
+        assert!(ring.keeps([62.0, 1.0, 15.0], 1.0, 1.0, 64.0, 0.0));
+        let far_only = FigureKeep { grounds: vec![([58.0, 68.0], [10.0, 20.0])], ..ring.clone() };
+        assert!(!far_only.keeps([62.0, 1.0, 15.0], 1.0, 1.0, 64.0, 0.0), "only x 62 drawn: 0.97 px");
+        // The same along z on a torus 64 deep: the copy of z 62 at z -2.
+        let torus = FigureKeep {
+            grounds: vec![([10.0, 20.0], [-6.0, 4.0])],
+            sight: sight([15.0, 1.0, -102.0], [0.0, 0.0, 1.0], 79.2, 1.5, 1.0e9),
+            ..ring
+        };
+        assert!(torus.keeps([15.0, 1.0, 62.0], 1.0, 1.0, 64.0, 64.0));
+        assert!(!torus.keeps([15.0, 1.0, 62.0], 1.0, 1.0, 64.0, 0.0), "a ring's z does not wrap");
+    }
+
+    /// POSE-FAR: a caster out of view is kept for its shadow only while the shadow is big
+    /// enough. The light from +x at 45 degrees (stretch 2), the eye looking straight down from
+    /// y 100: the caster at y 12 (reach 1) is 87 deep, its footprint 99: the shadow spans at
+    /// most 2 x 2 f / 87 px, 1.5 at f = 32.625.
+    #[test]
+    fn a_shadow_under_its_least_size_does_not_keep_its_caster() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let at = |f: f64| FigureKeep {
+            sight: sight([15.0, 100.0, 15.0], [0.0, -1.0, 0.0], f, 1.0e9, 1.5),
+            ..keep([s, s, 0.0], 4.0, Vec::new())
+        };
+        let f = 1.5 * 87.0 / 4.0;
+        let c = [33.0, 12.0, 15.0];
+        assert_eq!(at(f).view_px(c, 1.0, 1.0, 256.0, 0.0), None, "out of view");
+        assert!(at(f * 1.01).keeps(c, 1.0, 1.0, 256.0, 0.0));
+        assert!(!at(f * 0.99).keeps(c, 1.0, 1.0, 256.0, 0.0));
+    }
+
+    /// POSE-FAR: a followed (or highlighted) animal far too small to see is still posed in
+    /// full; another as small is not, and is left with its place.
+    #[test]
+    fn a_followed_animal_too_small_to_see_is_still_posed() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let mut track = FigureTrack::new(FigureConfig::default(), 256);
+        track.push(100, &[spec(1, m, [15.0, 1.0, 15.0], 0.0), spec(2, m, [16.0, 1.0, 15.0], 0.0)], 5.0);
+        let tiny = FigureKeep { sight: sight([15.0, 1.0, -985.0], [0.0, 0.0, 1.0], 1.0, 1.5, 1.5), ..keep([0.0, 1.0, 0.0], 4.0, vec![2]) };
+        track.keep(Some(tiny));
+        let (frame, picks) = track.frame(100.5, None, &models);
+        assert_eq!(posed_ids(&frame), [2]);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(track.unposed(), [(1, [15.0, 1.0, 15.0])]);
+    }
+
+    /// POSE-FAR: a body that shrinks under the least size while it walks and turns, then comes
+    /// back over it, is drawn on its return exactly as a track that always posed it draws it.
+    #[test]
+    fn a_body_that_comes_back_over_the_least_size_is_drawn_as_if_it_never_left() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let cfg = FigureConfig { turn: Turn::Steps, turn_blend_s: 0.5, ..FigureConfig::default() };
+        let mut always = FigureTrack::new(cfg.clone(), 256);
+        let mut shrunk = FigureTrack::new(cfg, 256);
+        let hz = f64::from(cubarium_voxel::TICK_HZ);
+        let ticks = [(100, 15.0, 0.0), (101, 15.5, 0.0), (102, 16.0, std::f64::consts::FRAC_PI_2), (103, 16.5, std::f64::consts::FRAC_PI_2)];
+        let at = |f: f64| FigureKeep { sight: sight([15.0, 1.0, -985.0], [0.0, 0.0, 1.0], f, 1.5, 1.5), ..keep([0.0, 1.0, 0.0], 4.0, Vec::new()) };
+        for (i, &(tick, x, h)) in ticks.iter().enumerate() {
+            let s = [spec(1, m, [x, 1.0, 15.0], h)];
+            always.push(tick, &s, tick as f64 / hz);
+            shrunk.push(tick, &s, tick as f64 / hz);
+            for f in [0.25, 0.5, 0.75] {
+                let t = tick as f64 + f;
+                let (seen, _) = always.frame(t, None, &models);
+                let small = (1..3).contains(&i);
+                // ~0.003 px while small (focal 1 at ~1000 deep), thousands of px otherwise.
+                shrunk.keep(Some(at(if small { 1.0 } else { 1.0e6 })));
+                let (drawn, _) = shrunk.frame(t, None, &models);
+                if small {
+                    assert!(drawn.figures.is_empty(), "too small at {t}");
+                } else {
+                    assert_eq!(drawn.figures, seen.figures, "at {t}");
+                }
+            }
+        }
+        let (last, _) = always.frame(103.75, None, &models);
+        assert!(last.figures[0].b.is_some(), "a test of a blend under way");
     }
 
     /// PIC-COST: a body that leaves the view while it walks and turns (turn steps, whose blend
