@@ -489,3 +489,266 @@ fn a_broken_sip_gives_the_resident_its_intruder_to_chase() {
     assert!(until > now && until <= now + ticks, "the chase ends chase_s on: at {now}, until {until}, {ticks} ticks");
     assert!(body(&fauna, intruder).nesting.shun.is_some_and(|(h, _)| h == holder), "the intruder shuns her patch");
 }
+
+/// Every bellwing in `fauna` but `ids` hovers in place on a script (the bodies of the other sex
+/// [`bellwing`] parked); the bodies in `ids` get their lineage's heuristic, so the nesting
+/// steering flies them.
+fn drive_only(fauna: &mut Fauna, world: &World, ids: &[u64]) {
+    fauna.prepare_routes(&world.view(), 1);
+    let teachers = fauna.config().teachers;
+    let all: Vec<u64> = fauna.animals().iter().map(|a| a.id).collect();
+    for id in all {
+        let c: Box<dyn crate::Controller> = if ids.contains(&id) {
+            crate::heuristic(BW, teachers)
+        } else {
+            Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 0.0 }]).lifting(0.0))
+        };
+        assert!(fauna.set_controller(id, c));
+    }
+}
+
+/// **BELLWING-LIFE-FIX2: a female with no patch goes looking for one.** Four crowns (a claim of
+/// 4 units within 2 m) and a fed female 7 m off, round the 16 m ring, every other body still.
+/// By hand, the free patch is the disc on the first crown (x 2.125 m) out to its 4th unit,
+/// 1.5 m. One nesting step gives her that patch as her goal with `seek_m` 10, and none with
+/// `seek_m` 5 (it lies 7.75 m off). Stepped on her heuristic with `seek_m` 10 she flies there
+/// and claims it, on the crowns, within 30 s (7 m at the bellwing's 1 m/s cruise is about 7 s).
+#[test]
+fn a_patchless_female_flies_to_a_free_patch_in_reach_and_claims_it() {
+    let scene = |seek_m: f64| {
+        let mut world = plain();
+        let flora = flowers(&mut world, 4);
+        let mut fauna = Fauna::new(config(4.0, |t| t.seek_m = seek_m));
+        let her = bellwing(&mut fauna, &world, middle(4) + 7.0, true, StartingStores::FULL);
+        (world, flora, fauna, her)
+    };
+    let (world, mut flora, mut fauna, her) = scene(5.0);
+    nest_step(&mut fauna, &world, &mut flora);
+    assert_eq!(body(&fauna, her).nesting.seek, None, "a free patch beyond seek_m is not known");
+
+    let (world, mut flora, mut fauna, her) = scene(10.0);
+    nest_step(&mut fauna, &world, &mut flora);
+    let goal = body(&fauna, her).nesting.seek.expect("the free patch within seek_m is her goal");
+    assert!((goal.x_m - 2.125).abs() <= 1e-9 && (goal.r_m - 1.5).abs() <= 1e-9, "the free patch on the first crown: {goal:?}");
+    drive_only(&mut fauna, &world, &[her]);
+    for _ in 0..600 {
+        fauna.step_with(&world, &mut flora, 1);
+        if body(&fauna, her).nesting.patch.is_some() {
+            break;
+        }
+    }
+    let got = body(&fauna, her).nesting.patch.expect("in reach of a free patch she reaches it and claims it");
+    assert!((got.x_m - middle(4)).abs() <= 1.5, "her claim is on the crowns: {got:?}");
+    assert_eq!(body(&fauna, her).nesting.seek, None, "a holder seeks nothing");
+}
+
+/// **BELLWING-LIFE-FIX2: a male with no seat goes looking for a female with a patch.** A female
+/// holds the four crowns alone (by hand her disc is centred where she is, out to the 4th unit
+/// at about 0.76 m); a fed male 7 m off. One nesting step gives him her patch as his goal with
+/// `seek_m` 10, none with `seek_m` 5, and none while he shuns her patch. Stepped on their
+/// heuristics with `seek_m` 10 he flies to her patch and takes its male seat within 30 s (her
+/// patch names him), and she is never driven off her patch to look: she holds it throughout.
+#[test]
+fn a_seatless_male_flies_to_a_lone_females_patch_and_takes_the_seat() {
+    let scene = |seek_m: f64| {
+        let mut world = plain();
+        let mut flora = flowers(&mut world, 4);
+        let mut fauna = Fauna::new(config(4.0, |t| {
+            t.seek_m = seek_m;
+            t.lay_wait_s = 1e9;
+            t.brood_well_fed = 1000;
+        }));
+        let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+        nest_step(&mut fauna, &world, &mut flora);
+        let p = body(&fauna, her).nesting.patch.expect("fixture: she holds the crowns");
+        let him = bellwing(&mut fauna, &world, middle(4) + 7.0, false, StartingStores::FULL);
+        assert!(ring_dist(&world, (body(&fauna, him).pose.x, 1.0), (p.x_m, p.z_m)) > p.r_m + 5.0, "fixture: he starts outside her patch");
+        (world, flora, fauna, her, him, p)
+    };
+    let (world, mut flora, mut fauna, _, him, _) = scene(5.0);
+    nest_step(&mut fauna, &world, &mut flora);
+    assert_eq!(body(&fauna, him).nesting.seek, None, "a patch beyond seek_m is not known");
+
+    let (world, mut flora, mut fauna, her, him, p) = scene(10.0);
+    let tick = fauna.tick;
+    fauna.body_mut(him).nesting.shun = Some((her, tick + 1_000_000));
+    nest_step(&mut fauna, &world, &mut flora);
+    assert_eq!(body(&fauna, him).nesting.seek, None, "a patch he shuns is not sought");
+    fauna.body_mut(him).nesting.shun = None;
+    nest_step(&mut fauna, &world, &mut flora);
+    let goal = body(&fauna, him).nesting.seek.expect("her patch with its free seat is his goal");
+    assert!((goal.x_m - p.x_m).abs() <= 1e-9 && (goal.r_m - p.r_m).abs() <= 1e-9, "his goal is her disc: {goal:?} {p:?}");
+    drive_only(&mut fauna, &world, &[her, him]);
+    for _ in 0..600 {
+        fauna.step_with(&world, &mut flora, 1);
+        assert!(body(&fauna, her).nesting.patch.is_some(), "she keeps her patch");
+        if body(&fauna, him).nesting.seat.is_some() {
+            break;
+        }
+    }
+    assert_eq!(body(&fauna, him).nesting.seat, Some(her), "he took her patch's seat");
+    assert_eq!(body(&fauna, her).nesting.patch.and_then(|p| p.male), Some(him), "her patch names him");
+}
+
+fn ring_dist(world: &World, a: (f64, f64), b: (f64, f64)) -> f64 {
+    world.config().wrap_m().dist2(a, b).sqrt()
+}
+
+/// **BELLWING-LIFE-FIX2: the young grow as fast as she feeds them.** A lone holder at her nest
+/// (the male rule off), eggs of 0.05 and young of 0.1 `body_max`, hatching at once, nestlings
+/// owed their growth over 40 steps, a starve time of 10 steps. Each step her reserve is set to
+/// her floor plus `share` of the growth that falls due in a step, so that is all she can pay.
+/// By hand: at 0.4 of the schedule she never goes short (0.4 ≥ `feed_short_share` 0.25) and
+/// the brood fledges after 40 / 0.4 = 100 fed steps, two young; at 0.2 every step is short and
+/// the brood fails after its 10 steps, fledging nobody.
+#[test]
+fn a_mother_feeding_under_the_schedule_raises_her_brood_more_slowly() {
+    let run = |share: f64| -> (Option<usize>, NestBooks) {
+        let mut world = plain();
+        let mut flora = flowers(&mut world, 4);
+        let mut fauna = Fauna::new(config(4.0, |t| {
+            t.brood_needs_male = false;
+            t.egg_fraction = 0.05;
+            t.fledge_fraction = 0.1;
+            t.lay_wait_s = 1e9;
+            t.brood_interval_s = 1e9;
+            t.incubation_s = DT;
+            t.nestling_s = 40.0 * DT;
+            t.brood_starve_s = 10.0 * DT;
+            t.feed_short_share = 0.25;
+            t.feed_m = 1.0;
+        }));
+        let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+        let mut steps = 0;
+        while !body(&fauna, her).nesting.nest.is_some_and(|n| n.hatched) {
+            assert!(steps < 10, "fixture: she lays and the eggs hatch");
+            nest_step(&mut fauna, &world, &mut flora);
+            steps += 1;
+        }
+        let a = body(&fauna, her);
+        let nest = a.nesting.nest.unwrap();
+        assert_eq!(nest.count, 2, "fixture: a brood of two");
+        let site = crate::Pose::at_site(nest.site, 0.25);
+        fauna.body_mut(her).pose.x = site.x;
+        fauna.body_mut(her).pose.z = site.z;
+        let bm = fauna.config().founder(BW).core.body_max;
+        let floor = 0.25 * fauna.config().founder(BW).core.reserve_cap * a.body;
+        // Two young, 0.05 -> 0.1 body_max each over 40 steps.
+        let due = 2.0 * 0.05 * bm / 40.0;
+        for k in 1..=200 {
+            fauna.body_mut(her).reserve = floor + share * due;
+            let young = nest_step(&mut fauna, &world, &mut flora);
+            if !young.is_empty() {
+                assert_eq!(young.len(), 2);
+                return (Some(k), fauna.view().ledger.nesting);
+            }
+            if body(&fauna, her).nesting.nest.is_none() {
+                return (None, fauna.view().ledger.nesting);
+            }
+        }
+        panic!("the brood neither fledged nor failed in 200 steps");
+    };
+    let (fledged_at, books) = run(0.4);
+    let k = fledged_at.expect("fed at 0.4 of the schedule the brood fledges");
+    assert!((99..=101).contains(&k), "it fledges after about 100 fed steps, not {k}");
+    assert_eq!((books.fledged, books.failed_unfed), (2, 0), "{books:?}");
+    let (fledged_at, books) = run(0.2);
+    assert!(fledged_at.is_none(), "fed under the short share the brood fails");
+    assert_eq!((books.fledged, books.failed_unfed), (0, 1), "{books:?}");
+}
+
+/// **BELLWING-LIFE-FIX2: a failed brood is followed by a new one after the short wait.** A lone
+/// holder (the male rule off) lays, the eggs hatch at once, and she is moved 8 m off so the
+/// brood fails unfed after 5 steps. The ticks advance one a step. With `retry_s` 20 ticks and
+/// `brood_interval_s` far longer, her next brood begins exactly 20 ticks after the failure;
+/// before that she lays nothing.
+#[test]
+fn a_failed_brood_is_followed_by_a_new_one_after_the_short_wait() {
+    let mut world = plain();
+    let mut flora = flowers(&mut world, 4);
+    let mut fauna = Fauna::new(config(4.0, |t| {
+        t.brood_needs_male = false;
+        t.egg_fraction = 0.05;
+        t.fledge_fraction = 0.1;
+        t.lay_wait_s = 1e9;
+        t.brood_interval_s = 1e9;
+        t.incubation_s = DT;
+        t.nestling_s = 1e9;
+        t.brood_starve_s = 5.0 * DT;
+        t.retry_s = 20.0 * DT;
+    }));
+    let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+    let step = |fauna: &mut Fauna, flora: &mut Flora| {
+        nest_step(fauna, &world, flora);
+        fauna.tick += 1;
+    };
+    let mut k = 0;
+    while !body(&fauna, her).nesting.nest.is_some_and(|n| n.hatched) {
+        assert!(k < 10, "fixture: she lays and the eggs hatch");
+        step(&mut fauna, &mut flora);
+        k += 1;
+    }
+    fauna.body_mut(her).pose.x = middle(4) + 8.0;
+    let mut k = 0;
+    while body(&fauna, her).nesting.nest.is_some() {
+        assert!(k < 20, "fixture: the brood fails unfed");
+        step(&mut fauna, &mut flora);
+        k += 1;
+    }
+    let failed_at = fauna.tick - 1;
+    assert_eq!(fauna.view().ledger.nesting.failed_unfed, 1, "fixture: it failed unfed");
+    fauna.body_mut(her).pose.x = middle(4);
+    fauna.body_mut(her).reserve = fauna.config().founder(BW).core.reserve_cap * body(&fauna, her).body;
+    while fauna.view().ledger.nesting.broods < 2 {
+        assert!(fauna.tick <= failed_at + 20, "no new brood before the short wait is out (tick {})", fauna.tick);
+        step(&mut fauna, &mut flora);
+    }
+    assert_eq!(fauna.tick - 1, failed_at + 20, "the new brood begins retry_s after the failure");
+}
+
+/// **BELLWING-LIFE-FIX2: a fed resident mother raises her brood on nectar.** A lone holder (the
+/// male rule off) over four crowns brimming with nectar, on her heuristic, every other body
+/// still. Eggs of 0.05 and young of 0.2 `body_max` (two young: 0.3 `body_max` of growth over
+/// a 900 s nestling time), so the brood needs more than the 0.075 `body_max` her reserve holds
+/// above her floor after laying: the rest she must drink. A starve time of 120 s, a short share
+/// of 0.1. By hand her gut clears at most ~3.8e-6 kg/s into her reserve, the schedule asks
+/// 1.0e-6 kg/s: she can keep up, so within 3,000 s the brood fledges, two young, none failed,
+/// and what she fed them exceeds what her reserve could spare at the hatch.
+#[test]
+fn a_fed_resident_mother_raises_her_brood_on_nectar() {
+    let mut world = plain();
+    let mut flora = flowers(&mut world, 4);
+    let mut fauna = Fauna::new(config(4.0, |t| {
+        t.brood_needs_male = false;
+        t.egg_fraction = 0.05;
+        t.fledge_fraction = 0.2;
+        t.lay_wait_s = 1e9;
+        t.brood_interval_s = 1e9;
+        t.incubation_s = 1.0;
+        t.nestling_s = 900.0;
+        t.brood_starve_s = 120.0;
+        t.feed_short_share = 0.1;
+    }));
+    let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+    drive_only(&mut fauna, &world, &[her]);
+    let core = fauna.config().founder(BW).core;
+    let mut spare_at_hatch = None;
+    let mut paid_at_hatch = 0.0;
+    let cap = cubarium_voxel::ticks_at_least_one(3000.0);
+    for _ in 0..cap {
+        fauna.step_with(&world, &mut flora, 1);
+        let a = body(&fauna, her);
+        if spare_at_hatch.is_none() && a.nesting.nest.is_some_and(|n| n.hatched) {
+            spare_at_hatch = Some(a.reserve - 0.25 * core.reserve_cap * a.body);
+            paid_at_hatch = fauna.view().ledger.nesting.paid_organic;
+        }
+        if fauna.view().ledger.nesting.fledged > 0 {
+            break;
+        }
+    }
+    let books = fauna.view().ledger.nesting;
+    assert_eq!((books.broods, books.fledged, books.failed_unfed), (1, 2, 0), "the brood fledges, two young, none failed: {books:?}");
+    let spare = spare_at_hatch.expect("fixture: the eggs hatched");
+    let fed = books.paid_organic - paid_at_hatch;
+    assert!(fed > spare, "the young were fed on nectar she drank: fed {fed} kg, her spare at the hatch {spare} kg");
+}

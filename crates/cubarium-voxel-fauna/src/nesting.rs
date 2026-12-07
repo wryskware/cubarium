@@ -27,6 +27,13 @@
 //!   Claims are proposals read from the frozen claim map and resolved in id order, the first
 //!   that still fits winning ([`step`]). A patch whose units fall under
 //!   [`Nesting::keep_units`] for [`Nesting::patch_grace_s`] is lost.
+//! - **Seeking** (BELLWING-LIFE-FIX2: "a bird that needs a patch goes looking for one; a male
+//!   that needs a mate goes looking for a female with a patch"): at each nesting step a female
+//!   with no patch is given the nearest free patch within [`Nesting::seek_m`] (the free patches
+//!   the flowers hold beside every claim, [`free_discs`], rebuilt each step from the flowering
+//!   units' grid, never a scan of bodies), a male with no seat the nearest held patch with its
+//!   male seat free; it flies there ([`steer_own`]) and, inside it, she claims it (the disc round
+//!   where she is, else that patch's disc) and he takes the seat.
 //! - **Why the patch holds the numbers**: nectar cannot. The world makes about 1,700 times
 //!   what a patch's female drinks (`/build/scratch/SPECIES/rimling-bird-bellwing-2026-12-03.md`
 //!   §7), so only the claim rule limits breeding: one female per patch, one brood at a time.
@@ -49,11 +56,13 @@
 //!   from her reserve above [`Nesting::feed_floor`] of its cap (she pays the mass: reserve to
 //!   nest is a move inside her stored totals, [`crate::Animal::stored_organic`]). She flies back
 //!   to the nest when the young are owed [`Nesting::visit_share`] of their growth and her
-//!   reserve can pay it, and drinks in her patch between visits ([`steer_own`]). Unfed for
-//!   [`Nesting::brood_starve_s`] the brood fails to the litter at the nest; so does a nest
-//!   whose mother dies ([`lose_nest`]). Grown, the young fledge as bodies at the nest. A new
-//!   brood only after the last ended, and no sooner than [`Nesting::brood_interval_s`] after
-//!   the last began.
+//!   reserve can pay it, and drinks in her patch between visits ([`steer_own`]). The young grow
+//!   as fast as she feeds them: a step she brings under [`Nesting::feed_short_share`] of the
+//!   growth that fell due runs the unfed clock, and unfed for [`Nesting::brood_starve_s`] the
+//!   brood fails to the litter at the nest; so does a nest whose mother dies ([`lose_nest`]).
+//!   Grown, the young fledge as bodies at the nest. A new brood only after the last ended: no
+//!   sooner than [`Nesting::brood_interval_s`] after the last began when it fledged, and
+//!   [`Nesting::retry_s`] after it failed.
 //! - **Arrival** (`cubarium-voxel-sim`'s arrival check): the lineage arrives as pairs for
 //!   [`Nesting::arrival_share`] of the free patches the flowers hold when it is checked
 //!   ([`free_patches`], [`arriving_pairs`]), one female and one male each ([`NestState::female`]).
@@ -104,12 +113,15 @@ pub struct Nesting {
     /// She lays and feeds only from reserve above this share of her reserve cap, so a brood
     /// never starves her. 0.25.
     pub feed_floor: f64,
-    /// A step that pays less than this share of the brood's want runs its unfed clock. 0.25.
+    /// A step that pays less than this share of the growth that fell due in it runs the brood's
+    /// unfed clock; one that pays it stops the clock (the young grow as fast as they are fed).
+    /// 0.25.
     pub feed_short_share: f64,
     /// A brood unfed this long fails, seconds. 1 world day.
     pub brood_starve_s: f64,
-    /// No new brood sooner than this after the last began, seconds. Half a biological year:
-    /// two broods a year (the design note's recommendation, "two successive broods of two").
+    /// No new brood sooner than this after the last began, seconds, when the last fledged (after
+    /// a failed one, [`Nesting::retry_s`]). Half a biological year: two broods a year (the
+    /// design note's recommendation, "two successive broods of two").
     pub brood_interval_s: f64,
     /// The life's clock, seconds: claims, the nest and its feeding run this often. 10.
     pub step_s: f64,
@@ -140,6 +152,14 @@ pub struct Nesting {
     /// The share of the free patches an arriving group fills, as pairs (at least one pair, at
     /// most the roster's ceiling). 0.5.
     pub arrival_share: f64,
+    /// How far a floater knows of a place to settle, metres (BELLWING-LIFE-FIX2): a female with
+    /// no patch flies to the nearest free patch within this, a male with no seat to the nearest
+    /// held patch whose male seat is free. 64 (half the 512 world's side: about three quarters
+    /// of that map, a minute or so of flight at the bellwing's cruise).
+    pub seek_m: f64,
+    /// After a brood that failed, she may lay again this long after the failure, seconds; the
+    /// `brood_interval_s` wait applies after a brood that fledged. 1 world day.
+    pub retry_s: f64,
 }
 
 impl Default for Nesting {
@@ -180,6 +200,8 @@ impl Nesting {
             visit_share: 0.05,
             stay_home: true,
             arrival_share: 0.5,
+            seek_m: 64.0,
+            retry_s: day,
         }
     }
 
@@ -274,6 +296,22 @@ pub struct NestState {
     pub female: Option<bool>,
     /// A resident's chase: the intruder it flies at (its id), and the tick the chase ends.
     pub chase: Option<(u64, u64)>,
+    /// A floater's goal, set at each nesting step (BELLWING-LIFE-FIX2): for a female with no
+    /// patch the nearest free patch within [`Nesting::seek_m`], for a male with no seat the
+    /// nearest held patch with its male seat free; `None` when it has none.
+    pub seek: Option<Seek>,
+    /// The tick her last brood failed (unfed), while she has not laid since: she may lay again
+    /// [`Nesting::retry_s`] after it.
+    pub failed_tick: Option<u64>,
+}
+
+/// **A floater's goal** ([`NestState::seek`]): the patch's disc, centre and radius, metres.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seek {
+    pub x_m: f64,
+    pub z_m: f64,
+    pub r_m: f64,
 }
 
 impl NestState {
@@ -706,19 +744,30 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             }
         }
         // 2. Claims: each patchless female's proposal, read against the frozen discs, then
-        // resolved in id order against the discs accepted so far.
-        let proposals: Vec<(usize, Disc)> = members
-            .iter()
-            .filter_map(|&i| {
-                let a = &fauna.animals[i];
-                if a.nesting.patch.is_some() || !female(a) {
-                    return None;
-                }
-                let r = u.kth_within(a.pose.x, a.pose.z, k, t.patch_radius_m, &mut scratch)?;
-                let d = Disc { owner: a.id, male: None, x_m: a.pose.x, z_m: a.pose.z, r_m: r };
-                fits(&discs, &d, ring).then_some((i, d))
-            })
-            .collect();
+        // resolved in id order against the discs accepted so far. Her proposal is the disc
+        // round where she is; failing that, inside the free patch she flew to (her
+        // [`NestState::seek`]), that patch's disc as the flowers stand now.
+        let mut proposals: Vec<(usize, Disc)> = Vec::new();
+        for &i in &members {
+            let a = &fauna.animals[i];
+            if a.nesting.patch.is_some() || !female(a) {
+                continue;
+            }
+            let here = u
+                .kth_within(a.pose.x, a.pose.z, k, t.patch_radius_m, &mut scratch)
+                .map(|r| Disc { owner: a.id, male: None, x_m: a.pose.x, z_m: a.pose.z, r_m: r })
+                .filter(|d| fits(&discs, d, ring));
+            let there = match (here, a.nesting.seek) {
+                (None, Some(s)) if ring.dist2((a.pose.x, a.pose.z), (s.x_m, s.z_m)) <= s.r_m * s.r_m => u
+                    .kth_within(s.x_m, s.z_m, k, t.patch_radius_m, &mut scratch)
+                    .map(|r| Disc { owner: a.id, male: None, x_m: s.x_m, z_m: s.z_m, r_m: r })
+                    .filter(|d| fits(&discs, d, ring)),
+                _ => None,
+            };
+            if let Some(d) = here.or(there) {
+                proposals.push((i, d));
+            }
+        }
         for (i, d) in proposals {
             if !fits(&discs, &d, ring) {
                 continue;
@@ -748,9 +797,36 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             fauna.animals[i].nesting.shun = None;
             fauna.ledger_mut().nesting.seats_taken += 1;
         }
+        // 2c. Seeking (BELLWING-LIFE-FIX2): each floater's goal for its steering, from the
+        // patches as this step leaves them. A female with no patch: the nearest free patch
+        // within `seek_m` (the free patches the flowers hold beside every claim, [`free_discs`];
+        // a free patch has no holder, so none is shunned). A male with no seat: the nearest
+        // held patch with its male seat free within `seek_m`, not one he shuns. A holder or a
+        // seated male seeks nothing (a lone female is not driven off her patch to look).
+        let free = if members.iter().any(|&i| female(&fauna.animals[i]) && fauna.animals[i].nesting.patch.is_none()) {
+            free_discs(&u, &t, &discs, ring)
+        } else {
+            Vec::new()
+        };
+        let reach2 = t.seek_m.max(0.0) * t.seek_m.max(0.0);
+        for &i in &members {
+            let a = &fauna.animals[i];
+            let at = (a.pose.x, a.pose.z);
+            let nearest = |d: &&Disc| ring.dist2(at, (d.x_m, d.z_m));
+            let goal = if female(a) {
+                if a.nesting.patch.is_some() { None } else { free.iter().filter(|d| nearest(d) <= reach2).min_by(|p, q| nearest(p).total_cmp(&nearest(q))) }
+            } else if a.nesting.seat.is_some() {
+                None
+            } else {
+                let shuns = |d: &Disc| a.nesting.shun.is_some_and(|(h, until)| h == d.owner && tick < until);
+                discs.iter().filter(|d| d.male.is_none() && !shuns(d) && nearest(d) <= reach2).min_by(|p, q| nearest(p).total_cmp(&nearest(q)))
+            };
+            fauna.animals[i].nesting.seek = goal.map(|d| Seek { x_m: d.x_m, z_m: d.z_m, r_m: d.r_m });
+        }
         fauna.claims = ClaimMap::of(view, discs, tick);
         // 3. Laying, and 4. the nests.
         let interval = cubarium_voxel::ticks_at_least_one(t.brood_interval_s.max(DT));
+        let retry = cubarium_voxel::ticks_at_least_one(t.retry_s.max(DT));
         for &i in &members {
             let sc = crate::body::effective_config(&fauna.config, &fauna.animals[i]);
             let egg = t.egg_fraction * sc.body_max;
@@ -758,7 +834,11 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             if fauna.animals[i].nesting.nest.is_none()
                 && let Some(p) = fauna.animals[i].nesting.patch
                 && (!t.brood_needs_male || p.male.is_some())
-                && fauna.animals[i].nesting.last_brood_tick.is_none_or(|b| tick.saturating_sub(b) >= interval)
+                && match fauna.animals[i].nesting.failed_tick {
+                    // After a failed brood, a short wait; after one that fledged, the interval.
+                    Some(f) => tick.saturating_sub(f) >= retry,
+                    None => fauna.animals[i].nesting.last_brood_tick.is_none_or(|b| tick.saturating_sub(b) >= interval),
+                }
                 && egg > 0.0
             {
                 let afford = ((fauna.animals[i].reserve - floor) / egg).floor().max(0.0) as u32;
@@ -786,6 +866,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                         present: false,
                     });
                     a.nesting.last_brood_tick = Some(tick);
+                    a.nesting.failed_tick = None;
                     a.nesting.wait_s = 0.0;
                     let l = fauna.ledger_mut();
                     l.nesting.broods += 1;
@@ -807,6 +888,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             // The nestlings are owed their growth as it falls due; she pays it only while she is
             // at the nest (BELLWING-LIFE-FIX: "the mother feeds the nest by being there").
             let (target, rate) = brood_growth(&t, &nest, sc.body_max);
+            let due = (rate * dt).min((target - nest.organic).max(0.0));
             nest.owed = (nest.owed + rate * dt).min((target - nest.organic).max(0.0));
             let here = at_nest(&fauna.animals[i], &nest, &t, v, ring);
             if here && !nest.present {
@@ -826,13 +908,19 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             if paid.organic > 0.0 {
                 l.nesting.feeds += 1;
             }
-            if paid.organic >= owed * (1.0 - 1e-9) {
+            // BELLWING-LIFE-FIX2: the young grow as fast as she feeds them (they fledge when they
+            // reach their matter, later when fed less), and go hungry only on a step she brings
+            // less than `feed_short_share` of the growth that fell due in it. (Against the whole
+            // backlog, a mother feeding at the nest every step but at under the schedule's rate
+            // ran the unfed clock once the backlog passed four steps' pay: r2's one brood.)
+            if paid.organic > 0.0 && paid.organic >= t.feed_short_share * due * (1.0 - 1e-9) {
                 nest.unfed_s = 0.0;
-            } else if paid.organic < t.feed_short_share * owed {
+            } else {
                 nest.unfed_s += dt;
             }
             if nest.unfed_s >= t.brood_starve_s {
                 fauna.animals[i].nesting.nest = None;
+                fauna.animals[i].nesting.failed_tick = Some(tick);
                 fail(fauna, flora, nest, false);
                 continue;
             }
@@ -904,11 +992,16 @@ fn fledge(fauna: &mut crate::live::Cx<'_>, lineage: Founder, t: &Nesting, i: usi
 /// for a nesting lineage.
 pub fn free_patches(view: &VoxelView<'_>, fv: &FloraView<'_>, t: &Nesting, held: &[Disc]) -> usize {
     let u = units(view, fv, t.patch_radius_m);
-    let ring = view.config.wrap_m();
+    free_discs(&u, t, held, view.config.wrap_m()).len()
+}
+
+/// **The free patches' discs** in `u` beside the claims in `held` (the greedy pass of
+/// [`free_patches`]; owner `u64::MAX`, no male): what a female with no patch seeks.
+pub(crate) fn free_discs(u: &Units, t: &Nesting, held: &[Disc], ring: cubarium_voxel::WrapM) -> Vec<Disc> {
     let k = t.patch_units.ceil().max(1.0) as usize;
     let mut discs: Vec<Disc> = held.to_vec();
     let mut scratch = Vec::new();
-    let mut free = 0;
+    let mut free = Vec::new();
     for unit in &u.list {
         if discs.iter().any(|d| ring.dist2((unit.x_m, unit.z_m), (d.x_m, d.z_m)) <= d.r_m * d.r_m) {
             continue;
@@ -917,7 +1010,7 @@ pub fn free_patches(view: &VoxelView<'_>, fv: &FloraView<'_>, t: &Nesting, held:
         let d = Disc { owner: u64::MAX, male: None, x_m: unit.x_m, z_m: unit.z_m, r_m: r };
         if fits(&discs, &d, ring) {
             discs.push(d);
-            free += 1;
+            free.push(d);
         }
     }
     free
@@ -1004,7 +1097,8 @@ pub fn census<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, animals: impl IntoIt
 ///    over it, at her own height, until the nesting step has fed them (feeding is by level
 ///    distance, [`Nesting::feed_m`]);
 /// 4. with [`Nesting::stay_home`], a resident outside its patch (a holder's own disc, a male's
-///    female's disc in the claim map) flies back toward its centre.
+///    female's disc in the claim map) flies back toward its centre;
+/// 5. a floater with a goal ([`NestState::seek`]) flies toward it until within half its radius.
 ///
 /// `None`: its own steering goes on. `(actions, lift)`. Reads its own body, the claim map and
 /// (for a chase) one other body by id; writes only its own chase when it ends.
@@ -1062,6 +1156,15 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
         {
             return Some(fly_to(&me, (x, me.pose.y_m, z), pace, ring, 0.0, 0.0));
         }
+    }
+    // 5. Seeking: a floater flies toward its goal (a free patch, or a patch with a free male
+    // seat) until it is well inside it (half its radius); the nesting step claims or seats it.
+    if me.nesting.patch.is_none()
+        && me.nesting.seat.is_none()
+        && let Some(s) = me.nesting.seek
+        && ring.dist2((me.pose.x, me.pose.z), (s.x_m, s.z_m)) > 0.25 * s.r_m * s.r_m
+    {
+        return Some(fly_to(&me, (s.x_m, me.pose.y_m, s.z_m), pace, ring, 0.0, 0.0));
     }
     None
 }
