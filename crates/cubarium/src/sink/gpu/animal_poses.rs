@@ -479,6 +479,11 @@ mod handoff;
 #[path = "tests/animal_poses_vanish_queue.rs"]
 mod vanish_queue;
 
+// TESTS-DISPLAY: every route of a meeting's display agrees (independent pass).
+#[cfg(test)]
+#[path = "tests/veilhound_display_routes_indep_tests.rs"]
+mod veilhound_display_routes_indep_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

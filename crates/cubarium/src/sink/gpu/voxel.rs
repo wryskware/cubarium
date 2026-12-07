@@ -113,6 +113,11 @@ mod veilhound_clips_indep_tests;
 #[path = "veilhound_display_tests.rs"]
 mod veilhound_display_tests;
 
+/// TESTS-DISPLAY: the display around the pose driver's order and the stale cases (independent pass).
+#[cfg(test)]
+#[path = "veilhound_display_indep_tests.rs"]
+mod veilhound_display_indep_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
