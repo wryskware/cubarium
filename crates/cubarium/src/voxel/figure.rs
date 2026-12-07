@@ -1795,6 +1795,14 @@ pub struct FigureTrack {
     prev: Option<Snap>,
     cur: Option<Snap>,
     live: FxHashMap<(u64, u8), Live>,
+    /// PIC-COST: every live figure's key in key order, with its place in the newest tick's
+    /// specs and in the one before: what [`FigureTrack::frame`] walks every picture, made
+    /// again only when a tick's figures come ([`FigureTrack::push_roster`]) instead of every
+    /// picture (a collect, a sort and two lookups a figure, ~10 000 figures on World 5).
+    order: Vec<((u64, u8), Option<usize>, Option<usize>)>,
+    /// PIC-COST: the last frame's figures, palette entries, bones and picks: the next frame's
+    /// lists start that big instead of growing (and copying) from nothing.
+    sizes: [usize; 3],
 }
 
 /// One figure as a frame draws it, for picking.
@@ -1948,20 +1956,32 @@ impl FigureTrack {
             self.prev = self.cur.take();
         }
         self.cur = Some(snap);
+        self.reorder();
+    }
+
+    /// PIC-COST: [`FigureTrack::order`] for the live figures and the two ticks held.
+    fn reorder(&mut self) {
+        let at = |snap: &Option<Snap>, key| snap.as_ref().and_then(|s| s.index.get(&key).copied());
+        self.order.clear();
+        self.order.extend(self.live.keys().map(|&key| (key, at(&self.cur, key), at(&self.prev, key))));
+        self.order.sort_unstable_by_key(|&(key, _, _)| key);
     }
 
     /// The frame at clock `t` (ticks), `highlight` leaning that animal toward white by
     /// `mix`, from the models in `models`: what the model pass draws, and what a pick reads.
     pub fn frame(&mut self, t: f64, highlight: Option<(u64, f32)>, models: &FigureModels) -> (FigureFrame, Vec<PickFigure>) {
         let stepped = self.cfg.movement == Movement::Stepped;
+        let [figures_n, palette_n, bones_n] = self.sizes;
         let mut frame = FigureFrame {
             whole_pixels: stepped || !self.cfg.subpixel,
             supersample: self.cfg.supersample,
-            ..FigureFrame::default()
+            figures: Vec::with_capacity(figures_n),
+            palette: Vec::with_capacity(palette_n),
+            bones: Vec::with_capacity(bones_n),
         };
         let mut bones = Vec::new();
         let mut clip_ats: Vec<rig::ClipAt> = Vec::new();
-        let mut picks = Vec::new();
+        let mut picks = Vec::with_capacity(figures_n);
         let Some(cur) = &self.cur else { return (frame, picks) };
         let now_s = t / f64::from(cubarium_voxel::TICK_HZ);
         let tc = cur.tick as f64;
@@ -1975,13 +1995,11 @@ impl FigureTrack {
         let td = tp + (tc - tp) * u;
         let cfg = self.cfg.clone();
         let (width, depth) = (self.width, self.depth);
-        let mut keys: Vec<(u64, u8)> = self.live.keys().copied().collect();
-        keys.sort_unstable();
-        for key in keys {
+        for &(key, now_at, before_at) in &self.order {
             let Some(l) = self.live.get_mut(&key) else { continue };
             let glide = l.glide;
-            let now = cur.index.get(&key).map(|&i| &cur.specs[i]);
-            let before = self.prev.as_ref().and_then(|p| p.index.get(&key).map(|&i| &p.specs[i]));
+            let now = now_at.map(|i| &cur.specs[i]);
+            let before = self.prev.as_ref().and_then(|p| before_at.map(|i| &p.specs[i]));
             let (spec, pos, axes, alpha) = match (now, l.gone) {
                 (Some(b), None) => {
                     let (pos, axes) = match before {
@@ -2159,6 +2177,7 @@ impl FigureTrack {
             });
             l.drawn |= alpha > 0.0;
         }
+        self.sizes = [frame.figures.len(), frame.palette.len(), frame.bones.len()];
         (frame, picks)
     }
 }
@@ -2426,6 +2445,33 @@ mod tests {
         // A jump is drawn where it lands.
         let far = spec(1, ModelId(0), [30.0, 4.0, 5.0], 0.0);
         assert_eq!(between(&a, &far, 0.5, 64.0).0, far.pos);
+    }
+
+    /// PIC-COST: the walk kept between ticks follows each tick's roster: figures come out in
+    /// id order whatever order a tick lists them in, one that left still fades from where it
+    /// was, one that came is drawn at its own place, and each moves between its own two ticks
+    /// though the roster's order changed.
+    #[test]
+    fn a_frame_draws_every_live_figure_in_id_order_as_the_roster_changes() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let cfg = FigureConfig { fade_s: 10.0, ..FigureConfig::default() };
+        let mut track = FigureTrack::new(cfg, 64);
+        track.push(100, &[spec(9, m, [9.0, 1.0, 1.0], 0.0), spec(3, m, [3.0, 1.0, 1.0], 0.0)], 5.0);
+        track.push(101, &[spec(5, m, [5.0, 1.0, 1.0], 0.0), spec(9, m, [13.0, 1.0, 1.0], 0.0)], 5.05);
+        let (frame, picks) = track.frame(101.5, None, &models);
+        let ids: Vec<u64> = frame.figures.iter().map(|f| f.id).collect();
+        assert_eq!(ids, [3, 5, 9], "every live figure, in id order");
+        assert_eq!(picks.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
+        let x = |id: u64| frame.figures.iter().find(|f| f.id == id).unwrap().a.pos[0];
+        assert_eq!(x(3), 3.0, "gone: drawn where it was last");
+        assert!(frame.figures[0].alpha < 1.0, "and fading");
+        assert_eq!(x(5), 5.0, "new: at its own place");
+        assert_eq!(x(9), 11.0, "half way between its two ticks");
+        // A third tick drops 3 from the walk once its fade is over and puts 1 first.
+        track.push(102, &[spec(1, m, [1.0, 1.0, 1.0], 0.0), spec(9, m, [15.0, 1.0, 1.0], 0.0), spec(5, m, [5.0, 1.0, 1.0], 0.0)], 20.0);
+        let ids: Vec<u64> = track.frame(102.5, None, &models).0.figures.iter().map(|f| f.id).collect();
+        assert_eq!(ids, [1, 5, 9]);
     }
 
     #[test]
@@ -2830,6 +2876,7 @@ impl cubarium_voxel::memory::HeapBytes for FigureTrack {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
         crate::memory::map(r, &child(path, "live.payload_lower_bound"), &self.live);
+        r.vec(&child(path, "order"), &self.order);
         for snap in [&self.prev, &self.cur].into_iter().flatten() {
             r.vec(&child(path, "snap.specs"), &snap.specs);
             for spec in &snap.specs {
