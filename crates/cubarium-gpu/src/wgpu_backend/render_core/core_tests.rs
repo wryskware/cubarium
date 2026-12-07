@@ -2177,6 +2177,8 @@ mod fine_style;
 
 // FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
 mod fine_prep;
+// FINE-TESTS: an independent pass over the fine pass's kept frames.
+mod fine_prep_indep;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;

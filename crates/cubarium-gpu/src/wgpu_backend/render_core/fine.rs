@@ -1846,6 +1846,9 @@ impl FinePass {
                 1.0
             };
             let alpha = alpha * appear_w;
+            // An instance still easing in keeps the frame from being kept, in view or not: its
+            // shadow can fall in view while it stands outside it, and the ease must reach it.
+            stats.fading += u32::from(appear_w < 1.0);
             if figs.len() >= room {
                 stats.dropped += 1;
                 continue;
@@ -2393,6 +2396,10 @@ impl FinePass {
         Ok(frame)
     }
 }
+
+#[cfg(test)]
+#[path = "fine_order_indep.rs"]
+mod order_indep;
 
 #[cfg(test)]
 mod tests {
