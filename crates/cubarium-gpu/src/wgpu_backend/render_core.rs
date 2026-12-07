@@ -67,7 +67,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats, PlantMorph, PlantTiming};
+pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats, MorphState, PlantMorph, PlantTiming, MORPH_STATES};
 pub use fine_live::{LiveArm, LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 

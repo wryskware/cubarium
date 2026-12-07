@@ -96,27 +96,44 @@ pub enum FinePlace {
     Grown { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32, morph: PlantMorph },
 }
 
+/// **FINE-PLANTS-4: the most states a grown plant's change chain holds** ([`PlantMorph`]): its
+/// faces carry a state bit each (`rcore_fine.wgsl`'s face word, bits 28-31).
+pub const MORPH_STATES: usize = 4;
+
+/// **FINE-PLANTS-4: one state of a grown plant's change chain** ([`PlantMorph`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MorphState {
+    /// Palette rows from the model's first to the block of the look it shows.
+    pub look: u32,
+    /// Its share of the colour now, 0..1 (the states' shares sum to 1).
+    pub weight: f32,
+    /// Which of the model's states it is (the face words' state bit it reads).
+    pub model_state: u8,
+    /// Each foliage layer's fill in it, 24 bits (`fill_q24`).
+    pub fill: [u32; 4],
+    /// Seconds since the change into it began (the first state's is not read).
+    pub since: f32,
+}
+
 /// **FINE-PLANTS: a grown plant's change under way** ([`FinePlace::Grown`]). Its model is one
-/// whose faces name colour **pairs** (`fine_plants` in the `cubarium` crate): each pair two
-/// palette rows a look, the colour it leaves and the one it reaches, and its rows' `emit.w`
-/// says whether the voxel stays (0), arrives (1) or leaves (2). A voxel arriving grows from its
-/// own middle over the pass's [`PlantTiming::grow_s`] at its moment in the change (its place
-/// in the grow order, mixed with a draw by `jitter`), one leaving shrinks in the reverse order,
-/// one staying stands still; so does a foliage voxel its layer's fill keeps or drops
-/// (`fill`, `from_fill`: `cubarium::voxel::model::keeps` of its world voxel). A change of look
-/// mixes the two looks' colours by `colour_share`.
+/// whose faces name colour **tuples** (`fine_plants` in the `cubarium` crate): each tuple one
+/// palette row a model state per look, and each face's state bits say which of the model's
+/// states hold its voxel. FINE-PLANTS-4: a change is a **chain** of up to [`MORPH_STATES`]
+/// states, oldest first, each change layered over the ones before it: a voxel's size is the
+/// first state's (0 or 1), then each later state's change eases it toward that state's (its own
+/// moment in the order, over the pass's [`PlantTiming::grow_s`]) from wherever the changes
+/// before have it, so a change that comes while another plays takes each voxel from where it
+/// is. A voxel arriving grows from its own middle, one leaving shrinks in the reverse order, one
+/// staying stands still; so does a foliage voxel its layer's fill keeps or drops
+/// (`cubarium::voxel::model::keeps` of its world voxel). The colour mixes the states' looks by
+/// their weights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlantMorph {
-    /// Palette rows from the model's first to the look it shows, and to the one it leaves.
-    pub look: u32,
-    pub from_look: u32,
-    /// How far the change of look has gone, 0..1 (1: the look shown alone).
-    pub colour_share: f32,
-    /// Seconds since its change began (past the change's length: nothing under way).
-    pub since: f32,
-    /// Each foliage layer's fill now and before the change, 24 bits (`fill_q24`).
-    pub fill: [u32; 4],
-    pub from_fill: [u32; 4],
+    /// Its states, oldest first (`count` of them, at least one).
+    pub states: [MorphState; MORPH_STATES],
+    pub count: u8,
+    /// The model's states (palette rows a colour tuple per look).
+    pub stride: u8,
     /// Whether its foliage thins by its fills (a species without foliage states).
     pub thins: bool,
     /// Its stand's id (the thinning's and the draws' hash).
@@ -131,6 +148,20 @@ pub struct PlantMorph {
     /// alone). Below 1 it is drawn at that opacity over its coarse cells, which stay drawn, and
     /// only the terrain hides it (not its own coarse cells).
     pub handover: f32,
+}
+
+impl PlantMorph {
+    /// One state standing as it is (no change under way): look row `look`, fills `fill`.
+    pub fn standing(look: u32, fill: [u32; 4]) -> PlantMorph {
+        let mut states = [MorphState::default(); MORPH_STATES];
+        states[0] = MorphState { look, weight: 1.0, model_state: 0, fill, since: 1.0e6 };
+        PlantMorph { states, count: 1, stride: 1, thins: false, id: 0, top: 1.0, radius: 1.0, glow: 1.0, handover: 1.0 }
+    }
+
+    /// Its newest state.
+    pub fn newest(&self) -> MorphState {
+        self.states[usize::from(self.count.clamp(1, MORPH_STATES as u8)) - 1]
+    }
 }
 
 /// **FINE-PLANTS: how a grown plant's voxels change** (`[plants] grow_s`, `jitter`, `order` and
@@ -248,7 +279,7 @@ pub struct FinePick {
     pub ndc: [f32; 2],
 }
 
-const ENTRY_BYTES: u64 = 14 * 16;
+const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
@@ -278,7 +309,7 @@ struct EntryGpu {
     /// window, and the share of the dither it covers (`[from, to)`).
     cast: [f32; 4],
     /// FINE-PLANTS, a grown plant's change ([`grown_words`]); zero for every other entry.
-    grown: [[u32; 4]; 5],
+    grown: [[u32; 4]; GROWN_WORDS],
     /// FINE-PLANTS-3: x, its level's first face in the face buffer (a grown plant's sample in
     /// the plant pass names its face from there).
     face: [u32; 4],
@@ -286,20 +317,36 @@ struct EntryGpu {
 
 const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
 
-/// FINE-PLANTS: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): its
-/// change's time, look mix, the leaving look's first row (absolute, `from_pal`) and flags;
-/// its fills now and before; its id, top and reach; the pass's timing.
-fn grown_words(m: &PlantMorph, from_pal: i32, t: &PlantTiming) -> [[u32; 4]; 5] {
+/// FINE-PLANTS-4: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): [0] its
+/// flags (1 grown, 2 thins, 4 handing over; bits 4-7 its states, 8-11 its model's), its id (low,
+/// high), the order's bit with the glow's dimming above bit 16; [1] the pass's window, grow
+/// seconds and jitter, and its top; [2] its reach; [3 + k] state k's seconds since its change
+/// began, colour weight, look's first palette row (absolute: `pal` and the state's look row,
+/// past the model's palette `pal` alone) and model state; [7 + k] state k's fills.
+fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u32; 4]; GROWN_WORDS] {
     let f = f32::to_bits;
-    [
-        [f(m.since), f(m.colour_share.clamp(0.0, 1.0)), from_pal as u32, 1 | u32::from(m.thins) << 1 | u32::from(m.handover < 1.0) << 2],
-        m.fill,
-        m.from_fill,
-        [m.id as u32, (m.id >> 32) as u32, f(m.top), f(m.radius)],
+    let n = usize::from(m.count.clamp(1, MORPH_STATES as u8));
+    let mut out = [[0u32; 4]; GROWN_WORDS];
+    out[0] = [
+        1 | u32::from(m.thins) << 1 | u32::from(m.handover < 1.0) << 2 | (n as u32) << 4 | u32::from(m.stride.clamp(1, MORPH_STATES as u8)) << 8,
+        m.id as u32,
+        (m.id >> 32) as u32,
         // The glow's dimming (1 less the glow, 16 bits) above the order's bit: zero, steady.
-        [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), u32::from(t.centre_out) | glow_bits(m.glow) << 16],
-    ]
+        u32::from(t.centre_out) | glow_bits(m.glow) << 16,
+    ];
+    out[1] = [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), f(m.top)];
+    out[2] = [f(m.radius), 0, 0, 0];
+    for (k, s) in m.states.iter().take(n).enumerate() {
+        let row = pal + if (s.look as usize) < palette { s.look as i32 } else { 0 };
+        let weight = if n == 1 { 1.0 } else { s.weight.clamp(0.0, 1.0) };
+        out[3 + k] = [f(s.since), f(weight), row as u32, u32::from(s.model_state)];
+        out[3 + MORPH_STATES + k] = s.fill;
+    }
+    out
 }
+
+/// FINE-PLANTS-4: vec4 words of a grown plant's entry ([`grown_words`]).
+const GROWN_WORDS: usize = 3 + 2 * MORPH_STATES;
 
 /// FINE-PLANTS-2: a glow's dimming as `rcore_fine.wgsl`'s `fineGlow` reads it: `1 - glow` in
 /// 16 bits (0: steady, so every entry without a candle reads 1).
@@ -1700,7 +1747,7 @@ impl FinePass {
             (Some(&a), Some(&b)) if a + usize::from(level) < b => face_firsts[a + usize::from(level)],
             _ => 0,
         };
-        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4], grown: [[u32; 4]; 5], face: u32| {
+        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4], grown: [[u32; 4]; GROWN_WORDS], face: u32| {
             let lv = &lm.levels[level as usize];
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             EntryGpu {
@@ -1824,20 +1871,18 @@ impl FinePass {
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
             };
-            // BELLWING-LOOK: its colour row, in each model that holds it.
+            // BELLWING-LOOK: its colour row, in each model that holds it (FINE-PLANTS-4: a grown
+            // plant's, its model's first: each state names its own look's).
             let pal = |m: usize| -> i32 {
-                let look = morph.map_or(tint, |g| g.look);
+                let look = morph.map_or(tint, |_| 0);
                 let within = (look as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
                 pal_of[m] + if within { look as i32 } else { 0 }
             };
-            // FINE-PLANTS: a grown plant's change words, with the look it leaves in model `m`.
-            let grown_of = |m: usize| -> [[u32; 4]; 5] {
+            // FINE-PLANTS: a grown plant's change words in model `m`.
+            let grown_of = |m: usize| -> [[u32; 4]; GROWN_WORDS] {
                 match morph {
-                    Some(g) => {
-                        let within = (g.from_look as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
-                        grown_words(&g, pal_of[m] + if within { g.from_look as i32 } else { 0 }, &timing)
-                    }
-                    None => [[0; 4]; 5],
+                    Some(g) => grown_words(&g, pal_of[m], self.scene.models.get(m).map_or(0, |lm| lm.palette.len()), &timing),
+                    None => [[0; 4]; GROWN_WORDS],
                 }
             };
             // MODELS-WORLD: a building eases in from the frame its key is first seen.
@@ -2194,7 +2239,7 @@ impl FinePass {
                         let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
                         let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
                         let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
-                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS, [[0; 4]; 5], face_of(inst.model, level));
+                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS, [[0; 4]; GROWN_WORDS], face_of(inst.model, level));
                         keyed.push(((inst.model, level, 0), entry, eye_dist2(p)));
                     }
                     continue;
@@ -2528,9 +2573,9 @@ mod tests {
     #[test]
     fn a_grown_plants_glow_reads_back_and_zero_words_read_steady() {
         let read = |w: u32| 1.0 - (w >> 16) as f32 / 65535.0;
-        let morph = |glow| PlantMorph { look: 0, from_look: 0, colour_share: 1.0, since: 0.0, fill: [0; 4], from_fill: [0; 4], thins: false, id: 1, top: 1.0, radius: 1.0, glow, handover: 1.0 };
+        let morph = |glow| PlantMorph { glow, id: 1, ..PlantMorph::standing(0, [0; 4]) };
         for glow in [1.0, 0.6, 0.25, 0.0] {
-            let w = grown_words(&morph(glow), 0, &PlantTiming { centre_out: true, ..PlantTiming::default() })[4][3];
+            let w = grown_words(&morph(glow), 0, 0, &PlantTiming { centre_out: true, ..PlantTiming::default() })[0][3];
             assert!((read(w) - glow).abs() < 1e-4, "{glow}");
             assert_eq!(w & 1, 1, "the order's bit kept");
         }

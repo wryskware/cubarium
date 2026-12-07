@@ -7,19 +7,24 @@
 //! - **Models.** `scripts/blender/bake_fine_models.py --plants` bakes the coarse 125 mm
 //!   models at 125 mm / 16 (`<species>/s<step>-v<variant>-k<state>.fvx`). A model here is one
 //!   of them, the fruit dressed on it at the fine grid ([`super::fruit::dress`]), as a level
-//!   chain whose faces name **colour pairs** (`rcore_fine.wgsl`'s grown plants): each pair two
-//!   palette rows a look, and one block of rows per look (wilt, cured, ripe crop, glowcap lip,
-//!   accent shown: [`Looks`]), the colours `stand::model_colours` paints the coarse cells.
-//! - **Changes.** When what a stand draws changes, it plays a **change model** for the
-//!   window: the union of the two models, each voxel staying, arriving or leaving, its pair the
-//!   colour it leaves and the one it reaches, every face between voxels that do not both stay
-//!   kept. The pass grows each arriving voxel in from its own middle and shrinks each leaving
-//!   one at its moment in the coarse plant pass's order (`[plants] grow_s`, `order`, `jitter`
-//!   over `foliage_fade_s`); a look's change mixes its colours over `[light] colour_fade_s`. A
-//!   species without foliage states thins by its layers' fills, a world voxel's fine voxels kept
-//!   or dropped together (`model::keeps` of the world voxel, as the coarse cells), arriving and
-//!   leaving the same way. A stand born after the first list grows in from nothing; a stand
-//!   gone shrinks out. A change waits for the one under way to land, and for its model.
+//!   chain whose faces name **colour tuples** (`rcore_fine.wgsl`'s grown plants): each tuple a
+//!   palette row for each of the model's states a look, and one block of rows per look (wilt,
+//!   cured, ripe crop, glowcap lip, accent shown: [`Looks`]), the colours `stand::model_colours`
+//!   paints the coarse cells.
+//! - **Changes** (FINE-PLANTS-4). A stand keeps a **change chain** of up to [`STATES`] states,
+//!   oldest first: what it showed, then each change since, begun when it joined. Its model is
+//!   the union of the chain's shapes, each voxel marked with the states that hold it, every face
+//!   between voxels not held by every state kept. Each change is layered over the ones before:
+//!   the pass eases each voxel from wherever those have it toward the change's state, arriving
+//!   ones growing from their own middle and leaving ones shrinking, at their moment in the
+//!   coarse plant pass's order (`[plants] grow_s`, `order`, `jitter` over `foliage_fade_s`);
+//!   each state's look fades in over `[light] colour_fade_s` over the mix before it. So a change
+//!   that comes while another plays aims at the stand's current state and goes on from where
+//!   its voxels are: nothing restarts, nothing waits for the change before to land, and it ends
+//!   when the coarse plant's does (a model build later). A species without foliage states thins
+//!   by its layers' fills (each state's), a world voxel's fine voxels kept or dropped together
+//!   (`model::keeps` of the world voxel, as the coarse cells). A stand born after the first list
+//!   grows in from nothing; a stand gone shrinks out.
 //! - **Building.** Models are built off the frame ([`FinePlants`]'s threads) and kept by key;
 //!   until a stand's model is built it keeps its coarse model. Each model in use takes one of
 //!   the pass's plant slots (`render.fine.plant_slots`), uploaded with `put_fine_model`.
@@ -33,7 +38,7 @@ use anyhow::{Context, Result, ensure};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_gpu::fine::{Colour, Grid, Level, Model, word_face};
-use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace, PlantMorph};
+use cubarium_gpu::wgpu_backend::render_core::{FineInstance, FinePlace, MorphState, PlantMorph};
 use cubarium_voxel_flora::Species;
 
 use super::FineConfig;
@@ -118,12 +123,42 @@ impl Req {
     }
 }
 
-/// A plant model by what it is: one shape, or a change between two (`None`: nothing, a stand
-/// born or gone).
+/// The most states a stand's change chain holds (`PlantMorph`'s).
+pub const STATES: usize = cubarium_gpu::wgpu_backend::render_core::MORPH_STATES;
+
+/// A plant model by what it is: one shape, or FINE-PLANTS-4 a change chain's: its distinct
+/// shapes in the order the chain first shows them (`None`: nothing, a stand born or gone), the
+/// first `.1` of them (2 to [`STATES`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     One(Req),
-    Change(Option<Req>, Option<Req>),
+    Chain([Option<Req>; STATES], u8),
+}
+
+impl Key {
+    /// The model a chain of states `states` (oldest first, at most [`STATES`]) draws, and each
+    /// state's model state; `None` for a chain of nothing alone.
+    pub fn of(states: &[Option<Req>]) -> Option<(Key, [u8; STATES])> {
+        let mut distinct: [Option<Req>; STATES] = [None; STATES];
+        let mut count = 0usize;
+        let mut ms = [0u8; STATES];
+        for (k, r) in states.iter().take(STATES).enumerate() {
+            let at = match distinct[..count].iter().position(|d| d == r) {
+                Some(i) => i,
+                None => {
+                    distinct[count] = *r;
+                    count += 1;
+                    count - 1
+                }
+            };
+            ms[k] = at as u8;
+        }
+        match (count, distinct[0]) {
+            (0, _) | (1, None) => None,
+            (1, Some(r)) => Some((Key::One(r), ms)),
+            _ => Some((Key::Chain(distinct, count as u8), ms)),
+        }
+    }
 }
 
 /// **The looks a species' palette holds** (one block of rows each): every wilt level, and
@@ -362,18 +397,19 @@ impl Source {
         Ok(out)
     }
 
-    /// **Build a model**: one shape, or a change between two.
+    /// **Build a model**: one shape, or a change chain's (FINE-PLANTS-4).
     pub fn build(&self, key: &Key) -> Result<Built> {
         match key {
             Key::One(req) => {
                 let cells = self.cells(req)?;
-                build(req.shape.species, req.straw, req.thins, None, Some(&cells), self.world_voxel_m, self.emission)
+                build(req.shape.species, req.straw, req.thins, &[Some(&cells)], self.world_voxel_m, self.emission)
             }
-            Key::Change(a, b) => {
-                let any = a.or(*b).context("a change between nothing and nothing")?;
-                let ca = a.as_ref().map(|r| self.cells(r)).transpose()?;
-                let cb = b.as_ref().map(|r| self.cells(r)).transpose()?;
-                build(any.shape.species, any.straw, any.thins, ca.as_ref(), cb.as_ref(), self.world_voxel_m, self.emission)
+            Key::Chain(reqs, n) => {
+                let reqs = &reqs[..usize::from(*n).min(STATES)];
+                let any = reqs.iter().flatten().next().context("a chain of nothing")?;
+                let cells = reqs.iter().map(|r| r.as_ref().map(|r| self.cells(r)).transpose()).collect::<Result<Vec<_>>>()?;
+                let sides: Vec<Option<&Cells>> = cells.iter().map(Option::as_ref).collect();
+                build(any.shape.species, any.straw, any.thins, &sides, self.world_voxel_m, self.emission)
             }
         }
     }
@@ -437,12 +473,14 @@ fn colour_cells(cells: &[ModelCell], fruit: Option<FruitDraw>, top: i32, per_wor
     Cells { cells, per_world, voxel_m }
 }
 
-/// **A built plant model**, its palette's pairs (rows a look: twice this), its looks, its
-/// top and reach from its axis (model units, the grow order's ranks) and whether it thins.
+/// **A built plant model**, its palette's colour tuples and its states (rows a look: their
+/// product; FINE-PLANTS-4), its looks, its top and reach from its axis (model units, the grow
+/// order's ranks) and whether it thins.
 #[derive(Clone, Debug)]
 pub struct Built {
     pub model: Model,
-    pub pairs: usize,
+    pub tuples: usize,
+    pub states: usize,
     pub looks: Looks,
     pub top: f32,
     pub reach: f32,
@@ -452,7 +490,7 @@ pub struct Built {
 impl Built {
     /// Palette rows from the model's first to look `look` with its accents `accent`.
     pub fn look_row(&self, look: u8, accent: bool) -> u32 {
-        (self.looks.block(look, accent) * 2 * self.pairs) as u32
+        (self.looks.block(look, accent) * self.states * self.tuples) as u32
     }
 
     /// The bytes it holds (faces and palette).
@@ -485,24 +523,29 @@ fn world_cell(p: [i32; 3], level: u32, per_world: u16) -> [i64; 3] {
     p.map(|v| (i64::from(v) << level).div_euclid(i64::from(per_world.max(1))))
 }
 
+/// FINE-PLANTS-4: the state bits of a voxel every state holds (it stays).
+const ALL_STATES: u8 = (1 << STATES) - 1;
+
 /// **A level's faces for a grown plant** (`rcore_fine.wgsl`'s face word): every open face of
-/// a drawn voxel, and those between drawn voxels that do not both stay (`part`: 0 stays, 1
-/// arrives, 2 leaves) or, when the plant thins, that lie between two world voxels either of
-/// which thins; each marked with its voxel's part and thinning layer and, between drawn voxels,
-/// the voxel beyond's.
-fn faces(grid: &Grid, drawn: &[bool], part: &[u8], thins: bool, level: u32, per_world: u16) -> Result<Vec<[u32; 2]>> {
+/// a drawn voxel, and those between drawn voxels that are not both held by every state
+/// (`mask`: a bit a model state, the last state's repeated up to [`STATES`]; [`ALL_STATES`]
+/// stays) or, when the plant thins, that lie between two world voxels either of which thins;
+/// each marked with its voxel's states and thinning layer and, between drawn voxels, the voxel
+/// beyond's.
+fn faces(grid: &Grid, drawn: &[bool], mask: &[u8], thins: bool, level: u32, per_world: u16) -> Result<Vec<[u32; 2]>> {
     let thin = |i: usize| u32::from(grid.bone[i] & 7);
+    let moves = |i: usize| mask[i] != ALL_STATES;
     let apart = |i: usize, j: usize| world_cell(grid.voxel(i), level, per_world) != world_cell(grid.voxel(j), level, per_world);
     let (mut out, slots) = grid
-        .faces_keeping(drawn, |i, j| part[i] != 0 || part[j] != 0 || (thins && (thin(i) != 0 || thin(j) != 0) && apart(i, j)))
+        .faces_keeping(drawn, |i, j| moves(i) || moves(j) || (thins && (thin(i) != 0 || thin(j) != 0) && apart(i, j)))
         .map_err(anyhow::Error::msg)?;
     for (f, &slot) in out.iter_mut().zip(&slots) {
         let i = slot as usize;
         let n = FACE_NEIGHBOURS[word_face(f[0]) as usize];
         let p = grid.voxel(i);
-        let mut w = (f[1] & !(0x3F << 12)) | thin(i) << 12 | u32::from(part[i]) << 28;
+        let mut w = (f[1] & !(0x3F << 12) & !(0xF << 28)) | thin(i) << 12 | u32::from(mask[i] & ALL_STATES) << 28;
         if let Some(j) = grid.index([p[0] + n[0], p[1] + n[1], p[2] + n[2]]).filter(|&j| drawn[j]) {
-            if part[i] != 0 || part[j] != 0 {
+            if moves(i) || moves(j) {
                 w |= 1 << 27;
             } else {
                 w |= 1 << 26 | thin(j) << 15;
@@ -513,18 +556,20 @@ fn faces(grid: &Grid, drawn: &[bool], part: &[u8], thins: bool, level: u32, per_
     Ok(out)
 }
 
-/// **Build a grown plant's model** from side `a` (the model a change leaves) and `b` (the one it
-/// reaches; one alone, `b`, for a plain model): the union of their chains, each voxel's colour
-/// pair and part, every look's rows.
-fn build(species: Species, straw: u32, thins: bool, a: Option<&Cells>, b: Option<&Cells>, world_voxel_m: f64, emission: bool) -> Result<Built> {
-    let plain = a.is_none();
-    let first = b.or(a).context("a model of nothing")?;
-    for c in [a, b].into_iter().flatten() {
+/// **Build a grown plant's model** from its states' sides (FINE-PLANTS-4: a plain model one,
+/// a change chain's up to [`STATES`], oldest first; `None` a state of nothing): the union of
+/// their chains, each voxel's colour tuple (its colour key in each state) and state bits, every
+/// look's rows (a row a state a tuple).
+fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], world_voxel_m: f64, emission: bool) -> Result<Built> {
+    ensure!(!sides.is_empty() && sides.len() <= STATES, "a model of {} states", sides.len());
+    let states = sides.len();
+    let first = sides.iter().flatten().next().copied().context("a model of nothing")?;
+    for c in sides.iter().flatten() {
         ensure!(c.per_world == first.per_world && c.voxel_m == first.voxel_m, "a change between models of two grids");
     }
     let per = first.per_world.max(1);
     let levels = (u32::from(per).ilog2() + 1) as usize;
-    // The colour keys of both sides, one list.
+    // The colour keys of every side, one list.
     let mut cks: Vec<Ck> = Vec::new();
     let mut ck_of: FxHashMap<Ck, u16> = FxHashMap::default();
     let mut key = |ck: Ck| -> u16 {
@@ -533,29 +578,34 @@ fn build(species: Species, straw: u32, thins: bool, a: Option<&Cells>, b: Option
             (cks.len() - 1) as u16
         })
     };
-    let side = |c: Option<&Cells>, key: &mut dyn FnMut(Ck) -> u16| {
-        c.map(|c| {
-            let list: Vec<_> = c.cells.iter().map(|&(p, ck, thin)| (p, key(ck), thin)).collect();
-            chain(list.into_iter(), levels)
+    let chains: Vec<Option<Chain>> = sides
+        .iter()
+        .map(|c| {
+            c.map(|c| {
+                let list: Vec<_> = c.cells.iter().map(|&(p, ck, thin)| (p, key(ck), thin)).collect();
+                chain(list.into_iter(), levels)
+            })
         })
-    };
-    let ca = side(a, &mut key);
-    let cb = side(b, &mut key);
+        .collect();
     ensure!(cks.len() < 4095, "{} colour keys", cks.len());
-    // The colour pairs: a plain model's are its keys, twice.
-    let mut pairs: Vec<(Option<u16>, Option<u16>)> = Vec::new();
-    let mut pair_of: FxHashMap<(Option<u16>, Option<u16>), u16> = FxHashMap::default();
-    if plain {
-        pairs.extend((0..cks.len() as u16).map(|k| (Some(k), Some(k))));
-        pair_of.extend(pairs.iter().enumerate().map(|(i, &p)| (p, i as u16)));
+    // The colour tuples: a key (or none) a state; a plain model's are its keys.
+    type Tuple = [Option<u16>; STATES];
+    let mut tuples: Vec<Tuple> = Vec::new();
+    let mut tuple_of: FxHashMap<Tuple, u16> = FxHashMap::default();
+    if states == 1 {
+        for k in 0..cks.len() as u16 {
+            let mut t: Tuple = [None; STATES];
+            t[0] = Some(k);
+            tuple_of.insert(t, k);
+            tuples.push(t);
+        }
     }
     let unit = (f64::from(first.voxel_m) * f64::from(per) / world_voxel_m) as f32;
     let anchor = [-0.5f32, 0.0, -0.5];
     let mut out = Vec::with_capacity(levels);
     for k in 0..levels {
-        let ga = ca.as_ref().map(|c| (&c.grids[k], &c.drawn[k]));
-        let gb = cb.as_ref().map(|c| (&c.grids[k], &c.drawn[k]));
-        let boxes: Vec<_> = [ga, gb].into_iter().flatten().filter(|g| !g.0.cover.is_empty()).map(|g| (g.0.min, g.0.dims)).collect();
+        let grids: Vec<Option<(&Grid, &Vec<bool>)>> = chains.iter().map(|c| c.as_ref().map(|c| (&c.grids[k], &c.drawn[k]))).collect();
+        let boxes: Vec<_> = grids.iter().flatten().filter(|g| !g.0.cover.is_empty()).map(|g| (g.0.min, g.0.dims)).collect();
         let size = (1u32 << k) as f32 / f32::from(per) * unit;
         let Some(lo) = (0..3).map(|ax| boxes.iter().map(|b| b.0[ax]).min()).collect::<Option<Vec<_>>>() else {
             out.push(Level { size, origin: [0.0; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
@@ -566,48 +616,59 @@ fn build(species: Species, straw: u32, thins: bool, a: Option<&Cells>, b: Option
         let n = dims.iter().map(|&d| d as usize).product();
         let mut g = Grid { min: [lo[0], lo[1], lo[2]], dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
         let mut drawn = vec![false; n];
-        let mut part = vec![0u8; n];
+        let mut mask = vec![0u8; n];
         let at = |side: Option<(&Grid, &Vec<bool>)>, p: [i32; 3]| side.and_then(|(sg, sd)| sg.index(p).filter(|&j| sd[j]).map(|j| (sg.colour[j], sg.bone[j])));
         for i in 0..n {
             let p = g.voxel(i);
-            let (va, vb) = (at(ga, p), at(gb, p));
-            if va.is_none() && vb.is_none() {
+            let mut tuple: Tuple = [None; STATES];
+            let mut bits = 0u8;
+            let mut bone = None;
+            for (s, side) in grids.iter().enumerate() {
+                if let Some(v) = at(*side, p) {
+                    tuple[s] = Some(v.0);
+                    bits |= 1 << s;
+                    bone = Some(v.1);
+                }
+            }
+            if bits == 0 {
                 continue;
             }
-            let pair = (va.map(|v| v.0), vb.map(|v| v.0));
-            let next = pairs.len() as u16;
-            let index = *pair_of.entry(pair).or_insert(next);
+            // The last state's bit repeated up to [`STATES`]: a voxel every state holds reads
+            // [`ALL_STATES`].
+            if bits >> (states - 1) & 1 == 1 {
+                bits |= ALL_STATES & !((1 << states) - 1);
+            }
+            let next = tuples.len() as u16;
+            let index = *tuple_of.entry(tuple).or_insert(next);
             if index == next {
-                pairs.push(pair);
+                tuples.push(tuple);
             }
             drawn[i] = true;
             g.cover[i] = 1.0;
             g.colour[i] = index;
-            g.bone[i] = vb.or(va).map_or(0, |v| v.1);
-            part[i] = match (va.is_some(), vb.is_some()) {
-                (true, false) => 2,
-                (false, true) if !plain => 1,
-                _ => 0,
-            };
+            g.bone[i] = bone.unwrap_or(0);
+            mask[i] = bits;
         }
-        ensure!(pairs.len() < 4096, "{} colour pairs", pairs.len());
-        let faces = faces(&g, &drawn, &part, thins, k as u32, per)?;
+        ensure!(tuples.len() < 4096, "{} colour tuples", tuples.len());
+        let faces = faces(&g, &drawn, &mask, thins, k as u32, per)?;
         let origin = [0, 1, 2].map(|ax| (anchor[ax] + lo[ax] as f32 * (1u32 << k) as f32 / f32::from(per)) * unit);
         out.push(Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() });
     }
-    // Every look's rows: each pair's leaving colour, then its arriving one.
+    // Every look's rows: each tuple's colour in each state (a state without the voxel takes the
+    // nearest state's that has it, earlier first).
     let looks = Looks::of(species, straw);
     let colours: Vec<Vec<Colour>> = (0..looks.count()).map(|b| cks.iter().map(|&ck| colour_of(species, ck, &looks, b, straw, emission)).collect()).collect();
-    let mut palette = Vec::with_capacity(looks.count() * pairs.len() * 2);
+    let mut palette = Vec::with_capacity(looks.count() * tuples.len() * states);
     for row in &colours {
-        for &(from, to) in &pairs {
-            let (f, t) = (from.or(to).unwrap_or(0), to.or(from).unwrap_or(0));
-            palette.push(row[usize::from(f)]);
-            palette.push(row[usize::from(t)]);
+        for t in &tuples {
+            for s in 0..states {
+                let ck = t[s].or_else(|| t[..s].iter().rev().flatten().next().copied()).or_else(|| t[s..states].iter().flatten().next().copied()).unwrap_or(0);
+                palette.push(row[usize::from(ck)]);
+            }
         }
     }
     // Its sphere and top (every level's boxes), and the ranks' top and reach (the finest
-    // voxels' middles of both sides).
+    // voxels' middles of every side).
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for l in out.iter().filter(|l| l.voxels > 0) {
         for ax in 0..3 {
@@ -624,17 +685,18 @@ fn build(species: Species, straw: u32, thins: bool, a: Option<&Cells>, b: Option
     let model_top = out.first().map_or(0.0, |l| l.origin[1] + l.dims[1] as f32 * l.size);
     let (mut top, mut reach) = (0.0f32, 0.0f32);
     let fine = 1.0 / f32::from(per);
-    for c in [a, b].into_iter().flatten() {
+    for c in sides.iter().flatten() {
         for &(p, _, _) in &c.cells {
             let m = p.map(|v| (v as f32 + 0.5) * fine);
             top = top.max(m[1] * unit);
             reach = reach.max(((m[0] - 0.5).powi(2) + (m[2] - 0.5).powi(2)).sqrt() * unit);
         }
     }
-    let name = format!("{}{}", species.name(), if plain { "" } else { " change" });
+    let name = format!("{}{}", species.name(), if states == 1 { "" } else { " change" });
     Ok(Built {
         model: Model { name, finest: fine * unit, rigged: false, levels: out, palette, centre, radius, top: model_top },
-        pairs: pairs.len(),
+        tuples: tuples.len(),
+        states,
         looks,
         top,
         reach,
@@ -689,19 +751,31 @@ impl Drawn {
     }
 }
 
-/// A change under way: what it leaves and reaches (`None`: nothing), since when, its model.
-#[derive(Clone, Copy, Debug)]
-struct Change {
-    from: Option<Drawn>,
-    to: Option<Drawn>,
+/// **FINE-PLANTS-4: a state of a stand's change chain**: what it shows (`None`: nothing) and
+/// when the change into it began (the chain's first: long since).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Link {
+    drawn: Option<Drawn>,
     t0: f64,
-    key: Key,
 }
 
+const NO_LINK: Link = Link { drawn: None, t0: f64::NEG_INFINITY };
+
+/// **A stand drawn fine** (FINE-PLANTS-4): its **change chain**, oldest first: the first state
+/// stands, and each later one is a change begun at its `t0` and layered over the ones before
+/// (`rcore_fine.wgsl`'s `fineGrowScale`), so a change that comes while others play aims at the
+/// stand's current state and takes each voxel from where it is. A state leaves the chain's front
+/// once the change after it is over (its voxels and colours no longer show anything of it).
 #[derive(Clone, Copy, Debug)]
 struct Track {
-    shown: Drawn,
-    change: Option<Change>,
+    links: [Link; STATES],
+    n: usize,
+    /// The newest state the stand wants and its chain does not hold yet (it joins once there is
+    /// room and its model is in a slot).
+    pending: Option<Option<Drawn>>,
+    /// The chain model asked for a pending state, and that state (it joins when its model is
+    /// built, if no newer one's is by then).
+    asked: Option<(Key, Option<Drawn>)>,
     place: crate::sink::gpu::voxel::PlantSlot,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
@@ -732,8 +806,61 @@ impl Hand {
 }
 
 impl Track {
-    fn key(&self) -> Key {
-        self.change.map_or(Key::One(self.shown.req), |c| c.key)
+    fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
+        let mut all = [NO_LINK; STATES];
+        all[..links.len()].copy_from_slice(links);
+        Track { links: all, n: links.len(), pending: None, asked: None, place, hand }
+    }
+
+    fn chain(&self) -> &[Link] {
+        &self.links[..self.n]
+    }
+
+    /// What its newest state shows.
+    fn last(&self) -> Option<Drawn> {
+        self.links[self.n - 1].drawn
+    }
+
+    /// The model its chain draws, with `extra` joined at its end (`None`: nothing to draw).
+    fn key_with(&self, extra: Option<Option<Drawn>>) -> Option<(Key, [u8; STATES])> {
+        let mut reqs: [Option<Req>; STATES] = [None; STATES];
+        let mut n = 0;
+        for l in self.chain().iter().map(|l| l.drawn).chain(extra) {
+            if n == STATES {
+                return None;
+            }
+            reqs[n] = l.map(|d| d.req);
+            n += 1;
+        }
+        Key::of(&reqs[..n])
+    }
+
+    fn key(&self) -> Option<Key> {
+        self.key_with(None).map(|k| k.0)
+    }
+
+    /// The states whose change is over by `now` leave the chain's front, but for its newest.
+    fn expire(&mut self, now: f64, landed: f64) {
+        while self.n > 1 && now - self.links[1].t0 >= landed {
+            self.links.copy_within(1..self.n, 0);
+            self.n -= 1;
+            self.links[self.n] = NO_LINK;
+        }
+    }
+
+    /// `to` joins its chain, its change beginning at `t0`.
+    fn join(&mut self, to: Option<Drawn>, t0: f64) {
+        self.links[self.n] = Link { drawn: to, t0 };
+        self.n += 1;
+        if self.pending == Some(to) {
+            self.pending = None;
+        }
+        self.asked = None;
+    }
+
+    /// Whether it shows nothing and nothing is under way (a stand gone that has shrunk out).
+    fn spent(&self, now: f64, landed: f64) -> bool {
+        self.last().is_none() && (self.n == 1 || now - self.links[self.n - 1].t0 >= landed) && self.pending.is_none_or(|p| p.is_none())
     }
 }
 
@@ -1003,8 +1130,10 @@ impl FinePlants {
     }
 
     /// **One frame's step**: `list` the fine stands this frame (each with what it draws), `now`
-    /// the frame clock. Changes land, start (their models built and slotted) or wait; a stand
-    /// gone shrinks out; a stand first seen after the first list grows in.
+    /// the frame clock. FINE-PLANTS-4: each stand's change chain moves on ([`Self::advance`]):
+    /// a newer state joins as soon as its model is in a slot (a newer one replaces any still
+    /// waiting), the states whose change is over leave; a stand gone shrinks out; a stand first
+    /// seen after the first list grows in.
     ///
     /// FINE-PLANTS-2: `near` says whether a stand shows a level finer than the world's voxel
     /// (its second argument: whether it is drawn fine now, for the hysteresis). Only those are
@@ -1032,7 +1161,7 @@ impl FinePlants {
         let landed = self.timing.landed();
         let mut here: FxHashSet<u64> = FxHashSet::default();
         // The models drawn now first, so no slot a stand still draws is taken below.
-        let keys: Vec<Key> = self.stands.values().map(Track::key).collect();
+        let keys: Vec<Key> = self.stands.values().filter_map(Track::key).collect();
         for k in keys {
             let _ = self.want(k);
         }
@@ -1051,7 +1180,8 @@ impl FinePlants {
                 if let Some(mut t) = self.stands.get(&s.stand).copied() {
                     t.place = *s;
                     t.hand = t.hand.toward(0.0, now, hand_s);
-                    if !self.land(&mut t, now, landed) || (t.hand.to == 0.0 && now - t.hand.t0 >= f64::from(hand_s)) {
+                    let gone = !self.advance(&mut t, Some(target), now);
+                    if gone || (t.hand.to == 0.0 && now - t.hand.t0 >= f64::from(hand_s)) {
                         self.stands.remove(&s.stand);
                     } else {
                         self.stands.insert(s.stand, t);
@@ -1062,13 +1192,15 @@ impl FinePlants {
             match self.stands.get(&s.stand).copied() {
                 None => {
                     let born = self.born_at.get(&s.stand).copied().filter(|&t0| now - t0 < landed);
-                    let key = if born.is_some() { Key::Change(None, Some(target.req)) } else { Key::One(target.req) };
-                    if self.want(key).is_some() {
-                        let change = born.map(|t0| Change { from: None, to: Some(target), t0, key });
-                        // The first list's stands are fine from their first frame; any later one
-                        // hands over from its coarse cells.
-                        let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
-                        self.stands.insert(s.stand, Track { shown: target, change, place: *s, hand });
+                    // The first list's stands are fine from their first frame; any later one
+                    // hands over from its coarse cells.
+                    let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
+                    let t = match born {
+                        Some(t0) => Track::new(&[NO_LINK, Link { drawn: Some(target), t0 }], *s, hand),
+                        None => Track::new(&[Link { drawn: Some(target), t0: f64::NEG_INFINITY }], *s, hand),
+                    };
+                    if t.key().is_some_and(|k| self.want(k).is_some()) {
+                        self.stands.insert(s.stand, t);
                         self.born_at.remove(&s.stand);
                     } else {
                         waiting += 1;
@@ -1077,57 +1209,36 @@ impl FinePlants {
                 Some(mut t) => {
                     t.place = *s;
                     t.hand = t.hand.toward(1.0, now, hand_s);
-                    if !self.land(&mut t, now, landed) {
-                        // Shrunk out and back (a stand gone and returned): it grows in afresh.
+                    if self.advance(&mut t, Some(target), now) {
+                        self.stands.insert(s.stand, t);
+                    } else {
                         self.stands.remove(&s.stand);
-                        self.known.remove(&s.stand);
-                        continue;
                     }
-                    if t.change.is_none() && target != t.shown {
-                        let key = if target.req != t.shown.req { Key::Change(Some(t.shown.req), Some(target.req)) } else { Key::One(target.req) };
-                        if self.want(key).is_some() {
-                            t.change = Some(Change { from: Some(t.shown), to: Some(target), t0: now, key });
-                            // Its own model, built by the time the change lands.
-                            let _ = self.want(Key::One(target.req));
-                        }
-                    }
-                    self.stands.insert(s.stand, t);
                 }
             }
         }
+        self.known.extend(here.iter().copied());
         if self.first {
-            self.known.extend(here.iter().copied());
             self.first = list.is_empty();
-        } else {
-            self.known.extend(here.iter().copied());
         }
         self.born_at.retain(|id, _| here.contains(id));
         // The stands gone: each shrinks out, then is dropped.
         let gone: Vec<u64> = self.stands.keys().copied().filter(|id| !here.contains(id)).collect();
         for id in gone {
             let mut t = self.stands[&id];
-            if !self.land(&mut t, now, landed) {
+            if self.advance(&mut t, None, now) && !t.spent(now, landed) {
+                self.stands.insert(id, t);
+            } else {
                 self.stands.remove(&id);
                 self.known.remove(&id);
-                continue;
             }
-            if t.change.is_none() {
-                let key = Key::Change(Some(t.shown.req), None);
-                if self.want(key).is_some() {
-                    t.change = Some(Change { from: Some(t.shown), to: None, t0: now, key });
-                } else if matches!(self.models.get(&key).map(|e| &e.state), Some(State::Failed)) {
-                    self.stands.remove(&id);
-                    continue;
-                }
-            }
-            self.stands.insert(id, t);
         }
         self.let_go();
         self.trim();
         let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
         self.stats = Stats {
             drawn: self.stands.len(),
-            changing: self.stands.values().filter(|t| t.change.is_some()).count(),
+            changing: self.stands.values().filter(|t| t.n > 1).count(),
             waiting,
             built: ready,
             pending: self.models.values().filter(|e| matches!(e.state, State::Pending)).count(),
@@ -1141,17 +1252,76 @@ impl FinePlants {
         };
     }
 
-    /// A change of `t` landed by `now` ends, once the model it reaches is in a slot (until then
-    /// its change model goes on showing where it landed). `false`: it shrank out to nothing.
-    fn land(&mut self, t: &mut Track, now: f64, landed: f64) -> bool {
-        let Some(c) = t.change else { return true };
-        if now - c.t0 < landed {
+    /// Whether model `key` is built (or failed): `Some(true)` built, `Some(false)` failed,
+    /// `None` being built or never asked.
+    fn built(&self, key: &Key) -> Option<bool> {
+        match self.models.get(key)?.state {
+            State::Ready(_) => Some(true),
+            State::Failed => Some(false),
+            State::Pending => None,
+        }
+    }
+
+    /// **FINE-PLANTS-4: a stand's chain moves on** toward `want` (what it shows now; `None`:
+    /// gone): the states whose change is over leave its front; a state it does not hold yet
+    /// becomes its pending one (replacing any older) and joins, its change beginning now, once
+    /// the chain has room and the model of the chain with it is in a slot. A full chain waits
+    /// for its oldest change to end; the last free place waits a third of a change's length
+    /// after the newest began, so changes that come faster than that share the chain's places
+    /// rather than filling it (they join at most a third of a change late). One chain model is
+    /// built for a stand at a time: one asked for an older state joins when it lands, if none
+    /// for the newest is built by then. `false`: a gone stand whose model cannot be built (it
+    /// is dropped).
+    fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) -> bool {
+        let landed = self.timing.landed();
+        t.expire(now, landed);
+        if t.last() == want {
+            t.pending = None;
+            t.asked = None;
             return true;
         }
-        let Some(to) = c.to else { return false };
-        if self.want(Key::One(to.req)).is_some() {
-            t.shown = to;
-            t.change = None;
+        t.pending = Some(want);
+        let room = STATES - t.n;
+        let gap = landed / (STATES - 1) as f64;
+        if room == 0 || (room == 1 && now - t.links[t.n - 1].t0 < gap) {
+            return true;
+        }
+        let Some((newest, _)) = t.key_with(Some(want)) else { return true };
+        match self.built(&newest) {
+            Some(true) => {
+                if self.want(newest).is_some() {
+                    t.join(want, now);
+                }
+                return true;
+            }
+            Some(false) => {
+                // It cannot be built: the stand shows what it does (one gone is dropped).
+                t.pending = None;
+                t.asked = None;
+                return want.is_some();
+            }
+            None => {}
+        }
+        if let Some((k, to)) = t.asked {
+            match self.built(&k) {
+                // Still building: the stand waits for it.
+                None if self.models.contains_key(&k) => {
+                    let _ = self.want(k);
+                    return true;
+                }
+                Some(true) if t.key_with(Some(to)).map(|x| x.0) == Some(k) => {
+                    if self.want(k).is_some() {
+                        t.join(to, now);
+                    }
+                    return true;
+                }
+                _ => t.asked = None,
+            }
+        }
+        if self.want(newest).is_some() {
+            t.join(want, now);
+        } else {
+            t.asked = Some((newest, want));
         }
         true
     }
@@ -1160,11 +1330,9 @@ impl FinePlants {
     /// device's model buffers hold only what is drawn (the model stays built in the cache, and
     /// is slotted and put again if a stand asks for it).
     fn let_go(&mut self) {
-        // A changing stand's own model is kept for when its change lands.
-        let landing: FxHashSet<Key> = self.stands.values().filter_map(|t| t.change?.to).map(|d| Key::One(d.req)).collect();
         for i in 0..self.slots.len() {
             let Some(key) = self.slots[i] else { continue };
-            let idle = !landing.contains(&key) && self.models.get(&key).is_none_or(|e| e.used < self.frame);
+            let idle = self.models.get(&key).is_none_or(|e| e.used < self.frame);
             if idle {
                 self.slots[i] = None;
                 if let Some(e) = self.models.get_mut(&key) {
@@ -1226,23 +1394,38 @@ impl FinePlants {
 
     /// The fine pass's instances this frame: each stand at its slot's model (`first`: the first
     /// plant slot's index in the pass), placed and swaying as its coarse plant (`turn`: turned by
-    /// its quarter), with its change; `glow` what a stand's glow is multiplied by this frame
-    /// (FINE-PLANTS-2: a glowcap's candle, by its stand and species).
+    /// its quarter), with its change chain; `glow` what a stand's glow is multiplied by this
+    /// frame (FINE-PLANTS-2: a glowcap's candle, by its stand and species).
+    ///
+    /// FINE-PLANTS-4: each state's colour share is layered as its voxels are: each change's look
+    /// fades in over `[light] colour_fade_s` from its start over the mix of the ones before it.
     pub fn instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: &dyn Fn(u64, Species) -> f32) -> Vec<FineInstance> {
         let mut out: Vec<FineInstance> = Vec::with_capacity(self.stands.len());
         for (&id, t) in &self.stands {
-            let Some(e) = self.models.get(&t.key()) else { continue };
+            let Some((key, ms)) = t.key_with(None) else { continue };
+            let Some(e) = self.models.get(&key) else { continue };
             let (State::Ready(b), Some(slot)) = (&e.state, e.slot) else { continue };
-            let (from, to, since, share) = match t.change {
-                Some(c) => {
-                    let from = c.from.or(c.to).unwrap_or(t.shown);
-                    let to = c.to.or(c.from).unwrap_or(t.shown);
-                    let since = (now - c.t0).max(0.0);
-                    let share = if self.timing.colour_fade_s > 0.0 { (since / f64::from(self.timing.colour_fade_s)).min(1.0) } else { 1.0 };
-                    (from, to, since as f32, share as f32)
+            let chain = t.chain();
+            let Some(any) = chain.iter().find_map(|l| l.drawn) else { continue };
+            let mut states = [MorphState::default(); STATES];
+            let mut weights = [0.0f32; STATES];
+            weights[0] = 1.0;
+            for (k, l) in chain.iter().enumerate() {
+                // A state of nothing shows its neighbour's look (no voxel is in it).
+                let d = l.drawn.or_else(|| chain[..k].iter().rev().find_map(|x| x.drawn)).unwrap_or(any);
+                let since = if k == 0 { 1.0e6 } else { (now - l.t0).max(0.0) };
+                if k > 0 {
+                    let share = if self.timing.colour_fade_s > 0.0 { (since / f64::from(self.timing.colour_fade_s)).min(1.0) as f32 } else { 1.0 };
+                    for w in &mut weights[..k] {
+                        *w *= 1.0 - share;
+                    }
+                    weights[k] = share;
                 }
-                None => (t.shown, t.shown, 1.0e6, 1.0),
-            };
+                states[k] = MorphState { look: b.look_row(d.look, d.accent), weight: 0.0, model_state: ms[k], fill: d.fill, since: since as f32 };
+            }
+            for (s, w) in states.iter_mut().zip(weights) {
+                s.weight = w;
+            }
             let quarter = if turn { model::plant_quarter(id) } else { 0 };
             let p = t.place;
             out.push(FineInstance {
@@ -1255,12 +1438,9 @@ impl FinePlants {
                     exponent,
                     top: p.top as f32,
                     morph: PlantMorph {
-                        look: b.look_row(to.look, to.accent),
-                        from_look: b.look_row(from.look, from.accent),
-                        colour_share: share,
-                        since,
-                        fill: to.fill,
-                        from_fill: from.fill,
+                        states,
+                        count: chain.len() as u8,
+                        stride: b.states as u8,
                         thins: b.thins,
                         id,
                         top: b.top,
@@ -1290,9 +1470,22 @@ mod tests {
         colour_cells(&cells, None, 32, 16, 0.125 / 16.0, true)
     }
 
-    /// The parts (0 stays, 1 arrives, 2 leaves) of every face of level `k` by its voxel.
+    /// The part (0 stays, 1 arrives, 2 leaves) of every face of level `k` of a change between
+    /// two states, by its voxel (FINE-PLANTS-4: from its state bits).
     fn parts(b: &Built, k: usize) -> Vec<([u32; 3], u32)> {
-        b.model.levels[k].faces.iter().map(|f| (cubarium_gpu::fine::word_voxel(f[0]), (f[1] >> 28) & 3)).collect()
+        b.model.levels[k]
+            .faces
+            .iter()
+            .map(|f| {
+                let part = match (f[1] >> 28) & 0xF {
+                    0xF => 0,
+                    0xE => 1,
+                    0x1 => 2,
+                    m => panic!("state bits {m:#x} in a change of two"),
+                };
+                (cubarium_gpu::fine::word_voxel(f[0]), part)
+            })
+            .collect()
     }
 
     #[test]
@@ -1301,7 +1494,7 @@ mod tests {
         // drops the stem's lowest finest row.
         let stem: Vec<_> = (0..16).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
         let grown: Vec<_> = (1..32).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
-        let b = build(Species::Siphonreed, 0, true, Some(&cells(&stem)), Some(&cells(&grown)), 0.125, false).unwrap();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&stem)), Some(&cells(&grown))], 0.125, false).unwrap();
         let level0 = parts(&b, 0);
         assert!(level0.iter().any(|&(v, p)| v[1] >= 16 && p == 1), "the new voxels arrive");
         assert!(level0.iter().all(|&(v, p)| v[1] < 16 || p == 1), "nothing above the old top stays or leaves");
@@ -1313,13 +1506,14 @@ mod tests {
         assert!(world.iter().any(|&(_, p)| p == 1) && world.iter().any(|&(_, p)| p == 0));
         // A face between the staying stem and the arriving cell above it is kept, so the
         // stem's top shows while the cell grows in.
-        assert!(b.model.levels[0].faces.iter().any(|f| (f[1] >> 27) & 1 == 1 && (f[1] >> 28) & 3 == 0));
+        assert!(b.model.levels[0].faces.iter().any(|f| (f[1] >> 27) & 1 == 1 && (f[1] >> 28) & 0xF == 0xF));
     }
 
     #[test]
-    fn a_plain_model_names_each_colour_twice_and_every_look_has_its_rows() {
-        let b = build(Species::Bloomcrown, 0x00AA_BB66, false, None, Some(&cells(&[([0, 0, 0], Tag::Trunk), ([0, 20, 0], Tag::Foliage(1))])), 0.125, true).unwrap();
-        assert_eq!(b.model.palette.len(), b.looks.count() * 2 * b.pairs);
+    fn a_plain_model_names_each_colour_once_and_every_look_has_its_rows() {
+        let b = build(Species::Bloomcrown, 0x00AA_BB66, false, &[Some(&cells(&[([0, 0, 0], Tag::Trunk), ([0, 20, 0], Tag::Foliage(1))]))], 0.125, true).unwrap();
+        assert_eq!(b.states, 1);
+        assert_eq!(b.model.palette.len(), b.looks.count() * b.tuples);
         let looks = Looks::of(Species::Bloomcrown, 0x00AA_BB66);
         let mut seen = FxHashSet::default();
         for wilt in 0..model::WILT_LEVELS {
@@ -1332,7 +1526,7 @@ mod tests {
             }
         }
         // Wilted foliage is not turgid foliage; the trunk takes no wilt.
-        let row = |look: u8, pair: usize| b.model.palette[b.look_row(look, false) as usize + 2 * pair + 1].base;
+        let row = |look: u8, tuple: usize| b.model.palette[b.look_row(look, false) as usize + tuple].base;
         let (trunk, leaf) = (0, 1);
         assert_ne!(row(0, leaf), row(model::WILT_LEVELS - 1, leaf));
         assert_eq!(row(0, trunk), row(model::WILT_LEVELS - 1, trunk));
@@ -1343,7 +1537,7 @@ mod tests {
         // Two world voxels of foliage side by side: the face between them is kept and names
         // the layer beyond; within one world voxel no inner face is kept.
         let two: Vec<_> = (0..32).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| ([x, y, z], Tag::Foliage(0))))).collect();
-        let b = build(Species::Siphonreed, 0, true, None, Some(&cells(&two)), 0.125, false).unwrap();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&two))], 0.125, false).unwrap();
         let inner: Vec<_> = b.model.levels[0].faces.iter().filter(|f| (f[1] >> 26) & 1 == 1).collect();
         assert!(!inner.is_empty());
         for f in &inner {
@@ -1371,22 +1565,21 @@ mod tests {
 
     fn plants(slots: usize) -> FinePlants {
         let builder: Builder = Arc::new(|k: &Key| {
-            let step = |r: &Option<Req>| r.map_or(0, |r| i32::from(r.shape.step));
-            let (a, b) = match k {
-                Key::One(r) => (None, Some(*r)),
-                Key::Change(a, b) => (*a, *b),
+            let reqs: Vec<Option<Req>> = match k {
+                Key::One(r) => vec![Some(*r)],
+                Key::Chain(r, n) => r[..usize::from(*n)].to_vec(),
             };
             let col = |n: i32| -> Vec<([i32; 3], Tag)> { (0..n).map(|y| ([0, y, 0], Tag::Trunk)).collect() };
-            let ca = a.map(|_| cells(&col(1 + step(&a))));
-            let cb = b.map(|_| cells(&col(1 + step(&b))));
-            build(Species::Siphonreed, 0, true, ca.as_ref(), cb.as_ref(), 0.125, false)
+            let sides: Vec<Option<Cells>> = reqs.iter().map(|r| r.map(|r| cells(&col(1 + i32::from(r.shape.step))))).collect();
+            let sides: Vec<Option<&Cells>> = sides.iter().map(Option::as_ref).collect();
+            build(Species::Siphonreed, 0, true, &sides, 0.125, false)
         });
         FinePlants::with_builder(builder, slots, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, centre_out: false, hand_s: 0.4 })
     }
 
     fn since(p: &FinePlants, now: f64) -> Vec<(u64, f32)> {
         p.instances(0, 2.0, false, now, &|_, _| 1.0).iter().map(|i| match i.place {
-            FinePlace::Grown { morph, .. } => (i.key & !(1 << 63), morph.since),
+            FinePlace::Grown { morph, .. } => (i.key & !(1 << 63), morph.newest().since),
             _ => unreachable!(),
         }).collect()
     }
@@ -1521,5 +1714,83 @@ mod tests {
         assert!(h > 0.0 && h < 1.0, "{h}");
         p.step(&[slot(1, draw(0)), slot(2, draw(1))], 2.5, &far2);
         assert_eq!(p.stats.drawn, 1, "let go once handed back");
+    }
+
+    /// FINE-PLANTS-4: a chain's model names each distinct shape once, in the order the chain
+    /// first shows it, and each state its shape's place; a chain of one shape is that shape's
+    /// plain model, and one of nothing alone draws nothing.
+    #[test]
+    fn a_chain_names_each_shape_once_in_the_order_it_first_shows() {
+        let (a, b) = (Some(Req::of(&draw(0))), Some(Req::of(&draw(1))));
+        assert_eq!(Key::of(&[a]).map(|k| k.0), Some(Key::One(a.unwrap())));
+        assert_eq!(Key::of(&[None]), None);
+        let (key, ms) = Key::of(&[a, b, a]).unwrap();
+        assert_eq!(key, Key::Chain([a, b, None, None], 2));
+        assert_eq!(&ms[..3], &[0, 1, 0]);
+        let (key, ms) = Key::of(&[None, a]).unwrap();
+        assert_eq!(key, Key::Chain([None, a, None, None], 2));
+        assert_eq!(&ms[..2], &[0, 1]);
+    }
+
+    /// FINE-PLANTS-4: a change that comes while another plays joins the chain at once (it does
+    /// not wait for the one before to land), and the chain gives its front back once a change
+    /// after it is over.
+    #[test]
+    fn a_change_under_way_is_joined_at_once_and_the_chain_empties_as_changes_end() {
+        let mut p = plants(8);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        p.step(&[slot(1, draw(1))], 1.0, &|_, _| true);
+        p.step(&[slot(1, draw(2))], 1.3, &|_, _| true);
+        assert_eq!(p.stands[&1].n, 3, "both changes in the chain");
+        assert_eq!(p.stands[&1].last().map(|d| d.req.shape.step), Some(2), "aiming at the newest");
+        assert_eq!(since(&p, 1.5), vec![(1, 0.2)], "the newest change from when it joined");
+        // The first change is over at 3.0 (the timing's 2 s): its state before leaves.
+        p.step(&[slot(1, draw(2))], 3.1, &|_, _| true);
+        assert_eq!(p.stands[&1].n, 2);
+        p.step(&[slot(1, draw(2))], 3.4, &|_, _| true);
+        assert_eq!((p.stands[&1].n, p.stats.changing), (1, 0), "both over: it stands as it is");
+    }
+
+    /// FINE-PLANTS-4: changes faster than a third of a change's length share the chain's last
+    /// place: the newest waiting replaces any older one, and joins once the gap has passed; a
+    /// full chain waits for its oldest change to end.
+    #[test]
+    fn a_newer_state_replaces_one_waiting_and_a_full_chain_waits() {
+        let mut p = plants(8);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        p.step(&[slot(1, draw(1))], 1.0, &|_, _| true);
+        p.step(&[slot(1, draw(2))], 1.1, &|_, _| true);
+        assert_eq!(p.stands[&1].n, 3);
+        // One place left, and the last change began 0.1 s ago (the gap is 2/3 s): it waits.
+        p.step(&[slot(1, draw(3))], 1.2, &|_, _| true);
+        p.step(&[slot(1, draw(4))], 1.3, &|_, _| true);
+        assert_eq!(p.stands[&1].n, 3, "waiting");
+        p.step(&[slot(1, draw(4))], 1.8, &|_, _| true);
+        let t = p.stands[&1];
+        assert_eq!(t.n, 4);
+        assert_eq!(t.last().map(|d| d.req.shape.step), Some(4), "the newest joined, not the one it replaced");
+        // Full: a fifth waits until the oldest change (begun 1.0) ends at 3.0.
+        p.step(&[slot(1, draw(5))], 2.0, &|_, _| true);
+        assert_eq!(p.stands[&1].last().map(|d| d.req.shape.step), Some(4));
+        p.step(&[slot(1, draw(5))], 3.05, &|_, _| true);
+        assert_eq!(p.stands[&1].last().map(|d| d.req.shape.step), Some(5), "joined once a place came free");
+    }
+
+    /// FINE-PLANTS-4: the colours' shares are layered as the changes are: each newer state
+    /// fades in over the colour fade from its start, the older ones' shares shrink by it, and
+    /// they always sum to one.
+    #[test]
+    fn each_newer_states_colour_fades_in_over_the_mix_before_it() {
+        let mut p = plants(8);
+        let looked = |look: u8| FineDraw { look, ..draw(0) };
+        p.step(&[slot(1, looked(0))], 0.0, &|_, _| true);
+        p.step(&[slot(1, looked(1))], 1.0, &|_, _| true);
+        p.step(&[slot(1, looked(2))], 1.5, &|_, _| true);
+        let FinePlace::Grown { morph, .. } = p.instances(0, 2.0, false, 2.0, &|_, _| 1.0)[0].place else { unreachable!() };
+        assert_eq!((morph.count, morph.stride), (3, 1), "a look's change needs no other model");
+        let w: Vec<f32> = morph.states[..3].iter().map(|s| s.weight).collect();
+        // Colour fade 2 s: the second state half in at 2.0, the third a quarter.
+        assert!((w[2] - 0.25).abs() < 1e-5 && (w[1] - 0.5 * 0.75).abs() < 1e-5 && (w[0] - 0.5 * 0.75).abs() < 1e-5, "{w:?}");
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
     }
 }
