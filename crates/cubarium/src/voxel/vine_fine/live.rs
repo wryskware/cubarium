@@ -585,15 +585,16 @@ impl Source {
         blocks.retain(|_, (samples, _)| samples.ball);
         let mut order: Vec<_> = blocks.keys().copied().collect();
         order.sort_unstable_by_key(|&[x,y,z]| x | (y << 6) | (z << 12));
-        let mut faces = Vec::new();
-        let mut runs: Vec<OwnerRun> = Vec::new();
+        // VINE-PREP: the quads grouped by side (`k`), each side's in the cubes' order, so a
+        // copy draws only the sides that can face the eye (`render_core::vine::side_runs`);
+        // each side keeps its own owner runs.
+        let mut sides: [(Vec<[u32; 2]>, Vec<OwnerRun>); 6] = Default::default();
         for q in order {
             let (samples, (_, pick, face)) = &blocks[&q];
             let face = *face;
             let colour = samples.colour(level);
             let p = q.map(|v| v << level);
             let air: Cell = std::array::from_fn(|a| lo[a] + p[a] / 8);
-            let first = faces.len();
             let delta = |a: usize, period: i32| {
                 let mut d = pick[a] - air[a];
                 if period > 0 {
@@ -622,6 +623,7 @@ impl Source {
                     continue;
                 }
                 let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
+                let (faces, runs) = &mut sides[k];
                 // VINE-VARY: the tone takes four bits (23..27; `Tone`'s fourteen).
                 faces.push([
                     xyz | (k as u32) << 18
@@ -629,13 +631,24 @@ impl Source {
                         | colour << 23,
                     owner,
                 ]);
-            }
-            if faces.len() != first {
                 let end = faces.len() as u32;
                 if let Some(last) = runs.last_mut().filter(|last| last.face == face) {
                     last.end = end;
                 } else {
                     runs.push(OwnerRun { end, face, owner: wall.faces[&face].draw.owner });
+                }
+            }
+        }
+        let mut faces = Vec::with_capacity(sides.iter().map(|s| s.0.len()).sum());
+        let mut runs: Vec<OwnerRun> = Vec::new();
+        for (side, side_runs) in sides {
+            let base = faces.len() as u32;
+            faces.extend(side);
+            for run in side_runs {
+                let end = base + run.end;
+                match runs.last_mut() {
+                    Some(last) if last.face == run.face => last.end = end,
+                    _ => runs.push(OwnerRun { end, ..run }),
                 }
             }
         }
@@ -715,6 +728,8 @@ mod tests {
                         }
                     }
                 }
+                // VINE-PREP: grouped by side, each side's quads in the cubes' order.
+                expected.sort_by_key(|w| (w >> 18) & 7);
                 let actual: Vec<_> = s.bake(b, level).into_iter().map(|p| p[0]).collect();
                 assert_eq!(actual, expected, "brick {b:?}, level {level}");
                 let (cached, _) = s.bake_with_owners(b, level, Some(&cache));

@@ -25,7 +25,7 @@ use cubarium_gpu::{
         render_core::{
             CoreView,
             fine::px_per_voxel,
-            vine::{CopyChange, CopyDraw, Faces, Ranges},
+            vine::{CopyChange, CopyDraw, Faces, Ranges, Sides, side_bounds, side_quads},
         },
     },
 };
@@ -188,6 +188,8 @@ struct Drawn {
     layers: [Option<Faces>; 2],
     ranges: Option<Ranges>,
     weight_b: f32,
+    /// VINE-PREP: the sides it draws ([`Sides::of_brick`]).
+    sides: u8,
 }
 
 impl Drawn {
@@ -207,9 +209,10 @@ impl Drawn {
                 _ => false,
             }
             && self.weight_b == o.weight_b
+            && self.sides == o.sides
     }
     fn copy(&self) -> CopyDraw {
-        CopyDraw { origin: self.origin, lap: self.lap, layers: self.layers.clone(), ranges: self.ranges.clone(), weight_b: self.weight_b }
+        CopyDraw { origin: self.origin, lap: self.lap, layers: self.layers.clone(), ranges: self.ranges.clone(), weight_b: self.weight_b, sides: self.sides }
     }
 }
 
@@ -269,6 +272,8 @@ struct Pass {
     /// VINE-GRID: the quads held back, during a whole admission, for the copies still to
     /// come at their coarsest fine level ([`Presenter::admit_all`]).
     reserve: u64,
+    /// VINE-PREP: which sides of a brick can face this picture's eye.
+    sides: Sides,
 }
 
 /// VINE-PICK: what the watch's margins hold for; any change tests everything again.
@@ -311,6 +316,8 @@ pub struct Presenter {
     /// Keep counts after evicting a level, so a demoted copy never requests it again
     /// merely to rediscover that it cannot fit.
     costs: FxHashMap<Key, usize>,
+    /// VINE-PREP: where each side's quads start in a key's mesh (meshes grouped by side).
+    bounds: FxHashMap<Key, [u32; 7]>,
     ready: FxHashMap<Key, Faces>,
     /// Packed GPU allocations (some of the mesh sent), and those sent whole.
     allocated: FxHashSet<Key>,
@@ -349,6 +356,14 @@ pub struct Presenter {
     /// admission (waiting, set back, or cut by a cap).
     fading: FxHashSet<CopyId>,
     owed: FxHashSet<CopyId>,
+    /// VINE-PREP: copies a binding cap cut and nothing else holds back: admitted again only
+    /// with everything ([`Self::admit_all`], which a move or any change under a binding cap
+    /// runs, as before), so a still picture under a binding cap with nothing changed admits
+    /// nothing (it re-admitted every copy in view every picture, its cut copies owed).
+    cut: FxHashSet<CopyId>,
+    /// VINE-PREP: the sides the last frame's eye could see ([`Sides`]); another eye tests
+    /// the drawn copies' sides again.
+    sides_seen: Option<Sides>,
     /// This frame's copies to admit (nodes queued this frame) and copies gone from view.
     dirty: Vec<u32>,
     gone: Vec<CopyId>,
@@ -402,6 +417,13 @@ struct Visible {
     distance2: f32,
     a: u8,
     b: Option<(u8, f32)>,
+}
+
+/// VINE-PREP: `CUBARIUM_VINE_ALL_SIDES=1` draws and counts every side of every copy, as before
+/// the sides were chosen (a check that leaving out the sides facing away changes no picture).
+fn every_side() -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALL.get_or_init(|| std::env::var_os("CUBARIUM_VINE_ALL_SIDES").is_some_and(|v| v == "1"))
 }
 
 fn by_priority(visible: &mut [Visible]) {
@@ -519,6 +541,7 @@ impl Presenter {
                 if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
+                    if let Some(b) = side_bounds(&faces) { self.bounds.insert(k, b); }
                     self.ready.insert(k, faces);
                     self.loose.push(k);
                 }
@@ -560,6 +583,7 @@ impl Presenter {
             reset: false,
             demoted: false,
             reserve: 0,
+            sides: if every_side() { Sides::every() } else { Sides::of(view) },
         };
         let scan_at = std::time::Instant::now();
         self.dirty.clear();
@@ -598,7 +622,21 @@ impl Presenter {
                     self.touch(id, &ctx, true);
                 }
             }
+            // VINE-PREP: another eye: the drawn copies whose sides facing it changed are
+            // admitted again (their quads change with them).
+            if self.sides_seen != Some(pass.sides) {
+                let resided: Vec<CopyId> = self.outcomes.iter()
+                    .filter(|(_, o)| o.drawn.as_ref().is_some_and(|d| pass.sides.of_brick(d.origin) != d.sides))
+                    .map(|(id, _)| *id)
+                    .collect();
+                for (brick, lap) in resided {
+                    if let Some(&id) = self.units.get(&Unit::Brick(brick, lap)) {
+                        self.touch(id, &ctx, true);
+                    }
+                }
+            }
         }
+        self.sides_seen = Some(pass.sides);
         let scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
         if full {
             let visible = self.all_visible(source);
@@ -618,6 +656,8 @@ impl Presenter {
             // A cap that cut a copy at the last admission still decides who keeps the room:
             // once the camera moved the priorities moved with it, and once a copy changed or
             // left the room it held or wanted changed hands, so everything is admitted again.
+            // VINE-PREP: a copy the cap cut is not itself such a change ([`Self::cut`]): a
+            // still picture with nothing changed admits nothing.
             let (travel, turn) = step.unwrap();
             let binding = self.totals.demoted > 0 && (travel != 0.0 || turn != 0.0 || !visible.is_empty() || !self.gone.is_empty());
             if !binding {
@@ -729,6 +769,7 @@ impl Presenter {
             self.book.remove(&id);
             self.fading.remove(&id);
             self.owed.remove(&id);
+            self.cut.remove(&id);
             if self.outcomes.contains_key(&id) {
                 self.gone.push(id);
             }
@@ -863,6 +904,7 @@ impl Presenter {
                     self.book.remove(&cid);
                     self.fading.remove(&cid);
                     self.owed.remove(&cid);
+                    self.cut.remove(&cid);
                     if was && self.outcomes.contains_key(&cid) {
                         self.gone.push(cid);
                     }
@@ -995,6 +1037,12 @@ impl Presenter {
         self.costs.get(k).copied().unwrap_or(0) as u64
     }
 
+    /// VINE-PREP: the quads key `k`'s mesh draws of `sides`, within `ranges` (the whole mesh
+    /// when `None`): what the copy submits and the quad cap counts.
+    fn quads(&self, k: &Key, ranges: Option<&[std::ops::Range<u32>]>, sides: u8) -> u64 {
+        side_quads(self.bounds.get(k), self.cost(k) as u32, ranges, sides)
+    }
+
     fn charge(&mut self, o: &mut Outcome, pass: &mut Pass, k: Key, amount: u64) {
         if o.charged.contains(&k) {
             return;
@@ -1060,10 +1108,16 @@ impl Presenter {
             (Some(a), None) => out.changes.push(CopyChange::Gone(a.origin)),
             (None, None) => {}
         }
-        if o.waiting || o.reset || o.demoted > 0 {
+        // VINE-PREP: a copy only cut by a binding cap waits for the next whole admission.
+        if o.waiting || o.reset {
             self.owed.insert(id);
+            self.cut.remove(&id);
+        } else if o.demoted > 0 {
+            self.owed.remove(&id);
+            self.cut.insert(id);
         } else {
             self.owed.remove(&id);
+            self.cut.remove(&id);
         }
         self.outcomes.insert(id, o);
     }
@@ -1084,6 +1138,7 @@ impl Presenter {
             if let Some(o) = self.outcomes.remove(&id) {
                 self.unaccount(&o, pass);
                 self.owed.remove(&id);
+                self.cut.remove(&id);
                 self.record_gone(o, out);
             }
         }
@@ -1133,6 +1188,7 @@ impl Presenter {
         self.kept_by.clear();
         self.charged.clear();
         self.owed.clear();
+        self.cut.clear();
         self.gone.clear();
         self.totals = Totals::default();
         pass.quads = 0;
@@ -1140,7 +1196,7 @@ impl Presenter {
         let coarse = WORLD - 1;
         let floor: Vec<u64> = visible.iter().map(|v| {
             let wanted = v.b.map_or(v.a, |b| v.a.min(b.0));
-            if wanted >= WORLD { 0 } else { self.cost(&(v.brick, v.rev, coarse)) }
+            if wanted >= WORLD { 0 } else { self.quads(&(v.brick, v.rev, coarse), None, pass.sides.of_brick(v.origin)) }
         }).collect();
         let total: u64 = floor.iter().sum();
         let hold = total <= pass.qcap;
@@ -1181,6 +1237,7 @@ impl Presenter {
             }
             if !self.seen_by.contains_key(&k) {
                 self.costs.remove(&k);
+                self.bounds.remove(&k);
             }
         }
     }
@@ -1202,6 +1259,7 @@ impl Presenter {
             return o;
         }
         let key = |l| (v.brick, v.rev, l);
+        let sides = pass.sides.of_brick(v.origin);
         let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
         let held = held_key.and_then(|k| {
             let faces = self.ready.get(&k)?.clone();
@@ -1214,8 +1272,7 @@ impl Presenter {
             } else {
                 None
             };
-            let n = ranges.as_ref().map_or(faces.len() as u64,
-                |runs| runs.iter().map(|r| u64::from(r.end - r.start)).sum());
+            let n = side_quads(self.bounds.get(&k), faces.len() as u32, ranges.as_deref().map(|r| &r[..]), sides);
             let extra = if self.charged.contains_key(&k) { 0 } else { self.cost(&k) * 8 };
             (n > 0 && pass.quads + n <= pass.qcap && pass.bytes + extra <= pass.bcap).then_some((k, ranges, n, extra))
         });
@@ -1231,7 +1288,7 @@ impl Presenter {
             if keys().next().is_none() {
                 break;
             }
-            let q = keys().map(|k| self.cost(&k)).sum::<u64>();
+            let q = keys().map(|k| self.quads(&k, None, sides)).sum::<u64>();
             let mem = keys().filter(|k| !self.charged.contains_key(k)).map(|k| self.cost(&k) * 8).sum::<u64>();
             // An incomplete replacement and the held mesh may both need space.
             let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
@@ -1267,7 +1324,7 @@ impl Presenter {
             }
             if !complete {
                 o.waiting = true;
-                available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.cost(&k)));
+                available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.quads(&k, None, sides)));
                 break;
             }
             pass.quads += q;
@@ -1280,7 +1337,7 @@ impl Presenter {
             let weight_b = b.map_or(0., |p| p.1);
             o.last = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]);
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges: None,
-                layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b });
+                layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b, sides });
             return o;
         }
         // A rejected, unfinished or superseded request can fall back to the
@@ -1300,7 +1357,7 @@ impl Presenter {
             o.last = Some(k);
             o.levels[k.2 as usize] += 1;
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges,
-                layers: [Some(self.ready[&k].clone()), None], weight_b: 0. });
+                layers: [Some(self.ready[&k].clone()), None], weight_b: 0., sides });
             self.book.insert(id, LodState::new(f32::from(k.2), 4));
             o.reset = true;
         } else {
@@ -1329,7 +1386,7 @@ mod tests {
             let ids: Vec<CopyId> = visible.iter().map(|v| (v.brick, v.lap)).collect();
             let window = self.threads.max(1) * JOBS_PER_WORKER;
             let mut pass = Pass { quads: 0, bytes: 0, qcap, bcap, window, requests: Vec::new(),
-                requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0 };
+                requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0, sides: Sides::every() };
             let mut out = Picked::default();
             self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
             self.let_go(&mut out);
@@ -1754,6 +1811,132 @@ mod tests {
 
     /// VINE-PICK: a field of `n x n` vine bricks on the ground of a torus `8n` wide, at
     /// revision 1, and every level of each baked (one quad, its level in the first word).
+    /// VINE-PREP: a perspective view from `eye`, looking along `yaw` and down `pitch`.
+    fn eye_view(eye: [f32; 3], yaw: f32, pitch: f32, size: (u32, u32)) -> CoreView {
+        let (y, p) = (yaw.to_radians(), pitch.to_radians());
+        let f = [y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+        let view = CoreCamera {
+            focus: std::array::from_fn(|i| eye[i] + f[i] * 30.),
+            yaw_deg: yaw,
+            pitch_deg: pitch,
+            zoom: 30.,
+            projection: cubarium_gpu::wgpu_backend::render_core::Projection::Perspective { fov_y_deg: 60. },
+            slice: None,
+        }.view(size);
+        // Only the first lap of the world in reach.
+        CoreView { haze_full: 60., ..view }
+    }
+
+    /// VINE-PREP: a mesh of `per_side[k]` quads of side `k`, grouped by side; its meshes ready
+    /// in `p` at every level for brick `b` (revision 1), as a bake's answer leaves them.
+    fn stock_sided(p: &mut Presenter, b: Cell, per_side: [u32; 6]) {
+        for l in 0..3u8 {
+            let faces: Vec<[u32; 2]> = (0..6u32).flat_map(|k| (0..per_side[k as usize]).map(move |i| [i | k << 18 | u32::from(l) << 21, 0])).collect();
+            let k = (b, 1, l);
+            p.bounds.insert(k, side_bounds(&faces).expect("grouped by side"));
+            p.costs.insert(k, faces.len());
+            p.ready.insert(k, Arc::new(faces));
+        }
+    }
+
+    /// VINE-PREP: the quad cap counts the quads a copy submits, those of the sides that can
+    /// face the eye: worked by hand for an eye beyond the brick's planes on every axis (+x,
+    /// +y and -z face it). A cap that holds those sides' quads, and not the whole mesh, keeps
+    /// the finest level, cutting nothing.
+    #[test]
+    fn the_quad_cap_counts_only_the_sides_a_copy_submits() {
+        let c = Config { width: 256, height: 32, depth: 256, topology: Topology::Torus, ..Default::default() };
+        let mut source = empty_source(c);
+        source.set_brick([1, 0, 1], Some(1));
+        let source = Arc::new(source);
+        let size = (320, 180);
+        // The brick spans 8..16 on x and z, 0..8 on y; the eye is past +x and +y and before -z.
+        let view = eye_view([20.5, 14.5, 4.5], -60., 35., size);
+        let per_side = [1, 2, 3, 4, 5, 6];
+        let look = LodLook { target_px: px_per_voxel(&view, size, [12., 4., 12.]) * 0.125, ..Default::default() };
+        // -z (0), +y (1) and +x (4).
+        let facing = per_side[0] + per_side[1] + per_side[4];
+        for cap in [facing, facing - 1] {
+            let mut p = Presenter::default();
+            stock_sided(&mut p, [1, 0, 1], per_side);
+            p.frame(Some(&source), &view, size, look, 0., Some((cap, 1 << 20)), |_, _| (true, 0));
+            let drawn = p.drawn_now();
+            if cap == facing {
+                assert_eq!(drawn.len(), 1);
+                assert_eq!(drawn[0].sides, 1 << 0 | 1 << 1 | 1 << 4);
+                assert_eq!(p.counts.submitted_quads, u64::from(facing));
+                assert_eq!((p.counts.copies_by_level[0], p.counts.demoted), (1, 0), "the finest level fits the cap");
+            } else {
+                assert!(p.counts.demoted > 0 && p.counts.copies_by_level[0] == 0, "one quad short of its sides: cut");
+            }
+        }
+    }
+
+    /// VINE-PREP: the eye crossing a brick's planes changes the sides its copy draws, picture
+    /// by picture as a presenter that admits everything afresh (and the sides worked by
+    /// hand: +x faces only once the eye is past the brick's low x plane, -x until it is past
+    /// the high one); a still eye admits nothing again.
+    #[test]
+    fn crossing_a_brick_plane_changes_its_sides_as_a_fresh_admission_does() {
+        let c = Config { width: 256, height: 32, depth: 256, topology: Topology::Torus, ..Default::default() };
+        let mut source = empty_source(c);
+        source.set_brick([2, 0, 2], Some(1));
+        let source = Arc::new(source);
+        let size = (320, 180);
+        let per_side = [3, 3, 3, 3, 3, 3];
+        let look = LodLook { target_px: 0.5, ..Default::default() };
+        let (mut a, mut r) = (Presenter::default(), Presenter::default());
+        stock_sided(&mut a, [2, 0, 2], per_side);
+        stock_sided(&mut r, [2, 0, 2], per_side);
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..40 {
+            // The eye slides along x from 10 to 30 over the brick (x 16..24), 12 above it.
+            let x = 10.25 + 0.5 * i as f32;
+            let view = eye_view([x, 20., 2.], 0., 50., size);
+            a.frame(Some(&source), &view, size, look, f64::from(i), Some((1000, 1 << 20)), |_, _| (true, 0));
+            r.reference = None;
+            r.frame(Some(&source), &view, size, look, f64::from(i), Some((1000, 1 << 20)), |_, _| (true, 0));
+            let (da, dr) = (a.drawn_now(), r.drawn_now());
+            assert_eq!(da.len(), 1, "x {x}");
+            assert_eq!((da[0].sides, a.counts.submitted_quads), (dr[0].sides, r.counts.submitted_quads), "x {x}");
+            let by_hand = 1 << 0 | 1 << 1 | u8::from(x > 16.) << 4 | u8::from(x < 24.) << 3;
+            assert_eq!(da[0].sides, by_hand, "x {x}");
+            seen.insert(da[0].sides);
+        }
+        assert_eq!(seen.len(), 3, "the walk crosses both x planes");
+        // The same picture again: nothing admitted.
+        let view = eye_view([29.75, 20., 2.], 0., 50., size);
+        a.frame(Some(&source), &view, size, look, 41., Some((1000, 1 << 20)), |_, _| (true, 0));
+        a.frame(Some(&source), &view, size, look, 42., Some((1000, 1 << 20)), |_, _| (true, 0));
+        assert_eq!((a.counts.admitted, a.counts.full), (0, 0));
+    }
+
+    /// VINE-PREP: a still picture under a binding quad cap is a fixed point: once the copies
+    /// are admitted (the cap cutting most of them), the same view again admits nothing and
+    /// draws what a fresh whole admission draws. Before, each cut copy was owed an admission
+    /// every picture, and owing one under a binding cap admitted everything again.
+    #[test]
+    fn a_still_picture_under_a_binding_cap_admits_nothing_again() {
+        let (source, meshes) = field(6);
+        let size = (320, 180);
+        let view = camera(20., 0., size);
+        let look = LodLook { target_px: px_per_voxel(&view, size, [20., 0., 24.]) * 0.125 * 2., ..Default::default() };
+        let limits = Some((5, 1 << 30));
+        let (mut a, mut r) = (Presenter::default(), Presenter::default());
+        for (i, now) in [0., 0.5, 1.0, 1.5].into_iter().enumerate() {
+            stock(&mut a, &meshes);
+            stock(&mut r, &meshes);
+            a.frame(Some(&source), &view, size, look, now, limits, |_, _| (true, 0));
+            r.reference = None;
+            r.frame(Some(&source), &view, size, look, now, limits, |_, _| (true, 0));
+            assert!(a.counts.demoted > 0, "the cap binds");
+            assert_eq!(picture(&a), picture(&r), "picture {i}");
+            if i > 0 {
+                assert_eq!((a.counts.admitted, a.counts.full), (0, 0), "picture {i}: a still binding cap admits again");
+            }
+        }
+    }
+
     fn field(n: i32) -> (Arc<Source>, Vec<(Key, Faces)>) {
         let c = Config { width: (8 * n) as u32, height: 16, depth: (8 * n) as u32, topology: Topology::Torus, ..Default::default() };
         let mut source = empty_source(c);
