@@ -21,6 +21,14 @@ git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || { echo "cwd $wt is not a wor
 main=$(dirname "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)")
 exec 9>"$wt/.pm-shell.lock"; flock 9   # the older pm-shell.sh's lock too: one Godot job per tree
 stamp="$wt/.merge-checks-built"
+# The player's folder is never the tests' folder: Godot puts `user://` under XDG_DATA_HOME, so every
+# godot run of this job (the import, shell_test's default saves and settings, the extension's
+# pipeline cache, a save on SIGTERM) lands on the build drive instead of in
+# ~/.local/share/godot/app_userdata/Cubarium. One folder for all runs keeps the pipeline cache warm.
+export XDG_DATA_HOME="${CUBARIUM_CHECK_DATA_HOME:-/build/scratch/merge-checks-godot/data}"
+mkdir -p "$XDG_DATA_HOME" || { echo "cannot make $XDG_DATA_HOME" > "$out/FAILED"; exit 9; }
+[[ "$XDG_DATA_HOME" == /* && "$XDG_DATA_HOME" != "$HOME/.local/share" ]] \
+    || { echo "XDG_DATA_HOME $XDG_DATA_HOME is the player's" > "$out/FAILED"; exit 9; }
 
 build() {
     # Generated, uncommitted inputs the app reads: the fine models, the rig and the fonts.
