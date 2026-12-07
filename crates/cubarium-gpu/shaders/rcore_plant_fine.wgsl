@@ -61,34 +61,35 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
     out.ok = false;
     let face = ((texel & 7u) - 6u) | (((texel >> 3u) & 255u) << 1u) | ((cell1 & 1023u) << 9u);
     let ei = cell1 >> 10u;
-    if (ei >= arrayLength(&pfEntries)) { return out; }
-    let e = pfEntries[ei];
+    // One exit (the RTX 3070's rule 1, `rtx3070_rules.rs`): a struct-returning callee
+    // returns once, so a sample naming no face falls through with `ok` false.
+    let e = pfEntries[min(ei, arrayLength(&pfEntries) - 1u)];
     let fi = e.face.x + face;
-    if (fi >= arrayLength(&pfFaces)) { return out; }
-    let w = pfFaces[fi];
+    let w = pfFaces[min(fi, arrayLength(&pfFaces) - 1u)];
     let k = i32((w.x >> 27u) & 7u);
-    if (k > 5) { return out; }
-    let c = vec3(f32(w.x & 511u), f32((w.x >> 9u) & 511u), f32((w.x >> 18u) & 511u));
-    let size = e.pos.w;
-    let base = e.origin.xyz;
-    var shift = vec3(0.0);
-    if (e.sway.z > 0.5) {
-        let h = e.origin.y + (c.y + 0.5) * size - 0.5;
-        let share = pow(clamp(h / max(e.sway.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
-        shift.x = tips[u32(e.sway.x)] * share;
+    if (ei < arrayLength(&pfEntries) && fi < arrayLength(&pfFaces) && k <= 5) {
+        let c = vec3(f32(w.x & 511u), f32((w.x >> 9u) & 511u), f32((w.x >> 18u) & 511u));
+        let size = e.pos.w;
+        let base = e.origin.xyz;
+        var shift = vec3(0.0);
+        if (e.sway.z > 0.5) {
+            let h = e.origin.y + (c.y + 0.5) * size - 0.5;
+            let share = pow(clamp(h / max(e.sway.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
+            shift.x = tips[u32(e.sway.x)] * share;
+        }
+        let ml = base + (c + PF_O[k] + 0.5 * (PF_U[k] + PF_V[k])) * size;
+        let vm = base + (c + 0.5) * size;
+        out.mid = e.pos.xyz + e.ax.xyz * ml.x + e.ay.xyz * ml.y + e.az.xyz * ml.z + shift;
+        out.cell = e.pos.xyz + e.ax.xyz * vm.x + e.ay.xyz * vm.y + e.az.xyz * vm.z;
+        let n = PF_N[k];
+        out.n = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
+        out.slot = u32(e.sway.x);
+        out.entry = ei;
+        out.tuple = i32(w.y & 4095u);
+        out.crease = (w.y >> 18u) & 255u;
+        out.glow = 1.0 - f32(e.grown[0].w >> 16u) / 65535.0;
+        out.ok = true;
     }
-    let ml = base + (c + PF_O[k] + 0.5 * (PF_U[k] + PF_V[k])) * size;
-    let vm = base + (c + 0.5) * size;
-    out.mid = e.pos.xyz + e.ax.xyz * ml.x + e.ay.xyz * ml.y + e.az.xyz * ml.z + shift;
-    out.cell = e.pos.xyz + e.ax.xyz * vm.x + e.ay.xyz * vm.y + e.az.xyz * vm.z;
-    let n = PF_N[k];
-    out.n = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
-    out.slot = u32(e.sway.x);
-    out.entry = ei;
-    out.tuple = i32(w.y & 4095u);
-    out.crease = (w.y >> 18u) & 255u;
-    out.glow = 1.0 - f32(e.grown[0].w >> 16u) / 65535.0;
-    out.ok = true;
     return out;
 }
 

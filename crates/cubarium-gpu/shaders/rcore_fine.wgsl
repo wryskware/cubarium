@@ -697,12 +697,13 @@ struct FineShaded {
 fn fineShade(pe: FinePal, base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, hz: f32, glow: f32) -> FineShaded {
     var out: FineShaded;
     out.emit = vec4(0.0);
+    // One exit (the RTX 3070's rule 1, `rtx3070_rules.rs`).
     if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
         let drawn = hazed(pe.emit.rgb * glow, hz);
         out.colour = vec4(drawn, 1.0);
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
-        return out;
+    } else {
+        out.colour = vec4(hazed(fineLit(base, p, n, ao), hz), 1.0);
     }
-    out.colour = vec4(hazed(fineLit(base, p, n, ao), hz), 1.0);
     return out;
 }
