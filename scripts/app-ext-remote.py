@@ -129,7 +129,8 @@ def parse(argv=None):
     s.add_argument("ref", nargs="?", default="HEAD", help="commit to build (resolved in the main checkout)")
     s.add_argument("--priority", type=int, default=20)
     s.add_argument("--threads", type=int, default=8)
-    s.add_argument("--mem-gb", type=float, default=16)
+    # Measured: labd's peak for these builds is 7.2 GB (42 runs to 2026-12-07); 16 kept wardian (14) out.
+    s.add_argument("--mem-gb", type=float, default=10)
     s.add_argument("--dry-run", action="store_true", help="write the spec and print its path, submit nothing")
     i = sub.add_parser("install", help="install a finished build into game/bin on this host")
     i.add_argument("out", help="the out dir `submit` printed")

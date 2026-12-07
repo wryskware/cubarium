@@ -96,9 +96,11 @@ class SpreadTests(ReserveCase):
         self.assertEqual(self.launched, [("suite", "run", "far")])
         self.assertIn("sent to far", self.status())
 
-    def test_a_quick_task_keeps_local_first_on_an_idle_desktop(self):
+    def test_a_quick_task_in_a_local_tree_keeps_local_first_on_an_idle_desktop(self):
+        # LAB-PORTABLE: a quick CPU command that may run anywhere now goes off the desktop like other CPU
+        # work (tests/test_lab_portable.py); one in a local tree (cargo-slot.sh's) still goes home first.
         self.remote(cpus=8)
-        self.task("q", threads=2, mem_gb=2, quick=True)
+        self.task("q", threads=2, mem_gb=2, quick=True, meta=dict(local_inputs=True))
         self.d.schedule()
         self.assertEqual(self.launched, [("q", "run", "desktop")])
 
