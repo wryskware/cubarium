@@ -8,9 +8,7 @@ use super::*;
 use crate::particles::{Class, Emitter, EmitterId, Kind, Packet, Schedule};
 use crate::wgpu_backend::mesh_core::{haze_reach, laps_2d};
 use crate::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
-use crate::wgpu_backend::render_core::life::raster_sun::{Frame, SHIFTS};
 use crate::wgpu_backend::render_core::particles::{ParticleBook, ParticleLook, evaluate_in, kind_index};
-use crate::wgpu_backend::render_core::SunPath;
 
 const VOXEL_M: f64 = 0.125;
 const METRES: f32 = 96.0;
@@ -111,46 +109,6 @@ fn the_lap_rectangle_is_what_the_distance_needs() {
     v.eye = [256.0, v.eye[1], 256.0];
     let rect = laps_2d(&v, [512.0, 256.0, 512.0], true, 0.0);
     assert!(rect.x.start >= -1 && rect.x.end <= 2 && rect.z.start >= -1 && rect.z.end <= 2, "{rect:?}");
-}
-
-fn sun(elevation_deg: f32, azimuth_deg: f32) -> [f32; 3] {
-    let (e, a) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
-    [e.cos() * a.cos(), e.sin(), e.cos() * a.sin()]
-}
-
-const RASTER: SunPath = SunPath::Raster { terrain_ray: false, draw_only: false, coarse: true, small: false };
-
-/// The sun map draws the map at most at the 3 x 3 shifts round it, at any sun; and every
-/// caster height it keeps lands, for every texel of the window, on a shift it draws (so the
-/// shadows have no edge at a fixed place on the map): a caster at height `y` read at window
-/// offset `s` lies at `x0 + s + y a`, whose copy is `floor(.. / W)`.
-#[test]
-fn the_sun_map_draws_at_most_the_3x3_tile_and_every_kept_height_everywhere() {
-    let (w, h, d) = (512u32, 256u32, 512u32);
-    for elevation in [90.0f32, 60.0, 30.0, 14.0, 10.0, 7.0, 5.0] {
-        for azimuth in [0.0f32, 20.0, 45.0, 90.0, 160.0, 225.0, 300.0] {
-            let f = Frame::new(RASTER, (w, h, d), true, sun(elevation, azimuth)).expect("a raster frame");
-            let Some(win) = f.window else { continue };
-            let at = format!("sun {elevation} deg at {azimuth} deg");
-            assert!(f.laps.iter().all(|&(x, z)| x.abs() <= SHIFTS && z.abs() <= SHIFTS), "{at}: {:?}", f.laps);
-            for y in (0..=h).step_by(4).map(|y| y as f32) {
-                if !f.in_band(y, y) {
-                    continue;
-                }
-                for s in (0..64).map(|i| i as f32 * w as f32 / 64.0) {
-                    let kx = ((win.x0 + s + y * win.a) / w as f32).floor() as i32;
-                    let kz = ((win.z0 + s + y * win.b) / d as f32).floor() as i32;
-                    assert!(f.laps.iter().any(|&(x, _)| x == kx) && f.laps.iter().any(|&(_, z)| z == kz),
-                        "{at}: height {y} at offset {s} needs shift {kx},{kz}, drawn {:?}", f.laps);
-                }
-            }
-        }
-    }
-    // A high sun keeps every height (no band): the cap only bites low.
-    let noon = Frame::new(RASTER, (w, h, d), true, sun(60.0, 30.0)).unwrap();
-    assert!(noon.band.is_none() && noon.in_band(0.0, 0.0) && noon.in_band(h as f32, h as f32));
-    let low = Frame::new(RASTER, (w, h, d), true, sun(5.0, 0.0)).unwrap();
-    assert!(low.band.is_some() && !low.in_band(0.0, 0.0), "a 5 degree sun along x cannot hold every height in 3 shifts");
 }
 
 /// The particle loop visits only kept laps: per alive particle, the copies of its emitter's

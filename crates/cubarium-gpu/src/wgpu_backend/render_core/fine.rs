@@ -1963,11 +1963,6 @@ impl FinePass {
             // A footprint past the window's end (a whole-ring window) is drawn again a lap
             // back, so the read, which wraps into the first lap, finds all of it.
             'casts: for ((m, level), e, c, r) in casts.iter() {
-                // VIEW-DISTANCE: a model wholly outside a capped sun map's height band casts
-                // nowhere (as the terrain, plants and figures there).
-                if raster.is_some_and(|map| !map.in_band(c[1] - *r, c[1] + *r)) {
-                    continue;
-                }
                 laps.clear();
                 win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
                 let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
