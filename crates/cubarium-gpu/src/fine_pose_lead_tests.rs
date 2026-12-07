@@ -283,8 +283,8 @@ fn upright_and_display_are_one_posture_and_display_rises_from_standing() {
 
 /// A call (the body entering `calling`) plays one howl: the howl clip `howl_loops` times from
 /// its start, then what it did before, however long the signal stays on. A moving caller walks
-/// and an eating one grazes (the call is then over: no howl once it stops); display beats it,
-/// it beats upright. Upright, it settles before it howls.
+/// and an eating one grazes (the call is then over: no howl once it stops); it beats upright
+/// (and, since 2026-12-07, the display: the howl-first tests below). Upright, it settles before it howls.
 #[test]
 fn a_call_plays_one_howl_where_nothing_above_it_wins() {
     for loops in [1u32, 2] {
@@ -300,7 +300,7 @@ fn a_call_plays_one_howl_where_nothing_above_it_wins() {
     let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &led());
     let mut b = Body::new();
     b.run(&mut d, 20, STILL);
-    for (doing, want) in [(Doing { v: 2.0, ..STILL }, Act::Walk), (Doing { eating: true, ..STILL }, Act::Graze), (Doing { display: true, ..STILL }, Act::Display)] {
+    for (doing, want) in [(Doing { v: 2.0, ..STILL }, Act::Walk), (Doing { eating: true, ..STILL }, Act::Graze)] {
         let frames = b.run(&mut d, 20, Doing { calling: true, ..doing });
         assert!(frames.iter().all(|f| f.act != Act::Howl), "calling while {want:?}");
         // Stopped (the call long since over): no howl.
@@ -360,4 +360,128 @@ fn the_signal_names_are_kept_for_the_caller() {
     let clips = PoseClips { howl_when: vec!["regroup_howl".into()], ..PoseClips::default() };
     let d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips);
     assert_eq!(d.howl_when(), &["regroup_howl".to_string()][..]);
+}
+
+/// HOWL-FIRST: the frames of a run of spans, each `(frames, doing)`.
+fn play(d: &mut PoseDriver, b: &mut Body, spans: &[(usize, Doing)]) -> Vec<Frame> {
+    spans.iter().flat_map(|&(n, doing)| b.run(d, n, doing)).collect()
+}
+
+/// The runs of the howl among `frames`: (first frame, frames long).
+fn howl_runs(frames: &[Frame]) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, f) in frames.iter().enumerate() {
+        if f.act == Act::Howl {
+            match runs.last_mut() {
+                Some((at, n)) if *at + *n == i => *n += 1,
+                _ => runs.push((i, 1)),
+            }
+        }
+    }
+    runs
+}
+
+/// HOWL-FIRST (Wrysk, 2026-12-07: "probably howl first i guess"): a call that comes as the
+/// display opens, the body standing, is howled first: one howl (`howl_loops` loops of `call`,
+/// 60 frames a loop, a frame's rounding), from the first frame, then the display (with the
+/// leads: the rise, then its loop), held while its signal lasts; nothing jumps. The call's
+/// signal is a quarter second, the display's five.
+#[test]
+fn a_call_as_the_display_opens_is_howled_first_then_the_display_plays() {
+    for (label, clips, order) in [("plain", plain(), vec!["call", "threat"]), ("led", led(), vec!["call", "rear", "threat"])] {
+        for loops in [1u32, 2] {
+            let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &PoseClips { howl_loops: loops, ..clips.clone() });
+            let mut b = Body::new();
+            b.run(&mut d, 20, STILL);
+            let shows = Doing { display: true, ..STILL };
+            let frames = play(&mut d, &mut b, &[(15, Doing { calling: true, ..shows }), (285, shows)]);
+            let runs = howl_runs(&frames);
+            assert_eq!(runs.len(), 1, "{label} {loops}: one howl ({runs:?})");
+            assert_eq!(runs[0].0, 0, "{label} {loops}: howled from the first frame");
+            assert!((runs[0].1 as i64 - 60 * i64::from(loops)).abs() <= 1, "{label} {loops}: howled {} frames", runs[0].1);
+            assert_eq!(clips_in_order(&frames), order, "{label} {loops}");
+            assert!(frames[runs[0].1..].iter().all(|f| f.act == Act::Display), "{label} {loops}: the display after the howl");
+            assert!(worst_step(&frames) < SMOOTH, "{label} {loops}: no jump");
+        }
+    }
+}
+
+/// HOWL-FIRST, the walk-in: a hound that walks up as the meeting opens gets both signals while
+/// still moving, and its call's signal ends (a quarter second) while it still walks; the
+/// display's lasts. Once it stands it howls once, then rises into the display. The control,
+/// the same walk with no display signal, keeps the old rule: the call ended on the move is
+/// never howled.
+#[test]
+fn a_hound_that_walks_up_as_the_display_opens_howls_once_it_stands_then_displays() {
+    for (label, clips) in [("plain", plain()), ("led", led())] {
+        for display in [true, false] {
+            let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips);
+            let mut b = Body::new();
+            b.run(&mut d, 20, STILL);
+            let walking = Doing { v: 2.0, display, ..STILL };
+            let mut frames = play(&mut d, &mut b, &[(30, Doing { display: false, ..walking }), (15, Doing { calling: true, ..walking }), (45, walking)]);
+            assert!(frames.iter().all(|f| matches!(f.act, Act::Walk | Act::Run)), "{label}: walking throughout the approach");
+            let at = frames.len();
+            frames.extend(b.run(&mut d, 240, Doing { display, ..STILL }));
+            let runs = howl_runs(&frames);
+            if !display {
+                assert!(runs.is_empty(), "{label} control: a call ended on the move is not howled ({runs:?})");
+                continue;
+            }
+            assert_eq!(runs.len(), 1, "{label}: one howl ({runs:?})");
+            assert!(runs[0].0 >= at && runs[0].0 < at + 30, "{label}: the howl begins as it stands ({} after stopping)", runs[0].0 as i64 - at as i64);
+            assert!((runs[0].1 as i64 - 60).abs() <= 1, "{label}: one loop, {} frames", runs[0].1);
+            let after = &frames[runs[0].0 + runs[0].1..];
+            assert!(after.iter().all(|f| f.act == Act::Display), "{label}: then the display");
+            assert_eq!(after.last().unwrap().clip.as_deref(), Some("threat"));
+            assert!(worst_step(&frames[at..]) < SMOOTH, "{label}: no jump from stopping on");
+        }
+    }
+}
+
+/// HOWL-FIRST: a call that comes with the display while the body walks, both signals ending
+/// before it ever stands, is dropped: the body walks on, stops, and never howls.
+#[test]
+fn a_call_whose_display_ends_before_the_body_stands_is_never_howled() {
+    for clips in [plain(), led()] {
+        let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips);
+        let mut b = Body::new();
+        b.run(&mut d, 20, STILL);
+        let walking = Doing { v: 2.0, ..STILL };
+        let frames = play(&mut d, &mut b, &[(30, walking), (15, Doing { calling: true, display: true, ..walking }), (45, Doing { display: true, ..walking }), (30, walking), (240, STILL)]);
+        assert!(howl_runs(&frames).is_empty(), "never howled");
+        assert_eq!(frames.last().unwrap().act, Act::Rest);
+    }
+}
+
+/// HOWL-FIRST, mid-display: a call that comes once the body is reared in the display's loop
+/// (its rise done; with no lead, the display shown) is dropped: the display plays on, unbroken.
+/// One that comes during the rise is howled first: the rise reverses from where it is, the body
+/// howls standing, then rises again into the display; nothing jumps.
+#[test]
+fn a_call_mid_display_is_dropped_and_one_during_the_rise_is_howled_first() {
+    let shows = Doing { display: true, ..STILL };
+    for clips in [plain(), led()] {
+        let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips);
+        let mut b = Body::new();
+        b.run(&mut d, 20, STILL);
+        b.run(&mut d, 90, shows);
+        let frames = play(&mut d, &mut b, &[(15, Doing { calling: true, ..shows }), (150, shows)]);
+        assert!(howl_runs(&frames).is_empty(), "reared: the call is dropped");
+        assert!(frames.iter().all(|f| f.act == Act::Display && f.clip.as_deref() == Some("threat")), "the display unbroken");
+    }
+    // During the rise (`rear` is 31 frames): the call ten frames in.
+    let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &led());
+    let mut b = Body::new();
+    b.run(&mut d, 20, STILL);
+    let frames = play(&mut d, &mut b, &[(10, shows), (15, Doing { calling: true, ..shows }), (240, shows)]);
+    assert_eq!(clips_in_order(&frames), ["rear", "call", "rear", "threat"]);
+    let runs = howl_runs(&frames);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!((runs[0].1 as i64 - 60).abs() <= 1, "one howl, {} frames", runs[0].1);
+    // The rise reverses: its clip time falls until the howl begins.
+    let back: Vec<f64> = frames[10..runs[0].0].iter().map(|f| f.at).collect();
+    assert!(!back.is_empty() && back.windows(2).all(|w| w[1] <= w[0]), "the rise runs back: {back:?}");
+    assert!(frames[runs[0].0 + runs[0].1..].iter().all(|f| f.act == Act::Display));
+    assert!(worst_step(&frames) < SMOOTH, "no jump");
 }
