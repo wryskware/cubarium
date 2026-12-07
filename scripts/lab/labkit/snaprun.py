@@ -797,7 +797,17 @@ def main():
     tree = trees / args.commit[:16]
     with tree_lock(trees, args.commit[:16]):
         snapshot(args, tree)
-        seeded = link_target(tree, args.target_dir) if args.link_target and args.target_dir else seed(args, tree, log)
+        if args.link_target and args.target_dir:
+            seeded = link_target(tree, args.target_dir)
+        elif args.target_dir:
+            # cargo builds in the shared --target-dir (CARGO_TARGET_DIR): a seed of tree/target would
+            # never be read. Remote cargo-test trees each carried a dead reflink copy of an older
+            # tree's target/debug, ~100 GB apparent apiece (vesper, 2026-12-07). The tree keeps a
+            # plain target/ of its own for tests that write scratch under it.
+            (tree / "target").mkdir(exist_ok=True)
+            seeded = f"no seed: cargo builds in {args.target_dir}"
+        else:
+            seeded = seed(args, tree, log)
         log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
         log.flush()
         os.utime(tree)
