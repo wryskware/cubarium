@@ -26,7 +26,7 @@ the tests that had not passed run again, on whichever card is open.
 | `-rtx` | `cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets` | CPU; either host | ~5 min |
 | `-release` | `cargo check --workspace --release --lib --bins --examples`: type-checks with `debug_assertions` off, so a `#[cfg(debug_assertions)]` item that release code still names (inside `debug_assert!`) fails, as do release-only warnings | CPU; either host | ~10 min cold |
 | `-godot` | the app's extension built at the commit (the desktop's dedicated worktree, or labd's tree of the commit elsewhere), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | any card on a host with Godot, shared (4 GB VRAM, 10 GB) | ~15-25 min |
-| `-render-KofN` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit, split into N jobs by `nextest --partition hash:K/N` (`--render-shards N`, default 4; 1 gives one `-render` job) | any card each, shared (4 GB VRAM, 10 GB); only when a renderer path changed | ~25 min a shard on the 5090, about an hour on the 3080 Ti; the whole suite is ~85 min on the 5090 alone |
+| `-render-KofN` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit, under nextest's `render` profile (several at once, see Device tests), split into N jobs by `nextest --partition hash:K/N` (`--render-shards N`, default 4; 1 gives one `-render` job) | any card each, shared (3 at once and 3.3 GB VRAM for any card; a named card as many as its memory takes, up to 8; 10 GB); only when a renderer path changed | warm: a few minutes a shard (PROVISIONAL, see RENDER-PAR's measurement); a cold driver cache (a new machine, a shader every pipeline includes) costs tens of seconds a test. Before RENDER-PAR: 33-51 min a shard on the laptop cards, ~85 min for the whole suite on the 5090 |
 | `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | any card, shared (4 GB VRAM, 6 GB); only when a water path changed | ~5-10 min |
 
 The renderer paths are the app and renderer crates, `cubarium-session`, `cubarium-water-gpu`,
@@ -47,6 +47,20 @@ A test that opens a device belongs to the `gpu` group in `.config/nextest.toml` 
 lives: the device crates, `sink::gpu::`, or a cubarium test module named `gpu_*`). The CPU
 suite runs everything outside it; the render shards run it on whatever cards labd gives them. A device test put
 elsewhere would open a device from the CPU suite: give its module a `gpu_` name.
+
+In a plain `cargo nextest run` the group runs one at a time. The render jobs pass `--profile render`,
+which takes the tests out of the group so that `NEXTEST_TEST_THREADS` (set by `submit.py`'s
+`render_threads` from the card's memory: 1.1 GB a test at its peak beside labd's 3 GB reserve) says how
+many run at once.
+
+What a device test costs is building the renderer's pipelines (RENDER-PAR, 2026-12-07). Two things
+made that slow and are fixed: wgpu's shader debug info, which every debug build had on and which made
+the SPIR-V writer count newlines for every statement (devices now open without it; `WGPU_DEBUG=1`
+brings it back for a debugger), and the drivers' shader caches, about 1 GB shared with the app and
+full, so every run compiled cold. A nextest setup script (`scripts/nextest/gpu-shader-cache.sh`) now
+gives the tests one cache of their own on each machine, `~/.cache/cubarium-test-shaders` (8 GB cap).
+NVIDIA's cache is kept per card and per test binary name, and tests running side by side each write a
+sibling file, so the first runs after a shader edit or on a new machine are still partly cold.
 
 ## Not covered
 

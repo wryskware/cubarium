@@ -19,9 +19,10 @@ Jobs (LABEL defaults to mc-<sha8>):
                  the commit, then shell_test, quit_test and cubarium-godot --lib
   LABEL-render-KofN
                  cargo-test, any card (shared), when RENDER_PATHS changed: the gpu group of
-                 cubarium-gpu and cubarium, split into N shards (--render-shards, default
-                 RENDER_SHARDS) by nextest's hash partition, each its own job on whatever card
-                 labd gives it; N = 1 is one job, LABEL-render
+                 cubarium-gpu and cubarium under nextest's `render` profile (several device tests
+                 at once, NEXTEST_TEST_THREADS from the card's memory: render_threads), split into
+                 N shards (--render-shards, default RENDER_SHARDS) by nextest's hash partition,
+                 each its own job on whatever card labd gives it; N = 1 is one job, LABEL-render
   LABEL-water    cargo-test, any card (shared), when WATER_PATHS changed: cubarium-water-gpu with
                  CUBARIUM_WATER_GPU_TESTS=1 (its device tests; never set on the render suite)
 
@@ -60,6 +61,7 @@ GPU_VRAM_GB = 4        # the render and water jobs' declared VRAM
 RESERVE_GB = 3         # labd keeps this free on a card beside the declared peaks (labkit/gpuguard.py)
 # The fallback order (labkit/gpuguard.py FALLBACK_LANES): lane -> (host, card memory GB).
 FALLBACK = {"5080": ("desktop", 16), "3080ti": ("vesper", 16), "3070": ("wardian", 8)}
+CARD_GB = {"5090": 32, **{lane: gb for lane, (_, gb) in FALLBACK.items()}}
 ALLOW_5080 = Path("/build/cubarium-tools/allow-5080")
 
 # Crates whose tests are covered by another job, never the CPU suite: the renderer and the GPU
@@ -79,25 +81,46 @@ WATER_PATHS = ["crates/cubarium-water-gpu/", "crates/cubarium-voxel/", "crates/c
 
 JOBS = ["suite", "ws", "rtx", "release", "godot", "render", "water"]
 
-# The render suite's device tests run one at a time (.config/nextest.toml's gpu group), so one job is
-# about 85 min on the 5090 and hours on the laptop cards: two checks were stopped at their 90 min cap
-# on 2026-12-07 (RENDER-OFFDESK). Split into shards, each its own labd job on any card, it runs
+# The render suite (RENDER-PAR, 2026-12-07). Its device tests used to run one at a time, about 85 min on
+# the 5090 and 33-51 min a shard on the laptop cards (MAIN-SHARDS, 2026-12-07), nearly all of it building
+# pipelines: wgpu's shader debug info (now off unless WGPU_DEBUG=1) and a full 1 GB driver cache shared
+# with the app (now each machine's own, .config/nextest.toml's setup script). The `render` profile runs
+# NEXTEST_TEST_THREADS of them at once. Split into shards, each its own labd job on any card, it runs
 # across the machines at once. `hash` partitioning puts a test in a shard by its name alone, so a
 # shard a watchdog stopped runs the same tests when `lab revive` leaves the passed ones out (`count`
 # would deal the remaining tests out again and skip some).
 RENDER_SHARDS = 4
-RENDER_TESTS = 1950     # the gpu group's size on 2026-12-07 (nextest's "N tests run")
-# Seconds a test, measured from full runs on 2026-12-07: the 5090 1934 tests in 4916 s; the
-# RTX 3070 (wardian) 1316 in about 5300 s with its build; the 3080 Ti (vesper) 1337 in 9041 s.
+RENDER_TESTS = 2000     # the gpu group's size on 2026-12-07 (nextest's "N tests run", four shards)
+# Video memory one device test holds at its peak, GiB: the largest process seen was 1.1 GiB, and the six
+# heaviest tests at once held 4.4 GiB together, 0.73 each (nvidia-smi every 0.5 s, the 5090, 2026-12-07).
+TEST_VRAM_GB = 1.1
+RENDER_THREADS_MAX = 8  # beyond this the tests' own compile threads, not the card, are the limit
+# A job that asks for any card: 3.3 GiB plus the reserve fits the 3070's free memory beside wardian's
+# display (6.7 GiB free on 2026-12-07), so every card can take a shard.
+RENDER_THREADS_ANY = 3
+# Seconds a test on one card, measured from full runs on 2026-12-07 one at a time: the 5090 1934 tests in
+# 4916 s; the 3080 Ti (vesper) 1337 in 9041 s. They stay the caps' basis (a cold cache: a new machine, or
+# a shader every pipeline includes was edited). The estimate is the warm one at RENDER_THREADS_ANY.
 TEST_S_FAST, TEST_S_SLOW = 2.6, 6.8
+TEST_S_WARM = 0.3       # a warm 5090 run three at once: PROVISIONAL from samples; set from the first full run
 BUILD_H_WARM, BUILD_H_COLD = 0.1, 0.75   # the tests' build: a warm desktop slot; a remote host's tree
 
 
+def render_threads(card):
+    """How many device tests a render job runs at once on `card` (a lane name, or "any"): as many as the
+    card's memory holds beside labd's reserve at TEST_VRAM_GB each, at least one, at most
+    RENDER_THREADS_MAX."""
+    if card not in CARD_GB:
+        return RENDER_THREADS_ANY
+    return max(1, min(RENDER_THREADS_MAX, int((CARD_GB[card] - RESERVE_GB) / TEST_VRAM_GB)))
+
+
 def render_hours(shards, tests=RENDER_TESTS):
-    """(est_h, timeout_h) of one render shard: the estimate on the 5090 with a warm build; the cap
-    on the slowest card with a cold build, half as long again for slack."""
+    """(est_h, timeout_h) of one render shard: the estimate warm, several at once, with a warm build;
+    the cap as if one at a time on the slowest card with a cold cache and a cold build, half as long
+    again for slack."""
     share = tests / shards / 3600
-    return round(share * TEST_S_FAST + BUILD_H_WARM, 2), round(share * TEST_S_SLOW * 1.5 + BUILD_H_COLD, 2)
+    return round(share * TEST_S_WARM + BUILD_H_WARM, 2), round(share * TEST_S_SLOW * 1.5 + BUILD_H_COLD, 2)
 
 
 def git(repo, *args):
@@ -242,12 +265,17 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
     notes = {}
     if render == "yes" or (render == "auto" and render_hits):
         est_h, timeout_h = render_hours(shards)
-        command = ["cargo", "nextest", "run", "-p", "cubarium-gpu", "-p", "cubarium", "--lib", "--tests",
-                   "--no-fail-fast", "-E", gpu]
+        command = ["cargo", "nextest", "run", "--profile", "render", "-p", "cubarium-gpu", "-p", "cubarium",
+                   "--lib", "--tests", "--no-fail-fast", "-E", gpu]
+        # Several device tests at once (.config/nextest.toml's render profile): as many as the card's
+        # memory takes, and the job asks labd for that much video memory.
+        n = render_threads(card)
+        render_test = dict(gpu_test, vram_gb=round(n * TEST_VRAM_GB, 2),
+                           env={**lane_env, "NEXTEST_TEST_THREADS": str(n)})
         for k in range(1, shards + 1):
             key = "render" if shards == 1 else f"render-{k}of{shards}"
             part = [] if shards == 1 else ["--partition", f"hash:{k}/{shards}"]
-            s[key] = dict(gpu_test, est_h=est_h, timeout_h=timeout_h, command=[*command, *part])
+            s[key] = dict(render_test, est_h=est_h, timeout_h=timeout_h, command=[*command, *part])
         notes["render"] = f"{len(render_hits)} renderer/app files changed" + (
             f"; {shards} shards" if shards > 1 else "")
     else:
