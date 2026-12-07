@@ -2031,7 +2031,8 @@ impl FigureKeep {
                     // Its fall: from the caster down the light to below the lowest ground.
                     let fall = (c[1] - y0).max(0.0);
                     let low = [caster[0] - fall * a, y0, caster[2] - fall * b];
-                    if self.sight.as_ref().is_some_and(|s| !s.sees_between(caster, low, rm * stretch)) {
+                    // A sphere's shadow is a cylinder of its radius along the light.
+                    if self.sight.as_ref().is_some_and(|s| !s.sees_between(caster, low, rm)) {
                         continue;
                     }
                     let size = self.sight.as_ref().map_or(f64::INFINITY, |s| {
@@ -2993,9 +2994,9 @@ mod tests {
     /// POSE-FAR: nothing past the draw distance over the ground from the eye (its reach and the
     /// margin aside) is in view, and a shadow's fall is measured at its nearest point. Eye at x
     /// 0 z 15, draw distance 30, margin 4, reach 1: a body at x 34.5 is 34.5 away, 4.5 past
-    /// (kept); at x 35.5, 5.5 past (not). Light from +x at 45 degrees (stretch 2: 10 voxels
-    /// round the fall): a caster at x 45 y 12 falls back to x 29 (kept); at x 50 y 2 only to x
-    /// 44, 14 past (not).
+    /// (kept); at x 35.5, 5.5 past (not). Light from +x at 45 degrees (5 voxels round the
+    /// fall): a caster at x 45 y 12 falls back to x 29 (kept); at x 50 y 2 only to x 44, 14
+    /// past (not).
     #[test]
     fn nothing_past_the_draw_distance_is_in_view() {
         let k = |toward: [f64; 3]| FigureKeep {
@@ -3016,10 +3017,11 @@ mod tests {
     /// POSE-FAR: a caster outside the view's planes is kept while its shadow's fall crosses
     /// into the view, and not once the whole fall lies outside one plane. One plane x <= 10
     /// (`[-1, 0, 0, 10]`), light from +x at 45 degrees (the fall runs toward -x as it drops,
-    /// to y -4: the margin below the ground), margin 4, reach 1 (stretch 2: 10 voxels round
-    /// the fall): a caster at x 33 y 12 falls to x 17, 7 outside: kept; at x 23 y 2 (inside the
-    /// ground's range, outside the plane) to x 17: kept; at x 30 y 2 to x 24, 14 outside: not,
-    /// though its footprint (x 28) is inside the grounds' reach.
+    /// to y -4: the margin below the ground), margin 4, reach 1 (a sphere's shadow is a
+    /// cylinder of its radius: 5 voxels round the fall): a caster at x 30 y 14 falls to x 12,
+    /// 2 outside: kept; at x 19 y 2 (inside the ground's range, 9 outside the plane) to x 13:
+    /// kept; at x 30 y 2 to x 24, 14 outside: not, though its footprint (x 28) is inside the
+    /// grounds' reach.
     #[test]
     fn a_caster_out_of_view_is_kept_while_its_shadows_fall_crosses_into_it() {
         let s = std::f64::consts::FRAC_1_SQRT_2;
@@ -3028,10 +3030,11 @@ mod tests {
             sight: Some(FigureSight { planes: vec![[-1.0, 0.0, 0.0, 10.0]], focal_px: 1.0e6, ..FigureSight::default() }),
             ..keep([s, s, 0.0], 4.0, Vec::new())
         };
-        assert_eq!(k.view_px([33.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "out of view itself");
-        assert!(k.keeps([33.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0));
-        assert_eq!(k.view_px([23.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "outside the plane");
-        assert!(k.keeps([23.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert_eq!(k.view_px([30.0, 14.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "out of view itself");
+        assert!(k.keeps([30.0, 14.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert_eq!(k.view_px([19.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), None, "outside the plane");
+        assert!(k.keeps([19.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0));
+        assert!(!k.keeps([33.0, 12.0, 15.0], 1.0, 1.0, 256.0, 0.0), "falls to x 17, 7 outside");
         assert!(!k.keeps([30.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0));
         let grounds_only = FigureKeep { sight: None, ..k.clone() };
         assert!(grounds_only.keeps([30.0, 2.0, 15.0], 1.0, 1.0, 256.0, 0.0), "the grounds alone keep it");
