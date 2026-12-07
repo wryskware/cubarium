@@ -13,7 +13,7 @@ import test_gpu_guard as guard
 from labkit import cli
 from labkit.core import SpecError, Task
 from labkit.daemon import Daemon
-from labkit.gpuguard import IDLE_KEY, GpuGuard, pmon_sm, process_members
+from labkit.gpuguard import IDLE_KEY, GpuGuard, pmon_holder, pmon_sm, process_members
 from labkit.top import Dashboard
 from labkit.transfer import Recorder
 
@@ -173,7 +173,8 @@ class TimingTests(guard.GuardCase):
         self.assertIn("timing phase running; exclusive; 3 min cap", "\n".join(dashboard.frame(160, self.now[0])))
 
     def test_no_timing_keeps_legacy_exclusive_task(self):
-        spec = dict(kind="command", argv=["true"], gpu=True)
+        # A task naming the 5090 keeps it alone (gpu = true asks for any card and shares: LAB-IDLE).
+        spec = dict(kind="command", argv=["true"], gpu="5090")
         self.job("old", **spec)
         tasks = self.d.kinds["command"].plan(self.d.job("old"), self.d.ctx)
         self.assertEqual(len(tasks), 1)
@@ -206,7 +207,7 @@ class TimingTests(guard.GuardCase):
 class IdleHolderTests(guard.GuardCase):
     def setUp(self):
         super().setUp()
-        self.d.gpu.sample_sm = Mock(return_value=4)
+        self.d.gpu.sample_holder = Mock(return_value=(4, 0.0))
 
     def queue(self, shared=True, gpu=True, **extra):
         self.pending("waiter", "t", 1, jp=0, preempt=False, l3=False, gpu=gpu,
@@ -218,17 +219,21 @@ class IdleHolderTests(guard.GuardCase):
             self.now[0] += 30
 
     def test_low_sm_reason_for_shared_and_exclusive_waiters_and_status(self):
-        self.running("holder", "t", 1, gpu=True)
+        # LAB-IDLE: an idle exclusive holder is no longer visibility only. After the window a shared
+        # waiter starts beside it; a task that wants the card alone still waits and says why.
+        self.running("holder", "t", 1, gpu="5090")
         self.queue()
         self.window(20)
         self.d.schedule()
+        self.assertEqual(self.state("waiter", "t"), "pending")
         self.assertNotIn("GPU 4%", self.row("waiter", "t")["reason"])
         self.window(1)
         self.d.schedule()
-        self.assertIn("waiting behind exclusive holder/t (GPU 4% for 10 min)", self.row("waiter", "t")["reason"])
-        self.pending("exclusive", "t", 1, jp=0, preempt=False, l3=False, gpu=True)
+        self.assertEqual(self.state("waiter", "t"), "running")
+        self.pending("exclusive", "t", 1, jp=0, preempt=False, l3=False, gpu="5090")
         self.d.schedule()
-        self.assertIn("GPU 4% for 10 min", self.row("exclusive", "t")["reason"])
+        self.assertEqual(self.state("exclusive", "t"), "pending")
+        self.assertIn("waiting behind exclusive holder/t (GPU 4% for 10 min", self.row("exclusive", "t")["reason"])
         output = io.StringIO()
         with contextlib.redirect_stdout(output), patch("labkit.cli.time.time", return_value=self.now[0]):
             cli.main(["--state", str(self.paths.state), "--hosts", str(self.paths.hosts), "status"])
@@ -239,13 +244,13 @@ class IdleHolderTests(guard.GuardCase):
     def test_busy_unknown_and_sampling_gap_do_not_claim_idle(self):
         self.running("holder", "t", 1, gpu=True)
         self.queue()
-        self.d.gpu.sample_sm.return_value = 10
+        self.d.gpu.sample_holder.return_value = (10, 0.0)
         self.window()
         self.assertFalse(self.d.store.kv_get(IDLE_KEY, {}))
-        self.d.gpu.sample_sm.side_effect = ValueError("unsupported")
+        self.d.gpu.sample_holder.side_effect = ValueError("unsupported")
         self.window(1)
-        self.d.gpu.sample_sm.side_effect = None
-        self.d.gpu.sample_sm.return_value = 0
+        self.d.gpu.sample_holder.side_effect = None
+        self.d.gpu.sample_holder.return_value = (0, 0.0)
         self.window(10)
         self.now[0] += 90
         self.window(12)
@@ -255,11 +260,11 @@ class IdleHolderTests(guard.GuardCase):
         self.running("holder", "t", 1, gpu=True)
         self.queue(shared=False, gpu="5080")
         self.window(1)
-        self.d.gpu.sample_sm.assert_not_called()
+        self.d.gpu.sample_holder.assert_not_called()
         self.d.store.update("tasks", dict(job="waiter", name="t"), state="done")
         self.pending("blocked", "t", 1, jp=0, preempt=False, l3=False, gpu=True, deps=["not-done"])
         self.window(1)
-        self.d.gpu.sample_sm.assert_not_called()
+        self.d.gpu.sample_holder.assert_not_called()
 
     def test_completed_holder_and_restart_never_reuse_stale_attempt(self):
         self.running("holder", "t", 1, gpu=True)
@@ -275,7 +280,10 @@ class IdleHolderTests(guard.GuardCase):
     def test_pmon_sums_only_task_tree_and_rejects_unknown_metrics(self):
         self.assertEqual(pmon_sm("# gpu pid type sm mem\n0 12 G 3 0\n0 13 C 5 0\n0 99 G 80 0", {12, 13}), 8)
         self.assertEqual(pmon_sm("0 - - - -", {12}), 0)
-        for sample in ("", "bad", "0 12 G - 0", "0 12 G nan 0"):
+        # nvidia-smi pmon prints "-" for a process with a resident context and no work in the sample:
+        # an idle holder, read as 0 % (LAB-IDLE; before, it made every sample of an idle holder unknown).
+        self.assertEqual(pmon_sm("0 12 G - 0", {12}), 0)
+        for sample in ("", "bad", "0 12 G nan 0"):
             with self.subTest(sample=sample), self.assertRaises(ValueError):
                 pmon_sm(sample, {12})
 
@@ -292,7 +300,7 @@ class IdleHolderTests(guard.GuardCase):
         (lab / "pid.json").write_text(json.dumps(dict(child=os.getpid())))
         with patch("labkit.gpuguard.subprocess.run", return_value=subprocess.CompletedProcess([], 0,
                 f"0 {os.getpid()} C 7 0\n0 99 G 80 0", "")) as probe:
-            self.assertEqual(GpuGuard.sample_sm(self.d.gpu, self.row("holder", "t"), "5090"), 7)
+            self.assertEqual(GpuGuard.sample_holder(self.d.gpu, self.row("holder", "t"), "5090"), (7, 0.0))
         self.assertEqual(probe.call_args.kwargs["timeout"], 3)
         self.assertEqual(probe.call_args.args[0][-2:], ["-c", "1"])
 
