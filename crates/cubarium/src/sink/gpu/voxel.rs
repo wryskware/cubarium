@@ -98,6 +98,11 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
+#[cfg(test)]
+#[path = "figure_sight_indep_tests.rs"]
+mod figure_sight_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;

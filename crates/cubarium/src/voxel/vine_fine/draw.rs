@@ -2099,3 +2099,8 @@ mod tests {
 /// VINE-PICK-TESTS: the independent test pass over the pick.
 #[cfg(test)]
 mod pick_tests;
+
+/// PIC-TESTS: the independent pass on the sides the presenter gives its copies.
+#[cfg(test)]
+#[path = "draw_sides_indep_tests.rs"]
+mod draw_sides_indep_tests;
