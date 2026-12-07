@@ -434,3 +434,8 @@ mod side_tests {
         }
     }
 }
+
+/// PIC-TESTS: the independent pass on the sides a copy draws (no GPU).
+#[cfg(test)]
+#[path = "vine_sides_indep_tests.rs"]
+mod sides_indep_tests;
