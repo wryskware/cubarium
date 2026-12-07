@@ -893,15 +893,15 @@ impl Vines {
 
 impl MeshCore {
     /// Capture-only inventory of exposed cubes. Several sides of a cube count once.
-    pub(crate) fn submitted_vine_cells(&self) -> [[u64; 8]; 3] {
-        let mut counts = [[0; 8]; 3];
+    pub(crate) fn submitted_vine_cells(&self) -> [[u64; 16]; 3] {
+        let mut counts = [[0; 16]; 3];
         for c in self.vines.copies.values() {
             for d in &c.draws {
                 let mut last = None;
                 for &[word, _] in self.vines.meshes[&d.key].faces[d.range.start as usize..d.range.end as usize].iter() {
                     let pos = word & ((1 << 18) - 1);
                     if last != Some(pos) {
-                        counts[((word >> 21) & 3) as usize][((word >> 23) & 7) as usize] += 1;
+                        counts[((word >> 21) & 3) as usize][((word >> 23) & 15) as usize] += 1;
                         last = Some(pos);
                     }
                 }

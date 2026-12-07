@@ -19,6 +19,8 @@ type Bucket = BTreeMap<Face, (usize, Input)>;
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
+    /// VINE-VARY: the look the bricks are baked with (its drift from `[render.vine]`).
+    pub look: Arc<Look>,
     pub(super) world_id: Arc<()>,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
     pub bricks: BTreeMap<Cell, u64>,
@@ -40,6 +42,8 @@ const CHANGE_LOG: usize = 32;
 
 #[derive(Default)]
 pub struct Publisher {
+    /// VINE-VARY: the look a new source bakes with ([`Source::look`]).
+    pub look: Arc<Look>,
     slots: Vec<Input>,
     revision: u64,
     pub source: Option<Arc<Source>>,
@@ -127,6 +131,11 @@ fn might_paint(c: &Config, b: Cell, f: Face, pad: i32) -> bool {
 }
 
 impl Publisher {
+    /// VINE-VARY: a publisher whose sources bake with `look`.
+    pub fn with_look(look: Look) -> Self {
+        Self { look: Arc::new(look), ..Self::default() }
+    }
+
     pub fn forget(&mut self) {
         self.source = None;
         self.slots.clear();
@@ -172,6 +181,7 @@ impl Publisher {
         let source = self.source.get_or_insert_with(|| {
             Arc::new(Source {
                 config: cfg.clone(),
+                look: self.look.clone(),
                 world_id: Arc::new(()),
                 bricks: Default::default(),
                 clusters: Default::default(),
@@ -385,7 +395,7 @@ impl Publisher {
 /// weighted majority (and low-colour tie break) as Grid::downsample.
 #[derive(Default)]
 struct Samples {
-    tone: [u64; 8],
+    tone: [u64; super::TONES],
     ball: bool,
 }
 impl Samples {
@@ -398,11 +408,11 @@ impl Samples {
         self.ball |= level < 2 || p.iter().filter(|&&v| matches!(v & 3, 0 | 3)).count() <= 1;
     }
     fn colour(&self, level: usize) -> u32 {
-        let winner = |votes: &[u32;8]| (0..8).rev().max_by_key(|&i| votes[i]).unwrap();
+        let winner = |votes: &[u32; super::TONES]| (0..super::TONES).rev().max_by_key(|&i| votes[i]).unwrap();
         if level < 2 {
             return winner(&self.tone.map(u64::count_ones)) as u32;
         }
-        let mut votes = [0;8];
+        let mut votes = [0; super::TONES];
         for child in 0..8 {
             let weights = self.tone.map(|bits| ((bits >> (child * 8)) as u8).count_ones());
             votes[winner(&weights)] += weights.iter().sum::<u32>();
@@ -543,13 +553,13 @@ impl Source {
             let i = cfg.index(x as i64, y as u32, z as u32);
             self.solid[i / 64] & (1 << (i % 64)) != 0
         };
-        let look = Look::default();
+        let look = &self.look;
         let cubes = wall.paint(&solid, |f| might_paint(cfg, b, f, 2),
             |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2,
             |input, stems, quarters| {
                 let f = input.draw.face;
                 let p = rock(f);
-                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, &look, &solid, a, b);
+                let grow = |a: &mut super::Layer, b: &mut super::Layer| wall.grow(input, look, &solid, a, b);
                 // At most three more cells are needed for a neighbour, its front
                 // arbitration, and stair links. Never share a truncated halo seed.
                 if let Some(cache) = cache && reach(cfg, b, p) <= HALO - 3
@@ -612,6 +622,7 @@ impl Source {
                     continue;
                 }
                 let xyz = p[0] as u32 | (p[1] as u32) << 6 | (p[2] as u32) << 12;
+                // VINE-VARY: the tone takes four bits (23..27; `Tone`'s fourteen).
                 faces.push([
                     xyz | (k as u32) << 18
                         | (level as u32) << 21
@@ -636,6 +647,7 @@ impl Source {
 pub(super) fn empty_source(config: Config) -> Source {
     Source {
         config,
+        look: Default::default(),
         world_id: Arc::new(()),
         bricks: Default::default(),
         clusters: Default::default(),

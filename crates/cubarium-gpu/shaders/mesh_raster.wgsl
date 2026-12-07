@@ -244,7 +244,8 @@ fn vsVine(@location(0) packed: vec2<u32>, @builtin(vertex_index) vertex: u32) ->
     out.pos.z = out.pos.w - out.pos.z;
     out.cell = row.xyz + vec3<i32>(q / 8u);
     let plane = (corner[a] - select(0u,1u,n[a]>0)) & 7u;
-    out.data = vec4(k | (plane << 3u), packed.y, (packed.x >> 23u) & 7u, u32(row.w) << 1u | ((vertex / 6u) & 1u));
+    // VINE-VARY: the tone's four bits (`vine_fine::Tone`'s fourteen; the vis word's 2..15).
+    out.data = vec4(k | (plane << 3u), packed.y, (packed.x >> 23u) & 15u, u32(row.w) << 1u | ((vertex / 6u) & 1u));
     return out;
 }
 @fragment

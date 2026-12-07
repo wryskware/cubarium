@@ -66,8 +66,8 @@ impl RenderCore {
         }
     }
 
-    pub fn submitted_vine_cells(&self) -> [[u64; 8]; 3] {
-        self.mesh.as_ref().map_or([[0; 8]; 3], |m| m.submitted_vine_cells())
+    pub fn submitted_vine_cells(&self) -> [[u64; 16]; 3] {
+        self.mesh.as_ref().map_or([[0; 16]; 3], |m| m.submitted_vine_cells())
     }
 
     pub fn begin_vine_uploads(&mut self, cap: u32) {

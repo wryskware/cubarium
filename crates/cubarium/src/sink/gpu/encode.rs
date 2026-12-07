@@ -1143,7 +1143,9 @@ impl Encoder {
             visits: Visits::default(),
             changes: Vec::new(),
             shape_boxes: Vec::new(),
-            vine_detail: Default::default(), vine_detail_cover: Default::default(),
+            vine_detail: crate::voxel::vine_fine::live::Publisher::with_look(
+                crate::voxel::vine_fine::Look { drift: cfg.render.vine, ..Default::default() }),
+            vine_detail_cover: Default::default(),
             vine_voxels: None,
         };
         enc.fresh_stands();
