@@ -1509,6 +1509,16 @@ impl FinePass {
                         if let Some(s) = self.styles.get_mut(&inst.key) {
                             s.snap(asked);
                         }
+                        // PIC-COST: out of the picture (the presenter left it unposed), its level
+                        // goes on from its place as an instance out of sight's does, so it comes
+                        // back at the level it would have had.
+                        if let Some(at) = renderer.unposed_figure(id)
+                            && self.scene.level.is_none()
+                            && !swap.fading(now, &look)
+                        {
+                            let (_, px) = seen_copy(view, lod_size, at, copy_shifts(at, (wf, d as f32), p.wrap_z, &laps).map(|(_, dx, dz)| (dx, dz)));
+                            self.book.step(inst.key, ideal_level(px, model.finest, look.target_px), levels, now, &look);
+                        }
                         stats.dropped += 1;
                         continue;
                     };

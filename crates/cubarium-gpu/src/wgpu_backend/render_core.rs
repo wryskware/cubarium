@@ -2229,6 +2229,18 @@ impl RenderCore {
         }
     }
 
+    /// PIC-COST: `view` as a frame under `look` draws with it: its haze's lap cut (the full
+    /// haze's distance, when the haze and the sky are on) and HORIZON's bend measured from
+    /// `view.bend.at`. What the presenter culls the animals it poses by.
+    pub fn drawn_view(&self, view: &CoreView, look: &CoreLook) -> CoreView {
+        let full_haze = if look.haze && self.sky_look.on { self.torus_depths(look.horizon).1 } else { 0.0 };
+        CoreView {
+            haze_full: haze_cull_depth(*look, self.cull_haze_laps, full_haze),
+            bend: self.bend(look.horizon, view.bend.at),
+            ..*view
+        }
+    }
+
     fn haze_full(&self, look: &CoreLook) -> f32 {
         self.torus_depths(look.horizon).1
     }
@@ -3288,11 +3300,7 @@ impl RenderCore {
         } else {
             0.0
         };
-        let haze_view = CoreView {
-            haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
-            bend: self.bend(look.horizon, view.bend.at),
-            ..*view
-        };
+        let haze_view = self.drawn_view(view, &look);
         let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()

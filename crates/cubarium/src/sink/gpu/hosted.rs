@@ -2861,6 +2861,11 @@ impl Shared {
         st.sink.renderer.capture_day = fs.look.capture_day;
         st.sink.renderer.capture_year = fs.look.capture_year;
         st.sink.renderer.capture_clouds = fs.look.capture_clouds;
+        // PIC-COST: the clock's figure move poses only the animals this picture can show (the
+        // view as the core will draw it: bent, its haze's laps cut) and the followed one.
+        // Before the core is made, every animal.
+        let figure_view = st.sink.core.as_ref().map(|(core, _)| (core.drawn_view(&cam.view(size), &fs.look), fs.follow));
+        st.sink.set_figure_view(figure_view);
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();

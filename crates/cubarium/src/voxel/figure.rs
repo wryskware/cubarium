@@ -1666,6 +1666,15 @@ fn ring_delta(a: f64, b: f64, width: f64) -> f64 {
 /// rider let go) and is drawn where it lands, not glided.
 pub const JUMP_VOXELS: f64 = 6.0;
 
+/// [`between_in`]'s position alone (no turn: no trig), the same numbers.
+fn pos_between(a: &Spec, b: &Spec, u: f64, width: f64, depth: f64) -> [f64; 3] {
+    let d = [ring_delta(a.pos[0], b.pos[0], width), b.pos[1] - a.pos[1], ring_delta(a.pos[2], b.pos[2], depth)];
+    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > JUMP_VOXELS {
+        return b.pos;
+    }
+    [0, 1, 2].map(|i| a.pos[i] + d[i] * u)
+}
+
 /// A model swap whose anchor moved further than this in one tick, voxels, glides there over
 /// the swap's fade ([`FigureConfig::swap_s`]); a walk moves well under a voxel a tick.
 pub const GLIDE_MIN_VOXELS: f64 = 1.0;
@@ -1803,6 +1812,82 @@ pub struct FigureTrack {
     /// PIC-COST: the last frame's figures, palette entries, bones and picks: the next frame's
     /// lists start that big instead of growing (and copying) from nothing.
     sizes: [usize; 3],
+    /// PIC-COST: what the next frame can show ([`FigureTrack::keep`]), taken by it.
+    keep: Option<FigureKeep>,
+    /// PIC-COST: the clock of the last frame: a frame at the same clock (a paused world) poses
+    /// every figure, so a camera moving over a still world never changes the figures drawn.
+    last_t: Option<f64>,
+    /// PIC-COST: the figures the last frame left unposed, each animal's id and place.
+    unposed: Vec<(u64, [f32; 3])>,
+}
+
+/// PIC-COST: **what a picture can show of the animals**: the ground each drawn copy of the
+/// world shows, and the light their shadows come from. A frame given one
+/// ([`FigureTrack::keep`]) poses only the figures that can be in view or shade what is, and the
+/// animals in `always`; the others get no tile and no pick, only their place
+/// ([`FigureTrack::unposed`]). Conservative: keeping one that is not seen costs a pose;
+/// dropping one that is would be a hole in the picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FigureKeep {
+    /// Each drawn copy's ground in view, x and z ranges (voxels, unwrapped): every point the
+    /// picture draws has its x and z inside one (`mesh_core::lap_grounds`).
+    pub grounds: Vec<([f64; 2], [f64; 2])>,
+    /// The world's height, voxels: what the light falls on stands in `0..height`.
+    pub height: f64,
+    /// Toward the light that casts the animals' shadows (unit: the sun's, or the moon's).
+    pub toward: [f64; 3],
+    /// Voxels added to every body's own reach (its tile's sphere): rig moves, a fine model
+    /// larger than the figure, the light's drift since it was read.
+    pub margin: f64,
+    /// Animals posed wherever they are (the followed one, the highlighted one).
+    pub always: Vec<u64>,
+}
+
+impl FigureKeep {
+    /// [`FigureKeep::margin`]'s value in the app: more than the life pass's own cull margin
+    /// (16 voxels) round a tile's sphere.
+    pub const MARGIN: f64 = 24.0;
+    /// A light lower than this (the y of the unit vector toward it) casts no animal shadow
+    /// here: below the passes' own cut-off, 0.08 (`fine_sun::LOW_SUN`; the figure sun map's
+    /// is 0.2).
+    pub const LOW_LIGHT: f64 = 0.06;
+
+    /// Whether a body centred at `c` that reaches `r` voxels round it, on any copy of a world
+    /// `width` round in x and (`depth > 0`, a torus) `depth` round in z, can be in view or cast
+    /// a shadow onto anything in view.
+    pub fn keeps(&self, c: [f64; 3], r: f64, width: f64, depth: f64) -> bool {
+        let r = r + self.margin;
+        // `v` moved by whole periods into `lo..=hi`, if it can be (a period of 0: not moved).
+        let within = |v: f64, lo: f64, hi: f64, period: f64| {
+            if period > 0.0 {
+                v + ((lo - v) / period).ceil() * period <= hi
+            } else {
+                lo <= v && v <= hi
+            }
+        };
+        let seen = |[x0, x1]: [f64; 2], [z0, z1]: [f64; 2]| {
+            within(c[0], x0 - r, x1 + r, width) && within(c[2], z0 - r, z1 + r, depth)
+        };
+        if self.grounds.iter().any(|&(x, z)| seen(x, z)) {
+            return true;
+        }
+        let t = self.toward;
+        if !(t[1] >= Self::LOW_LIGHT) {
+            return false;
+        }
+        // Along the light onto y = 0 (MODELS-SHADOW's footprint): a caster and every point it
+        // shades meet there, on the same copy. What is in view, y in -margin..height + margin,
+        // covers x - y a over its x range; the body's sphere, stretched by the slant.
+        let (a, b) = (t[0] / t[1], t[2] / t[1]);
+        let (y0, y1) = (-self.margin, self.height + self.margin);
+        let span = |[lo, hi]: [f64; 2], s: f64| [lo - (y0 * s).max(y1 * s), hi - (y0 * s).min(y1 * s)];
+        let (px, pz) = (c[0] - c[1] * a, c[2] - c[1] * b);
+        let (ex, ez) = (r * (1.0 + a.abs()), r * (1.0 + b.abs()));
+        self.grounds.iter().any(|&(x, z)| {
+            let ([x0, x1], [z0, z1]) = (span(x, a), span(z, b));
+            within(px, x0 - ex, x1 + ex, width) && within(pz, z0 - ez, z1 + ez, depth)
+        })
+    }
 }
 
 /// One figure as a frame draws it, for picking.
@@ -1871,6 +1956,19 @@ impl FigureTrack {
 
     pub(crate) fn drawn_keys(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
         self.live.iter().filter_map(|(&key, l)| l.drawn.then_some(key))
+    }
+
+    /// PIC-COST: the next frame poses only what `keep` says it can show (`None`: every
+    /// figure, as a frame without one does). Taken by that frame alone; a frame at the clock of
+    /// the one before it poses every figure whatever it is given.
+    pub fn keep(&mut self, keep: Option<FigureKeep>) {
+        self.keep = keep;
+    }
+
+    /// PIC-COST: the figures the last frame left unposed ([`FigureTrack::keep`]): each
+    /// animal's id and where it is at that frame's clock, the place a posed one's tile has.
+    pub fn unposed(&self) -> &[(u64, [f32; 3])] {
+        &self.unposed
     }
 
     fn push_roster(
@@ -1982,6 +2080,10 @@ impl FigureTrack {
         let mut bones = Vec::new();
         let mut clip_ats: Vec<rig::ClipAt> = Vec::new();
         let mut picks = Vec::with_capacity(figures_n);
+        // PIC-COST: a frame at the last one's clock poses everything (see `last_t`).
+        let keep = self.keep.take().filter(|_| self.last_t != Some(t));
+        self.last_t = Some(t);
+        self.unposed.clear();
         let Some(cur) = &self.cur else { return (frame, picks) };
         let now_s = t / f64::from(cubarium_voxel::TICK_HZ);
         let tc = cur.tick as f64;
@@ -2000,14 +2102,15 @@ impl FigureTrack {
             let glide = l.glide;
             let now = now_at.map(|i| &cur.specs[i]);
             let before = self.prev.as_ref().and_then(|p| before_at.map(|i| &p.specs[i]));
-            let (spec, pos, axes, alpha) = match (now, l.gone) {
+            // The place first (no trig): an unposed figure needs nothing more.
+            let (spec, pos, alpha) = match (now, l.gone) {
                 (Some(b), None) => {
-                    let (pos, axes) = match before {
-                        Some(a) => between_in(a, b, u, width, depth),
-                        None => (b.pos, b.orient.axes()),
+                    let pos = match before {
+                        Some(a) => pos_between(a, b, u, width, depth),
+                        None => b.pos,
                     };
                     let alpha = l.born.map_or(1.0, |born| blend_weight(now_s - born, cfg.fade_s));
-                    (b, pos, axes, alpha)
+                    (b, pos, alpha)
                 }
                 _ => {
                     let mut g = l.gone.unwrap_or(now_s);
@@ -2020,7 +2123,7 @@ impl FigureTrack {
                     if alpha <= 0.0 {
                         continue;
                     }
-                    (&l.last, l.last.pos, l.last.orient.axes(), alpha)
+                    (&l.last, l.last.pos, alpha)
                 }
             };
             // Stepped: the glide's place, on the voxel grid; it hops a voxel each time the
@@ -2038,6 +2141,74 @@ impl FigureTrack {
                 _ => pos,
             };
             let pos = if stepped { on_grid(pos, spec.orient) } else { pos };
+            // PIC-COST: a figure the picture cannot show is not posed. Its sphere: its model's
+            // (and a swap's old one's) round its anchor, at its frame's scale.
+            let swap = l.swap.as_ref().filter(|(_, _, at)| now_s - at < cfg.swap_s).cloned();
+            if swap.is_none() {
+                l.swap = None;
+            }
+            let seen = keep.as_ref().is_none_or(|k| {
+                k.always.contains(&key.0) || {
+                    let reach = |m: ModelId| {
+                        let i = models.info(m);
+                        f64::from(i.centre.iter().map(|v| v * v).sum::<f32>().sqrt() + i.radius)
+                    };
+                    let scale = match spec.orient {
+                        Orient::Ground(_) => 1.0,
+                        Orient::Axes(a) => frame_scale(a).max(1.0),
+                    };
+                    let r = reach(spec.model).max(swap.as_ref().map_or(0.0, |s| reach(s.0))) * scale;
+                    k.keeps(pos, r, width, depth)
+                }
+            });
+            // Turn steps keep a state from frame to frame (the step shown, the blend under
+            // way): kept up for an unposed figure too, so it comes back as it would have been.
+            let step_turns = stepped || cfg.turn == Turn::Steps;
+            if !seen && !step_turns {
+                l.drawn |= alpha > 0.0;
+                self.unposed.push((key.0, pos.map(|v| v as f32)));
+                continue;
+            }
+            let axes = match (now, l.gone, before) {
+                (Some(b), None, Some(a)) => between_in(a, b, u, width, depth).1,
+                (Some(b), None, None) => b.orient.axes(),
+                _ => l.last.orient.axes(),
+            };
+            let heading = match spec.orient {
+                Orient::Ground(_) => Some(axes[0][0].atan2(axes[0][2])),
+                Orient::Axes(_) => None,
+            };
+            // Turn steps: the step the heading is nearest, blended from the last one.
+            let mut step_pair: Option<([[f64; 3]; 3], [[f64; 3]; 3], f32)> = None;
+            let mut axes = axes;
+            let blend_s = if stepped { cfg.stepped_turn_blend_s } else { cfg.turn_blend_s };
+            if step_turns
+                && let Some(h) = heading
+            {
+                let k = heading_step(h, cfg.turn_steps);
+                let (shown, from, at) = match l.step {
+                    None => (k, k, now_s - blend_s),
+                    Some((shown, from, at)) if shown != k => {
+                        // Mid-blend, it leaves whichever of the two shows more.
+                        let w = blend_weight(now_s - at, blend_s);
+                        let left = if w >= 0.5 { shown } else { from };
+                        (k, left, now_s)
+                    }
+                    Some(s) => s,
+                };
+                l.step = Some((shown, from, at));
+                let on = Orient::Ground(step_heading(shown, cfg.turn_steps)).axes();
+                axes = on;
+                let w = blend_weight(now_s - at, blend_s);
+                if from != shown && w < 1.0 {
+                    step_pair = Some((Orient::Ground(step_heading(from, cfg.turn_steps)).axes(), on, w));
+                }
+            }
+            if !seen {
+                l.drawn |= alpha > 0.0;
+                self.unposed.push((key.0, pos.map(|v| v as f32)));
+                continue;
+            }
             // The pose: the older tick's entries run on to the drawn time (they end where
             // the newer ones start), else the newer's from its own tick.
             let rig_on = cfg.rig != RigDraw::Off;
@@ -2075,40 +2246,6 @@ impl FigureTrack {
             // The aim at the drawn time: the newest tick's track (it starts where the older
             // one was at its tick, so it runs on from it).
             let aim = spec.aim.map(|a| a.at(td, f64::from(cubarium_voxel::TICK_HZ)));
-            let heading = match spec.orient {
-                Orient::Ground(_) => Some(axes[0][0].atan2(axes[0][2])),
-                Orient::Axes(_) => None,
-            };
-            let swap = l.swap.as_ref().filter(|(_, _, at)| now_s - at < cfg.swap_s).cloned();
-            if swap.is_none() {
-                l.swap = None;
-            }
-            // Turn steps: the step the heading is nearest, blended from the last one.
-            let mut step_pair: Option<([[f64; 3]; 3], [[f64; 3]; 3], f32)> = None;
-            let mut axes = axes;
-            let blend_s = if stepped { cfg.stepped_turn_blend_s } else { cfg.turn_blend_s };
-            if (stepped || cfg.turn == Turn::Steps)
-                && let Some(h) = heading
-            {
-                let k = heading_step(h, cfg.turn_steps);
-                let (shown, from, at) = match l.step {
-                    None => (k, k, now_s - blend_s),
-                    Some((shown, from, at)) if shown != k => {
-                        // Mid-blend, it leaves whichever of the two shows more.
-                        let w = blend_weight(now_s - at, blend_s);
-                        let left = if w >= 0.5 { shown } else { from };
-                        (k, left, now_s)
-                    }
-                    Some(s) => s,
-                };
-                l.step = Some((shown, from, at));
-                let on = Orient::Ground(step_heading(shown, cfg.turn_steps)).axes();
-                axes = on;
-                let w = blend_weight(now_s - at, blend_s);
-                if from != shown && w < 1.0 {
-                    step_pair = Some((Orient::Ground(step_heading(from, cfg.turn_steps)).axes(), on, w));
-                }
-            }
             let f32s = |a: [[f64; 3]; 3]| a.map(|c| c.map(|v| v as f32));
             let mut tile_of = |model: ModelId, palette: &[PaletteEntry], axes: [[f64; 3]; 3], frame: &mut FigureFrame| {
                 let info = models.info(model);
@@ -2472,6 +2609,141 @@ mod tests {
         track.push(102, &[spec(1, m, [1.0, 1.0, 1.0], 0.0), spec(9, m, [15.0, 1.0, 1.0], 0.0), spec(5, m, [5.0, 1.0, 1.0], 0.0)], 20.0);
         let ids: Vec<u64> = track.frame(102.5, None, &models).0.figures.iter().map(|f| f.id).collect();
         assert_eq!(ids, [1, 5, 9]);
+    }
+
+    /// PIC-COST: a keep with one copy's ground (x and z 10..20), a world 256 round, the light
+    /// straight down unless given, `margin` voxels round each body.
+    fn keep(toward: [f64; 3], margin: f64, always: Vec<u64>) -> FigureKeep {
+        FigureKeep { grounds: vec![([10.0, 20.0], [10.0, 20.0])], height: 32.0, toward, margin, always }
+    }
+
+    fn posed_ids(frame: &FigureFrame) -> Vec<u64> {
+        frame.figures.iter().map(|f| f.id).collect()
+    }
+
+    /// PIC-COST: given what the picture can show, a frame poses a body in view and one just
+    /// outside it within the margin, not one far outside, and a followed or highlighted one
+    /// wherever it is; the one left out keeps its place.
+    #[test]
+    fn a_frame_poses_what_the_view_and_its_margin_hold_and_the_followed_anywhere() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let mut track = FigureTrack::new(FigureConfig::default(), 256);
+        let specs = [
+            spec(1, m, [15.0, 1.0, 15.0], 0.0),
+            // 2 voxels past the ground's edge: inside the 4-voxel margin.
+            spec(2, m, [22.0, 1.0, 15.0], 0.0),
+            // 40 past it: out.
+            spec(3, m, [60.0, 1.0, 15.0], 0.0),
+            // as far, but followed.
+            spec(4, m, [60.0, 1.0, 15.0], 0.0),
+        ];
+        track.push(100, &specs, 5.0);
+        track.keep(Some(keep([0.0, 1.0, 0.0], 4.0, vec![4])));
+        let (frame, picks) = track.frame(100.0, None, &models);
+        assert_eq!(posed_ids(&frame), [1, 2, 4]);
+        assert_eq!(picks.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2, 4], "picks are the posed figures");
+        assert_eq!(track.unposed(), [(3, [60.0, 1.0, 15.0])]);
+        // A frame given nothing poses every figure.
+        let (frame, _) = track.frame(100.5, None, &models);
+        assert_eq!(posed_ids(&frame), [1, 2, 3, 4]);
+        assert!(track.unposed().is_empty());
+    }
+
+    /// PIC-COST: a body out of view whose shadow falls into it is posed. With the light from
+    /// +x at 45 degrees, a body at x 33, 12 up, shades x 21 at the ground and x 20 a voxel up
+    /// (in view); one at x 120 shades nothing in view; under a light too low to cast, the first
+    /// is left out too.
+    #[test]
+    fn a_caster_out_of_view_whose_shadow_falls_in_it_is_posed() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let specs = [spec(1, m, [33.0, 12.0, 15.0], 0.0), spec(2, m, [120.0, 12.0, 15.0], 0.0)];
+        let mut track = FigureTrack::new(FigureConfig::default(), 256);
+        track.push(100, &specs, 5.0);
+        track.keep(Some(keep([s, s, 0.0], 4.0, Vec::new())));
+        assert_eq!(posed_ids(&track.frame(100.0, None, &models).0), [1]);
+        let low = [0.999, 0.03, 0.0];
+        track.keep(Some(keep(low, 4.0, Vec::new())));
+        assert_eq!(posed_ids(&track.frame(100.2, None, &models).0), Vec::<u64>::new());
+    }
+
+    /// PIC-COST: the test holds round the seams: x on a ring, and z only on a torus.
+    #[test]
+    fn the_keep_finds_a_body_across_the_worlds_seams() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        // The ground across the ring's seam: x -6..4 of a world 64 round.
+        let seam = FigureKeep { grounds: vec![([-6.0, 4.0], [10.0, 20.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new() };
+        let mut ring = FigureTrack::new(FigureConfig::default(), 64);
+        ring.push(100, &[spec(1, m, [62.0, 1.0, 15.0], 0.0), spec(2, m, [30.0, 1.0, 15.0], 0.0)], 5.0);
+        ring.keep(Some(seam));
+        assert_eq!(posed_ids(&ring.frame(100.0, None, &models).0), [1], "x 62 is x -2 a lap round");
+        // z 60..70 of a torus 64 deep holds z 3 (67 a lap round); a ring's z does not wrap.
+        let deep = FigureKeep { grounds: vec![([10.0, 20.0], [60.0, 70.0])], height: 32.0, toward: [0.0, 1.0, 0.0], margin: 1.0, always: Vec::new() };
+        let body = [spec(1, m, [15.0, 1.0, 3.0], 0.0)];
+        let mut torus = FigureTrack::new(FigureConfig::default(), 64).wrapping_z(Some(64));
+        torus.push(100, &body, 5.0);
+        torus.keep(Some(deep.clone()));
+        assert_eq!(posed_ids(&torus.frame(100.0, None, &models).0), [1]);
+        let mut ring = FigureTrack::new(FigureConfig::default(), 64);
+        ring.push(100, &body, 5.0);
+        ring.keep(Some(deep));
+        assert_eq!(posed_ids(&ring.frame(100.0, None, &models).0), Vec::<u64>::new());
+    }
+
+    /// PIC-COST: a body that leaves the view while it walks and turns (turn steps, whose blend
+    /// is a state kept frame to frame) comes back drawn exactly as a track that always posed
+    /// it draws it; while out, its place is the one that track draws.
+    #[test]
+    fn a_body_that_leaves_and_comes_back_is_drawn_as_if_it_never_left() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let cfg = FigureConfig { turn: Turn::Steps, turn_blend_s: 0.5, ..FigureConfig::default() };
+        let mut always = FigureTrack::new(cfg.clone(), 256);
+        let mut left = FigureTrack::new(cfg, 256);
+        let hz = f64::from(cubarium_voxel::TICK_HZ);
+        let ticks = [(100, 15.0, 0.0), (101, 15.5, 0.0), (102, 16.0, std::f64::consts::FRAC_PI_2), (103, 16.5, std::f64::consts::FRAC_PI_2)];
+        // Out of view: a ground far from it.
+        let away = FigureKeep { grounds: vec![([100.0, 110.0], [100.0, 110.0])], ..keep([0.0, 1.0, 0.0], 4.0, Vec::new()) };
+        for (i, &(tick, x, h)) in ticks.iter().enumerate() {
+            let s = [spec(1, m, [x, 1.0, 15.0], h)];
+            always.push(tick, &s, tick as f64 / hz);
+            left.push(tick, &s, tick as f64 / hz);
+            for f in [0.25, 0.5, 0.75] {
+                let t = tick as f64 + f;
+                let (seen, _) = always.frame(t, None, &models);
+                let out = (1..3).contains(&i);
+                left.keep(out.then(|| away.clone()));
+                let (drawn, _) = left.frame(t, None, &models);
+                if out {
+                    assert!(drawn.figures.is_empty(), "out of view at {t}");
+                    assert_eq!(left.unposed(), [(1, seen.figures[0].a.pos)], "its place at {t}");
+                } else {
+                    assert_eq!(drawn.figures, seen.figures, "at {t}");
+                }
+            }
+        }
+        // The turn's blend began while it was out and is still under way when it comes back.
+        let (last, _) = always.frame(103.75, None, &models);
+        assert!(last.figures[0].b.is_some(), "a test of a blend under way");
+    }
+
+    /// PIC-COST: a frame at the clock of the one before (a paused world) poses every figure
+    /// whatever it is given, so a camera moving over a still world changes nothing drawn.
+    #[test]
+    fn a_frame_at_the_last_frames_clock_poses_every_figure() {
+        let mut models = FigureModels::default();
+        let m = one_cell(&mut models, 1);
+        let mut track = FigureTrack::new(FigureConfig::default(), 256);
+        track.push(100, &[spec(1, m, [15.0, 1.0, 15.0], 0.0), spec(2, m, [60.0, 1.0, 15.0], 0.0)], 5.0);
+        let (before, _) = track.frame(100.5, None, &models);
+        track.keep(Some(keep([0.0, 1.0, 0.0], 4.0, Vec::new())));
+        let (still, _) = track.frame(100.5, None, &models);
+        assert_eq!(still, before);
+        track.keep(Some(keep([0.0, 1.0, 0.0], 4.0, Vec::new())));
+        assert_eq!(posed_ids(&track.frame(100.6, None, &models).0), [1], "the clock moved: kept to the view");
     }
 
     #[test]
