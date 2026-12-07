@@ -5951,6 +5951,12 @@ fn meter_pack(ms: f64) {
 #[path = "present_pace_independent.rs"]
 mod present_pace_independent;
 
+// DEV-ROWS (independent pass): set-by-name options and the frame cap through a hosted
+// renderer with no world (no GPU).
+#[cfg(test)]
+#[path = "hosted_live_option_indep_tests.rs"]
+mod hosted_live_option_indep_tests;
+
 #[cfg(test)]
 mod core_wait_tests {
     use super::{CORE_WAIT_AGAIN, CORE_WAIT_NOTE, CoreWait};
