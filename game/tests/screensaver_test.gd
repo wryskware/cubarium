@@ -197,6 +197,11 @@ func run() -> void:
 	write_last_slot(ref_dir.path_join("shell.cfg"), "World 2 snap")
 	c = await start(ref_dir, false)
 	main = c["main"]
+	# Continue opens the save its card shows (REV-TABS 18, cfb049bdd). The title card was filled
+	# at start-up from the real session, before the fake was swapped in; fill it again the way
+	# the shell does, from the fixture's saves list.
+	main.menu.open(false, main._continue_save())
+	await frames(1)
 	main.menu.chosen.emit("resume")
 	await frames(2)
 	var continue_load: Array = c["fake"].loads[0] if c["fake"].loads.size() > 0 else []

@@ -170,6 +170,17 @@ class RendererDouble:
 	func sun_shadows() -> String:
 		return "map"
 
+	# The Settings tab reads these since 3a2a4422a (antialiasing, render scale) and 0ea99b3cd
+	# (vine detail); the values are the view's own answers without a renderer.
+	func antialiasing() -> String:
+		return "smooth"
+
+	func render_scale() -> int:
+		return 100
+
+	func vine_fine() -> bool:
+		return true
+
 	func set_plan_view(_on: bool) -> void:
 		pass
 
