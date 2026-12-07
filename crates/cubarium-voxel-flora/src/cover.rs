@@ -926,6 +926,11 @@ impl Cover {
         self.bunch_carry(slot) > 0.0
     }
 
+    /// The storage slot of covered `face` ([`Cover::in_slot`]), indexed or not.
+    pub fn slot(&self, face: Face) -> Option<usize> {
+        self.slot_any(face)
+    }
+
     /// The slot of `face`, indexed or not.
     fn slot_any(&self, face: Face) -> Option<usize> {
         if self.rt.built {
