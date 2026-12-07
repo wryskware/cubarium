@@ -247,7 +247,13 @@ core.reproduction.young_per_birth = 2
 [fauna.founders.chorister]
 # No dispersal keys: the code never disperses a Veilhound (a grown young stays, or leaves by
 # hunger ranging and pairing, never out of the world), so dispersal.* is not set here.
-founding_count = 2 # VH-STAY (Wrysk 2026-10-26): "512 might only want to start with 2 packs. it can grow given B to reach a natural carrying capacity"; dens are founded at least social.found_den_spacing_m apart
+# VH-PAIR (Wrysk 2026-12-07, asked whether a pair, one pack of four or two packs arrive: "a
+# pair is fine"): by capacity the Veilhound arrives as ONE mated pair (arrival_group 1 group of
+# pack.arrival_size 2, the code defaults), and later packs come from their young leaving and
+# pairing. founding_count puts it on the roster and is the most groups arrival.fill may bring at
+# once, so it is 1 here (was 2, VH-STAY 2026-10-26: "512 might only want to start with 2 packs",
+# which brought 8 hounds at arrival). With arrival at founding it is one pack of pack_size.
+founding_count = 1
 # LIFE-HISTORY & ECO-C4a (Wrysk 2026-12-02): at most one litter a year for each partner of a
 # pair (an 8-h biological year), conceived within 2.0 world days (24 min) after a Core dry
 # season ends (falling back to biological-year phase 0.20..0.35 when dry seasons are off);

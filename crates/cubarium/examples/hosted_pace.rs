@@ -13,7 +13,13 @@
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
 //!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4]
+//!     [--mem-csv OUT.csv] [--churn SECONDS]
 //! ```
+//!
+//! VRAM-GROW: `--mem-csv` writes one row a second from the start (the allocator's live bytes,
+//! its peak, and this process's `nvidia-smi` compute memory) so graphics memory can be followed
+//! over a session; `--churn` steps through camera moves, option changes, a resize and a world
+//! reload, one every SECONDS after the warm-up, naming each step in the row it took effect.
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -72,7 +78,48 @@ struct Args {
     film: Option<PathBuf>,
     #[arg(long, default_value_t = 8.0)]
     film_seconds: f64,
+    /// VRAM-GROW: a CSV of memory over time, one row a second from the start.
+    #[arg(long)]
+    mem_csv: Option<PathBuf>,
+    /// VRAM-GROW: seconds between churn steps (zoom, pitch, pan, shadows, AA, vines, a resize,
+    /// a world reload) after the warm-up; 0 = none.
+    #[arg(long, default_value_t = 0.0)]
+    churn: f64,
 }
+
+/// VRAM-GROW: this process's GPU memory as `nvidia-smi` reports it (MiB), sampled once a
+/// second on its own thread so the frame loop never waits on the tool; 0 until known.
+fn nvsmi_sampler() -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+    let out = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let o = out.clone();
+    let pid = std::process::id().to_string();
+    std::thread::Builder::new()
+        .name("nvsmi".into())
+        .spawn(move || loop {
+            if let Ok(r) = std::process::Command::new("nvidia-smi")
+                .args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&r.stdout);
+                let mib = text
+                    .lines()
+                    .filter_map(|l| l.split_once(','))
+                    .filter(|(p, _)| p.trim() == pid)
+                    .filter_map(|(_, m)| m.trim().parse::<u64>().ok())
+                    .sum::<u64>();
+                o.store(mib, std::sync::atomic::Ordering::Relaxed);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        })
+        .expect("nvsmi thread");
+    out
+}
+
+/// VRAM-GROW: the churn's steps, in order, repeated.
+const CHURN: [&str; 14] = [
+    "zoom-in", "zoom-out", "pitch-up", "pitch-down", "pan", "shadows-map", "shadows-traced",
+    "aa-smooth", "aa-four", "vines-off", "vines-on", "size-small", "size-back", "reload",
+];
 
 /// A picture a quarter of the size each way (a 4x4 box), RGBA.
 fn quarter(f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> (u32, u32, Vec<u8>) {
@@ -235,7 +282,8 @@ fn main() -> Result<()> {
     let placement = cubarium_session::HostedCpus::current(reserve);
     let session = Session::with_placement(SessionOptions { worker_reserve: reserve, feed: false, paused: true, ..SessionOptions::default() }, placement);
     session.set_hook(Some(host.hook()));
-    session.load(&args.save);
+    // A refused save (another version's) says so at once instead of waiting out the first frame.
+    session.load_blocking(&args.save, Duration::from_secs(120)).map_err(|e| anyhow::anyhow!("the save {}: {e}", args.save.display()))?;
     let started = Instant::now();
     let check = |host: &Hosted| -> Result<()> {
         if let Some(e) = host.error() {
@@ -279,12 +327,66 @@ fn main() -> Result<()> {
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
     let mut threads0 = threads.clone();
+    let nvsmi = args.mem_csv.as_ref().map(|_| nvsmi_sampler());
+    let mut mem_rows = String::from("t_s,alloc_mib,alloc_peak_mib,reserved_mib,nvsmi_mib,free_frames,event\n");
+    let mut mem_next = Instant::now();
+    let mut churn_next = measure_from;
+    let mut churn_i = 0usize;
+    let mut event = String::new();
     while Instant::now() < run_until {
         check(&host)?;
         let now = Instant::now();
         let dt = (now - last).as_secs_f32();
         last = now;
         host.free_orbit(args.orbit_dps * dt, 0.0);
+        if args.churn > 0.0 && now >= churn_next {
+            churn_next = now + Duration::from_secs_f64(args.churn);
+            let step = CHURN[churn_i % CHURN.len()];
+            churn_i += 1;
+            match step {
+                "zoom-in" => host.free_zoom(3.0),
+                "zoom-out" => host.free_zoom(1.0 / 3.0),
+                "pitch-up" => host.free_orbit(0.0, 20.0),
+                "pitch-down" => host.free_orbit(0.0, -20.0),
+                "pan" => host.free_pan_views(0.5, 0.5),
+                "shadows-map" => host.set_sun_shadows("map".parse().map_err(anyhow::Error::msg)?),
+                "shadows-traced" => host.set_sun_shadows(args.shadows.as_deref().unwrap_or("traced").parse().map_err(anyhow::Error::msg)?),
+                "aa-smooth" => host.set_antialiasing("smooth".parse().map_err(anyhow::Error::msg)?),
+                "aa-four" => host.set_antialiasing(args.aa.as_deref().unwrap_or("four_samples").parse().map_err(anyhow::Error::msg)?),
+                "vines-off" => host.set_vine_fine(false),
+                "vines-on" => host.set_vine_fine(args.vine_fine.as_deref().is_none_or(|v| v == "on")),
+                "size-small" => host.free_set_size((size.0 * 3 / 4, size.1 * 3 / 4)),
+                "size-back" => host.free_set_size(size),
+                "reload" => {
+                    session.load(&args.save);
+                    if !args.paused {
+                        session.console("p off");
+                    }
+                }
+                _ => unreachable!(),
+            }
+            eprintln!("hosted_pace: churn {step} at {:.1} s", started.elapsed().as_secs_f64());
+            event.push_str(step);
+        }
+        if nvsmi.is_some() && now >= mem_next {
+            mem_next += Duration::from_secs(1);
+            let s = host.stats();
+            let mib = |b: u64| b as f64 / (1u64 << 20) as f64;
+            mem_rows.push_str(&format!(
+                "{:.1},{:.1},{:.1},{:.1},{},{},{}\n",
+                started.elapsed().as_secs_f64(),
+                mib(s.vram_bytes),
+                mib(s.vram_peak_bytes),
+                mib(s.vram_reserved_bytes),
+                nvsmi.as_ref().map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed)),
+                s.free_frames,
+                std::mem::take(&mut event)
+            ));
+            // Written each row, so a run cut short keeps its curve.
+            if let Some(p) = &args.mem_csv {
+                std::fs::write(p, &mem_rows)?;
+            }
+        }
         while let Some(f) = host.take_frame() {
             if f.free && !f.rgba.is_empty() && f.width == size.0 && f.height == size.1 {
                 if args.film.is_some() && now >= film_from {
@@ -325,6 +427,9 @@ fn main() -> Result<()> {
     }
     if let Some(p) = &args.film {
         write_film(p, &film, args.film_seconds)?;
+    }
+    if let Some(p) = &args.mem_csv {
+        std::fs::write(p, &mem_rows)?;
     }
     if let Some(p) = &args.json {
         std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"whole": whole, "seconds": lines, "load": load_avg()}))?)?;

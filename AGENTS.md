@@ -49,6 +49,21 @@ relevant entries in design/0_Canon/DECISIONS.md.
   `chorister` is only its old code identifier (`Founder::Chorister`, `chorister.cvm`,
   config keys, `--founder chorister`). Type it only where code needs it, and never rename
   existing code just to remove it.
+- **The plain-game check, before any design or brief** (Wrysk, 2026-12-07: "always self evaluate like
+  \"is this even a reasonable way to do design this in a game?\" ... agents are making really big intuitive
+  lapses in judgement"). Before designing, briefing or building a feature:
+  - Say in one line what the thing plainly IS in the game world, as a player or the owner would picture it
+    ("clouds are objects in the sky: a volume of cloud voxels, stored and drawn as geometry"; "the map is the
+    whole world: nothing can leave it"), and how an ordinary game would build it.
+  - Build that. Stored things are stored; objects are geometry; a thing with thickness has layers.
+  - If you choose anything else (a per-pixel shader in place of geometry, a procedural formula in place of
+    stored state, a bookkeeping exit in place of a death, a clever general system in place of the obvious
+    one), tell the owner in the FIRST line of the message that proposes it, with the reason, before building.
+  - When the owner's words describe a structure ("actual volumetric objects", "a layer above the sim volume"),
+    that structure is the design; do not swap it for an equivalent-looking trick.
+  - Reviewers and parents ask the same question of a worker's result before merging it.
+  The lapse that prompted it: the clouds were built as a per-pixel shader walk through a noise formula, 28 ms
+  a frame zoomed out, when the owner had asked for volumetric objects in a sky layer.
 - **Windows: an agent never puts a window on Wrysk's screen.** This applies to every
   agent (Claude, Codex, subagents) and every program: cubarium, examples, Blender,
   image viewers, browsers.

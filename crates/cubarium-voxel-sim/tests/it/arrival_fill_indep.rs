@@ -236,7 +236,8 @@ fn the_ceiling_scales_with_land_but_a_per_world_pack_arrives_as_one() {
     assert_eq!(s.state, ArrivalState::Arrived, "{s:?}");
     assert_eq!((s.arrived_units, bodies_of(&fauna, SHREDDER)), (12, 12), "{s:?}");
     assert_eq!(h.state, ArrivalState::Arrived, "{h:?}");
-    let pack = cfg.founder(HOUND).pack.expect("the Veilhound founds packs").pack_size;
+    // VH-PAIR: an arriving group is the table's `arrival_size` adults (a pair), not `pack_size`.
+    let pack = cfg.founder(HOUND).pack.expect("the Veilhound founds packs").arrival_bodies();
     assert_eq!(h.arrived_units, 1, "{h:?}");
     assert_eq!((bodies_of(&fauna, HOUND), h.arrived_bodies), (pack, pack), "one pack of {pack}: {h:?}");
 }

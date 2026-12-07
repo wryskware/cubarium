@@ -335,7 +335,8 @@ pub use controller::{
 };
 pub use predation::{
     BodyKind, Dormancy, Hit, Rest, Strike, StrikePhase, apply_hit, dodge_chance, dodge_chance_with, dodges,
-    egg_hatches, hatch_blocked, hatch_draw, is_prey_of, kind_of, moved_recently, tremor_of, window_size,
+    egg_hatches, fits_window, group_takes_grown, hatch_blocked, hatch_draw, is_prey_of, kind_of, moved_recently,
+    tremor_of, window_size,
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{

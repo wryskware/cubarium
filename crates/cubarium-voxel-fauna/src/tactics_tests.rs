@@ -68,6 +68,14 @@ mod bonds_indep7;
 #[path = "bonds_third_tests.rs"]
 mod bonds_third;
 
+// VH-POINTS: a catch in a won chase, more than one rival kept off, howl walks off foreign ground.
+#[path = "vh_points_tests.rs"]
+mod vh_points;
+
+// VH-POINTS-INDEP: the independent pass over the three VH-POINTS rules.
+#[path = "vh_points_indep_tests.rs"]
+mod vh_points_indep;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
