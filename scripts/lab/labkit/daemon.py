@@ -49,6 +49,7 @@ from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
 from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
+from .runwatch import RunWatch
 from .stuck import WaitClock, no_host_reason
 from .kinds.cargo_test import resume_skip
 from .learn import Learner, booked_threads, task_out
@@ -260,6 +261,7 @@ class Daemon:
         self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
         self.wait_clock = WaitClock(self)   # per-task wait clock, `stuck` and `widened` (labkit/stuck.py)
+        self.run_watch = RunWatch(self)   # running tasks: `overrun`, `idle`, `test-failed` (labkit/runwatch.py)
         self.stopped_tries = {}   # (job, task) -> failed final fetches of a stopped remote task (finish_jobs)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
         self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())
@@ -406,7 +408,9 @@ class Daemon:
                     cgroup = f.read()
             except (OSError, IndexError):
                 continue
-            seen[scope] = bool(re.search(r"/lab-[^/\s]*\.service(/|$)", cgroup, re.M))
+            # The verdict is the owning unit's name (lab-JOB-TASK), or "" when no labd task owns it.
+            owner = re.search(r"/(lab-[^/\s]*)\.service(/|$)", cgroup, re.M)
+            seen[scope] = owner[1] if owner else ""
         for gone in set(seen) - found:
             del seen[gone]
         return sorted(s for s in found if seen.get(s))
@@ -416,6 +420,7 @@ class Daemon:
             if host.kind == "local" and (host.external_load or host.idle_overcommit):
                 self._cpu_busy = None
                 external = self.external_cpu()
+                self.note_unit_cpu()
                 if external is None:
                     # No CPU sample yet (or no cgroups): loadavg minus labd's declared threads
                     # (a frozen unit uses no CPU, so the cgroup measure above needs no correction).
@@ -430,6 +435,27 @@ class Daemon:
                 if host.idle_overcommit:
                     self.store.kv_set(f"idle-cpu:{host.name}", dict(busy=host.cpu_busy, sampled_at=host.cpu_sample_at))
                 host.external_threads = external
+
+    def note_unit_cpu(self):
+        """Each local task unit's CPU time so far (usage_usec of its `lab-*` unit plus the scopes it
+        started), from the cgroup reads external_cpu just made: `unit_cpu` = (when, {unit: usec}),
+        set only by a new sample (labkit/runwatch.py reads it for `idle` events; no read of its own)."""
+        try:
+            sample = getattr(self, "_cpu_sample", None)
+            if sample is None or sample is getattr(self, "_unit_cpu_from", None):
+                return
+            self._unit_cpu_from = sample
+            scopes = getattr(self, "_task_scope", None) or {}
+            units = {}
+            for path, usec in sample[2].items():
+                folder = os.path.dirname(path)
+                name = os.path.basename(folder)
+                unit = name[:-len(".service")] if name.endswith(".service") else scopes.get(folder)
+                if unit:
+                    units[unit] = units.get(unit, 0) + usec
+            self.unit_cpu = (self.clock(), units)
+        except Exception as error:  # noqa: BLE001 - only a note for the run watch
+            self.log(f"unit cpu: {type(error).__name__}: {error}")
 
     def external_cpu(self):
         """Cores busy outside labd's task units, smoothed: total busy CPU (/proc/stat) minus the CPU
@@ -2249,6 +2275,7 @@ class Daemon:
         self.reservations = reservations
         # Wait clocks, `stuck` and safe widening (labkit/stuck.py); it never raises into the pass.
         self.wait_clock.pass_end(usage, live_mem, set(self.staging) | set(claimed))
+        self.run_watch.pass_end()   # overrun, idle and failed-test alarms of running tasks; never raises
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
 

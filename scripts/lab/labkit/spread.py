@@ -21,15 +21,24 @@ leaves room for outside load (`[lab] l3_headroom_threads`, default 2: a 14-threa
 14-thread groups never starts once anything else runs there, 2026-12-02), and a quick task longer than
 the quick lane's time cap or wider than its pool.
 
+Card checks (`card_check_refusals`, LAB-OVERRUN; the owner, 2026-12-07: never hold cards for hours with a
+check): a cargo-test or command job that runs a whole workspace test suite (`cargo test` / `cargo nextest
+run` with `--workspace`/`--all`, or with no `-p`) while asking for a card is refused, with the fix: the
+device tests as their own job limited with `-p` and `--lib --tests` (scripts/merge-checks/submit.py splits
+them so), the rest with no card. A cargo-test job asking for a card with est_h above [lab]
+gpu_check_max_h (default 1) is refused unless it says confine = "allow" with a why, or is a timing.
+
 `placement` answers where and when a submitted task group starts, from the running tasks and their ends.
 """
 
 from dataclasses import replace
+from pathlib import Path
 import time
 
 from . import toolchain
 from .core import gpu_lane
-from .gpuguard import FALLBACK_FROM, FALLBACK_LANES, LANE_VRAM_GB, DEFAULT_VRAM_GB, any_card, in_timing_job
+from .gpuguard import (FALLBACK_FROM, FALLBACK_LANES, LANE_VRAM_GB, DEFAULT_VRAM_GB, any_card, in_timing_job,
+                       segments, strip_comments)
 from .hosts import (Usage, allowed, could_ever_fit, cpu_host_order, local_need, missing_tools, shares_lane,
                     task_tools)
 from .hosts import fits as fits_now
@@ -38,6 +47,7 @@ ASSUMED_REMOTE = (toolchain.NEXTEST_TOOL, toolchain.GODOT_TOOL)
 ANY_CARD_LANES = (FALLBACK_FROM, *FALLBACK_LANES)   # the order labd tries (gpuguard any_card)
 RESERVE_GB = 3   # labd keeps this free on a card beside the declared peaks
 L3_HEADROOM = 2  # [lab] l3_headroom_threads: group threads an l3 task leaves for outside load
+GPU_CHECK_MAX_H = 1   # [lab] gpu_check_max_h: the longest est_h a cargo-test may hold a card for
 
 
 def owned(hosts):
@@ -365,3 +375,72 @@ def end_of(started, est_h, now, grace_h):
         return None
     end = started + est_h * 3600
     return end if end > now else now + grace_h * 3600
+
+
+# ---- card checks (LAB-OVERRUN)
+
+def whole_suites(argv):
+    """The whole-workspace test runs in an argv (its `-c` code and a cargo-test's command included, as
+    text): each `cargo test` / `cargo nextest run` with --workspace or --all, or with no -p, that runs
+    tests (not --no-run), as the words that make it up."""
+    found = []
+    for words in segments(strip_comments(" ".join(str(a) for a in argv or ()))):
+        if Path(words[0]).name != "cargo":
+            continue
+        rest = words[1:]
+        while rest and rest[0].startswith(("-", "+")):
+            rest = rest[1:]
+        if not rest:
+            continue
+        sub, args = rest[0], rest[1:]
+        if sub == "nextest":
+            if not args or args[0] not in ("run", "r"):
+                continue
+            args = args[1:]
+        elif sub not in ("test", "t"):
+            continue
+        if "--" in args:
+            args = args[:args.index("--")]
+        if "--no-run" in args:
+            continue
+        packages = [a for a in args if a in ("-p", "--package") or a.startswith("--package=")
+                    or (a.startswith("-p") and len(a) > 2 and not a.startswith("--"))]
+        if "--workspace" in args or "--all" in args or not packages:
+            found.append(" ".join(["cargo", *rest[:2 if sub == "nextest" else 1], *args])[:120])
+    return found
+
+
+def card_check_refusals(spec, tasks, cfg):
+    """Refusals for a check that would hold a card for hours (the module notes, Card checks)."""
+    kind = spec.get("kind")
+    if kind not in ("cargo-test", "command"):
+        return []
+    out = []
+    runs = [(task.name, task.gpu, task.argv) for task in tasks]
+    runs += [(kind, spec.get("gpu"), spec.get(key)) for key in ("command", "argv") if isinstance(spec.get(key), list)]
+    whole = {}
+    for name, gpu, argv in runs:
+        if gpu:
+            for suite in whole_suites(argv):
+                whole.setdefault(suite, name)
+    for suite, name in whole.items():
+        out.append(f"{name}: `{suite}` runs a whole workspace test suite while asking for a card (gpu), so the "
+                   "card is held for the whole suite. Fix: run the device tests as their own job limited with -p "
+                   "and --lib --tests (e.g. `cargo nextest run -p cubarium-gpu --lib --tests`, gpu = true) and the "
+                   "rest with no card (`--workspace --exclude cubarium-gpu`, gpu = false); "
+                   "scripts/merge-checks/submit.py already splits them")
+    allowed_one = spec.get("confine") == "allow" and str(spec.get("why") or "").strip()
+    timing = "timing" in spec or any(in_timing_job(task, spec) for task in tasks)
+    if kind == "cargo-test" and spec.get("gpu") and not allowed_one and not timing:
+        limit = float(cfg.get("gpu_check_max_h", GPU_CHECK_MAX_H))
+        asks = [t.est_h for t in tasks if t.gpu and isinstance(t.est_h, (int, float))]
+        if isinstance(spec.get("est_h"), (int, float)) and not isinstance(spec.get("est_h"), bool):
+            asks.append(spec["est_h"])
+        est = max(asks, default=None)
+        if est is not None and est > limit:
+            out.append(f"a cargo-test asking for a card with est_h = {est:g} holds that card for hours "
+                       f"([lab] gpu_check_max_h = {limit:g}): never hold cards for hours with a check. Fix: run "
+                       "only the device tests on the card, limited with -p and --lib --tests (scripts/merge-checks/"
+                       "submit.py), and the rest with no card; if it truly needs the card that long: "
+                       "confine = \"allow\" and why = \"<reason>\"")
+    return out
