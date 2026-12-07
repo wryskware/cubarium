@@ -615,6 +615,9 @@ mod lj_choice_tests;
 #[path = "../lj_grow_tests.rs"]
 mod lj_grow_tests;
 #[cfg(test)]
+#[path = "../lj_ramp_indep_tests.rs"]
+mod lj_ramp_indep_tests;
+#[cfg(test)]
 #[path = "../lj_rider_independent_tests.rs"]
 mod lj_rider_independent_tests;
 #[cfg(test)]
