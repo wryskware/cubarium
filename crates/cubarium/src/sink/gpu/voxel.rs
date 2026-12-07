@@ -1824,6 +1824,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     fn move_figures(&mut self, t: f64) {
         // PIC-COST: only the animals the picture can show are posed (the followed and the
         // highlighted ones wherever they are); without a view (the flat tier), every one.
+        let sizes = self.figure_track.as_ref().map_or((0.0, 0.0), |t| (t.config().pose_min_px, t.config().shadow_min_px));
         let keep = self.figure_view.take().map(|(view, follow)| {
             let p = self.renderer.params();
             let margin = crate::voxel::figure::FigureKeep::MARGIN;
@@ -1837,6 +1838,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 toward: self.renderer.sun_direction().map(f64::from),
                 margin,
                 always: follow.into_iter().chain(self.figure_highlight.map(|h| h.0)).collect(),
+                sight: Some(figure_sight(&view, sizes)),
             }
         });
         let Some(track) = &mut self.figure_track else { return };
@@ -1850,16 +1852,30 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
         let grounds = keep.as_ref().map_or(0, |k| k.grounds.len());
+        // PIC-COST: `CUBARIUM_FIGURE_KEEP_LOG=N` prints the posed and unposed figures every N
+        // moves (a development log; nothing drawn). POSE-FAR: with `CUBARIUM_FIGURE_SIZE_LOG=1`
+        // too, the posed bodies' sizes in the picture by species. `CUBARIUM_FIGURE_KEEP_STILL=1`
+        // applies the keep on a paused world (captures).
+        static KEEP_LOG: std::sync::OnceLock<(u64, bool, bool)> = std::sync::OnceLock::new();
+        let (every, size_log, still) = *KEEP_LOG.get_or_init(|| {
+            let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+            (std::env::var("CUBARIUM_FIGURE_KEEP_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+                on("CUBARIUM_FIGURE_SIZE_LOG"), on("CUBARIUM_FIGURE_KEEP_STILL"))
+        });
+        let logged = every > 0 && {
+            static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            MOVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0
+        };
+        let keep_seen = keep.clone().filter(|_| logged && size_log);
+        track.keep_when_still(still);
         track.keep(keep);
         let (frame, figures) = track.frame(t, self.figure_highlight, models);
-        // PIC-COST: `CUBARIUM_FIGURE_KEEP_LOG=N` prints the posed and unposed figures every N
-        // moves (a development log; nothing drawn).
-        static KEEP_LOG: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let every = *KEEP_LOG.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-        if every > 0 {
-            static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if MOVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0 {
-                eprintln!("figure_keep posed={} unposed={} grounds={grounds}", frame.figures.len(), track.unposed().len());
+        if logged {
+            eprintln!("figure_keep posed={} unposed={} grounds={grounds}", frame.figures.len(), track.unposed().len());
+            if let Some(k) = keep_seen {
+                let names: rustc_hash::FxHashMap<u64, String> =
+                    self.packer.fine_animals.iter().map(|a| (a.id, format!("{:?}", a.founder))).collect();
+                eprintln!("{}", figure_size_table(&k, &figures, &names, p.width, if p.wrap_z { p.depth } else { 0 }));
             }
         }
         // Frame-tagged picks retain the same model cells the frame drew.
@@ -3388,6 +3404,79 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                         .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
                 })
         }));
+}
+
+/// POSE-FAR: [`crate::voxel::figure::FigureSight`] of the free camera's `view`, with the
+/// `(pose, shadow)` least sizes in pixels.
+fn figure_sight(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (min_px, shadow_min_px): (f64, f64)) -> crate::voxel::figure::FigureSight {
+    let len = |v: [f32; 3]| f64::from(v.iter().map(|x| x * x).sum::<f32>().sqrt());
+    // A perspective ray steps `dir_x` a pixel at unit view depth; parallel rays step their
+    // origin `origin_x` a pixel, everywhere (`mesh_core::px_reach`).
+    let (step, flat) = (len(view.rays.dir_x), len(view.rays.origin_x));
+    // The side and near planes from the view-projection's rows (clip x and y in -w..w, wgpu's
+    // z in 0..w): left, right, bottom, top, near; each scaled to a unit normal.
+    let m = view.view_proj;
+    let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]].map(f64::from);
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let planes = [
+        std::array::from_fn(|i| r3[i] + r0[i]),
+        std::array::from_fn(|i| r3[i] - r0[i]),
+        std::array::from_fn(|i| r3[i] + r1[i]),
+        std::array::from_fn(|i| r3[i] - r1[i]),
+        r2,
+    ]
+    .into_iter()
+    .filter_map(|p: [f64; 4]| {
+        let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        (n > 0.0).then(|| p.map(|v| v / n))
+    })
+    .collect::<Vec<_>>();
+    // A development switch, off by default: `CUBARIUM_FIGURE_KEEP_PLANES=1` adds the plane and
+    // draw-distance tests. At World 5's opening view they leave out ~1 % of the animals, and
+    // the water's reflections showed some of those (up to 16 levels in a few hundred pixels):
+    // a look change, so not on until the reflections are part of the test.
+    static PLANES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *PLANES.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_PLANES").is_ok_and(|v| v == "1"));
+    let planes = if on { planes } else { Vec::new() };
+    let draw_distance = if on { f64::from(view.haze_full.max(0.0)) } else { 0.0 };
+    let b = view.bend;
+    crate::voxel::figure::FigureSight {
+        planes,
+        bend: [b.at[0], b.at[1], if b.is_flat() { 0.0 } else { b.k }, b.flat].map(f64::from),
+        draw_distance,
+        eye: view.eye.map(f64::from),
+        forward: view.forward.map(f64::from),
+        focal_px: if step > 0.0 { 1.0 / step } else { 0.0 },
+        flat_px: if step > 0.0 || flat <= 0.0 { 0.0 } else { 1.0 / flat },
+        min_px,
+        shadow_min_px,
+    }
+}
+
+/// POSE-FAR, the size log: the posed bodies (`picks`) by how many pixels across the largest
+/// copy of each spans in the picture `keep` describes, a row a species (`names`: the fine
+/// animals'; the rest by their sphere's radius).
+fn figure_size_table(
+    keep: &crate::voxel::figure::FigureKeep, picks: &[crate::voxel::figure::PickFigure], names: &rustc_hash::FxHashMap<u64, String>, width: u32, depth: u32,
+) -> String {
+    const EDGES: [f64; 10] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, 32.0];
+    let mut rows: std::collections::BTreeMap<String, [u32; EDGES.len() + 2]> = Default::default();
+    for p in picks {
+        let reach = f64::from(p.centre.iter().map(|v| v * v).sum::<f32>().sqrt() + p.radius);
+        let px = keep.view_px(p.pos.map(f64::from), reach, f64::from(p.radius), f64::from(width), f64::from(depth));
+        let bin = match px {
+            None => EDGES.len() + 1,
+            Some(px) => EDGES.iter().position(|&e| px < e).unwrap_or(EDGES.len()),
+        };
+        let name = names.get(&p.id).cloned().unwrap_or_else(|| format!("r{:.0}", p.radius));
+        rows.entry(name.clone()).or_default()[bin] += 1;
+        rows.entry("all".into()).or_default()[bin] += 1;
+    }
+    let mut out = String::from("figure_sizes px: <0.5 <1 <1.5 <2 <3 <4 <6 <8 <16 <32 >=32 not-in-view");
+    for (name, n) in rows {
+        out.push_str(&format!("\nfigure_sizes {name}: {}", n.map(|v| v.to_string()).join(" ")));
+    }
+    out
 }
 
 /// VEILHOUND-FINE: the share `age` of `lifespan` ticks, 0..255 for 0..1 (0 with no lifespan).
