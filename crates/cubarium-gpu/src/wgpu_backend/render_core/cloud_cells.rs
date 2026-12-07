@@ -525,6 +525,67 @@ pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> 
     out
 }
 
+// --- the chunks ----------------------------------------------------------------------------
+
+/// CLOUD-VOXELS-FINISH: a chunk's side over the ground, voxels (whole cells, at least one).
+pub const CHUNK_VOXELS: f32 = 64.0;
+
+/// CLOUD-VOXELS-FINISH (Wrysk, 2026-12-07: "otherwise clouds shouldnt cost anything"): a run of
+/// the stored faces over one patch of the grid (faces `first .. first + count`, in the order
+/// [`CloudCells::quads`] holds them) and the box they fill in the clouds' frame (world voxels
+/// before the drift and the lap). The draw tests these boxes against the view and draws only
+/// the runs it can see ([`super::cloud_layer::draws`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chunk {
+    pub first: u32,
+    pub count: u32,
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+}
+
+impl Quad {
+    /// The box the face fills in `frame` (its plane's two sides equal on its own axis).
+    pub fn bounds(&self, frame: &Frame) -> ([f32; 3], [f32; 3]) {
+        let cs = frame.cs;
+        let lo = [f32::from(self.at[0]) * cs[0], frame.floor + f32::from(self.at[1]) * cs[1], f32::from(self.at[2]) * cs[2]];
+        let (u, v) = (f32::from(self.size[0]), f32::from(self.size[1]));
+        let span = match self.axis {
+            0 => [0.0, v * cs[1], u * cs[2]],
+            1 => [u * cs[0], 0.0, v * cs[2]],
+            _ => [u * cs[0], v * cs[1], 0.0],
+        };
+        (lo, [lo[0] + span[0], lo[1] + span[1], lo[2] + span[2]])
+    }
+}
+
+/// `quads` ordered by the chunk their corner `at` lies in (chunks of [`CHUNK_VOXELS`] over
+/// the ground, rows of z, x fastest; the order within a chunk kept), and the chunks that hold
+/// any, each with its faces' box.
+pub fn chunked(frame: &Frame, mut quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
+    let side = |cs: f32, n: u32| ((CHUNK_VOXELS / cs.max(1e-3)).round() as u32).clamp(1, n.max(1));
+    let (cx, cz) = (side(frame.cs[0], frame.n[0]), side(frame.cs[2], frame.n[2]));
+    let (wide, deep) = (frame.n[0].div_ceil(cx), frame.n[2].div_ceil(cz));
+    // A ring's strip has a plane at its far end (z = n): the last row's.
+    let of = |q: &Quad| (u32::from(q.at[2]) / cz).min(deep - 1) * wide + (u32::from(q.at[0]) / cx).min(wide - 1);
+    quads.sort_by_key(of);
+    let mut chunks: Vec<(u32, Chunk)> = Vec::new();
+    for (n, q) in quads.iter().enumerate() {
+        let (lo, hi) = q.bounds(frame);
+        let c = of(q);
+        match chunks.last_mut() {
+            Some((at, ch)) if *at == c => {
+                ch.count += 1;
+                for a in 0..3 {
+                    ch.lo[a] = ch.lo[a].min(lo[a]);
+                    ch.hi[a] = ch.hi[a].max(hi[a]);
+                }
+            }
+            _ => chunks.push((c, Chunk { first: n as u32, count: 1, lo, hi })),
+        }
+    }
+    (quads, chunks.into_iter().map(|(_, c)| c).collect())
+}
+
 // --- the state -----------------------------------------------------------------------------
 
 /// What [`CloudCells::sync`] did.
@@ -575,6 +636,8 @@ pub struct CloudCells {
     depth_from: Vec<u8>,
     depth_to: Vec<u8>,
     quads: Vec<Quad>,
+    /// The faces' chunks ([`chunked`]).
+    chunks: Vec<Chunk>,
     /// Grids filled, depth walks, and faces made, since the start.
     pub fills: u64,
     pub walks: u64,
@@ -635,7 +698,7 @@ impl CloudCells {
             return if columns_only { Synced::Columns } else { Synced::Same };
         }
         let depths = self.steps.map(|_| (self.depth_from.as_slice(), self.depth_to.as_slice()));
-        self.quads = mesh_with(grid, depths);
+        (self.quads, self.chunks) = chunked(&grid.frame, mesh_with(grid, depths));
         self.meshes += 1;
         Synced::Faces
     }
@@ -664,8 +727,14 @@ impl CloudCells {
         self.grid.as_ref()
     }
 
+    /// The faces, in chunk order ([`chunked`]).
     pub fn quads(&self) -> &[Quad] {
         &self.quads
+    }
+
+    /// The faces' chunks.
+    pub fn chunks(&self) -> &[Chunk] {
+        &self.chunks
     }
 }
 

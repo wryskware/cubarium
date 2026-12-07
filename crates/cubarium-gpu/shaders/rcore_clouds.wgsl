@@ -130,10 +130,11 @@ fn clShadowAt(point: vec3<f32>) -> f32 {
 // --- what the atmosphere pass lays over the picture ------------------------------------------
 
 // The cells' faces at pixel `p`, premultiplied (colour, coverage): their weighted mean colour
-// over the share they cover. Nothing for `off` or the painted sky's look.
+// over the share they cover. Nothing for `off` or the painted sky's look, or when no face was
+// drawn this frame (CLOUD-VOXELS-FINISH: none in view; the images are then not read).
 fn clComposite(p: vec2<i32>) -> vec4<f32> {
     var r = vec4(0.0);
-    if (clView() != 2 && clLook() > 0) {
+    if (clView() != 2 && clLook() > 0 && sk.c1.x > 0.5) {
         let a = 1.0 - clamp(textureLoad(clReveal, p, 0).r, 0.0, 1.0);
         if (a > 1e-4) {
             let acc = textureLoad(clAccum, p, 0);

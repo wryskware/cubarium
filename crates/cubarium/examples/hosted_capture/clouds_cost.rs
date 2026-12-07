@@ -95,8 +95,11 @@ pub(super) fn cost(args: &Args, live: &mut Live, out: &Path, start: Option<CoreC
                     }
                     let frames = pass.get("frame").map_or(0, Vec::len);
                     let passes: BTreeMap<&str, serde_json::Value> = pass.iter_mut().map(|(k, v)| (*k, spread(v))).collect();
+                    // CLOUD-VOXELS-FINISH: what the cells' pass drew (faces stored, laps, draws, faces drawn).
+                    let s = core.cloud_cells().1;
                     Ok(json!({"adapter": gpu.name, "frames": frames, "passes": passes, "temporal": l.temporal.map(|t| t.render_ratio),
-                        "clouds": format!("{:?}", l.clouds)}))
+                        "clouds": format!("{:?}", l.clouds),
+                        "cells": {"faces": s.faces, "laps": s.laps, "draws": s.draws, "drawn_faces": s.drawn_faces}}))
                 })?;
                 eprintln!("hosted_capture: cost {}x{} {view_name} {arm}: {timed}", size.0, size.1);
                 cells.push(json!({"size": [size.0, size.1], "view": view_name, "arm": arm, "camera": format!("{drawn:?}"),

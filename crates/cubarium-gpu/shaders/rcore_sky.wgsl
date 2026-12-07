@@ -36,7 +36,8 @@ struct SkyCam {
     // CLOUDS (`render_core/clouds.rs` `Clouds::rows`, `rcore_clouds.wgsl`):
     c0: vec4<f32>,     // the slab's floor and top (world y), a cell's height, the look (2
                        // blocky, 3 decks; 0 the painted sky's)
-    c1: vec4<f32>,     // the field's largest feature (voxels), the view (0 solid, 1 clear-view,
+    c1: vec4<f32>,     // the cells' faces drawn this frame (1; 0: none in view, set by the
+                       // sky pass), the view (0 solid, 1 clear-view,
                        // 2 off, 3 under), the shadow's strength, the far deck (1 on)
     c2: vec4<f32>,     // clear-view's cone (a share of the half-height), the focus's view
                        // depth, the shadows' source (0 smooth, 1 cells), the reach (map widths)

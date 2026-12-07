@@ -155,7 +155,8 @@ impl Clouds {
     }
 
     /// `SkyCam`'s cloud rows (`c0`..`c3`) over map `map`: the slab, a cell's height and the
-    /// look; the field's size, the view, the shadow, the far deck; the clear cone, the focus's
+    /// look; 0 (whether the faces were drawn this frame: the sky pass sets it), the view, the
+    /// shadow, the far deck; the clear cone, the focus's
     /// view depth, the shadow's source and the reach (map widths); a cell's x and z sides and
     /// the columns in x and z.
     pub fn rows(&self, map: [u32; 3], focus_depth: f32) -> [f32; 16] {
@@ -166,7 +167,7 @@ impl Clouds {
         };
         [
             f.floor, f.top(), f.cs[1], self.look.code(),
-            self.size.max(1.0), self.view.code(), self.shadow.clamp(0.0, 1.0), f32::from(self.far),
+            0.0, self.view.code(), self.shadow.clamp(0.0, 1.0), f32::from(self.far),
             self.clear_share.max(0.0), focus_depth, from, self.reach.max(0.0),
             f.cs[0], f.cs[2], f.n[0] as f32, f.n[2] as f32,
         ]

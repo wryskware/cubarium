@@ -1,6 +1,6 @@
 //! CLOUD-VOXELS (`--cloud-sheet`, `--cloud-sheet-film`, `--cloud-sheet-cost`): the cloud
-//! looks side by side, the same cameras and weather for every look, so two builds (main's march
-//! and the stored cloud voxels) can be compared cell by cell. Needs `--start`.
+//! looks side by side, the same cameras and weather for every look, so looks (settings, or two
+//! builds) can be compared cell by cell. Needs `--start`.
 //!
 //! A look spec is `LABEL[:key=value[:key=value...]]`: `[render]` keys over the app's defaults
 //! (`key=value` is a TOML line), e.g. `blocky`, `cell-4:clouds_cell=4.0`. Rows, each

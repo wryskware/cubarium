@@ -443,6 +443,9 @@ impl CoreSky {
             vpp, look.focus_depth - 0.5 * params.depth as f32, jitter[0], jitter[1],
         ];
         block.extend(clouds.rows([params.width, params.height, params.depth], look.focus_depth));
+        // CLOUD-VOXELS-FINISH: `c1.x`, whether the cells' faces were drawn this frame (none in
+        // view: the atmosphere reads none of their images).
+        block[24] = f32::from(u8::from(cloud_inputs.as_ref().is_some_and(|c| c.drawn)));
         debug_assert_eq!(block.len() as u64 * 4, SKY_BYTES, "the sky block is SkyCam's size");
         gpu.queue.write_buffer(&self.sky_buffer, 0, bytemuck::cast_slice(&block));
         // The colour and surface the atmosphere reads.
