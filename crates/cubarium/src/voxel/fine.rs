@@ -355,8 +355,21 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         ("run_clip", &entry.run_clip),
         ("asleep_clip", &entry.asleep_clip),
         ("upright_clip", &entry.upright_clip),
+        ("display_clip", &entry.display_clip),
+        ("howl_clip", &entry.howl_clip),
     ] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
+    }
+    ensure!(entry.howl_loops >= 1, "render.fine.rigs.{name}.howl_loops must be at least 1");
+    // VEILHOUND-CLIPS: a lead names one of the entry's state clips and two one-shot clips of
+    // the rig (each played over its own length).
+    let states = [&entry.asleep_clip, &entry.upright_clip, &entry.display_clip, &entry.howl_clip, &entry.eat_clip];
+    for l in &entry.leads {
+        ensure!(!l.state.is_empty() && states.contains(&&l.state), "render.fine.rigs.{name}.leads: {:?} is not one of the entry's state clips (asleep, upright, display, howl or eat)", l.state);
+        for clip in [&l.lead_in, &l.lead_out] {
+            let c = rig.clip(clip).with_context(|| format!("render.fine.rigs.{name}.leads ({:?}): the rig has no clip {clip:?}", l.state))?;
+            ensure!(!c.looped, "render.fine.rigs.{name}.leads ({:?}): {clip:?} loops; a lead plays once", l.state);
+        }
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
@@ -391,6 +404,12 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         run_min_bl_s: entry.run_min_bl_s,
         asleep: entry.asleep_clip.clone(),
         upright: entry.upright_clip.clone(),
+        display: entry.display_clip.clone(),
+        display_when: entry.display_intents.clone(),
+        howl: entry.howl_clip.clone(),
+        howl_loops: entry.howl_loops,
+        howl_when: entry.howl_calls.clone(),
+        leads: entry.leads.iter().map(|l| cubarium_gpu::fine_pose::LeadClips { state: l.state.clone(), into: l.lead_in.clone(), out: l.lead_out.clone() }).collect(),
         perch: None,
     };
     Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
