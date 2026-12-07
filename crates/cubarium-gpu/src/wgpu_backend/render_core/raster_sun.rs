@@ -20,7 +20,7 @@ pub(crate) struct Frame {
     /// The plant casters stand still (the cached map): plant receivers ask at rest too.
     pub(crate) still_plants: bool,
     coarse: bool,
-    pub(super) laps: Vec<(i32, i32)>,
+    pub(crate) laps: Vec<(i32, i32)>,
 }
 
 impl Frame {
@@ -283,7 +283,7 @@ impl Pipelines {
         world: &wgpu::BindGroup,
         _top: i32,
         mark: &impl Fn(&mut wgpu::CommandEncoder, u32),
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let win = r.window.unwrap();
         let mut terrain_quads = 0u64;
         let mut figure_cubes = 0u64;
@@ -420,7 +420,7 @@ impl Pipelines {
         if cached && std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
             eprintln!("shadow_dynamic terrain_quads={terrain_quads} figure_cubes={figure_cubes} fine_faces={}", life.fine.as_ref().map_or(0, |f| f.sun_faces()));
         }
-        Ok(())
+        Ok(terrain_quads)
     }
 }
 

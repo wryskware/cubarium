@@ -61,6 +61,7 @@ mod vine_wall;
 mod night;
 mod year;
 mod clouds_cost;
+mod view_cost;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -269,6 +270,10 @@ struct Args {
     cost_warm: u32,
     #[arg(long, default_value_t = 72)]
     cost_frames: u32,
+    /// VIEW-DISTANCE: what iterating map copies costs per view, sun and rain ([`view_cost`];
+    /// needs `--start`; times the first of `--cost-sizes` with `--cost-warm`, `--cost-frames`).
+    #[arg(long)]
+    view_cost: bool,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -1195,6 +1200,9 @@ fn main() -> Result<()> {
     }
     if args.clouds_cost {
         clouds_cost::cost(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.view_cost {
+        view_cost::cost(&args, &mut live, out, opening, &world_config)?;
     }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();

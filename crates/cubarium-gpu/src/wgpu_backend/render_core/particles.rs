@@ -435,13 +435,15 @@ pub struct Instance {
 }
 
 /// What [`evaluate`] did: base slots (admitted emitters' counts), particles alive, submitted
-/// instances (lap copies in view, after the cap) and how many the cap dropped.
+/// instances (lap copies in view, after the cap) and how many the cap dropped; VIEW-DISTANCE:
+/// the (particle, lap) pairs the per-particle loop visited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub base: u32,
     pub alive: u32,
     pub submitted: u32,
     pub capped: u32,
+    pub lap_visits: u32,
 }
 
 fn planes(m: &Mat4) -> [([f32; 3], f32); 6] {
@@ -506,6 +508,7 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
             let Some(p) = particle(&e.e, k, now, births_end, e.budget, path) else { continue };
             counts.alive += 1;
             for &(lap, lap_z) in &laps {
+                counts.lap_visits += 1;
                 let (dx, dz) = (lap as f32 * w, lap_z as f32 * d);
                 let ac = [e.e.anchor[0] + dx, e.e.anchor[1], e.e.anchor[2] + dz];
                 if !sphere_in(&pl, ac, e.e.bound_vox) {
