@@ -1,0 +1,38 @@
+# A job any host can run: sims, studies, scripts, anything longer than a cargo-slot call
+# (scripts/lab/README.md "Tree jobs" and "One host only"). Copy it to /build/scratch/LABEL/job.toml, fill in
+# LABEL, the script and the inputs, then `lab submit --dry-run job.toml` (where and when it would start,
+# nothing submitted) and `lab submit job.toml`. The first line printed is the job id; the next say where
+# and when each part starts. If labd refuses it, the message names what keeps it on one host and the change
+# that fixes it: make that change and submit again.
+#
+# run.sh, beside this file in /build/scratch/LABEL/, runs in the tree: on the desktop your worktree as it is,
+# elsewhere the same commit (commit or `git add` new files first; uncommitted edits to tracked files are
+# snapshotted at submit). It:
+#   - reads every input outside the tree as "$LAB_FILES/NAME" (NAME = the last part of a path listed in
+#     `files` below), never by its /build or /home path;
+#   - writes everything under "$LAB_OUT" (this job's output folder, `outputs` below; a run elsewhere is
+#     mirrored home there);
+#   - builds or runs with target/release/... as usual (cargo works on every host; LAB_TREE and LAB_COMMIT
+#     name the tree and the commit);
+#   - ends with `echo ok > "$LAB_OUT/DONE"`; on a failure that must stop the job, writes FAILED (first line:
+#     the stage).
+# Any other literal /build or /home path in run.sh keeps the job on the desktop, and `lab submit` refuses it.
+#
+# If it opens a GPU device: gpu = true and vram_gb = its measured peak (never a card name: labd gives it the
+# first card that can run it; vram_gb + 3 GB must fit the card: 5 reaches wardian's 8 GB 3070).
+# A timing (numbers that must come from one machine and card) uses timing-job.toml instead.
+name = "LABEL"
+kind = "command"
+tree = "/build/cubarium-worktrees/LABEL"      # your worktree (committed): the code that runs
+argv = ["bash", "/build/scratch/LABEL/run.sh"]
+outputs = "/build/scratch/LABEL"              # $LAB_OUT: outside the tree; outputs come home here
+files = ["/build/scratch/HORIZON/world5"]     # inputs outside the tree (saves, configs): "$LAB_FILES/world5"
+threads = 8            # no l3 unless the sim needs one L3 group; then at most 12 (scripts/lab/README.md, One host only)
+mem_gb = 12            # the measured peak plus headroom: wardian takes at most 14, vesper 24, eidolon 58
+est_h = 1.0            # your honest guess: placement, backfill and the start-time answer plan with it
+timeout_h = 2.0
+done_marker = "DONE"
+fail_marker = "FAILED"
+# Never: hosts, local_only, a literal cwd, a card name. If the job truly needs one host (and say why):
+# confine = "allow"
+# why = "reads the owner's live world on the desktop"

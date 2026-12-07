@@ -14,8 +14,9 @@ The GPU jobs ask labd for any card (`--gpu auto`, the default; LAB-ANY-GPU 2026-
 the first card that can run it when it starts (`scripts/lab/README.md` "Any card"). The Godot job is a labd
 tree job (LAB-PORTABLE 2026-12-07): on the desktop it runs in the `--godot-tree` worktree as before, on
 any other host with a card and Godot in labd's unpacked tree of the commit, with the fonts and fine models
-linked in and its outputs mirrored home. Every job is submitted with `confine = "refuse"`: `lab submit`
-refuses one that only one host could run and names why (`scripts/lab/README.md`, One host only). The card that looks open at submit is printed for
+linked in and its outputs mirrored home. `lab submit` refuses a job that only one host could run
+and names why (`scripts/lab/README.md`, One host only); a named `--gpu` card says `confine = "allow"` with a
+`why`. Each job's line shows its id and where and when labd says it starts. The card that looks open at submit is printed for
 information. `--gpu 5090|5080|3080ti|3070` names a card, which is kept. A render job a VRAM watchdog stopped resumes with `lab revive <id>`: only
 the tests that had not passed run again, on whichever card is open.
 

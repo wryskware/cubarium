@@ -38,12 +38,21 @@ def read_spec(path):
 
 
 def cmd_submit(args, paths):
+    """`lab submit SPEC`: the job id alone on the first line, then one line per task group saying where
+    and when it starts (labkit/spread.py placement). `--dry-run`: the same answer, nothing submitted."""
     spec = read_spec(args.spec)
     if args.name:
         spec["name"] = args.name
     spec.setdefault("_cwd", os.getcwd())
     spec["_spec_file"] = str(Path(args.spec).resolve())
-    print(submit_spec(spec, paths))
+    checked = check_spec(spec, paths)
+    lines = placement_answer(checked, paths)
+    if args.dry_run:
+        print("dry run: nothing submitted")
+    else:
+        print(spool_job(checked.spec, paths))
+    for line in lines:
+        print(line)
 
 
 def quick_spec(argv, cwd, name=None, threads=1, mem_gb=2.0, out=None):
@@ -67,7 +76,19 @@ def cmd_quick(args, paths):
 
 
 def submit_spec(spec, paths):
-    """Validate (pinning commits at submit time), spool for labd; return the job id."""
+    """Validate (pinning commits at submit time), gate (submit_gate), spool for labd; return the job id."""
+    return spool_job(check_spec(spec, paths).spec, paths)
+
+
+def spool_job(spec, paths):
+    job_id = new_id(spec["kind"], spec.get("name"))
+    spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
+    return job_id
+
+
+def check_spec(spec, paths):
+    """Validate a spec (commits pinned now) and gate it (submit_gate: SpecError when refused). Returns
+    the checked spec with its kind, context, dry-planned tasks and the hosts as labd last saw them."""
     kinds = load_kinds()
     kind = kinds.get(spec.get("kind"))
     if kind is None:
@@ -87,20 +108,165 @@ def submit_spec(spec, paths):
     for key in ("same_host", "threads_hard"):
         if key in spec and not isinstance(spec[key], bool):
             raise SpecError(f"{key} must be true or false")
-    note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
-    if note:
-        print(f"lab: note: {note}", file=sys.stderr)
-    confined = submit_confinement(spec, kind, ctx)   # LAB-PORTABLE: a job one host only can run
-    if confined:
-        text = "; ".join(confined)
-        if spec.get("confine") == "refuse":
-            raise SpecError(f"confine = \"refuse\" and {text}. Lower the ask, stage the paths (files, "
-                            "a tree job), or ask for any card (scripts/lab/README.md, Needs, not hosts)")
-        print(f"lab: warning: {text}", file=sys.stderr)
+    planned = dry_plan(spec, kind, ctx)
+    tasks = planned or stand_in(spec)
+    hosts = seen_hosts(paths, inventory)
+    if hosts:
+        try:
+            notes = submit_gate(spec, tasks, hosts, inventory.lab)
+        except SpecError:
+            raise
+        except Exception as error:  # noqa: BLE001 - a fault in the check never blocks a valid job
+            notes = [f"warning: the one-host check failed ({type(error).__name__}: {error}); submitted unjudged"]
+        for note in notes:
+            print(f"lab: {note}", file=sys.stderr)
+        note = submit_pin_note(spec, kind, ctx)   # a pin the gate let through: is it needed?
+        if note:
+            print(f"lab: note: {note}", file=sys.stderr)
+    return SimpleNamespace(spec=spec, kind=kind, ctx=ctx, tasks=planned, hosts=hosts)
+
+
+def seen_hosts(paths, inventory):
+    """The inventory's hosts as labd last saw them (labkit/spread.py live_hosts), [] without one."""
+    if inventory is None:
+        return []
+    from .spread import live_hosts
+    store = Store(paths, readonly=True)
+    try:
+        return live_hosts(list(inventory.hosts.values()), lambda name: store.kv_get(f"host:{name}", None))
+    finally:
+        store.db.close()
+
+
+def stand_in(spec):
+    """For a kind labd plans only after submit (ab, batch, ...): one task with the spec's own
+    placement fields (memory, card, hosts, local_only), so the gate still judges what the spec says."""
+    try:
+        return [Task(name=str(spec.get("task") or "job"), argv=["true"], threads=1,
+                     mem_gb=float(spec.get("mem_gb", 1)), gpu=spec.get("gpu", False),
+                     gpu_share=bool(spec.get("gpu_share", False)), vram_gb=spec.get("vram_gb"),
+                     gpu_fallback=spec.get("gpu_fallback", True), hosts=spec.get("hosts"),
+                     local_only=bool(spec.get("local_only")), hidden=bool(spec.get("hidden")),
+                     quick=bool(spec.get("quick")), est_h=spec.get("est_h"))]
+    except (TypeError, ValueError):
+        return []
+
+
+CONFINE = ("allow", "refuse")
+
+
+def submit_gate(spec, tasks, hosts, cfg):
+    """LAB-GATE: refuse (SpecError) a job labd could not place well, else return notes for stderr.
+
+    - Sizing traps, every job: an l3 task wider than its hosts' groups leave for outside load, a quick
+      task beyond the quick lane (labkit/spread.py sizing_refusals).
+    - Quick jobs (a caller's own tree by design: `lab quick`, cargo-slot.sh) are otherwise accepted.
+    - A task, not of a timing job (`timing`, `same_host`), that only one owned host can run because of
+      its spec (`local_only`, a literal cwd or local paths, `hosts`, a named card, a memory or thread
+      ask, a hidden window) is refused with the reason and the fix, unless the spec says
+      confine = "allow" and why = "<reason>" (then it is accepted and noted).
+    - Judged against the host table as labd last saw it, a task only a missing tool keeps on one host
+      (`lab bootstrap HOST`) is accepted with a warning."""
+    from .spread import confined, fixes, sizing_refusals
+    confine = spec.get("confine")
+    if confine is not None and confine not in CONFINE:
+        raise SpecError('confine must be "allow" (with why) or "refuse" (the default)')
+    why = spec.get("why")
+    if why is not None and not isinstance(why, str):
+        raise SpecError("why must be a string: the reason this job must run on one host")
+    why = (why or "").strip()
+    if confine == "allow" and not why:
+        raise SpecError('confine = "allow" needs why = "<the reason this job must run on one host>"')
+    refusals = sizing_refusals(spec, tasks, hosts, cfg)
+    if refusals:
+        raise SpecError("refused: " + "; ".join(refusals))
+    if spec.get("quick"):
+        return []
+    hard = confined(spec, tasks, hosts, assume=True)   # what the spec itself confines
+    if hard:
+        text = "; ".join(note for _, _, note in hard)
+        if confine == "allow":
+            spec["_confined"] = f"{text} (allowed: {why})"
+            return [f"note: confined, allowed by why = {why!r}: {text}"]
+        changes = fixes([task for task, _, _ in hard], hosts)
+        raise SpecError(f"refused: {text}. Fix: " + "; ".join(changes or ["lower the ask"]) +
+                        ". If it truly needs one host: confine = \"allow\" and why = \"<reason>\" "
+                        "(scripts/lab/README.md, One host only)")
+    soft = confined(spec, tasks, hosts)   # the host table as labd last saw it: a tool a host lacks
+    if soft:
+        text = "; ".join(note for _, _, note in soft)
         spec["_confined"] = text
-    job_id = new_id(spec["kind"], spec.get("name"))
-    spool(paths, "incoming", dict(id=job_id, spec=spec, submitted=time.time()), job_id)
-    return job_id
+        return [f"warning: {text}"]
+    return []
+
+
+def placement_answer(checked, paths):
+    """The `lab submit` answer: one line per task group (labkit/spread.py placement), from the running
+    tasks labd's store shows and their expected ends. Advice only: it never fails a submit."""
+    from .spread import placement
+    if not checked.hosts:
+        return ["start time unknown: no host inventory to read"]
+    if not checked.tasks:
+        return [f"start time unknown: labd plans a {checked.spec.get('kind')} job's tasks after submit "
+                "(`lab status` shows where they wait)"]
+    now = time.time()
+    try:
+        store = Store(paths, readonly=True)
+    except (OSError, sqlite3.Error) as error:
+        return [f"start time unknown: cannot read labd's store ({error})"]
+    try:
+        running = running_ends(store, paths, checked.hosts, now)
+        return placement(checked.spec, checked.tasks, checked.hosts, running, now)
+    except Exception as error:  # noqa: BLE001 - advice only; the job is valid
+        return [f"start time unknown: {type(error).__name__}: {error}"]
+    finally:
+        store.db.close()
+
+
+def running_ends(store, paths, hosts, now):
+    """labd's running tasks as {job, task, host, group, end}: end from `lab estimate`, the learned
+    eta, else est_h (an overdue end slides to now + overdue_grace_min, as labd plans), or None. Sets
+    each host's external_threads from its last load sample less labd's threads there."""
+    from .spread import end_of
+    by_name = {h.name: h for h in hosts}
+    local = {h.name for h in hosts if h.kind == "local"}
+    rows = store.q("SELECT job, name, state, host, grp, started, spec, live, exec_id FROM tasks WHERE state='running'")
+    try:
+        grace_h = float(Inventory.load(paths.hosts).get("overdue_grace_min", 30)) / 60
+    except (OSError, ValueError):
+        grace_h = 0.5
+    try:
+        learner, jobs = status_learner(store, paths), {}
+    except Exception:  # noqa: BLE001 - no learned etas then
+        learner = None
+    out, mine = [], {}
+    for row in rows:
+        task = running_task(store, row, local)
+        end = operator_end(row, now)
+        if end is None and learner is not None:
+            estimate = learn.for_task_row(learner, store, row, task, jobs)
+            if estimate.usable:
+                elapsed = (now - (row["started"] or now) - frozen_seconds(row, now)) / 3600
+                left = estimate.eta_h if estimate.from_now else estimate.eta_h - elapsed
+                end = now + max(0.0, left) * 3600
+        if end is None:
+            end = end_of(row["started"], task.est_h, now, grace_h)
+        elif end <= now:
+            end = now + grace_h * 3600
+        paused = bool(paused_info(row))   # its threads are free for others; its memory and card are not
+        out.append(dict(job=row["job"], task=task, host=row["host"], group=row["grp"], end=end, paused=paused))
+        if not paused:
+            mine[row["host"]] = mine.get(row["host"], 0) + task.threads
+    for name, host in by_name.items():
+        if not host.external_load:
+            continue
+        if host.kind == "local":
+            load = os.getloadavg()[0]
+        else:
+            probe = store.kv_get(f"host:{name}", {}) or {}
+            load = probe.get("busy", probe.get("load"))
+        host.external_threads = max(0.0, float(load or 0) - mine.get(name, 0))
+    return out
 
 
 PLANNED_AT_SUBMIT = ("command", "cargo-test")   # kinds whose plan is pure (no preflight, no files)
@@ -115,21 +281,6 @@ def dry_plan(spec, kind, ctx):
     try:
         return kind.plan(job, ctx) or []
     except Exception:  # noqa: BLE001 - advice only; labd plans for real
-        return []
-
-
-def submit_confinement(spec, kind, ctx):
-    """labkit/spread.py confinement for a spec at submit: notes for tasks only one host can run. Not
-    for a spec that names its hosts (a deliberate pin; the pin note judges it) or a quick command (run
-    in the caller's own tree by design: cargo-slot.sh, `lab quick`), unless it says confine = "refuse"."""
-    if ctx.inventory is None or spec.get("confine") == "allow":
-        return []
-    if spec.get("confine") != "refuse" and (spec.get("hosts") or spec.get("quick")):
-        return []
-    from .spread import confinement
-    try:
-        return confinement(spec, dry_plan(spec, kind, ctx), list(ctx.inventory.hosts.values()))
-    except Exception:  # noqa: BLE001 - advice only
         return []
 
 
@@ -204,11 +355,13 @@ def cmd_status(args, paths):
     if not args.all:
         rows = [r for r in rows if r["state"] not in TERMINAL] + \
                [r for r in rows if r["state"] in TERMINAL][:args.recent]
+    now = time.time()
     if args.json:
-        print(json.dumps([dict(r) for r in rows], default=str, indent=1))
+        print(json.dumps([dict(r, tasks=task_rows(store, r, now)) for r in rows], default=str, indent=1))
         return
     spooled = sorted(p.stem for p in (paths.state / "incoming").glob("*.json")) if (paths.state / "incoming").exists() else []
-    print(f"{'JOB':34} {'KIND':10} {'STATE':10} {'RUN/PEND/DONE/BAD':17} {'AGE':>6}  REASON")
+    width = max([34] + [len(r["id"]) for r in rows] + [len(s) for s in spooled])   # full ids, never cut
+    print(f"{'JOB':{width}} {'KIND':10} {'STATE':10} {'RUN/PEND/DONE/BAD':17} {'AGE':>6}  REASON")
     for row in rows:
         counts = {s: 0 for s in ("running", "pending", "done", "bad")}
         for task in store.q("SELECT state FROM tasks WHERE job=?", row["id"]):
@@ -221,11 +374,11 @@ def cmd_status(args, paths):
         if not reason and row['state'] not in TERMINAL:
             confined = json.loads(row['spec'] or '{}').get('_confined')
             reason = f"ONE HOST: {confined}" if confined else ''   # labkit/spread.py
-        print(f"{row['id'][:34]:34} {row['kind'][:10]:10} {row['state'][:10]:10} {tasks:17} {age:>6}  {reason[:110]}")
+        print(f"{row['id']:{width}} {row['kind'][:10]:10} {row['state'][:10]:10} {tasks:17} {age:>6}  {reason[:110]}")
         for label in rule_labels(json.loads(row['spec'])):
             print(f"  {label}")
     for stem in spooled:
-        print(f"{stem[:34]:34} {'?':10} {'spooled':10} {'-':17} {'':>6}  waiting for labd")
+        print(f"{stem:{width}} {'?':10} {'spooled':10} {'-':17} {'':>6}  waiting for labd")
     running = store.q("SELECT job, name, state, host, grp, started, spec, live, exec_id FROM tasks WHERE state='running' "
                       "ORDER BY started")
     if running:
@@ -258,14 +411,18 @@ def cmd_status(args, paths):
                 note += "  " + spec["meta"]["placement_note"]
             if spec.get("meta", {}).get("threads_learned"):
                 note += "  " + spec["meta"]["threads_learned"]
-            print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
+            print(f"  {row['job']}/{row['name']} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
-    waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
-                      "ORDER BY job, seq")
+    waiting = [(row["id"], item) for row in store.q(f"SELECT * FROM jobs WHERE state NOT IN "
+                                                    f"({','.join('?' * len(TERMINAL))}) ORDER BY submitted", *TERMINAL)
+               for item in task_rows(store, row, now) if item["state"] == "pending"]
     if waiting:
         print("\nwaiting tasks:")
-        for row in waiting:
-            print(f"  {row['job']}/{row['name']}: {row['reason']}")
+        for job_id, item in waiting:
+            waited = f" (waited {fmt_h(item['waited_s'] / 3600)}" + (
+                f", stuck level {item['stuck_level']})" if item["stuck_level"] else ")") \
+                if item["waited_s"] is not None else ""
+            print(f"  {job_id}/{item['name']}{waited}: {item['reason']}")
     print_hosts(store, paths, brief=True)
     ec2 = store.kv_get("ec2", dict(state="idle"))
     left = budget_summary(store, paths)
@@ -302,6 +459,43 @@ def cmd_status(args, paths):
                   f"costs ${plan['cost_usd']:.2f}, benefit ${plan['benefit_usd']:.2f}")
         else:
             print(f"  EC2 tail plan {when}: no move ({plan.get('why')})")
+
+
+def task_rows(store, job, now):
+    """A job's tasks for `lab status` (the common interface): {name, state, host, reason, waiting_since,
+    waited_s, stuck_level, confined}, full ids. `waiting_since` and `stuck_level` come from the task row's
+    `live` JSON (labd writes them; None until it has). A pending task never has a blank reason: its
+    unfinished dependencies, else "no reason recorded"."""
+    rows = store.q("SELECT name, state, host, reason, spec, live FROM tasks WHERE job=? ORDER BY seq", job["id"])
+    states = {r["name"]: r["state"] for r in rows}
+    try:
+        note = json.loads(job["spec"] or "{}").get("_confined") or ""
+    except ValueError:
+        note = ""
+    out = []
+    for row in rows:
+        try:
+            live = json.loads(row["live"] or "{}")
+        except ValueError:
+            live = {}
+        live = live if isinstance(live, dict) else {}
+        reason = row["reason"]
+        if row["state"] == "pending" and not reason:
+            try:
+                deps = [d for d in json.loads(row["spec"] or "{}").get("deps") or () if states.get(d) != "done"]
+            except ValueError:
+                deps = []
+            reason = f"after {', '.join(deps)} (dependency)" if deps else "no reason recorded"
+        since = live.get("waiting_since")
+        since = since if isinstance(since, (int, float)) and not isinstance(since, bool) else None
+        confined = live.get("confined") or next((part for part in note.split("; ")
+                                                 if part.startswith(f"{row['name']} can run")), None)
+        out.append(dict(name=row["name"], state=row["state"], host=row["host"], reason=reason,
+                        waiting_since=since,
+                        waited_s=round(now - since, 1) if since is not None and row["state"] == "pending" else None,
+                        stuck_level=live.get("stuck_level") if isinstance(live.get("stuck_level"), int) else None,
+                        confined=confined))
+    return out
 
 
 def status_learner(store, paths):
@@ -759,24 +953,87 @@ def job_final(paths, job_id):
     return dict(row) if row and row["state"] in TERMINAL else None
 
 
+WAIT_STUCK = 3   # `lab wait --job` exit code for a `stuck` event (0 done, 2 failed/aborted/cancelled, 124 timeout)
+
+
+def resolve_job(paths, given):
+    """The full id of the job `given` names: itself, or the one job (in the store or still spooled)
+    whose id starts with it. SpecError when none or several do (a cut-off id never waits forever)."""
+    spooled = {p.stem for p in (paths.state / "incoming").glob("*.json")} if (paths.state / "incoming").exists() else set()
+    if given in spooled:
+        return given
+    known = set()
+    if paths.db.exists():
+        store = Store(paths, readonly=True)
+        try:
+            if store.one("SELECT id FROM jobs WHERE id=?", given):
+                return given
+            known = {r["id"] for r in store.q("SELECT id FROM jobs WHERE id LIKE ? ESCAPE '\\'",
+                                              given.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")}
+        finally:
+            store.db.close()
+    known |= {stem for stem in spooled if stem.startswith(given)}
+    if len(known) == 1:
+        return known.pop()
+    if not known:
+        raise SpecError(f"no job {given} (lab status shows full ids; a job labd refused has none)")
+    raise SpecError(f"{given} names {len(known)} jobs: " + ", ".join(sorted(known)[:5]) + (" ..." if len(known) > 5 else ""))
+
+
+class QuickJobs:
+    """Is an event's job a quick job (`quick = true`: `lab quick`, cargo-slot.sh)? Read from the store
+    once per job; a job the store does not know yet is looked up again next time."""
+
+    def __init__(self, paths):
+        self.paths, self.seen = paths, {}
+
+    def __call__(self, job):
+        if not job:
+            return False
+        if job not in self.seen and self.paths.db.exists():
+            store = Store(self.paths, readonly=True)
+            try:
+                row = store.one("SELECT spec FROM jobs WHERE id=?", job)
+            finally:
+                store.db.close()
+            if row is not None:
+                self.seen[job] = bool(json.loads(row["spec"] or "{}").get("quick"))
+        return self.seen.get(job, False)
+
+
 def cmd_wait(args, paths):
-    """The one agent waiter: blocks (sleep loop, no busy CPU) until the job or any job ends."""
+    """The one agent waiter: blocks (sleep loop, no busy CPU) until the job ends or gets a `stuck`
+    event (exit 3, unless --ignore-stuck), or until any job ends / needs approval (--any-new)."""
     if not args.job and not args.any_new:
         raise SpecError("wait needs --job ID or --any-new")
-    offset = paths.events.stat().st_size if paths.events.exists() and args.any_new else 0
-    deadline = time.monotonic() + args.timeout if args.timeout else None
+    job = None
     if args.job:
-        final = job_final(paths, args.job)
+        job = resolve_job(paths, args.job)
+        if job != args.job:
+            print(f"lab wait: job {job}", file=sys.stderr)
+    started = time.time()
+    offset = paths.events.stat().st_size if paths.events.exists() and args.any_new and not job else 0
+    deadline = time.monotonic() + args.timeout if args.timeout else None
+    quick = QuickJobs(paths) if getattr(args, "no_quick", False) else None
+    if job:
+        final = job_final(paths, job)
         if final:
-            print(json.dumps(dict(event=final["state"], job=args.job, reason=final["reason"])))
+            print(json.dumps(dict(event=final["state"], job=job, reason=final["reason"])))
             return 0 if final["state"] == "done" else 2
     while True:
         records, offset = read_events(paths.events, offset)
         for record in records:
-            if args.job and record.get("job") == args.job and record["event"] in TERMINAL:
-                print(json.dumps(record))
-                return 0 if record["event"] == "done" else 2
-            if args.any_new and record["event"] in WAKE:
+            if job and record.get("job") == job:
+                if record["event"] in TERMINAL:
+                    print(json.dumps(record))
+                    return 0 if record["event"] == "done" else 2
+                # Only a stuck event written while this waiter runs: a re-run waiter waits for the next level.
+                if record["event"] == "stuck" and not args.ignore_stuck and float(record.get("t") or 0) >= started:
+                    print(json.dumps(record))
+                    return WAIT_STUCK
+            if args.any_new and not job and record["event"] in WAKE:
+                if quick is not None and quick(record.get("job")):
+                    continue
                 print(json.dumps(record))
                 return 0
         if deadline and time.monotonic() >= deadline:
@@ -1066,9 +1323,11 @@ def main(argv=None):
     parser.add_argument("--hosts")
     parser.set_defaults(command="top", once=False)
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("submit", help="validate SPEC (toml/json), pin commits, spool it; prints the job id")
+    p = sub.add_parser("submit", help="validate SPEC (toml/json), pin commits, spool it; prints the job id, then "
+                       "where and when each task group starts; refuses a job only one host could run")
     p.add_argument("spec")
     p.add_argument("--name")
+    p.add_argument("--dry-run", action="store_true", help="check and print where it would start; submit nothing")
     p = sub.add_parser("quick", help="lab quick [--name N] [--mem-gb G] [--threads T] [--out DIR] -- CMD...: "
                        "one command task in the quick lane, run here; prints the job id and output dir")
     p.add_argument("--name")
@@ -1140,9 +1399,12 @@ def main(argv=None):
     p.add_argument("usd", nargs="?", type=float, help="USD for a grant, GB for a transfer entry")
     p.add_argument("--note", help="his words authorizing it (required for a grant)")
     p.add_argument("--at", help="when he authorized it, ISO date/time (default now)")
-    p = sub.add_parser("wait", help="block until --job ends, or until any job ends / needs approval")
-    p.add_argument("--job")
+    p = sub.add_parser("wait", help="block until --job ends (exit 0 done, 2 failed) or gets a stuck event (exit 3), "
+                       "or until any job ends / needs approval (--any-new)")
+    p.add_argument("--job", help="a job id or a unique prefix of one (an unknown id fails at once)")
     p.add_argument("--any-new", action="store_true")
+    p.add_argument("--no-quick", action="store_true", help="--any-new: skip quick jobs' events (lab quick, cargo-slot.sh)")
+    p.add_argument("--ignore-stuck", action="store_true", help="--job: wait on through stuck events")
     p.add_argument("--interval", type=float, default=20)
     p.add_argument("--timeout", type=float)
     p = sub.add_parser("events")

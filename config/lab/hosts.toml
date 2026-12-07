@@ -33,6 +33,12 @@ upload_base_s = 60          # fixed allowance per upload (ssh setup, small files
 transport_backoff_s = 30    # a host whose staging failed waits this long, doubling per failure in a row
 transport_backoff_max_s = 900 # the longest such wait
 fetch_workers = 3           # output mirrors (rsync home) in flight at once, all hosts together
+stopped_fetch_tries = 3     # a cancelled remote task's failed final fetches before it finishes without
+                            # its output (LAB-SCHED: a caller that deleted the folder held jobs in `aborting` 5 h)
+# Wait alarm (labkit/stuck.py, LAB-SCHED 2026-12-07): a task eligible to run that has waited past each
+# of these minutes raises one `stuck` event (timing tasks only those of 120 and above); at the first,
+# labd widens what it safely can (a named card to any card, a host pin when another host has room).
+stuck_after_min = [30, 120, 360]
 # kind_paths = ["~/lab-kinds"]   # extra kind plugin dirs (also $LAB_KIND_PATH)
 
 [build]

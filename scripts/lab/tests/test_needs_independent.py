@@ -306,11 +306,15 @@ class IndependentNeedsTests(unittest.TestCase):
         ):
             with self.subTest(case=name), patch("labkit.cli.apply_spec", return_value=None):
                 spec = self.root / (name + ".json")
-                spec.write_text(json.dumps(dict(kind="command", argv=["true"], hosts=["desktop"], **fields)))
+                # LAB-GATE: a one-host pin says why (else it is refused); the pin note judges the rest.
+                spec.write_text(json.dumps(dict(kind="command", argv=["true"], hosts=["desktop"], confine="allow",
+                                                why="pinned on purpose", **fields)))
                 rc, out, err = self.cli("submit", str(spec))
                 self.assertEqual(rc, 0, err)
-                self.assertEqual(bool(err.strip()), expect_note)
-                self.assertEqual(len(out.strip().splitlines()), 1, "stdout remains the job id")
+                notes = [line for line in err.splitlines() if line.startswith("lab: note: hosts")]
+                self.assertEqual(bool(notes), expect_note, err)
+                # LAB-GATE: the job id alone on the first line; where it starts follows
+                self.assertRegex(out.splitlines()[0], r"^\d{4}-\d{6}-\S+$", "stdout starts with the job id")
 
     def test_source_archive_ships_atelier_and_bypasses_old_cache(self):
         repo = self.root / "repo"
