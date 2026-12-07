@@ -2864,6 +2864,11 @@ impl Shared {
         st.sink.renderer.capture_day = fs.look.capture_day;
         st.sink.renderer.capture_year = fs.look.capture_year;
         st.sink.renderer.capture_clouds = fs.look.capture_clouds;
+        // PIC-COST: the clock's figure move poses only the animals this picture can show (the
+        // view as the core will draw it: bent, its haze's laps cut) and the followed one.
+        // Before the core is made, every animal.
+        let figure_view = st.sink.core.as_ref().map(|(core, _)| (core.drawn_view(&cam.view(size), &fs.look), fs.follow));
+        st.sink.set_figure_view(figure_view);
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
         let version = st.sink.renderer.content_version();
@@ -3019,6 +3024,13 @@ impl Shared {
                 }
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), sched) {
                     m.extend(v);
+                }
+                // PIC-COST: which buffers and bind groups this picture made (CUBARIUM_CREATION_LABELS).
+                let labels = cubarium_gpu::wgpu_backend::take_creation_labels();
+                if !labels.is_empty()
+                    && let Some(m) = meter.as_object_mut()
+                {
+                    m.insert("created".into(), serde_json::json!(labels));
                 }
                 // TRACED-PACE: the record's parts and the hardware sun's sync this picture.
                 #[cfg_attr(not(feature = "rtx"), allow(unused_mut))]

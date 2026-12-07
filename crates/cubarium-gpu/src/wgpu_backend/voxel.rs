@@ -202,6 +202,9 @@ pub struct VoxelRenderer {
     emit_written: Vec<u64>,
     world_groups: Vec<[wgpu::BindGroup; 6]>,
     figure_frame: crate::figures::FigureFrame,
+    /// PIC-COST: the animals the presenter left out of [`Self::figure_frame`] (out of the
+    /// picture: not posed), each one's id and place, in id order ([`Self::set_unposed_figures`]).
+    unposed_figures: Vec<(u64, [f32; 3])>,
     /// RESOLVE-DEFAULT: counts the changes of [`Self::figure_frame`] ([`Self::figures_version`]).
     figures_version: u64,
     figures_dropped: u64,
@@ -826,6 +829,21 @@ impl VoxelRenderer {
         }
     }
 
+    /// PIC-COST: the animals left out of the figures drawn ([`Self::set_figures`]) because the
+    /// picture cannot show them, each one's id and place, in id order: the fine pass keeps
+    /// their levels up from it, so one coming into view shows the level it would have. Not a
+    /// change of what is drawn (no redraw).
+    pub fn set_unposed_figures(&mut self, unposed: &[(u64, [f32; 3])]) {
+        self.unposed_figures.clear();
+        self.unposed_figures.extend_from_slice(unposed);
+    }
+
+    /// PIC-COST: where animal `id` is when the figures drawn leave it out
+    /// ([`Self::set_unposed_figures`]).
+    pub fn unposed_figure(&self, id: u64) -> Option<[f32; 3]> {
+        self.unposed_figures.binary_search_by_key(&id, |u| u.0).ok().map(|i| self.unposed_figures[i].1)
+    }
+
     /// RESOLVE-DEFAULT: a count that moves with every change of the figures drawn (a body
     /// moved, posed, highlighted, come or gone), and only then: the temporal resolve's test
     /// of whether the animals moved on a paused world.
@@ -1387,6 +1405,7 @@ impl VoxelRenderer {
             last_done: None,
             world_suns: [([0.; 3], None); STAGING_RING],
             figure_frame: Default::default(),
+            unposed_figures: Vec::new(),
             figures_version: 0,
             figures_dropped: 0,
             feed: FeedPlanes::default(),

@@ -118,6 +118,25 @@ pub struct CreationCounts {
     pub textures: u64,
 }
 
+/// PIC-COST: with `CUBARIUM_CREATION_LABELS` set, every buffer and bind group made through
+/// [`Gpu::buffer`] / [`Gpu::bind_group`] is counted by its label ([`take_creation_labels`]), so a
+/// frame's meter can say which ones are made again every picture.
+static CREATION_LABELS: std::sync::LazyLock<Option<std::sync::Mutex<std::collections::BTreeMap<String, u64>>>> =
+    std::sync::LazyLock::new(|| std::env::var_os("CUBARIUM_CREATION_LABELS").map(|_| Default::default()));
+
+fn tally_label(kind: &str, label: Option<&str>) {
+    if let Some(m) = CREATION_LABELS.as_ref()
+        && let Ok(mut m) = m.lock()
+    {
+        *m.entry(format!("{kind}:{}", label.unwrap_or("?"))).or_default() += 1;
+    }
+}
+
+/// The creations counted by label since the last call (empty unless `CUBARIUM_CREATION_LABELS`).
+pub fn take_creation_labels() -> std::collections::BTreeMap<String, u64> {
+    CREATION_LABELS.as_ref().and_then(|m| m.lock().ok().map(|mut m| std::mem::take(&mut *m))).unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Creations {
     buffers: std::sync::atomic::AtomicU64,
@@ -677,6 +696,7 @@ impl Gpu {
         self.creations
             .buffers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tally_label("buffer", d.label);
         if self.fails(d.label.unwrap_or(""), d.size) {
             // FREE-CAM-OOM's test hook: an invalid buffer (both map usages: refused).
             let usage = d.usage | wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE;
@@ -688,6 +708,7 @@ impl Gpu {
         self.creations
             .bind_groups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tally_label("group", d.label);
         self.device.create_bind_group(d)
     }
     pub(crate) fn query_set(&self, d: &wgpu::QuerySetDescriptor<'_>) -> wgpu::QuerySet {

@@ -360,6 +360,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     buildings: Buildings,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
+    /// PIC-COST: the next picture's view and the animal it follows
+    /// ([`Self::set_figure_view`]), taken by the next figure move.
+    figure_view: Option<(cubarium_gpu::wgpu_backend::render_core::CoreView, Option<u64>)>,
     /// The last frame's figures, for picking.
     figure_pick: Arc<FigurePick>,
     /// The tick the flat tier last moved its figures at (it moves them at the tick rate).
@@ -546,6 +549,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_shadows: true,
             buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
+            figure_view: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
             figure_ms: 0.0,
@@ -1818,6 +1822,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The figures at clock `t` (ticks) to the renderer, and to picking. The lit tier moves
     /// them every frame; the flat tier, which redraws at the tick rate, once a tick.
     fn move_figures(&mut self, t: f64) {
+        // PIC-COST: only the animals the picture can show are posed (the followed and the
+        // highlighted ones wherever they are); without a view (the flat tier), every one.
+        let keep = self.figure_view.take().map(|(view, follow)| {
+            let p = self.renderer.params();
+            let margin = crate::voxel::figure::FigureKeep::MARGIN;
+            // The copies the life passes draw (their own lap law and margin), each one's ground.
+            let dims = (p.width, p.height, p.depth);
+            let laps = cubarium_gpu::wgpu_backend::render_core::life::life_laps(&view, dims, p.wrap_z, 48.0);
+            let grounds = cubarium_gpu::wgpu_backend::mesh_core::lap_grounds(&view, [p.width as f32, p.height as f32, p.depth as f32], &laps, margin as f32);
+            crate::voxel::figure::FigureKeep {
+                grounds,
+                height: f64::from(p.height),
+                toward: self.renderer.sun_direction().map(f64::from),
+                margin,
+                always: follow.into_iter().chain(self.figure_highlight.map(|h| h.0)).collect(),
+            }
+        });
         let Some(track) = &mut self.figure_track else { return };
         let p = self.renderer.params();
         if !p.lit {
@@ -1828,7 +1849,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.figure_tick = Some(tick);
         }
         let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
+        let grounds = keep.as_ref().map_or(0, |k| k.grounds.len());
+        track.keep(keep);
         let (frame, figures) = track.frame(t, self.figure_highlight, models);
+        // PIC-COST: `CUBARIUM_FIGURE_KEEP_LOG=N` prints the posed and unposed figures every N
+        // moves (a development log; nothing drawn).
+        static KEEP_LOG: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let every = *KEEP_LOG.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+        if every > 0 {
+            static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if MOVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0 {
+                eprintln!("figure_keep posed={} unposed={} grounds={grounds}", frame.figures.len(), track.unposed().len());
+            }
+        }
         // Frame-tagged picks retain the same model cells the frame drew.
         let voxels = models.voxels();
         self.fine_seen.clear();
@@ -1838,8 +1871,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .map(|a| (a.id, a.founder))
                 .collect();
             self.fine_seen.extend(frame.figures.iter().filter_map(|f| Some((f.id, *rigged.get(&f.id)?, [f.a.pos[0], f.a.pos[2]]))));
+            // PIC-COST: the fine poses walk on out of view (a body coming back mid-stride
+            // is mid-stride): the unposed figures' places too.
+            self.fine_seen.extend(track.unposed().iter().filter_map(|&(id, pos)| Some((id, *rigged.get(&id)?, [pos[0], pos[2]]))));
         }
         self.renderer.set_figures(frame);
+        self.renderer.set_unposed_figures(track.unposed());
         self.figure_pick = Arc::new(FigurePick {
             s: p.s,
             rise: p.rise,
@@ -1848,6 +1885,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             figures,
             voxels,
         });
+    }
+
+    /// PIC-COST: the free camera's `view` of the next picture (bent as the core draws it) and
+    /// the animal it follows: the next clock's figure move poses only the animals that view
+    /// can show or shade into, and the followed and highlighted ones. `None`: every animal.
+    pub fn set_figure_view(&mut self, view: Option<(cubarium_gpu::wgpu_backend::render_core::CoreView, Option<u64>)>) {
+        self.figure_view = view;
     }
 
     /// Whether animals are drawn as models (`[figures] animals = "models"`).
