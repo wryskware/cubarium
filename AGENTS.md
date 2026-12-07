@@ -49,6 +49,17 @@ relevant entries in design/0_Canon/DECISIONS.md.
   `chorister` is only its old code identifier (`Founder::Chorister`, `chorister.cvm`,
   config keys, `--founder chorister`). Type it only where code needs it, and never rename
   existing code just to remove it.
+- **The game loads nothing from `art/`.** Wrysk, 2026-12-07, after a rig was committed from under the ignored
+  `art/gen/runs/`: "wait wtf dont add stuff from under an ignored folder! i assumed the final rigs live in
+  some actual folder for game files", then: "make a rule that game is not allowed to import anything from
+  art/".
+  - `art/` is the workshop: concept art, generators, tools, run outputs, studies. Everything the game or the
+    app reads at run time (rigs, models, textures, palettes, generated model sets) is a tracked game file
+    under `assets/` (or `game/` for the Godot project's own resources).
+  - No default path in code or shipped config points into `art/`, no launch or build script runs an `art/`
+    script to make something the game then loads, and nothing is force-added to git from an ignored folder.
+  - An art tool's final step installs its result into `assets/`; the commit that changes the asset carries it.
+  - Tests and capture tools may read `art/` only for workshop material that is not a game file.
 - **The plain-game check, before any design or brief** (Wrysk, 2026-12-07: "always self evaluate like
   \"is this even a reasonable way to do design this in a game?\" ... agents are making really big intuitive
   lapses in judgement"). Before designing, briefing or building a feature:
