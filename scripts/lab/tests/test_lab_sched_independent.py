@@ -208,14 +208,16 @@ class WideningTests(Case):
         cases = dict(same=dict(spec=dict(same_host=True)), local=dict(local_only=True), hidden=dict(hidden=True))
         for job, kw in cases.items():
             self.pending(job, "t", 2, preempt=False, l3=False, hosts=["desktop"], **kw)
-        before = {job: self.row(job, "t")["spec"] for job in cases}
+        # Placement fields only: `meta` is labd's own notes (lab-idle writes threads_hard there).
+        placed = lambda job: {k: v for k, v in json.loads(self.row(job, "t")["spec"]).items() if k != "meta"}  # noqa: E731
+        before = {job: placed(job) for job in cases}
         self.d.schedule()
         self.later(6)
         self.later(1)
         for job in cases:
             with self.subTest(job=job):
                 self.assertEqual(self.widened(job), [])
-                self.assertEqual(self.row(job, "t")["spec"], before[job])
+                self.assertEqual(placed(job), before[job])
                 self.assertEqual(self.state(job, "t"), "pending")
                 event, = self.stuck(job)
                 self.assertIn("vesper", event["could_run_on"])
