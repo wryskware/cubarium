@@ -1129,6 +1129,9 @@ ambient piece stays a mode.
   the dev panel is missign sim tick speed + ms. and we probably want a dev setting to show full
   season/weather info as opposed to the limited colony \"sensed\" information". A leaning; wording,
   icons and which facts sit in the bar are still theirs to pick.
+  The game had no speed controls before; offered (1) 1x, 2x, 3x, (2) 1x, 2x, 4x, (3) pause and 1x
+  only, with (1) recommended: "1". No sensed weather exists yet, so by the 12-01 line on seasons the
+  player's bar shows day, time and speed, and season and weather sit behind the dev switch.
 - **Colony HUD** (2026-11-23, a leaning, not a pick): of round 5's edge strips (A), bottom dock (B) and instrument
   corners (C), "i like both B and C and im leaning towards the cyber look but like its definitely a little too
   busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C
