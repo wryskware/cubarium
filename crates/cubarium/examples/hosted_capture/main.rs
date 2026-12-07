@@ -280,6 +280,13 @@ struct Args {
     /// CLOUD-VOXELS: per look a real-time clip ([`cloud_sheet::film`]).
     #[arg(long, value_delimiter = ',')]
     cloud_sheet_film: Vec<String>,
+    /// CLOUD-VOXELS-LOOK: only these rows of `--cloud-sheet` (none: all), for quick previews.
+    #[arg(long, value_delimiter = ',')]
+    cloud_sheet_rows: Vec<String>,
+    /// CLOUD-VOXELS-LOOK: `horizon-dusk` turned this many degrees off the sun (the disc in view
+    /// beside the middle of the picture, where the opening view's landform stands).
+    #[arg(long, default_value_t = 22.0, allow_negative_numbers = true)]
+    cloud_sheet_sun_off: f32,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {

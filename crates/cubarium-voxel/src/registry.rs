@@ -1545,7 +1545,8 @@ pub struct CloudsConfig {
     /// `blocky`, `decks`: a cloud cell's side, voxels (the slab holds thickness / cell layers).
     pub clouds_cell: f32,
     /// CLOUD-VOXELS: how much of what is behind it each drawn cloud face covers (a look through
-    /// n layers of cells crosses n + 1 faces).
+    /// n layers of cells crosses n + 1 faces): at a middling density; CLOUD-VOXELS-LOOK: less
+    /// at a cloud's thin edges, more in its dense middle.
     pub clouds_opacity: f32,
     /// CLOUD-VOXELS (Wrysk, 2026-12-07): how strongly the cloud faces turned toward a low sun
     /// take its colour at dusk and dawn (the clouds' shading only; nothing else is lit).
@@ -1577,7 +1578,7 @@ impl Default for CloudsConfig {
             clouds_thickness: 48.0,
             clouds_size: 160.0,
             clouds_cell: 8.0,
-            clouds_opacity: 0.3,
+            clouds_opacity: 0.35,
             clouds_glow: 0.8,
             clouds_glow_reach: 3.0,
             clouds_shadow: 0.5,
@@ -1606,7 +1607,7 @@ pub fn clouds() -> &'static Registry {
         Row::new("render.clouds_cell", "voxels", Range::positive(),
             "blocky, decks: a cloud cell's side (the slab holds thickness / cell layers)"),
         Row::new("render.clouds_opacity", "fraction", Range::fraction(),
-            "how much of what is behind it each cloud face covers; a look through n layers crosses n + 1"),
+            "how much of what is behind it each cloud face covers at a middling density (less at thin edges, more in dense middles); a look through n layers crosses n + 1"),
         Row::new("render.clouds_glow", "fraction", Range::fraction(),
             "how strongly cloud faces turned toward a low sun take its colour at dusk and dawn; 0 none"),
         Row::new("render.clouds_glow_reach", "cells", Range::nonneg(),

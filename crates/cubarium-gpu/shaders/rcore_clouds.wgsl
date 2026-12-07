@@ -40,7 +40,14 @@ fn clColour(lit: f32, up: f32, thick: f32) -> vec3<f32> {
     let sunUp = smoothstep(0.0, 0.15, u.sunK.y);
     let sunward = clamp(0.2 + 0.8 * lit * sunUp + 0.15 * up, 0.0, 1.0) * (1.0 - 0.45 * storm);
     let dayCol = mix(u.cloudShade.rgb, u.cloudDay.rgb, sunward) * (1.0 - storm * (0.3 + 0.6 * thick));
-    let nightCol = mix(u.skyC.rgb, u.skyHorizon.rgb, 0.5) * (0.45 + 0.15 * up) * (1.0 - 0.5 * storm);
+    // CLOUD-VOXELS-LOOK: out of the day sky's light while the sun is still up or just set
+    // (dusk, dawn) the clouds' shade tone, dark (indigo violet), with a little of the sky's
+    // zenith: no longer half the sky's horizon, which then is the warm band and made the clouds
+    // a muddy brown. At night as before: a dark shape against the night sky.
+    let dusk = smoothstep(-0.1, 0.0, u.dayL.w);
+    let nightSky = mix(u.skyC.rgb, u.skyHorizon.rgb, 0.5) * (0.45 + 0.15 * up);
+    let duskShade = mix(u.cloudShade.rgb * 0.3, u.skyC.rgb, 0.3) * (0.7 + 0.3 * up);
+    let nightCol = mix(nightSky, duskShade, dusk) * (1.0 - 0.5 * storm);
     return mix(nightCol, dayCol, u.dayA.w) + u.flashC.rgb * (0.12 + 0.3 * up);
 }
 

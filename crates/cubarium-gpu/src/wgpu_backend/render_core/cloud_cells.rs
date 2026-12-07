@@ -535,11 +535,11 @@ pub enum Synced {
     None,
 }
 
-/// The sun's direction is followed for the glow in steps of this many degrees (of its height
-/// and of its bearing); between two steps the faces blend their depths ([`CloudCells::blend`]).
+/// The sun's direction is followed in steps of this many degrees (of its height and of its
+/// bearing); between two steps the faces blend their depths ([`CloudCells::blend`]).
+/// CLOUD-VOXELS-LOOK: followed at every height (the faces' light comes from the depths as well
+/// as the low sun's glow); it was followed only under 32 degrees, for the glow alone.
 pub const SUN_STEP_DEG: f32 = 4.0;
-/// Above this height the sun is not followed (its glow is gone, `rcore_cloud_cells.wgsl`).
-pub const SUN_FOLLOW_DEG: f32 = 32.0;
 
 /// A step of the sun's direction: its height and bearing, in steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,7 +599,7 @@ impl CloudCells {
             refilled = !same;
             columns_only = same;
         }
-        let step = sun.filter(|t| t[1].asin().to_degrees() < SUN_FOLLOW_DEG).map(SunStep::of);
+        let step = sun.map(SunStep::of);
         let grid = self.grid.as_ref().unwrap();
         let mut walked = false;
         match (step, self.steps) {
@@ -890,7 +890,10 @@ mod tests {
         assert!(c.blend(toward(9.9)) < 0.1, "at the boundary it starts from the old depths");
         assert!(c.blend(toward(9.5)) < b, "nearer the old step, less of the new");
         assert_eq!(c.blend(toward(7.0)), 1.0, "past the new step's middle: all new");
-        // High sun: not followed, nothing changes.
-        assert_eq!(c.sync(Some(&f), Some(toward(60.0))), Synced::Same);
+        // A high sun is followed too (the faces are lit by the depths at noon as well).
+        assert_eq!(c.sync(Some(&f), Some(toward(60.0))), Synced::Faces);
+        assert_eq!(c.walks, walks + 2);
+        // No sun (night): nothing walked, the depths kept.
+        assert_eq!(c.sync(Some(&f), None), Synced::Same);
     }
 }

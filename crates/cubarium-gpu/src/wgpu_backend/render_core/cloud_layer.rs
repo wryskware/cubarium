@@ -1,9 +1,10 @@
 //! **CLOUD-VOXELS**: the stored cloud cells ([`super::cloud_cells`]) on the GPU and drawn. Each
 //! frame with clouds as volumes, before the atmosphere pass: the cells brought up to the weather
-//! (filled again only when it changed, the faces uploaded only when the cells changed), then one
-//! instanced draw of their faces (`shaders/rcore_cloud_cells.wgsl`, a lap of the map an
-//! instance) into two images the atmosphere lays over the picture, and the columns' buffer the
-//! atmosphere's shadows read.
+//! (filled again only when it changed, the faces uploaded only when the cells changed), then two
+//! instanced draws of their faces (`shaders/rcore_cloud_cells.wgsl`, a lap of the map an
+//! instance): the nearest face's depth at each pixel (CLOUD-VOXELS-LOOK), then the faces, each
+//! weighed by how far behind that one it lies, into two images the atmosphere lays over the
+//! picture; and the columns' buffer the atmosphere's shadows read.
 #![forbid(unsafe_code)]
 
 use super::super::Gpu;
@@ -26,6 +27,10 @@ pub fn source() -> anyhow::Result<String> {
 #[derive(Clone)]
 pub(super) struct CloudPipelines {
     pipeline: wgpu::RenderPipeline,
+    /// CLOUD-VOXELS-LOOK: the first draw (the nearest face's depth) and its layout (the second's
+    /// without the front image it writes).
+    front: wgpu::RenderPipeline,
+    front_layout: wgpu::BindGroupLayout,
     cam_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
 }
@@ -40,7 +45,7 @@ impl CloudPipelines {
             source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
         });
         let cam_layout = layout(gpu, "core cloud camera", &[entry(0, uniform(false), vf)]);
-        let layout = layout(gpu, "core cloud cells", &[
+        let shared = [
             entry(9, float2d(), St::FRAGMENT),
             entry(11, sampled(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2), St::FRAGMENT),
             entry(15, uniform(false), St::FRAGMENT),
@@ -50,11 +55,47 @@ impl CloudPipelines {
                 has_dynamic_offset: false,
                 min_binding_size: None,
             }, St::VERTEX),
-        ]);
+        ];
+        let front_layout = layout(gpu, "core cloud front", &shared);
+        let mut all = shared.to_vec();
+        all.push(entry(52, float2d(), St::FRAGMENT));
+        let layout = layout(gpu, "core cloud cells", &all);
         let pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("core cloud cells"),
             bind_group_layouts: &[Some(world_layout), Some(&cam_layout), Some(&layout)],
             immediate_size: 0,
+        });
+        let front_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("core cloud front"),
+            bind_group_layouts: &[Some(world_layout), Some(&cam_layout), Some(&front_layout)],
+            immediate_size: 0,
+        });
+        // The nearest face's depth: a min blend over every face that shows.
+        let least = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Min };
+        let front = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
+            label: Some("core cloud front"),
+            layout: Some(&front_pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("ccVert"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("ccFrontFrag"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R16Float,
+                    blend: Some(wgpu::BlendState { color: least, alpha: least }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: gpu.disk_pipeline_cache(),
         });
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrc, operation: wgpu::BlendOperation::Add };
@@ -91,7 +132,7 @@ impl CloudPipelines {
             multiview_mask: None,
             cache: gpu.disk_pipeline_cache(),
         });
-        Ok(Self { pipeline, cam_layout, layout })
+        Ok(Self { pipeline, front, front_layout, cam_layout, layout })
     }
 }
 
@@ -125,7 +166,8 @@ pub(super) struct CloudLayer {
     quads: Option<(wgpu::Buffer, u64)>,
     faces: u32,
     columns: Option<(wgpu::Buffer, u64)>,
-    targets: Option<((u32, u32), Image, Image)>,
+    /// The images at their size: the accumulated colour, what is let through, the nearest face.
+    targets: Option<((u32, u32), Image, Image, Image)>,
     bytes: Vec<u8>,
     pub(super) stats: CloudStats,
 }
@@ -252,8 +294,8 @@ impl CloudLayer {
     ) -> Option<CloudInputs<'_>> {
         let [cover, drift, storm] = weather;
         let t0 = std::time::Instant::now();
-        // The sun is followed for the glow only while it glows (its depths otherwise kept).
-        let lit = sun.iter().any(|&x| x != 0.0) && clouds.glow > 0.0;
+        // The sun is followed while it is up (its depths otherwise kept: at night).
+        let lit = sun.iter().any(|&x| x != 0.0);
         let upload_bytes = self.sync(gpu, clouds, map, wrap_z, cover, storm, lit.then_some(sun));
         self.stats = CloudStats {
             faces: self.faces,
@@ -265,13 +307,14 @@ impl CloudLayer {
             cells_ms: t0.elapsed().as_secs_f64() * 1e3,
         };
         let frame = self.cells.grid()?.frame;
-        if self.targets.as_ref().is_none_or(|(s, _, _)| *s != size) {
+        if self.targets.as_ref().is_none_or(|(s, ..)| *s != size) {
             use wgpu::TextureUsages as U;
             let usage = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
             let d2 = wgpu::TextureDimension::D2;
             let accum = image(gpu, "core cloud accum", (size.0, size.1, 1), d2, wgpu::TextureFormat::Rgba16Float, usage);
             let reveal = image(gpu, "core cloud reveal", (size.0, size.1, 1), d2, wgpu::TextureFormat::R16Float, usage);
-            self.targets = Some((size, accum, reveal));
+            let front = image(gpu, "core cloud front", (size.0, size.1, 1), d2, wgpu::TextureFormat::R16Float, usage);
+            self.targets = Some((size, accum, reveal, front));
         }
         // The laps round the eye the reach can see (a lap past it each side for the faces
         // that straddle it).
@@ -297,8 +340,42 @@ impl CloudLayer {
             if lit { self.cells.blend(sun) } else { 1.0 }, clouds.glow_reach.max(0.0), 0.0, 0.0,
         ]);
         gpu.queue.write_buffer(&self.cam_buffer, 0, bytemuck::cast_slice(&block));
-        let (_, accum, reveal) = self.targets.as_ref().unwrap();
+        let (_, accum, reveal, front) = self.targets.as_ref().unwrap();
         let draw = clouds.view != CloudView::Off && self.faces > 0;
+        let quads = &self.quads.as_ref().map(|q| &q.0);
+        let shared = || -> Vec<(u32, wgpu::BindingResource<'_>)> {
+            vec![
+                (9, wgpu::BindingResource::TextureView(colour)),
+                (11, wgpu::BindingResource::TextureView(surface)),
+                (15, sky.as_entire_binding()),
+                (50, self.cam_buffer.as_entire_binding()),
+                (51, quads.expect("faces to draw").as_entire_binding()),
+            ]
+        };
+        // CLOUD-VOXELS-LOOK: the nearest face's depth at each pixel first.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("core cloud front"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &front.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 65504.0, g: 0.0, b: 0.0, a: 0.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            if draw {
+                let g = group(gpu, "core cloud front", &self.pipes.front_layout, &shared());
+                pass.set_pipeline(&self.pipes.front);
+                pass.set_bind_group(0, world, &[0]);
+                pass.set_bind_group(1, &self.cam_group, &[]);
+                pass.set_bind_group(2, &g, &[]);
+                pass.draw(0..6 * self.faces, 0..instances);
+            }
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core cloud cells"),
@@ -319,13 +396,9 @@ impl CloudLayer {
                 ..Default::default()
             });
             if draw {
-                let g = group(gpu, "core cloud cells", &self.pipes.layout, &[
-                    (9, wgpu::BindingResource::TextureView(colour)),
-                    (11, wgpu::BindingResource::TextureView(surface)),
-                    (15, sky.as_entire_binding()),
-                    (50, self.cam_buffer.as_entire_binding()),
-                    (51, self.quads.as_ref().unwrap().0.as_entire_binding()),
-                ]);
+                let mut entries = shared();
+                entries.push((52, wgpu::BindingResource::TextureView(&front.view)));
+                let g = group(gpu, "core cloud cells", &self.pipes.layout, &entries);
                 pass.set_pipeline(&self.pipes.pipeline);
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, &self.cam_group, &[]);

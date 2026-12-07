@@ -8160,7 +8160,7 @@ render.clouds_clear_share	0.6000000238418579
 render.clouds_far	true
 render.clouds_glow	0.800000011920929
 render.clouds_glow_reach	3.0
-render.clouds_opacity	0.30000001192092896
+render.clouds_opacity	0.3499999940395355
 render.clouds_reach	2.5
 render.clouds_shadow	0.5
 render.clouds_shadow_from	"smooth"

@@ -29,6 +29,8 @@ struct CloudCam {
 
 @group(2) @binding(50) var<uniform> cc: CloudCam;
 @group(2) @binding(51) var<storage, read> ccQuads: array<vec4<u32>>;
+// CLOUD-VOXELS-LOOK: the first draw's nearest face depth (`ccFrontFrag`), read by the second.
+@group(2) @binding(52) var ccFront: texture_2d<f32>;
 
 struct CcVary {
     @builtin(position) pos: vec4<f32>,
@@ -89,33 +91,57 @@ fn ccVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> C
     return o;
 }
 
+// CLOUD-VOXELS-LOOK: how much of the sun's light reaches a cloud cell `depth` cells deep toward
+// the sun (`cloud_cells::sun_depth`): each cell in the way lets through `exp(-CC_LIGHT * its
+// side)`, about two thirds of the light at cell 8. Tops and sun sides of a cloud get it all;
+// its lower layers and its core less, its undersides least: the cloud reads as a volume in
+// layered steps, as main's blocky march lit its cells by their depth under the cloud's roof.
+const CC_LIGHT: f32 = 0.05;
+
+fn ccSunLeft(depth: f32) -> f32 {
+    return exp(-CC_LIGHT * depth * cc.cell.x);
+}
+
 // CLOUD-VOXELS (Wrysk, 2026-12-07: "sunsets with glows reflecting from the clouds (doesnt
 // necessarily have to light anything, could just be like how the clouds are shaded)", and "some
 // glow with color all teh way through"): how much a face of normal `n` (the side facing the eye),
-// on a cloud cell `depth` cells deep toward the sun (`cloud_cells::sun_depth`), takes the low
-// sun's own colour, while the day sky shows. As real clouds do: thinner than the reach
-// (`cc.sun.y`) a cloud glows all the way through; a thicker one glows on its sun side and rim,
-// its core cooler. Strongest on the faces turned toward the sun. `cc.jit.w` the strength.
-fn ccGlow(n: vec3<f32>, depth: f32) -> f32 {
+// on a cloud cell `depth` cells deep toward the sun, takes the low sun's own colour; `against`
+// the view ray's cosine to the sun. As real clouds do: thinner than the reach (`cc.sun.y`) a
+// cloud glows all the way through; a thicker one glows on its sun side, its undersides and its
+// rim, its core cooler (the shade tone). Strongest on the faces turned toward the sun or down,
+// and on everything thin seen against the sun (light scattered forward). `cc.jit.w` the strength.
+// CLOUD-VOXELS-LOOK: it follows the sun's own height (`dayL.w`). It was gated by the day sky,
+// which is gone by 6 degrees (`weather::DAY_SKY_FROM_DEG`), so at dusk it was multiplied by 0
+// and never showed; and faded by the light's height, which never goes under 12 degrees
+// (`weather::MIN_SHADOW_DEG`), so it never came in whole.
+fn ccGlow(n: vec3<f32>, depth: f32, against: f32) -> f32 {
     let L = u.sunK.xyz;
+    let h = u.dayL.w;
     var g = 0.0;
-    if (cc.jit.w > 0.0 && L.y > -0.02) {
-        // Low: from about 27 degrees up, full by 4.
-        let low = 1.0 - smoothstep(0.07, 0.45, L.y);
+    if (cc.jit.w > 0.0 && dot(L, L) > 0.25 && h > -0.05) {
+        // Low: whole under about 8 degrees, gone by 25; it sets with the sun.
+        let low = 1.0 - smoothstep(0.14, 0.42, h);
+        let up = smoothstep(-0.05, 0.0, h) * (1.0 - 0.8 * u.cloudK.z);
         let toward = clamp(dot(n, normalize(vec3(L.x, max(L.y, 0.0), L.z))), 0.0, 1.0);
+        let under = clamp(-n.y, 0.0, 1.0);
+        // How much of the glow gets this deep: falling off over the reach (31 or more: all the
+        // way through), so a thick cloud's core stays in the cooler shade tone.
         let reach = cc.sun.y;
-        let through = 1.0 - smoothstep(reach, 1.5 * reach + 1.0, depth);
-        let day = smoothstep(0.0, 0.3, u.dayA.w) * (1.0 - 0.8 * u.cloudK.z);
-        g = cc.jit.w * low * day * through * mix(0.7, 1.0, toward);
+        let through = select(exp(-depth / max(reach, 0.5)), 1.0, reach >= 31.0);
+        let rim = 0.6 * pow(clamp(against, 0.0, 1.0), 8.0);
+        let side = 0.2 + 0.8 * max(toward, 0.8 * under) + rim;
+        g = cc.jit.w * low * up * through * side;
     }
     return clamp(g, 0.0, 1.0);
 }
 
 // The glow's colour: the sun's own at this hour (`sunLean`: the palette's warm light at a low
-// sun), as bright as the face it lights or brighter, kept saturated (its hue, not a grey wash).
-fn ccGlowColour(col: vec3<f32>) -> vec3<f32> {
+// sun), at full brightness whatever the face's own shade (CLOUD-VOXELS-LOOK: it was scaled by
+// the face's brightness, so on the dark dusk faces it only re-hued them brown), brighter still
+// toward the sun.
+fn ccGlowColour(against: f32) -> vec3<f32> {
     let sun = u.sunLean.rgb / max(max(u.sunLean.r, max(u.sunLean.g, u.sunLean.b)), 1e-4);
-    return sun * max(max(col.r, max(col.g, col.b)), 0.35) * 1.15;
+    return sun * (0.85 + 0.4 * pow(clamp(against, 0.0, 1.0), 4.0));
 }
 
 struct CcOut {
@@ -123,9 +149,10 @@ struct CcOut {
     @location(1) reveal: vec4<f32>,
 }
 
-@fragment
-fn ccFrag(v: CcVary) -> CcOut {
-    rcSetup();
+// The face's view depth at its pixel (x) and the share of what is behind it it covers there
+// (y): its opacity, faded by the reach and the clear view, and only as far as it is not behind
+// what the world passes met.
+fn ccSeen(v: CcVary) -> vec2<f32> {
     let q = v.pos.xy;
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
@@ -147,7 +174,35 @@ fn ccFrag(v: CcVary) -> CcOut {
     // past the focus.
     if (clView() == 3 && !skPerspective() && z < sk.c2.y) { vis = 0.0; }
     if (z <= 0.0) { vis = 0.0; }
-    let a = clamp(cc.size.w * clKeep(drawn) * vis, 0.0, 0.999);
+    // CLOUD-VOXELS-LOOK: a face covers `cc.size.w` of what is behind it at a middling density,
+    // less at a cloud's thin edges and more in its dense middle (the opacity as an optical
+    // depth, times half to one and a half by the density).
+    let face = 1.0 - pow(1.0 - clamp(cc.size.w, 0.0, 0.999), 0.5 + v.shade.x);
+    return vec2(z, clamp(face * clKeep(drawn) * vis, 0.0, 0.999));
+}
+
+// No face at a pixel: the front image's clear value (the half float's largest).
+const CC_NONE: f32 = 65504.0;
+
+// CLOUD-VOXELS-LOOK: the first of the two draws: the nearest face that shows at each pixel
+// (`ccFront`, a min blend), so the second can weigh each face by how far behind it it lies.
+@fragment
+fn ccFrontFrag(v: CcVary) -> @location(0) vec4<f32> {
+    rcSetup();
+    let seen = ccSeen(v);
+    return vec4(select(CC_NONE, seen.x, seen.y > 0.02), 0.0, 0.0, 0.0);
+}
+
+@fragment
+fn ccFrag(v: CcVary) -> CcOut {
+    rcSetup();
+    let q = v.pos.xy;
+    let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
+    let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
+    let drawn = rcBent(v.world);
+    let seen = ccSeen(v);
+    let z = seen.x;
+    let a = seen.y;
     var out: CcOut;
     out.accum = vec4(0.0);
     out.reveal = vec4(0.0);
@@ -155,13 +210,26 @@ fn ccFrag(v: CcVary) -> CcOut {
         // The side facing the eye.
         var n = v.normal.xyz;
         if (dot(n, drawn - o) > 0.0) { n = -n; }
-        let facing = clamp(dot(n, u.sunK.xyz), 0.0, 1.0);
+        // CLOUD-VOXELS-LOOK: lit by its side (the sun on it: tops bright, undersides in the
+        // shade tone, sides between) times the sun's light left after the cloud cells in its
+        // way; the sky's light from above.
+        let L = u.sunK.xyz;
+        let facing = clamp(dot(n, L), 0.0, 1.0);
         let skyward = 0.5 + 0.5 * n.y;
-        var col = clColour(0.35 + 0.65 * facing, clamp(0.5 * v.shade.y + 0.5 * skyward, 0.0, 1.0), v.shade.x);
-        col = mix(col, ccGlowColour(col), ccGlow(n, v.shade.z));
-        // The nearer faces weigh more (the order-independent blend's depth weight).
-        let zw = max(z, 1.0);
-        let w = a * clamp(10.0 / (1e-5 + pow(zw / 40.0, 2.0) + pow(zw / 1600.0, 6.0)), 1e-2, 3e3);
+        let left = select(0.0, ccSunLeft(v.shade.z), dot(L, L) > 0.25);
+        var col = clColour(left * (0.35 + 0.65 * facing), clamp(0.5 * v.shade.y + 0.5 * skyward, 0.0, 1.0), v.shade.x);
+        let against = dot(d, L);
+        col = mix(col, ccGlowColour(against), ccGlow(n, v.shade.z, against));
+        // CLOUD-VOXELS-LOOK: each face weighs as much as the faces in front of it at this pixel
+        // let through: by its depth behind the nearest (`ccFront`), a face's opacity lost each
+        // cell's side of it. So the face the eye meets first gives the cloud its colour, as an
+        // opaque cube's would, and the ones behind show through as much as the cloud is thin
+        // (the order-independent blend's weight was a slow fall with the distance from the eye,
+        // which gave every face a ray crossed about the same say: a washed mean of them all).
+        let front = textureLoad(ccFront, vec2<i32>(q), 0).r;
+        let behind = max(z - front, 0.0);
+        let per = -log(1.0 - clamp(cc.size.w, 0.05, 0.95)) / max(cc.cell.x, 1.0);
+        let w = a * max(exp(-per * behind), 1e-3);
         out.accum = vec4(col * w, w);
         out.reveal = vec4(a);
     }

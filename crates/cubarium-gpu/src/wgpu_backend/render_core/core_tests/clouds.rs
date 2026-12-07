@@ -257,3 +257,36 @@ fn from_the_ground_the_clouds_go_on_past_the_land_toward_the_horizon() {
     }
     rig.no_errors();
 }
+
+/// CLOUD-VOXELS-LOOK: the sunset glow shows at dusk (Wrysk, 2026-12-07: "sunsets with glows
+/// reflecting from the clouds"). Round 1 gated it by the day sky's share, which is gone by
+/// 6 degrees, so at dusk it changed nothing. From the floor tilted up under an overcast dusk
+/// (the sun 6 degrees up in the afternoon), the cloud faces with the glow on are warmer (red
+/// over blue) than with it off; at noon the glow changes nothing (it is a low sun's).
+#[test]
+fn the_sunset_glow_warms_the_clouds_at_dusk_and_not_at_noon() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    let p = rig.r.params();
+    let dusk = Weather { cloud_cover: 0.95, day_phase: 0.72, sun_elevation: 6f32.to_radians(), ..Weather::CLEAR_NOON };
+    let dusk = crate::weather::look(&WeatherEase::default().advance(&dusk, 0.0, p.width, 0.0), &p);
+    let noon = weather(&p, 0.95);
+    let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
+    let mut shot = |look: Look, glow: f32| {
+        rig.r.force_look_for_test(look);
+        rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+        let clouds = Clouds { shadow: 0.0, glow, glow_reach: 31.0, ..volumes(CloudLook::Blocky) };
+        let core_look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, ..CoreLook::default() };
+        core.render(&rig.gpu, &rig.r, &cam.view(SIZE), core_look, SIZE).expect("core frame").0
+    };
+    let (off, on) = (shot(dusk, 0.0), shot(dusk, 1.0));
+    let warm = |p: &[u8]| i32::from(p[0]) - i32::from(p[2]);
+    let warmer = off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(a, b)| warm(b) > warm(a) + 4).count();
+    let cooler = off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(a, b)| warm(b) + 4 < warm(a)).count();
+    assert!(warmer > 500, "at dusk the glow warms the clouds ({warmer} pixels warmer)");
+    assert!(cooler * 10 < warmer, "and cools almost none ({cooler} cooler, {warmer} warmer)");
+    let (off, on) = (shot(noon, 0.0), shot(noon, 1.0));
+    assert_eq!(differ(&off, &on), 0, "at noon the glow changes nothing");
+    rig.no_errors();
+}

@@ -4,16 +4,17 @@
 //!
 //! A look spec is `LABEL[:key=value[:key=value...]]`: `[render]` keys over the app's defaults
 //! (`key=value` is a TOML line), e.g. `blocky`, `cell-4:clouds_cell=4.0`. Rows, each
-//! `OUT/<row>-<label>/000000.png`, noon of year 1's spring unless named:
-//! - `close`: the opening view, patchy cover;
-//! - `middle`: zoomed halfway (in the logarithm) to `far`;
+//! `OUT/<row>-<label>/000000.png`, noon of year 1's spring unless named, in this order:
+//! - `under`: tilted up to the app's limit at its furthest zoom (the eye just under the layer),
+//!   turned a quarter from the opening yaw, patchy: looking along the layer;
 //! - `far`: zoomed out to the furthest the camera allows under the layer, patchy;
 //! - `far-storm`: the same under storm cover;
 //! - `horizon-dusk`: tilted up to the app's limit and turned toward the sun low at dusk, at the
-//!   middle zoom, patchy;
+//!   middle zoom, patchy (turned a little off the sun, `--cloud-sheet-sun-off` degrees, so the
+//!   disc is in view beside the opening view's middle);
+//! - `dusk-away`: the same turned away from the sun (its sun-side faces toward the eye);
 //! - `far-sunset`: the far view at dusk, turned side-on to the sun, patchy;
-//! - `under`: tilted up to the app's limit at its furthest zoom (the eye just under the layer),
-//!   turned a quarter from the opening yaw, patchy.
+//! - `middle`: zoomed halfway (in the logarithm) from the opening view to `far`.
 //!
 //! `--cloud-sheet-cost`: each look and `sky` (no volumes: the baseline the cloud part is taken
 //! from) at every row, the frozen frame drawn at 3840 x 2160 (`--cost-warm` untimed, then
@@ -85,21 +86,27 @@ fn rows(args: &Args, live: &mut Live, start: CoreCamera, cfg: &cubarium_voxel::C
     let middle = CoreCamera { zoom: (0.5 * (start.zoom.ln() + far.zoom.ln())).exp(), ..start };
     let az0 = cubarium_gpu::weather::noon_azimuth(light.sun);
     let az = cubarium_gpu::weather::path_azimuth(az0, dusk[0]).to_degrees();
-    let toward = CoreCamera { yaw_deg: (180.0 - az).rem_euclid(360.0), pitch_deg: light.camera_pitch_min_deg, ..middle };
+    let facing = (180.0 - az).rem_euclid(360.0);
+    let toward = CoreCamera { yaw_deg: (facing + args.cloud_sheet_sun_off).rem_euclid(360.0), pitch_deg: light.camera_pitch_min_deg, ..middle };
+    let away = CoreCamera { yaw_deg: (facing + 180.0).rem_euclid(360.0), ..toward };
     // Far zoom at dusk, the sun side-on (a quarter turn from facing it).
-    let sideways = CoreCamera { yaw_deg: (toward.yaw_deg + 90.0).rem_euclid(360.0), ..far };
+    let sideways = CoreCamera { yaw_deg: (facing + 90.0).rem_euclid(360.0), ..far };
     let up = CoreCamera { yaw_deg: (start.yaw_deg + 90.0).rem_euclid(360.0), pitch_deg: light.camera_pitch_min_deg, ..start };
     let under = CoreCamera { zoom: limit(&up)?, ..up };
     let storm = CloudWeather::Storm.forced();
-    Ok(Rows { noon, dusk, year, cams: vec![
-        ("close", start, patchy, false),
-        ("middle", middle, patchy, false),
+    let mut cams = vec![
+        ("under", under, patchy, false),
         ("far", far, patchy, false),
         ("far-storm", far, storm, false),
         ("horizon-dusk", toward, patchy, true),
+        ("dusk-away", away, patchy, true),
         ("far-sunset", sideways, patchy, true),
-        ("under", under, patchy, false),
-    ] })
+        ("middle", middle, patchy, false),
+    ];
+    if !args.cloud_sheet_rows.is_empty() {
+        cams.retain(|(row, ..)| args.cloud_sheet_rows.iter().any(|r| r == row));
+    }
+    Ok(Rows { noon, dusk, year, cams })
 }
 
 fn still(live: &mut Live, day: [f32; 3]) -> Result<cubarium::sink::gpu::voxel::hosted::HostedFrame> {

@@ -9134,7 +9134,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.clouds_clear_share` | 0.6000000238418579 | fraction | (0, inf) | clear-view: the clear cone's radius, a share of the picture's half-height |
 | `render.clouds_glow` | 0.800000011920929 | fraction | [0, 1] | how strongly cloud faces turned toward a low sun take its colour at dusk and dawn; 0 none |
 | `render.clouds_glow_reach` | 3.0 | cells | [0, inf) | how far the sunset glow reaches into a cloud toward the sun; thinner clouds glow all through (31+: all) |
-| `render.clouds_opacity` | 0.30000001192092896 | fraction | [0, 1] | how much of what is behind it each cloud face covers; a look through n layers crosses n + 1 |
+| `render.clouds_opacity` | 0.3499999940395355 | fraction | [0, 1] | how much of what is behind it each cloud face covers at a middling density (less at thin edges, more in dense middles); a look through n layers crosses n + 1 |
 | `render.clouds_reach` | 2.5 | larger world-widths | [0, inf) | how far from the eye clouds are drawn over the sky |
 | `render.clouds_shadow` | 0.5 | fraction | [0, 1] | how dark a cloud's shadow makes the ground at full day; 0 no shadows |
 | `render.clouds_size` | 160.0 | voxels | (0, inf) | the cloud field's largest feature (a cloud is about half this across) |
