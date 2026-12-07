@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# MODELS-WORLD: write the colony's building model candidates (art/buildings/, round 2) where the
-# app reads them by default ([render.buildings] models_dir), when they are missing or older than
-# their sources. They are generated and large (up to 7 MB each), so never committed.
+# MODELS-WORLD: the art tool that writes the colony's building model candidates (art/buildings/,
+# round 2) into the game's tracked folder assets/building-models ([render.buildings] models_dir),
+# when they are missing or older than their sources. The game and the launch scripts only read
+# that folder (the game loads nothing from art/: AGENTS.md); whoever changes a building design
+# runs this and commits assets/building-models with the change.
 #
 #   scripts/make-building-models.sh           # only when missing or stale (a few seconds)
 #   scripts/make-building-models.sh --force   # always
@@ -10,7 +12,7 @@
 # Needs python3 with numpy. Prints what it did; exits non-zero if the build fails.
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-out=${OUT:-$repo/art/gen/runs/building-models/models}
+out=${OUT:-$repo/assets/building-models}
 src=("$repo"/art/buildings/build_r2.py "$repo"/art/buildings/designs_r2.py "$repo"/art/buildings/finelib.py)
 stamp="$out/info.json"
 stale=0

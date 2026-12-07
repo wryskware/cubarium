@@ -212,11 +212,8 @@ fn models_that_finish_loading_after_the_first_frame_appear_on_a_still_camera_ove
 #[test]
 fn turning_the_animals_fine_drawing_on_or_off_leaves_a_drawn_building_as_it_was() {
     // The animals' models come first in the fine pass; the buildings' indices move behind them.
-    let animals = crate::manifest_dir().join("../../art/gen/runs/fine-voxel-2026-10-23/models");
-    if !animals.join("frondgrazer.fvx").exists() || !animals.join("bloomcrown.fvx").exists() {
-        eprintln!("skipped: no fine animal models in {} (copy or link them there)", animals.display());
-        return;
-    }
+    let animals = crate::manifest_dir().join("../..").join(FineConfig::default().models_dir);
+    assert!(animals.join("bloomcrown.fvx").exists(), "no fine bloomcrown model in {} (a tracked game file)", animals.display());
     let off = |host: &mut Hosted| {
         let shared = Arc::get_mut(&mut host.shared).unwrap();
         shared.cfg.render.fine = FineConfig { enabled: false, models_dir: animals.clone(), rigs: Default::default(), ..FineConfig::default() };
@@ -273,10 +270,7 @@ fn the_generated_candidates_load_and_every_default_names_one_of_its_subjects() {
     let root = crate::manifest_dir().join("../..");
     let shipped = crate::voxel::load_config(&root.join("config/desktop/terrarium.toml")).expect("the desktop config loads");
     let dir = root.join(&shipped.render.buildings.models_dir);
-    if !dir.join("info.json").exists() {
-        eprintln!("skipped: no generated building models in {} (scripts/make-building-models.sh)", dir.display());
-        return;
-    }
+    assert!(dir.join("info.json").exists(), "no building models in {} (tracked game files)", dir.display());
     let lib = crate::voxel::buildings::load(&dir, 0.125).expect("the generated building models load");
     assert!(lib.failed.is_empty(), "candidates that did not load: {:?}", lib.failed);
     for s in Subject::ALL {

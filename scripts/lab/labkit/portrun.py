@@ -9,8 +9,8 @@ directory is the commit's tree unpacked under the host's labd root. The paths fi
            task's out here) and every staged file (saves, configs, the fine models);
   scripts  the job's scripts as staged here: each literal local path in them is rewritten to its copy
            (a whole path only: /build/scratch/X never matches /build/scratch/X-sheet.png);
-  links    {path in the tree: staged copy}: files the source archive leaves out (the voxel textures,
-           the fine models under art/gen/runs), linked into the tree;
+  links    {path in the tree: staged copy}: files the source archive leaves out (the voxel
+           textures), linked into the tree;
   out      the task's out here.
 The command then runs with LAB_TREE (this tree), LAB_OUT and its argv's local paths rewritten too.
 Wrysk 2026-12-06: "make the capture jobs able to run on the remote cards too!!! stop depending on
