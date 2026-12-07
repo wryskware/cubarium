@@ -238,7 +238,8 @@ and build job goes through `scripts/lab/lab submit SPEC`.
 - **Quick jobs (Wrysk, 2026-10-11):** a short check (minutes) goes through
   `lab quick [--name N] [--threads T] [--mem-gb G] [--out DIR] -- CMD...`, or `quick = true`
   on a spec or task. It runs in its own overcommit pool, never waits behind a big task's
-  reservation, prefers the desktop, and is killed at `[lab] quick_timeout_min` (15) with a
+  reservation, goes to eidolon first when it needs no card (Wrysk, 2026-12-07; the desktop's
+  cores stay free for its two cards), and is killed at `[lab] quick_timeout_min` (15) with a
   reason saying it was not quick. Don't mark long work quick.
 - **Preempting short checks (Wrysk, 2026-10-18):** a short check (est_h at most 2) that would
   wait hours behind long studies may run with `preempt = true` and a higher `priority`, or
