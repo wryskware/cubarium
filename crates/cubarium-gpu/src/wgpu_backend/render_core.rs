@@ -3620,7 +3620,8 @@ impl RenderCore {
             // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
             // keeps the old pick on the render target, for the bench alone).
             let lod_size = if self.levels_by_render_px { size } else { output_size };
-            let frame = f.prepare(gpu, renderer, view, size, lod_size, life_tips, raster.as_ref(),
+            let centred = temporal.as_ref().map_or(*view, |t| *t.1);
+            let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
