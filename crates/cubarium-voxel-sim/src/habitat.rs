@@ -5517,7 +5517,11 @@ mod tests {
         assert_eq!(social.pairs(), 1);
         let newcomers = &social.groups[0].grown;
         assert_eq!(newcomers.len(), n);
-        assert!(n > 2);
+        // VH-PAIR: the arriving group is the table's `arrival_size` (the mated pair), no longer
+        // a whole pack; what the test protects is the den below.
+        let arriving = fauna.config().founder(founder).pack.expect("a pack table").arrival_bodies();
+        assert_eq!(n, arriving);
+        assert!(n >= 2, "a group, not a loner");
         let new_den = fauna.den_of(newcomers[0]).unwrap();
         assert!(newcomers.iter().all(|&id| fauna.den_of(id) == Some(new_den)));
         let c = world.config();

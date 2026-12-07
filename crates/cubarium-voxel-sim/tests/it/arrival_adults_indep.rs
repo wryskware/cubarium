@@ -91,6 +91,9 @@ fn hound_config(prey: &[Founder]) -> FaunaConfig {
         h.prey[q.index()] = true;
     }
     h.prey_min_body_ratio = 0.0;
+    // VH-PAIR-TAKEABLE: the arriving pair's window opened too, so every lineage on the table
+    // counts whatever its grown size (a grown lanternjaw is too big for a pair).
+    h.prey_max_ratio = 1e9;
     cfg
 }
 

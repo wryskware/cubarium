@@ -154,7 +154,32 @@ pub(crate) fn is_prey_in_window(
     }
     // TEMPERAMENT: a bold hunter takes on relatively bigger prey.
     let ratio = crate::temperament::Dials::of(config, hunter).hunter(&h).prey_max_ratio;
-    h.hunts(pf) && window_size(config, prey) <= ratio * window_body
+    h.hunts(pf) && fits_window(window_size(config, prey), ratio, window_body)
+}
+
+/// **The strike's size test** (§2.1, the pack seam): a prey counting `prey_window_size` in
+/// the window ([`window_size`]) is inside a window of `ratio ×` `window_body` (the striker's
+/// own size, or for a pack the summed sizes of the striker and its participating packmates,
+/// `crate::pack::window_body`). The one comparison the strike ([`is_prey_in_window`]) and
+/// arrival readiness ([`group_takes_grown`]) both make.
+pub fn fits_window(prey_window_size: f64, ratio: f64, window_body: f64) -> bool {
+    prey_window_size <= ratio * window_body
+}
+
+/// **Whether `bodies` grown hunters of lineage `hunter`, striking together, can take a grown
+/// body of lineage `prey`** (VH-PAIR-TAKEABLE): [`fits_window`] with the window body of
+/// `bodies` grown hunters (`bodies ×` the size of the hunter's `core.body_max`, what
+/// `crate::pack::window_body` sums when every one of them is a grown participant) at the
+/// lineage's own `prey_max_ratio` (an average temperament), against the prey at its
+/// `core.body_max` counted as a grown body ([`window_size`]: its size times
+/// `adult_size_window_factor`). Size only: the prey list, the minimum and the strike's other
+/// gates are the caller's. False for a lineage with no hunter table.
+pub fn group_takes_grown(config: &FaunaConfig, hunter: Founder, bodies: usize, prey: Founder) -> bool {
+    let p = config.founder(hunter);
+    let Some(h) = p.hunter else { return false };
+    let window_body = bodies as f64 * p.size(p.core.body_max);
+    let q = config.founder(prey);
+    fits_window(size_in_window(q, q.core.body_max, true), h.prey_max_ratio, window_body)
 }
 
 /// **The size a prey body counts as in a hunter's window** (LANTERNJAW-LIFE): its structure,
@@ -164,13 +189,14 @@ pub fn window_size(config: &FaunaConfig, prey: &Animal) -> f64 {
     let Some(pf) = prey.founder else {
         return prey.body;
     };
-    let p = config.founder(pf);
-    let size = p.size(prey.body);
-    if prey.body >= crate::effective_config(config, prey).birth_body {
-        size * p.adult_size_window_factor.max(1.0)
-    } else {
-        size
-    }
+    size_in_window(config.founder(pf), prey.body, prey.body >= crate::effective_config(config, prey).birth_body)
+}
+
+/// [`window_size`] of a body of `p`'s lineage holding `body` of structure, `grown` once it is
+/// at or past its `birth_body`.
+fn size_in_window(p: &crate::FounderPhysiology, body: f64, grown: bool) -> f64 {
+    let size = p.size(body);
+    if grown { size * p.adult_size_window_factor.max(1.0) } else { size }
 }
 
 /// A flyer (the bellwing) is prey at rest — perched or on the ground — and, since S3 of
