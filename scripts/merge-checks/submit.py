@@ -199,7 +199,9 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
         "prebuild": ["bash", str(script), "build", sha, "{out}"],
         "argv": ["bash", str(script), "test", sha, "{out}"],
     }
-    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=24, env=lane_env)
+    # 16 GB, not 24: 24 is the whole of vesper, so only the desktop ever fitted (Wrysk 12-07: jobs must
+    # not be confined to one machine). Nobody had measured the 24; labd reports the peak per run.
+    gpu_test = dict(cargo_test, **lane, vram_gb=4, mem_gb=16, env=lane_env)
     render_hits = changed(repo, base, sha, RENDER_PATHS)
     water_hits = changed(repo, base, sha, WATER_PATHS)
     notes = {}
