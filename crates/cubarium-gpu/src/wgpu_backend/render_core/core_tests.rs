@@ -2203,3 +2203,6 @@ mod night_light_independent;
 
 // VIEW-DISTANCE: the view a fixed distance in metres; laps, the particle loop.
 mod view_distance;
+
+// VIEW-DISTANCE-TESTS: the drawn copies against a point-sampled oracle, checked independently.
+mod view_distance_indep;
