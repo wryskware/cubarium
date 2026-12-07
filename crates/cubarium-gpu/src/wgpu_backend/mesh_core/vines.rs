@@ -8,7 +8,7 @@
 //! nothing is rebuilt for the whole view, and no buffer is made while the slab, the table and
 //! the argument buffer have room.
 use super::*;
-use crate::wgpu_backend::render_core::vine::{CopyChange, CopyDraw, Faces, Ranges};
+use crate::wgpu_backend::render_core::vine::{CopyChange, CopyDraw, Faces, Ranges, side_bounds, side_runs};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -331,6 +331,8 @@ impl Slab {
 /// and the copy layers drawing it.
 struct Mesh {
     faces: Faces,
+    /// VINE-PREP: where each side's quads start ([`side_bounds`]), when grouped by side.
+    sides: Option<[u32; 7]>,
     at: u32,
     sent: usize,
     cells: Coverage,
@@ -462,6 +464,8 @@ pub(super) struct Vines {
 pub struct SetCounts {
     pub installed: u32,
     pub weights: u32,
+    /// VINE-PREP: copies whose drawn sides alone changed (their arguments set again).
+    pub sides: u32,
     pub removed: u32,
     pub writes: u32,
     pub bytes: usize,
@@ -480,13 +484,15 @@ struct BuiltCopy {
     layers: [Option<Faces>; 2],
     ranges: Option<Ranges>,
     weight: i32,
+    /// VINE-PREP: the sides drawn (the draws only: coverage is every side's).
+    sides: u8,
 }
 
 impl BuiltCopy {
     fn of(c: &CopyDraw) -> Self {
-        Self { origin: c.origin, lap: c.lap, layers: c.layers.clone(), ranges: c.ranges.clone(), weight: weight_of(c) }
+        Self { origin: c.origin, lap: c.lap, layers: c.layers.clone(), ranges: c.ranges.clone(), weight: weight_of(c), sides: c.sides }
     }
-    /// The same draws and coverage (the weight aside).
+    /// The same coverage, and the same draws but for the sides (the weight aside).
     fn same_shape(&self, c: &CopyDraw) -> bool {
         let arc = |a: &Option<Faces>, b: &Option<Faces>| match (a, b) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -810,27 +816,20 @@ impl Vines {
                 let slab = self.slab.buffer.as_ref().unwrap();
                 gpu.queue.write_buffer(slab, u64::from(at) * 8, bytemuck::cast_slice(faces.as_slice()));
                 self.mesh_bytes += faces.len() * 8;
-                self.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: faces.len() * 8, cells: Coverage::default(), uses: 0, doomed: false });
+                self.meshes.insert(key, Mesh { faces: faces.clone(), sides: side_bounds(faces), at, sent: faces.len() * 8, cells: Coverage::default(), uses: 0, doomed: false });
             }
         }
-        let mut draws = Vec::new();
         cells.clear();
         for (side, faces) in layers() {
             let key = Arc::as_ptr(faces) as usize;
             let mesh = self.meshes.get_mut(&key).unwrap();
             debug_assert_eq!(mesh.sent, mesh.faces.len() * 8);
             mesh.uses += 1;
-            let at = mesh.at;
             let Mesh { faces: held, cells: coverage, .. } = mesh;
             cells.extend(coverage.cells(held, &c.ranges).iter().map(|o| ([x + o[0], y + o[1], z + o[2]], 1u8 << side)));
-            let whole = [0..faces.len() as u32];
-            let ranges = c.ranges.as_deref().map_or(&whole[..], |r| &r[..]);
-            for r in ranges.iter().filter(|r| r.end > r.start) {
-                let arg = self.args.take(lap);
-                self.args.set(lap, arg, [6, r.end - r.start, 12 * slot + 6 * side, at + r.start]);
-                draws.push(Draw { arg, side, key, range: r.clone() });
-            }
         }
+        let built = BuiltCopy::of(&c);
+        let draws = self.draws_of(&built.layers, &built.ranges, built.sides, lap, slot);
         cells.sort_unstable();
         let mut merged: Vec<([i32; 3], u8)> = Vec::with_capacity(cells.len());
         for &(cell, side) in cells.iter() {
@@ -843,7 +842,26 @@ impl Vines {
             self.rehash(merged.len() as u32);
         }
         let rows = merged.iter().map(|&(cell, sides)| self.table.insert(cell, (slot << 2 | u32::from(sides)) as i32)).collect();
-        self.copies.insert(c.origin, Placed { slot, lap, built: BuiltCopy::of(&c), draws, rows, stamp: self.stamp });
+        self.copies.insert(c.origin, Placed { slot, lap, built, draws, rows, stamp: self.stamp });
+    }
+
+    /// VINE-PREP: a copy's draws (one argument a run, [`side_runs`]): each layer's kept
+    /// faces, of the sides it draws. Its meshes are in the slab.
+    fn draws_of(&mut self, layers: &[Option<Faces>; 2], ranges: &Option<Ranges>, sides: u8, lap: u32, slot: u32) -> Vec<Draw> {
+        let mut draws = Vec::new();
+        for (side, faces) in layers.iter().enumerate().filter_map(|(side, f)| f.as_ref().filter(|f| !f.is_empty()).map(|f| (side as u32, f))) {
+            let key = Arc::as_ptr(faces) as usize;
+            let mesh = &self.meshes[&key];
+            let at = mesh.at;
+            let mut runs = Vec::new();
+            side_runs(mesh.sides.as_ref(), faces.len() as u32, ranges.as_deref().map(|r| &r[..]), sides, |r| runs.push(r));
+            for r in runs {
+                let arg = self.args.take(lap);
+                self.args.set(lap, arg, [6, r.end - r.start, 12 * slot + 6 * side, at + r.start]);
+                draws.push(Draw { arg, side, key, range: r });
+            }
+        }
+        draws
     }
 
     /// VINE-PICK: mesh `key` out of the slab.
@@ -895,14 +913,15 @@ impl MeshCore {
     /// Capture-only inventory of exposed cubes. Several sides of a cube count once.
     pub(crate) fn submitted_vine_cells(&self) -> [[u64; 16]; 3] {
         let mut counts = [[0; 16]; 3];
+        let mut seen = FxHashSet::default();
         for c in self.vines.copies.values() {
+            // VINE-PREP: a mesh's quads are grouped by side, so a cube's sides lie apart (in
+            // several draws of its layer): each cube of a copy's layer counts once.
+            seen.clear();
             for d in &c.draws {
-                let mut last = None;
                 for &[word, _] in self.vines.meshes[&d.key].faces[d.range.start as usize..d.range.end as usize].iter() {
-                    let pos = word & ((1 << 18) - 1);
-                    if last != Some(pos) {
+                    if seen.insert((d.side, word & ((1 << 18) - 1))) {
                         counts[((word >> 21) & 3) as usize][((word >> 23) & 15) as usize] += 1;
-                        last = Some(pos);
                     }
                 }
             }
@@ -919,6 +938,11 @@ impl MeshCore {
     /// PIC-VINES: the draw calls the vine pass records, and the vine buffers made.
     pub(crate) fn vine_meter(&self) -> (u64, u64, SetCounts) {
         (self.vines.calls(), self.vines.buffers, self.vines.last)
+    }
+
+    /// VINE-PREP: no set this picture ([`RenderCore::idle_vine_meter`]).
+    pub(crate) fn idle_vine_meter(&mut self) {
+        self.vines.last = SetCounts::default();
     }
 
     /// VINE-VRAM: the set of vine allocations this core holds (changes when they are forgotten).
@@ -972,7 +996,7 @@ impl MeshCore {
             v.allocation_left -= size;
             let at = v.place(gpu, faces.len() as u32);
             v.mesh_bytes += size;
-            v.meshes.insert(key, Mesh { faces: faces.clone(), at, sent: 0, cells: Coverage::default(), uses: 0, doomed: false });
+            v.meshes.insert(key, Mesh { faces: faces.clone(), sides: side_bounds(faces), at, sent: 0, cells: Coverage::default(), uses: 0, doomed: false });
         }
         v.requested.insert(key);
         let m = v.meshes.get_mut(&key).unwrap();
@@ -1083,13 +1107,29 @@ impl MeshCore {
             Some(old) if old.lap == lap && old.built.same_shape(&c) => {
                 old.stamp = stamp;
                 let weight = weight_of(&c);
-                if old.built.weight == weight {
+                let resided = old.built.sides != c.sides;
+                if old.built.weight == weight && !resided {
                     return false;
                 }
-                old.built.weight = weight;
-                let [x, y, z] = c.origin;
-                v.table.set_copy(old.slot, [x, y, z, weight << 2]);
-                n.weights += 1;
+                if old.built.weight != weight {
+                    old.built.weight = weight;
+                    let [x, y, z] = c.origin;
+                    v.table.set_copy(old.slot, [x, y, z, weight << 2]);
+                    n.weights += 1;
+                }
+                if resided {
+                    // VINE-PREP: other sides face the eye: its arguments only (coverage,
+                    // meshes and rows stay).
+                    old.built.sides = c.sides;
+                    let (slot, draws) = (old.slot, std::mem::take(&mut old.draws));
+                    for d in draws {
+                        v.args.give(lap, d.arg);
+                    }
+                    let (layers, ranges) = (old.built.layers.clone(), old.built.ranges.clone());
+                    let draws = v.draws_of(&layers, &ranges, c.sides, lap, slot);
+                    v.copies.get_mut(&c.origin).unwrap().draws = draws;
+                    n.sides += 1;
+                }
                 return true;
             }
             Some(_) => {
