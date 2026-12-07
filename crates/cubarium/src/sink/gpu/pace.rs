@@ -125,3 +125,8 @@ impl Pace {
 #[cfg(test)]
 #[path = "pace_tests.rs"]
 mod tests;
+
+// FRAME-CAP (independent pass): the cap's spacing, and a cap changed while running.
+#[cfg(test)]
+#[path = "pace_indep_tests.rs"]
+mod indep_tests;
