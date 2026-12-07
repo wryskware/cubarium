@@ -407,6 +407,13 @@ impl Samples {
         // In a half cube it passes iff at most one coordinate is in the outer pair.
         self.ball |= level < 2 || p.iter().filter(|&&v| matches!(v & 3, 0 | 3)).count() <= 1;
     }
+    /// Whether the cell is drawn at `level` in `colour` (FRUIT-BUNCH, [`super::levels`]): by
+    /// the ball, and in a bell's or bead's colour only when at least half its finest cells are
+    /// set.
+    fn drawn(&self, level: usize, colour: u32) -> bool {
+        let set = self.tone.iter().fold(0u64, |a, &b| a | b).count_ones();
+        self.ball && (!super::accent_colour(colour as u16) || set as f32 >= super::ACCENT_FILL[level] * (1u32 << (3 * level)) as f32)
+    }
     fn colour(&self, level: usize) -> u32 {
         let winner = |votes: &[u32; super::TONES]| (0..super::TONES).rev().max_by_key(|&i| votes[i]).unwrap();
         if level < 2 {
@@ -582,7 +589,7 @@ impl Source {
             samples.add(local, level, paint.tone as usize);
             *current = (*current).min(owner);
         }
-        blocks.retain(|_, (samples, _)| samples.ball);
+        blocks.retain(|_, (samples, _)| samples.drawn(level, samples.colour(level)));
         let mut order: Vec<_> = blocks.keys().copied().collect();
         order.sort_unstable_by_key(|&[x,y,z]| x | (y << 6) | (z << 12));
         let mut faces = Vec::new();
