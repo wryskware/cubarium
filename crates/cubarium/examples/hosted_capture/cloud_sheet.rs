@@ -11,6 +11,7 @@
 //! - `far-storm`: the same under storm cover;
 //! - `horizon-dusk`: tilted up to the app's limit and turned toward the sun low at dusk, at the
 //!   middle zoom, patchy;
+//! - `far-sunset`: the far view at dusk, turned side-on to the sun, patchy;
 //! - `under`: tilted up to the app's limit at its furthest zoom (the eye just under the layer),
 //!   turned a quarter from the opening yaw, patchy.
 //!
@@ -85,6 +86,8 @@ fn rows(args: &Args, live: &mut Live, start: CoreCamera, cfg: &cubarium_voxel::C
     let az0 = cubarium_gpu::weather::noon_azimuth(light.sun);
     let az = cubarium_gpu::weather::path_azimuth(az0, dusk[0]).to_degrees();
     let toward = CoreCamera { yaw_deg: (180.0 - az).rem_euclid(360.0), pitch_deg: light.camera_pitch_min_deg, ..middle };
+    // Far zoom at dusk, the sun side-on (a quarter turn from facing it).
+    let sideways = CoreCamera { yaw_deg: (toward.yaw_deg + 90.0).rem_euclid(360.0), ..far };
     let up = CoreCamera { yaw_deg: (start.yaw_deg + 90.0).rem_euclid(360.0), pitch_deg: light.camera_pitch_min_deg, ..start };
     let under = CoreCamera { zoom: limit(&up)?, ..up };
     let storm = CloudWeather::Storm.forced();
@@ -94,6 +97,7 @@ fn rows(args: &Args, live: &mut Live, start: CoreCamera, cfg: &cubarium_voxel::C
         ("far", far, patchy, false),
         ("far-storm", far, storm, false),
         ("horizon-dusk", toward, patchy, true),
+        ("far-sunset", sideways, patchy, true),
         ("under", under, patchy, false),
     ] })
 }
