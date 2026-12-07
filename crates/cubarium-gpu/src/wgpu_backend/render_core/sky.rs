@@ -411,6 +411,7 @@ impl CoreSky {
         view: &CoreView,
         look: &SkyLook,
         clouds: &super::clouds::Clouds,
+        cloud_reach: f32,
         cloud_inputs: Option<super::cloud_layer::CloudInputs<'_>>,
         core_views: (&wgpu::TextureView, &wgpu::TextureView),
         params: &VoxelParams,
@@ -442,7 +443,7 @@ impl CoreSky {
             sky_px, ring, yaw, if look.weather { 1.0 } else { 0.0 },
             vpp, look.focus_depth - 0.5 * params.depth as f32, jitter[0], jitter[1],
         ];
-        block.extend(clouds.rows([params.width, params.height, params.depth], look.focus_depth));
+        block.extend(clouds.rows([params.width, params.height, params.depth], look.focus_depth, cloud_reach));
         // CLOUD-VOXELS-FINISH: `c1.x`, whether the cells' faces were drawn this frame (none in
         // view: the atmosphere reads none of their images).
         block[24] = f32::from(u8::from(cloud_inputs.as_ref().is_some_and(|c| c.drawn)));

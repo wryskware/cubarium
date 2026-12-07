@@ -9,6 +9,8 @@
 //!   turned a quarter from the opening yaw, patchy: looking along the layer;
 //! - `far`: zoomed out to the furthest the camera allows under the layer, patchy;
 //! - `far-storm`: the same under storm cover;
+//! - `horizon-noon`: the `horizon-dusk` camera at noon, patchy (VIEW-DISTANCE: where the
+//!   clouds end against the land's haze);
 //! - `horizon-dusk`: tilted up to the app's limit and turned toward the sun low at dusk, at the
 //!   middle zoom, patchy (turned a little off the sun, `--cloud-sheet-sun-off` degrees, so the
 //!   disc is in view beside the opening view's middle);
@@ -98,6 +100,7 @@ fn rows(args: &Args, live: &mut Live, start: CoreCamera, cfg: &cubarium_voxel::C
         ("under", under, patchy, false),
         ("far", far, patchy, false),
         ("far-storm", far, storm, false),
+        ("horizon-noon", toward, patchy, false),
         ("horizon-dusk", toward, patchy, true),
         ("dusk-away", away, patchy, true),
         ("far-sunset", sideways, patchy, true),

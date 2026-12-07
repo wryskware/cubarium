@@ -227,7 +227,7 @@ fn vine_root(flora: &Flora, id: u64) -> Site {
 
 /// The default table with the colony table adjusted.
 fn with_colony(f: impl Fn(&mut ColonyTable)) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     f(&mut c.colony);
     c
 }
@@ -253,7 +253,7 @@ fn prompt(c: &mut FaunaConfig) {
 /// **fixture:** the bellwing's larvae neither die, crowd, nor emerge, so the colony is the
 /// only thing that changes their count.
 fn frozen_larvae(c: &mut FaunaConfig) {
-    let mut t = c.founders[BW.index()].larva.expect("the bellwing has a larva table");
+    let mut t = crate::larva::insect_life(&mut c.founders[BW.index()]);
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
     t.period_s = 1.0e9;
@@ -482,7 +482,7 @@ fn all_on() -> BodyActions {
 /// neither take has saturated the step.
 #[test]
 fn colony_kill_rate_per_larva_rises_with_larvae_after_the_colony_responds() {
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     frozen_larvae(&mut cfg);
     // fixture: no top-up, so kills are the only intake.
     cfg.colony.sap_workers_per_m2 = 0.0;
@@ -1016,7 +1016,7 @@ fn a_colonys_host_slots_are_exactly_the_ground_it_hunts() {
 /// close.
 #[test]
 fn colony_take_takes_every_cohort_pro_rata_and_books_it() {
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     frozen_larvae(&mut cfg);
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
@@ -1129,9 +1129,9 @@ fn lockstep(a: &mut (World, Flora, Fauna, u64, Option<u64>), b: &mut (World, Flo
 ///   sooner than at the unguarded one.
 #[test]
 fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_does_not() {
-    let teachers = FaunaConfig::default().teachers;
+    let teachers = crate::larva::insect_config().teachers;
     let keeper = |f: &mut Fauna, id: u64| assert!(f.set_controller(id, crate::heuristic(COL, teachers)));
-    let ticks = 6 * colony::stride_ticks(&FaunaConfig::default()) as usize;
+    let ticks = 6 * colony::stride_ticks(&crate::larva::insect_config()) as usize;
 
     // Full crown: the heuristic never defends and the bites are the unguarded twin's.
     let mut open = browse_arm(false, false, |_, _| {});
@@ -1225,7 +1225,7 @@ fn a_stripped_defended_tree_gives_smaller_foliage_bites_and_an_unstripped_one_do
     match stay(false) {
         Some((open, open_s, _)) => {
             // A stay the rule ends at once ends at the first sample past the least stay.
-            let teachers = FaunaConfig::default().teachers;
+            let teachers = crate::larva::insect_config().teachers;
             let least = teachers.give_up_min_s + LS.manifest().cadence_ticks() as f64 * cubarium_voxel::DT;
             assert!(open_s > least, "fixture: the undefended stay ({open_s} s) outlasts the least stay, so the clause is not bound by it");
             assert!(defended < open, "it leaves the defended tree sooner: {defended} against {open} ticks");
@@ -1447,7 +1447,7 @@ fn no_lanternjaw_rider_takes_a_colony_as_host() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 20, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let t = table(&fauna);
     let c = colony_on(&mut fauna, &world, &flora, LarvaHost::Stand(tree.1), t.world_found_workers, 0.0);
     let at = animal(&fauna, c).pose;
@@ -1504,7 +1504,7 @@ fn an_anchored_body_never_moves() {
 /// lanternjaw under the tree never strikes one.
 #[test]
 fn a_colony_is_never_a_hunters_prey_target() {
-    let defaults = FaunaConfig::default();
+    let defaults = crate::larva::insect_config();
     for f in Founder::ALL {
         if let Some(h) = defaults.founder(f).hunter {
             assert!(!h.hunts(COL), "{}'s prey table lists no colony", f.name());
@@ -1701,7 +1701,7 @@ fn a_colony_whose_host_dies_absconds_if_large_enough_else_dies() {
 /// and none on the young tree, the covered big vine or the small vine.
 #[test]
 fn world_founding_guards_every_crowned_vaulttree_and_every_uncovered_big_vine() {
-    let forage = FaunaConfig::default().colony.forage_m;
+    let forage = crate::larva::insect_config().colony.forage_m;
     let far_z = 4 + ((forage + 1.5) / V).ceil() as u32;
     let world = world(40, 64, far_z + 12);
     let mut flora = Flora::new(flora_config());
@@ -1727,7 +1727,7 @@ fn world_founding_guards_every_crowned_vaulttree_and_every_uncovered_big_vine() 
         assert!(site_distance(&world, vine_root(&flora, far.0), t.0) > forage, "fixture: the far vine is beyond every tree's reach");
     }
     assert!(site_distance(&world, vine_root(&flora, covered.0), trees[0].0) < forage, "fixture: the covered vine is in a tree's reach");
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     // fixture: "big" between the fixture's two vine sizes.
     cfg.colony.big_vine_leaf = 0.5 * (big_leaf + small_leaf) / mean_crowned;
     let mut fauna = Fauna::new(cfg);
@@ -1747,7 +1747,7 @@ fn world_founding_guards_every_crowned_vaulttree_and_every_uncovered_big_vine() 
         assert_eq!(a.mother, None, "founded colonies are motherless");
         close(a.body, t.world_found_workers * t.worker_organic, "founded at world_found_workers");
     }
-    assert_eq!(FaunaConfig::default().founder(COL).founding_count, 0, "founding is off by default (training worlds unchanged)");
+    assert_eq!(crate::larva::insect_config().founder(COL).founding_count, 0, "founding is off by default (training worlds unchanged)");
 }
 
 // ------------------------------------------------------------------ 13. conservation
@@ -1759,7 +1759,7 @@ fn world_founding_guards_every_crowned_vaulttree_and_every_uncovered_big_vine() 
 /// turnover litter + excretion; and both layers' books close.
 #[test]
 fn colony_flows_conserve_matter() {
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     frozen_larvae(&mut cfg);
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());
@@ -1862,9 +1862,9 @@ fn colony_free_run(cfg: FaunaConfig, n: usize) -> (Vec<Animal>, crate::larva::La
 /// colony, and the larvae lose nothing to one.
 #[test]
 fn colony_off_leaves_the_world_unchanged() {
-    assert_eq!(FaunaConfig::default().founder(COL).founding_count, 0, "colonies are off by default");
-    let base = FaunaConfig::default();
-    let mut moved = FaunaConfig::default();
+    assert_eq!(crate::larva::insect_config().founder(COL).founding_count, 0, "colonies are off by default");
+    let base = crate::larva::insect_config();
+    let mut moved = crate::larva::insect_config();
     {
         let t = &mut moved.colony;
         t.attack_m2_per_h *= 7.0;
@@ -1958,7 +1958,7 @@ fn menu_world(pool: f64, guard_rest: bool) -> (World, Flora, Fauna, u64, [(Site,
 fn bud_is_valid_only_with_a_full_pool_and_an_unguarded_host_in_range() {
     let m = menu_of(COL);
     let (forage, defend, bud) = (m.index("forage").unwrap(), m.index("defend").unwrap(), m.index("bud").unwrap());
-    let found = FaunaConfig::default().colony.found_workers;
+    let found = crate::larva::insect_config().colony.found_workers;
     for (pool, guard_rest, open) in [(0.5 * found, false, false), (found, false, true), (found, true, false)] {
         let (world, mut flora, mut fauna, id, _) = menu_world(pool, guard_rest);
         let h = Hold::new("forage", None, BodyActions::default());
@@ -1982,7 +1982,7 @@ fn bud_is_valid_only_with_a_full_pool_and_an_unguarded_host_in_range() {
 /// to a colony foraging with no focus, and under `forage` the focused host loses more.
 #[test]
 fn each_colony_action_acts_only_under_its_intent() {
-    let found = FaunaConfig::default().colony.found_workers;
+    let found = crate::larva::insect_config().colony.found_workers;
     // Each arm: per-host takes in the first step, whether it defended, whether it budded.
     let arm = |name: &str, body: BodyActions| {
         let (world, mut flora, mut fauna, id, trees) = menu_world(found, false);
@@ -2075,7 +2075,7 @@ fn colony_keeper_writes_its_proposal_at_every_sample() {
         assert_eq!(usize::from(r.proposal), forage, "it proposes forage");
         assert!(r.proposal_subject.is_none(), "with no subject");
     }
-    let found = FaunaConfig::default().colony.found_workers;
+    let found = crate::larva::insect_config().colony.found_workers;
     let (world, mut flora, mut fauna, id, _) = menu_world(found, false);
     assert!(fauna.set_controller(id, crate::heuristic(COL, teachers)));
     let mut released = false;
@@ -2101,7 +2101,7 @@ fn colony_keeper_writes_its_proposal_at_every_sample() {
 /// `lifespan_ticks` and departs `Aged` then, not before.
 #[test]
 fn a_colony_older_than_its_lifespan_departs_by_age() {
-    assert!(FaunaConfig::default().founder(COL).core.lifespan_median_s > 0.0, "a colony has a lifespan cap");
+    assert!(crate::larva::insect_config().founder(COL).core.lifespan_median_s > 0.0, "a colony has a lifespan cap");
     let mut cfg = with_colony(inert);
     let s = colony::stride_ticks(&cfg) as f64 * DT;
     // fixture: a lifespan of a few colony steps.

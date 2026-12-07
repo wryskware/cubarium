@@ -311,6 +311,11 @@ pub(crate) fn read(
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
+        // BELLWING-LIFE: the flower patches as the bodies hold them, read by this tick's
+        // controllers and sips ([`crate::nesting::claim_map`]); nothing when no lineage nests.
+        if fauna.config.founders.iter().any(|p| p.nest.is_some()) {
+            fauna.claims = crate::nesting::claim_map(&view, &fauna.config, bodies.roster().iter(), fauna.tick);
+        }
         controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
         // ECS-S8a: the frozen point the act reads (after the stage's applies), gathered here
         // so a split tick's caller reads the roster between the parts.

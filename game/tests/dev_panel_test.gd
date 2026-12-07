@@ -87,7 +87,7 @@ class RendererDouble:
 		"render.meadow.strength_calm": 0.4, "render.meadow.strength_breezy": 1.0,
 		"render.meadow.strength_lively": 2.0, "render.meadow.sheen": 0.8, "render.meadow.cover_looks": true,
 		"light.torus_haze_enabled": true, "light.torus_haze_start_worlds": 1.25, "light.horizon": "curve",
-		"light.horizon_worlds": 1.5, "drape.cords": false}
+		"light.horizon_distance_m": 96.0, "drape.cords": false}
 	var cap := 60.0
 	var buildings := true
 

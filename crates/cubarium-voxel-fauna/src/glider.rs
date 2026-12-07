@@ -1331,7 +1331,6 @@ fn glider_fruit_bite(
         Bloom::Stand(site) => flora.view().stand_in(site, place).map(|s| s.id),
         Bloom::Vine(_) => None,
     };
-    super::forage::note_bite(fauna, i, phys, Food::Fruit, manifest.controller_period_s, effort, stock, key);
     // FRUIT-BUNCH (Wrysk 2026-12-07: clustered, "animals ... can get bigger handfuls"): a bite
     // at a vine bunch is `bunch_handful` ordinary bites, within the gut's room; the take below
     // gets no more than the bunch holds.
@@ -1339,6 +1338,10 @@ fn glider_fruit_bite(
         Bloom::Stand(_) => 1.0,
         Bloom::Vine(_) => flora.config().latticevine.bunch_handful.max(0.0),
     };
+    // BUNCH-FIX: a bunch no handful can take from offers nothing, as an empty one, so the
+    // giving-up layer moves the body on.
+    let offered = if handful > 0.0 { stock } else { 0.0 };
+    super::forage::note_bite(fauna, i, phys, Food::Fruit, manifest.controller_period_s, effort, offered, key);
     let bite = gut_bite(&fauna.animals[i], phys, Food::Fruit, manifest.controller_period_s, effort * handful, stock);
     // NUTS: a stand's fruit is bitten at its species' handling (a nut, opened, is slower to
     // eat than pulp); and its seeds ride in the gut only when the species' do.
@@ -2827,11 +2830,14 @@ fn vine_hosts_from(
     // 4 × 4 square): the walk goes to the foot of the nearest bunch's column it can reach and
     // into that face, where the vine's larvae are as on any of its faces. It was every leafy
     // face, some 16 times as many to test.
-    let faces: Vec<(VineFace, &cubarium_voxel_flora::CoveredFace)> =
-        leafy_wall_slots(fv, ix, (a.pose.x, a.pose.z), search_m + v, col_m).filter(|&(s, _, _)| fv.cover.is_bunch(s)).map(|(_, face, cf)| (face, cf)).collect();
-    let scan = |r: std::ops::Range<usize>| -> Best {
+    // BUNCH-FIX: larvae are a vine's, not its bunches': a vine none of whose bunches it can
+    // reach (every bunch of its blooms another vine's face, or out of reach) is checked at
+    // its other leafy faces, in a second pass over those vines' faces alone.
+    let (faces, rest): (Vec<(bool, VineFace, &cubarium_voxel_flora::CoveredFace)>, Vec<_>) =
+        leafy_wall_slots(fv, ix, (a.pose.x, a.pose.z), search_m + v, col_m).map(|(s, face, cf)| (fv.cover.is_bunch(s), face, cf)).partition(|p| p.0);
+    let scan = |faces: &[(bool, VineFace, &cubarium_voxel_flora::CoveredFace)], r: std::ops::Range<usize>| -> Best {
         let mut best = Best::default();
-        for &(face, cf) in &faces[r] {
+        for &(_, face, cf) in &faces[r] {
             if !(cf.leafiness > 0.0) {
                 continue;
             }
@@ -2856,13 +2862,21 @@ fn vine_hosts_from(
         best
     };
     let mut best = Best::default();
-    for part in pool_chunks(fauna.core().pool_threads.max(1), faces.len(), scan) {
-        for (owner, b) in part {
-            if best.get(&owner).is_some_and(|c| (c.1, c.2) <= (b.1, b.2)) {
-                continue;
+    let threads = fauna.core().pool_threads.max(1);
+    let merge = |best: &mut Best, parts: Vec<Best>| {
+        for part in parts {
+            for (owner, b) in part {
+                if best.get(&owner).is_some_and(|c| (c.1, c.2) <= (b.1, b.2)) {
+                    continue;
+                }
+                best.insert(owner, b);
             }
-            best.insert(owner, b);
         }
+    };
+    merge(&mut best, pool_chunks(threads, faces.len(), |r| scan(&faces, r)));
+    let rest: Vec<_> = rest.into_iter().filter(|p| !best.contains_key(&p.2.owner)).collect();
+    if !rest.is_empty() {
+        merge(&mut best, pool_chunks(threads, rest.len(), |r| scan(&rest, r)));
     }
     best.into_iter()
         .filter_map(|(owner, (dh, _, face, foot))| {
@@ -3436,6 +3450,14 @@ impl crate::Fauna {
 #[cfg(test)]
 #[path = "seedporter_index_tests.rs"]
 mod seedporter_index_tests;
+
+#[cfg(test)]
+#[path = "bunch_hosts_tests.rs"]
+mod bunch_hosts_tests;
+
+#[cfg(test)]
+#[path = "bunch_handful_tests.rs"]
+mod bunch_handful_tests;
 
 #[cfg(test)]
 #[path = "tick_tail_fruit_indep_tests.rs"]

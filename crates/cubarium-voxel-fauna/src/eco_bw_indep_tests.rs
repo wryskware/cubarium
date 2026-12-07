@@ -714,7 +714,7 @@ fn loads_compare_across_the_wrap_and_per_unit_of_leaf_and_the_switch_off_is_the_
 /// Catches: a renamed or unsaved knob; an old table refused or loaded with the switch off.
 #[test]
 fn the_two_knobs_round_trip_by_name_and_an_old_table_loads() {
-    let shipped = FaunaConfig::default().founders[BW.index()].larva.expect("the bellwing's larva table");
+    let shipped = crate::larva::Larva::BELLWING;
     let mut t = shipped;
     t.lay_least_loaded = !shipped.lay_least_loaded;
     t.lay_feed_first = !shipped.lay_feed_first;

@@ -333,6 +333,98 @@ fn a_check_brings_in_what_its_supply_carries_and_fill_off_brings_the_floor() {
     assert_eq!(run(true, 100.0), (10, 10));
 }
 
+/// A 64 × 14 × 8 ring at 0.25 m (16 m round), soil rows 1..=3, the day clock off, with a
+/// cluster of three bloomcrowns (columns `c`, `c + 2`, `c + 4` on row 4, 1 m end to end) at
+/// each of `clusters`, grown until every crown holds nectar.
+fn flower_clusters(clusters: &[i64]) -> (cubarium_voxel::World, cubarium_voxel_flora::Flora) {
+    use cubarium_voxel::weather::{DayClock, DayMode};
+    use cubarium_voxel::{Command as WorldCommand, Material, Topology, World};
+    use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species};
+    let mut world = World::empty(cubarium_voxel::Config {
+        width: 64,
+        height: 14,
+        depth: 8,
+        voxel_m: 0.25,
+        topology: Topology::Ring,
+        seed: 11,
+        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        ..cubarium_voxel::Config::default()
+    });
+    for z in 0..8 {
+        for x in 0..64 {
+            for y in 1..=3 {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let mut fc = FloraConfig::default();
+    fc.bloomcrown.nectar_per_s = 1e-3;
+    fc.bloomcrown.nectar_cap = 2e-3;
+    fc.groundcover_field = false;
+    let mut flora = Flora::new(fc);
+    let wood = 0.23 * flora.config().species(Species::Bloomcrown).wood_max;
+    for &c in clusters {
+        for x in [c, c + 2, c + 4] {
+            assert!(flora.apply(&world, FloraCommand::Seed { x, z: 4, species: Species::Bloomcrown, wood }), "fixture: a crown at {x}");
+        }
+    }
+    for _ in 0..60 {
+        flora.step(&mut world);
+    }
+    let full = flora.view().stands.iter().filter(|s| s.species == Species::Bloomcrown && s.nectar > 0.0).count();
+    assert_eq!(full, 3 * clusters.len(), "fixture: every crown holds nectar");
+    (world, flora)
+}
+
+/// **BELLWING-LIFE-FIX: the bellwing arrives as pairs for the free flower patches.** A claim of
+/// 3 units within 2 m: each cluster of three crowns (1 m long, 3 m from the next) holds exactly
+/// one patch, so `n` clusters are `n` free patches. The bellwing alone on the roster (its
+/// founding group 9, a ceiling of 100 bodies), checked once with no sustain. By hand: `share` ×
+/// `n` pairs, floored, at least one; every pair one female and one male. Four clusters at a
+/// half bring 2 pairs, at a whole 4; one cluster at a half still brings a pair. No flowers:
+/// nothing arrives and it stays pending, its supply read as 0.
+#[test]
+fn a_nesting_lineage_arrives_as_pairs_for_the_free_patches_and_not_without_flowers() {
+    let bw = Founder::Bellwing;
+    let run = |clusters: &[i64], share: f64| -> (ArrivalState, f64, usize, usize) {
+        let (world, mut flora) = flower_clusters(clusters);
+        let mut cfg = FaunaConfig::default();
+        cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+        cfg.founding.arrival.sustain_days = 0.0;
+        let t = cfg.founders[bw.index()].nest.as_mut().expect("the bellwing nests");
+        t.patch_units = 3.0;
+        t.patch_radius_m = 2.0;
+        t.arrival_share = share;
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        crate::habitat::install_heuristics(&mut fauna);
+        let mut groups = [(ArrivalState::Off, 0usize); Founder::COUNT];
+        let mut ceilings = [0usize; Founder::COUNT];
+        groups[bw.index()] = (ArrivalState::Pending, 9);
+        ceilings[bw.index()] = 100;
+        arrival::open(&world, &flora, &mut fauna, groups, ceilings);
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(&world));
+        let out = arrival::check(&world, &mut flora, &mut fauna);
+        let r = *fauna.arrivals().of(bw);
+        let bodies: Vec<_> = fauna.view().animals.iter().filter(|a| a.founder == Some(bw)).copied().collect();
+        let females = bodies.iter().filter(|a| cubarium_voxel_fauna::nesting::female(a)).count();
+        if !bodies.is_empty() {
+            assert!(out.arrived.contains(&(bw, bodies.len())), "every body placed is booked as arrived: {:?}, {} bodies, {r:?}", out.arrived, bodies.len());
+        }
+        (r.state, r.supply_kg_yr, bodies.len(), females)
+    };
+    let four = [4, 20, 36, 52];
+    let (state, free, n, f) = run(&four, 0.5);
+    assert_eq!(free, 4.0, "fixture: four clusters are four free patches");
+    assert_eq!((state, n, f), (ArrivalState::Arrived, 4, 2), "half of four patches: two pairs");
+    let (_, _, n, f) = run(&four, 1.0);
+    assert_eq!((n, f), (8, 4), "all four patches: four pairs");
+    let (state, free, n, f) = run(&[20], 0.5);
+    assert_eq!(free, 1.0, "fixture: one cluster is one free patch");
+    assert_eq!((state, n, f), (ArrivalState::Arrived, 2, 1), "at least one pair");
+    let (state, free, n, _) = run(&[], 0.5);
+    assert_eq!((state, free, n), (ArrivalState::Pending, 0.0, 0), "no flowers, no patch, no bellwing");
+}
+
 /// ARRIVAL-ADULTS: a hunter's prey yield counts **breeding adults** (bodies at their
 /// `birth_body`), the `n_adults` of [`crate::pyramid::prey_yield`]; young add nothing. One
 /// Veilhound pack pending on an otherwise empty roster; frondgrazers placed by hand: young

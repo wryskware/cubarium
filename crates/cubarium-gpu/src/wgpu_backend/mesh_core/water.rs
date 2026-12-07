@@ -1080,8 +1080,12 @@ impl WaterLayer {
                 .collect();
         }
         let df = d as f32;
-        let centre_z = (view.rays.origin[2] / df).floor() as i32;
-        let span_z = (view.rays.reach / df).ceil() as i32 + 1;
+        // VIEW-DISTANCE: with the haze on, the pairs round the eye that its full distance
+        // reaches (the filter below keeps those it does), not the frustum's whole reach.
+        let haze = view.haze_full > 0.0 && view.haze_full.is_finite();
+        let (centre, span) = if haze { ((view.eye[0] / wf).floor() as i32, (view.haze_full / wf).ceil() as i32 + 1) } else { (centre, span) };
+        let centre_z = (if haze { view.eye[2] } else { view.rays.origin[2] } / df).floor() as i32;
+        let span_z = (if haze { view.haze_full } else { view.rays.reach } / df).ceil() as i32 + 1;
         let (n, x) = (TORUS_LAPS, (centre - span).max(-TORUS_LAPS)..=(centre + span).min(TORUS_LAPS - 1));
         let z = (centre_z - span_z).max(-n)..=(centre_z + span_z).min(n - 1);
         z.flat_map(|lz| x.clone().map(move |lx| (lx, lz)))

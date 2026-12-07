@@ -40,7 +40,7 @@ struct SkyCam {
                        // sky pass), the view (0 solid, 1 clear-view,
                        // 2 off, 3 under), the shadow's strength, the far deck (1 on)
     c2: vec4<f32>,     // clear-view's cone (a share of the half-height), the focus's view
-                       // depth, the shadows' source (0 smooth, 1 cells), the reach (map widths)
+                       // depth, the shadows' source (0 smooth, 1 cells), the reach (ground voxels)
     c3: vec4<f32>,     // CLOUD-VOXELS: a cell's x and z sides, the columns in x and z
 }
 

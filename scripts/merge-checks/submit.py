@@ -35,9 +35,10 @@ shared, their VRAM peak) and labd gives each the first card that can run it when
 (scripts/lab/README.md "Any card"); the card that looks open now is printed for information only. A card
 given by name (5090, 5080, 3080ti, 3070) is kept: such jobs never move.
 
-LAB-PORTABLE (Wrysk 2026-12-07: "STOP CONFINING JOBS TO A SINGLE MACHINE"): every job is submitted with
-confine = "refuse", so `lab submit` refuses one that only one host could run and says why (a memory or
-thread ask, a local path, a named card); a named --gpu allows it.
+LAB-PORTABLE / LAB-GATE (Wrysk 2026-12-07: "STOP CONFINING JOBS TO A SINGLE MACHINE"): `lab submit`
+refuses a job that only one host could run and says why (a memory or thread ask, a local path, a named
+card); a named --gpu says confine = "allow" with its why. `lab submit` prints the job id, then where and
+when it starts: both are shown per job.
 """
 
 import argparse
@@ -290,9 +291,13 @@ def specs(repo, sha, label, base, render, godot_tree, out, card="any", named=Fal
         notes["water"] = "skipped: no water files changed"
     for k, spec in s.items():
         spec["name"] = f"{label}-{k}"
-        # A job that can run on one host only is refused at submit, naming why (labkit/spread.py),
-        # unless the caller named a card (a bench, a card's feature, a proof on one host).
-        spec["confine"] = "allow" if named else "refuse"
+        # A job that can run on one host only is refused at submit, naming why (labkit/spread.py; the
+        # default since LAB-GATE), unless the caller named a card (a bench, a card's feature, a proof on
+        # one host): that pin is the point, so it says why.
+        if named and spec.get("gpu"):
+            spec.update(confine="allow", why=f"submit.py --gpu {card}: the caller named this card")
+        else:
+            spec["confine"] = "refuse"   # labd's default, said out loud
     return s, notes
 
 
@@ -369,9 +374,11 @@ def main():
                 print(f"{s[k]['name']}: {path}{note}")
                 continue
             r = subprocess.run([str(lab), "submit", str(path)], capture_output=True, text=True)
-            job = (r.stdout.strip().splitlines() or [""])[-1]
+            said = r.stdout.strip().splitlines() if r.returncode == 0 else []
+            job, where = (said[0], "; ".join(said[1:])) if said else ("", "")   # the id, then where it starts
             err = r.stderr.strip().replace("\n", " ")[-300:]
-            print(f"{s[k]['name']}: {job or 'NOT SUBMITTED'}{note}" + (f" [{err}]" if err else ""))
+            print(f"{s[k]['name']}: {job or 'NOT SUBMITTED'}{note}" + (f" ({where})" if where else "")
+                  + (f" [{err}]" if err else ""))
 
 
 def job_kind_of(key):

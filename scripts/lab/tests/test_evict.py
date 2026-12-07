@@ -183,7 +183,8 @@ def test_no_socket_without_local_demand(lab, comfy, where):
     if where == "remote":
         lab.remote(gpu_lanes=["5090"])
         lab.d.host("far").up = True
-        lab.task("job", "run", hosts=["far"], gpu=True, mem_gb=8)
+        # gpu_fallback = false: the 5090 alone, as before (gpu = true otherwise asks for any card and shares).
+        lab.task("job", "run", hosts=["far"], gpu=True, gpu_fallback=False, mem_gb=8)
         schedule(lab, 4)
         assert lab.launched == [("job", "run", "far")]
     elif where == "fits":
@@ -264,7 +265,7 @@ def test_gpu_launch_handoff_precedes_start_and_has_a_poll_cap(lab, comfy, sample
     clock = configure(lab, comfy.url)
     comfy.samples = iter(free * GIB for free in samples)
     fake_start(lab, comfy.trace)
-    lab.task("gpu", "run", gpu=True, vram_gb=budget, mem_gb=2)
+    lab.task("gpu", "run", gpu=True, gpu_fallback=False, vram_gb=budget, mem_gb=2)   # exclusive: the launch handoff
     schedule(lab, 4)
     assert comfy.trace[:3] == ["/system_stats", "/queue", ("/free", FREE)]
     assert comfy.trace[-1] == "launch"
@@ -342,7 +343,9 @@ def test_gpu_wait_handoff_runs_only_when_the_gpu_is_the_blocker(lab, comfy, bloc
     flush(lab)
     schedule(lab, live)
     assert not lab.launched
-    if blocked_by in ("slot", "vram"):
+    # LAB-SCHED: live memory short as well (an idle ComfyUI holds RAM beside the card) still asks:
+    # the unload is what frees both. Threads (cpu) can never be helped by it.
+    if blocked_by in ("slot", "vram", "memory"):
         assert reason(lab, "waiter").endswith("; asked comfyui to release")
         assert comfy.posts == [("/free", FREE)]
         record, = releases(lab)

@@ -89,17 +89,19 @@ tests: `tests/test_needs.py`.
 | a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds labd's installed Rust toolchains and the host's available nextest | `needs = ["nextest"]` |
 | Godot | a tree job whose scripts run `godot`/`godot4`/`"$godot_bin"`/`$GODOT_BIN` (the merge checks' Godot job); a host has it when `godot` or `godot4` is on its PATH (the desktop's own, the remote probe's `godot` line; LAB-PORTABLE) | `needs = ["godot"]` |
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
-| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind); a tree job only when its scripts name a local path nothing stages (Tree jobs below) | `local_only = true`; better: a tree job |
+| local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind); a tree job only when its scripts name a local path nothing stages (Tree jobs below) | nothing: stage the paths through `files` (`$LAB_FILES/NAME`) or make it a tree job (`templates/job.toml`); `lab submit` refuses a job these keep on one host (One host only) |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
-| GPU | `gpu = true` is any card: the first that can run it now (Any card below); a card name (`"5090"`, `"5080"`, `"3080ti"`, `"3070"`, `"5600xt"` for basic renders) is that card, for timings, benches and a card's feature | `gpu = "5090"`; `gpu_fallback = false` keeps a `gpu = true` task on the 5090 |
+| GPU | `gpu = true` is any card: the first that can run it now (Any card below); a card name (`"5090"`, `"5080"`, `"3080ti"`, `"3070"`, `"5600xt"` for basic renders) is that card, for timings, benches and a card's feature | `gpu = true` with `vram_gb`; a card name only in a timing, or with `confine = "allow"` and `why` |
 | one machine | a job with `timing` keeps its tasks on the host of its first placed task, and its L3 tasks in groups of that task's L3 size (desktop 96 vs 32 MB, sysfs; eidolon `l3_mb`) | `same_host = true` (a CPU comparison of separate tasks) |
 | threads, memory, arch | `fits` as before | — |
 
-A spec that names hosts its needs don't require still runs; `lab submit` prints a note (`lab: note: hosts =
-desktop: nothing in this job needs desktop; eidolon fits too ...`). `lab unpin JOB [--to HOST ...]` widens
+A spec whose `hosts` leave a task one host is refused unless it is a timing or says why (One host only); a
+pin that leaves two or more hosts runs, and `lab submit` notes when its needs don't require it (`lab: note:
+hosts = ...: nothing in this job needs ...; eidolon fits too ...`). `lab unpin JOB [--to HOST ...]` widens
 a queued job: its pending tasks (and its later ones) go wherever their needs allow; running tasks keep
 their host, and a job with nothing pending is refused. Event `unpinned` (or `control-error`).
-Host speed is 1.0 on both machines for now; placement takes the first host that fits.
+Host speed is 1.0 on every host for now (learned speeds are shown, not used); placement takes the first host
+that fits.
 
 ## Toolchain
 
@@ -204,15 +206,85 @@ when nothing else has room (a whole-host bench already leaves no threads). A tas
 `local_only` tries the desktop first; a GPU task keeps the most-free-threads order (its card decides).
 Code: `labkit/hosts.py` (`cpu_host_order`, `card_rank`, `timing_task`); tests: `tests/test_lab_portable.py`.
 
-**One host only (LAB-PORTABLE).** `lab submit` dry-plans the job and warns (stderr, and `ONE HOST: ...` in
-`lab status`' REASON column while it is unfinished) when a task that is not a timing can run on one owned
-host only, naming the cause per other host: a memory or thread ask larger than the host (wardian takes
-14 GB and 12 threads, vesper 24 GB), `local_only`, local paths its argv or scripts name, a named card, a
-card's memory, a tool the host lacks. `confine = "refuse"` refuses such a job instead (the merge checks and
-the capture template set it); `confine = "allow"` silences it. A spec naming `hosts` and a quick command are
-judged only under `confine = "refuse"` (a deliberate pin; a command in the caller's own tree). An ssh host
-is assumed to have labd's toolchain, nextest and Godot at submit. Code: `labkit/spread.py`, `labkit/cli.py`
-(`submit_confinement`).
+**One host only (LAB-PORTABLE, LAB-GATE 2026-12-07).** `lab submit` dry-plans the job and **refuses** it when
+a task that is not part of a timing job (`timing`, `same_host = true`) can run on one owned host only
+because of its spec, naming the cause per other host and the change that fixes it: `local_only`, a literal
+`cwd` or local paths its argv or scripts name (stage them through `files`, or a tree job), `hosts` (drop
+it), a named card (`gpu = true` with `vram_gb`), a memory or thread ask larger than every other host
+(wardian takes 14 GB and 12 threads, vesper 24 GB, eidolon 58 GB: lower it to the measured peak plus
+headroom), a card's memory, a hidden window. The escape is explicit: `confine = "allow"` together with
+`why = "<reason>"` (without `why` it is refused); such a job shows `ONE HOST: ... (allowed: why)` in `lab
+status`. Timing jobs may name a host or card as before. Quick jobs (`lab quick`, cargo-slot.sh, `quick =
+true`: a command in the caller's own tree by design) are not judged for confinement. With one owned host
+in the inventory nothing is refused. Kinds labd plans only after submit (`ab`, `batch`) are judged by
+their spec's own `mem_gb`, card, `hosts` and `local_only`.
+
+It judges against the host table as labd last saw it: an ssh host's last probe in the store (up, L3
+groups, the tools it found; a host never probed is assumed to have labd's toolchain, nextest and Godot).
+A task only a missing tool keeps on one host (labd's rust after the desktop's rustc changed: `lab
+bootstrap HOST`) is accepted with a warning, never refused: that is the host's state, not the spec's.
+
+Sizing traps are refused for every job, timings included: an `l3 = true` task with more threads (per
+instance) than the largest L3 group of the hosts that could run it leaves for outside load (`[lab]
+l3_headroom_threads`, default 2 threads below the group's share of usable threads where the host counts
+outside load: at most 12 on the desktop, whose 16-thread groups hold 14; a 14-thread task there waited
+2-10 h and never started once anything else ran, 2026-12-02); a quick task with `est_h` past the quick
+lane's cap (`[lab] quick_max_est_h`, default `quick_timeout_min`) or more threads than the quick pool
+(`[lab] quick_max_threads`, default the largest `quick_overcommit_threads`, 8 on the desktop). Each refusal
+names the size that works.
+
+**Where and when it starts.** On success `lab submit` prints the job id alone on the first line, then one
+line per task group: `run: starts now on eidolon`, `run: waits on desktop behind JOB, about 15:40`, `run:
+can run on: vesper, desktop; all busy, earliest about 14:32 (vesper behind JOB)`, or `start time unknown`
+and why (a running task with no estimate, outside load, every able host down); a later phase says `starts
+after run-prebuild`. It is computed from labd's running tasks and their ends (`lab estimate`, the learned
+eta, else `est_h`; an overdue one slides to now + `overdue_grace_min`) and the hosts' last load samples; it
+does not model other pending tasks' reservations, so it is an estimate. `lab submit --dry-run SPEC` checks
+and prints the same and submits nothing. Kinds planned after submit say `start time unknown`. Code:
+`labkit/spread.py` (`confined`, `fixes`, `sizing_refusals`, `placement`), `labkit/cli.py` (`check_spec`,
+`submit_gate`, `placement_answer`); tests: `tests/test_lab_gate.py`, `tests/test_lab_portable.py`.
+
+**Waiting on a job (LAB-GATE).** `lab wait --job ID` exits at once (exit 1) when no job has that id; a
+unique prefix of one is taken (the full id goes to stderr), several are named. It returns exit 0 when the
+job is done, 2 when it failed, was aborted or cancelled, and **3 on a `stuck` event** for the job written
+while it waits (the event's JSON on stdout: how long the task waited, why, the hosts that could take it);
+run it again to wait for the next level, or pass `--ignore-stuck`. `lab wait --any-new --no-quick` skips
+quick jobs' events (cargo-slot.sh calls were nine in ten of a parent's wake-ups, 2026-12-07). `lab status`
+prints whole job ids (never cut), and under `waiting tasks:` every pending task of an unfinished job with
+the time it has waited (`waited 42m`, from labd's wait clock, `live.waiting_since`) and its reason, never
+blank: its unfinished dependencies, else `no reason recorded`. `lab status --json` gives each job a
+`tasks` list: `{name, state, host, reason, waiting_since, waited_s, stuck_level, confined, ran_s,
+overrun_level, idle_s, idle_what, test_failed}` (`waiting_since` and `stuck_level` are null until labd
+writes them; the last five belong to a running task).
+
+**A running task gone wrong (LAB-OVERRUN, 2026-12-07).** The owner: "jobs breaking and the agents dont
+bother to check ... its just sitting there broken and consuming slots" (a whole-workspace nextest run held
+the 5090 alone for 1.6 h at 0 %, a test already failed). After each pass labd checks every running task
+(`labkit/runwatch.py`) and writes, once per level and never again after a restart: `overrun` past each of
+`[lab] overrun_factors` (default 2, 5) times its expected time (the learned high bound `lab status` prints,
+else `est_h`), never before `overrun_min_min` (20) minutes; `idle` after each of `idle_after_min` (15, 60)
+minutes of a local task's unit using under `idle_cpu_fraction` (0.05) of one core (`what` "cpu"), or of an
+exclusive holder's card reading under 5 % in every in-use probe reading (`what` "gpu"; no event where labd
+has no figure); `test-failed` the first time a running cargo-test's log shows a failed test. `lab status`
+shows `overrun level N`, `idle N min (gpu)` and `test failed: ...` on the task's line, and `lab wait --job`
+returns exit 3 on each, as on `stuck` (`--ignore-stuck` waits on). An exclusive holder whose card sits idle
+is still joined by shared work (LAB-IDLE, below). `lab submit` refuses a cargo-test or command job that
+runs a whole workspace test suite (`--workspace`/`--all`, or no `-p`) while asking for a card, and a
+cargo-test asking for a card with `est_h` above `[lab] gpu_check_max_h` (1) unless it says
+`confine = "allow"` with a `why` (or is a timing): run the device tests as their own job limited with `-p`
+and `--lib --tests` (scripts/merge-checks/submit.py splits them so) and the rest with no card.
+
+**Idle overcommit (LAB-IDLE, 2026-12-07).** A host with `idle_overcommit = true` lends its measured idle
+threads (cpus less measured busy cores, less tasks launched since the sample, less
+`idle_overcommit_margin_threads`) to a queued task that does not fit its charged threads: any task, GPU or
+CPU, of at most `[lab] idle_overcommit_max_threads` (8) threads and an `est_h` (raised to a learned bound,
+never lowered) of at most `idle_overcommit_max_h`; its timeout is capped at those hours times
+`idle_overcommit_timeout_factor`, and it must end before any reserved start. Before, only GPU tasks could
+borrow, so `lab hosts` read "N idle threads measured, 0 borrowed threads" while CPU work queued. Never: CPU
+build-lane work (its own overcommit pool), and nothing beside a quiet task (a timing, a hard thread need;
+Learned thread bookings below): such a task neither borrows nor has borrowers beside it, and CPU filler
+tries other hosts first. Memory, GPU and L3 room are never borrowed. Code: `labkit/hosts.py`
+(`idle_overcommit_fit`); tests: `tests/test_idle_overcommit.py`, `tests/test_lab_idle.py`.
 
 Tasks blocked by outside CPU load (including L3 group room) hold no reservation, so smaller tasks can run.
 Once a task would fit with labd's own work gone, it reserves capacity as usual to prevent starvation.
@@ -440,6 +512,25 @@ plan B on 2026-10-28; review finding 5: a few samples' p90 is no safe admission 
   on a learned bound, and one whose bound runs past the lane's limit stays out.
   EC2 sizing and placement order still read `est_h` and configured speed.
 
+**Learned thread bookings (LAB-IDLE, 2026-12-07).** eidolon showed 24/24 threads booked at load 8, wardian
+8/12 at load ~2. A task is booked at the threads it was measured to use, not those it asked for:
+- Measured use is one clean live run's CPU seconds (taskwrap: the child and every descendant it reaped)
+  over its active wall time, kept per learned key (the key holds the threads asked, so a booking never
+  changes the key), on any host.
+- Once a key has `learn_threads_min_samples` (3) such runs, a pending task of it is booked at the maximum of
+  the newest `learn_threads_window` (10) times `learn_threads_margin` (1.25), rounded up to whole threads
+  and to whole instances, only when that is at most `learn_threads_fraction` (0.75) of its ask. Otherwise it
+  keeps its ask. The booking is redone from the ask every pass, so a retry or new history books afresh.
+- `Task.threads` becomes the booking (placement, L3 room, reservations); `meta.threads_asked` keeps the ask,
+  which the program still runs with (its `-j`, affinity and environment are unchanged), and which history
+  rows and keys record. `lab status` shows `booked N of M threads: measured ...` on a running task.
+- Kept at the ask: builds, cargo tests, prebuild and build-slot work (their CPU use hinges on cache state,
+  as their bounds do), A/B arms, and every **quiet** task: a timing task, a same-host comparison, a spec
+  with `threads_hard = true`, or a task that asks for every thread of each host it names (sim-bench's CPU
+  bench on eidolon). `meta.threads_hard` says why.
+Code: `labkit/learn.py` (`threads_of`, `booked_threads`), `labkit/daemon.py` (`book_threads`),
+`labkit/hosts.py` (`threads_hard`, `quiet_task`); tests: `tests/test_lab_idle.py`.
+
 `lab history --learned [--job ID] [--limit N]` lists, per key and host, closed executions (live,
 replay), the eta, the bound or why there is none, and learned host speed against the host with the
 most samples (shown only; placement does not use it). The `learn_*` settings live under `[lab]`.
@@ -448,7 +539,9 @@ most samples (shown only; placement does not use it). The `learn_*` settings liv
 
 Wrysk 2026-12-06: "make the capture jobs able to run on the remote cards too!!! stop depending on local
 files! we can copy them!". A command job that names its checkout runs unchanged on the desktop or on
-another host's card; the template is `templates/capture-job.toml` (tests + capture + sheet/film):
+another host's card; the templates are `templates/job.toml` (any job: a script in a tree, its inputs in
+`files`, its outputs under `$LAB_OUT`) and `templates/capture-job.toml` (tests + capture + sheet/film); a
+timing uses `templates/timing-job.toml`:
 
 - `tree`: the worktree it runs in. At submit labd pins its commit (uncommitted edits to tracked files
   become a snapshot commit; untracked files are left out and `lab submit` says which).
@@ -502,7 +595,8 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
   signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
   refused at submit.
-- **Exclusive GPU tasks by default on the 5090 and 5080**, with opt-in sharing on the 5090 as below.
+- **A task that asks for any card shares it; a task naming the 5090 holds it alone** unless it says
+  `gpu_share = true`; the 5080 is always one task (LAB-IDLE, 2026-12-07: Any card and Idle holders below).
 - **A GPU fault is a note, never a hold** (Wrysk, 2026-12-06: "we need to ignore these faults. not
   once has any of these faults amounted to something we care about"; on 2026-12-05 a ComfyUI MMU
   fault held the 5090 lane for two hours with nothing of ours on it). Every tick labd reads the local
@@ -515,12 +609,14 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
   for it; a task that itself fails fails on its own exit code. Holds an older labd left (kv `gpu-hold`)
   are cleared when labd starts (`gpu-resumed`), and `lab gpu resume [LANE]` is a harmless no-op.
 
-For work that does not need clean timing, set `gpu = true` (or `"5090"`),
-`gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack
+For work that does not need clean timing, set `gpu = true` (any card: the 5090 when it is free, else
+another; Any card below), `gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. These
+rules are the 5090's; a named `"5090"` outside a timing is refused at submit unless it says why (One host
+only). Shared tasks stack
 up to `[hosts.desktop] gpu_share_max` (default 3) if their combined declared peaks plus a
 3 GiB reserve fit current free VRAM (conservatively counting already-allocated peaks too).
-Paused/frozen tasks retain budgets. Old specs remain exclusive; an eligible exclusive task
-at the head of priority/FIFO order blocks later shared starts. CPU/memory limits still apply.
+Paused/frozen tasks retain budgets. A task naming the 5090 without `gpu_share` is exclusive; an eligible
+exclusive task at the head of priority/FIFO order blocks later shared starts. CPU/memory limits still apply.
 The 2 s / 1.5 GiB watchdog and Xid hold protect shared tasks and only stop labd units.
 `lab status` shows shared tasks and budgets. `lab share JOB --vram N` updates pending 5090
 tasks and future defaults; running tasks retain settings, and already-launching tasks cause
@@ -530,7 +626,9 @@ refusal (see `lab events`).
 jobs should just be assigned. thats the whole point of labd" and "nothign is going to run on the 5090 lane
 for a while ... SO many gpus!". A task with `gpu = true` (labd's GPU inference marks a task so too) that is
 not in a timing job and did not say `gpu_fallback = false` asks for any card. labd gives it, in this
-order, the first card that can run it now, exclusive or shared, `local_only` included:
+order, the first card that can run it now, `local_only` included, and shares it (LAB-IDLE, 2026-12-07:
+labd sets `gpu_share` on it, with the `[lab] gpu_default_vram_gb` budget (5) when it declared no `vram_gb`;
+it already shared every remote card; the 5080 stays one task):
 1. the **5090** when it is really free: no labd task holds the seat it needs, the owner is not using it
    (In use below: ComfyUI's queue, any outside program computing there) and, for a shared task, its VRAM
    admission. An exclusive task on it asks an idle ComfyUI to release its memory at launch, as before;
@@ -599,14 +697,32 @@ excludes them, written beside the outputs; nextest ignores `-- --skip` once `-E`
 `labkit/kinds/cargo_test.py` (`resume_skip`), `labkit/snaprun.py` (`resume_command`); tests:
 `tests/test_render_resume.py`.
 
-Use **exclusive only for measuring; long work shares**. When a ready GPU task has
-waited behind an exclusive task whose process tree averages under 10% SM for ten
-minutes, its waiting reason and `lab status` identify the holder and average. This
-is visibility only: labd never demotes or preempts a task for low GPU use. The
-guard samples process SM with bounded `nvidia-smi pmon` calls every 30 seconds,
-only on a local device with an exclusive holder and a ready waiter. Other apps'
-GPU use is excluded. Unsupported/failed samples reset the observation window;
-daemon restart starts a fresh window.
+Use **exclusive only for measuring; long work shares**.
+
+**Idle holders (LAB-IDLE, 2026-12-07).** Wrysk: "labd is not doing a very good job of allocating compute".
+A cargo-test asking for any card held the 5090 alone for 7,885 s, mostly at 0 % use, while GPU work waited
+two hours behind it ("waiting for an earlier exclusive GPU task on desktop"). Exclusivity exists so timings
+are clean; a holder that is not using its card has nothing to protect. So:
+- Two changes. A task asking for any card (`gpu = true`, labd's GPU inference included) now shares (Any card
+  above), so most exclusive holds are gone. And an exclusive holder on the 5090 that sits idle takes shared
+  tasks beside it.
+- Idle: while a ready GPU task waits for its card (or a shared task already runs beside it), labd samples
+  the holder's own process tree every 30 s with a bounded `nvidia-smi pmon -s um`: its SM % and the memory
+  its processes hold. A process pmon shows as "-" (a resident, idle context) reads 0 %. Once the SM average
+  stays under `[lab] gpu_idle_join_sm` (10 %) and the held memory stays under `gpu_idle_join_vram_gb`
+  (2 GiB) for `gpu_idle_join_min` minutes (10), shared tasks may start beside it.
+- They start under the shared rules: `gpu_share_max` counts the holder; the VRAM budget counts its declared
+  `vram_gb`, or `gpu_default_vram_gb` when it declared none, plus the 3 GiB reserve. The lane's watchdog
+  then covers it as a shared lane (below 1.5 GiB free it stops every GPU task there, the holder included).
+- Never joined: a task of a timing job (its time cap applies as before). A task that wants the card alone
+  (naming the 5090 without `gpu_share`) still waits for it, and an exclusive task waiting earlier in
+  priority/FIFO order still holds later shared starts back.
+- Waiting reasons and `lab status` name the holder: `waiting behind exclusive JOB/TASK (GPU 4% for 10 min;
+  shared tasks may join it)`. A sample that fails resets the window; a daemon restart starts a fresh one.
+  `gpu_idle_join_min = 0` turns joining off and keeps the reason.
+Code: `labkit/gpuguard.py` (`GpuGuard.idle_tick`, `joinable`, `pmon_holder`), `labkit/hosts.py`
+(`gpu_waiting`, `Usage.gpu_joinable`), `labkit/daemon.py` (`usage`, `schedule`); tests:
+`tests/test_lab_idle.py`, `tests/test_gpu_timing.py`.
 
 ### Separate shared work from exclusive timing
 
@@ -647,12 +763,14 @@ phases. Liveness and `resume_argv` apply to the work phase. Prebuild keeps its o
 ### Build before reserving the GPU
 
 For a `command` job, move CPU-only compilation into the optional `prebuild` argv.
-Declare `gpu` explicitly. For example (JSON):
+Declare `gpu` explicitly. A literal `cwd` keeps the job on the desktop, so outside a timing it says why
+(`confine = "allow"`, `why`; One host only); a job that can run anywhere is a tree job, which builds in its
+own script (Tree jobs). For example (JSON):
 
 ```json
 {
-  "kind": "command", "gpu": "5090", "gpu_share": true, "vram_gb": 4,
-  "cwd": "/path/to/your/worktree",
+  "kind": "command", "gpu": true, "gpu_share": true, "vram_gb": 4,
+  "cwd": "/path/to/your/worktree", "confine": "allow", "why": "the Godot check of this worktree as it is",
   "threads": 4, "mem_gb": 8, "timeout_h": 1,
   "prebuild": ["cargo", "build", "-p", "cubarium-godot"],
   "argv": ["godot", "--headless", "--path", "game", "--quit-after", "2"]

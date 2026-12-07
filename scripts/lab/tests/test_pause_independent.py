@@ -273,7 +273,8 @@ class TwoGpuTests(Case):
 
     def test_true_always_selects_one_compute_gpu(self):
         for name in ("g1", "g2", "g3"):
-            self.pending(name, "t", 1, gpu=True)
+            # gpu_fallback = false keeps the card alone (gpu = true otherwise asks for any card and shares).
+            self.pending(name, "t", 1, gpu=True, gpu_fallback=False)
         self.d.schedule()
         self.assertEqual(sorted(j for j, _ in self.launched), ["g1"])
 

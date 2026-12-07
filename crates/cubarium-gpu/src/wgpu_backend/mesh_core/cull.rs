@@ -95,7 +95,10 @@ impl Cull {
                     for cx in gx * SIDE..((gx + 1) * SIDE).min(c[0]) {
                         let x0 = dx + (cx * CHUNK) as f32;
                         let x1 = dx + ((cx + 1) * CHUNK).min(w) as f32;
-                        if !super::in_view_of(view, [x0, 0.0, z0], [x1, top as f32, z1]) {
+                        // VIEW-DISTANCE: a column wholly past the full haze is sky: not drawn.
+                        if !super::in_view_of(view, [x0, 0.0, z0], [x1, top as f32, z1])
+                            || !super::haze_reach(view, [x0, 0.0, z0], [x1, top as f32, z1])
+                        {
                             continue;
                         }
                         for cy in 0..levels {

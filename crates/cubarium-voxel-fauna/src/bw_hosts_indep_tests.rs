@@ -5,7 +5,7 @@ use cubarium_voxel_flora::{
 };
 
 use crate::larva::{self, Cohort, LarvaHost, LayingSample};
-use crate::{Command, Fauna, FaunaConfig, Founder, Pose, Scripted, StartingStores, colony, snapshot};
+use crate::{Command, Fauna, Founder, Pose, Scripted, StartingStores, colony, snapshot};
 
 const BW: Founder = Founder::Bellwing;
 const V: f64 = 0.25;
@@ -77,7 +77,7 @@ fn introduced_cover_follows_external_leaf_removal() {
     let mut flora = Flora::new(FloraConfig::default());
     let host = crown(&mut flora, &world, CROWN);
     let cap = foliage_capacity(&flora, flora.view().stand_at(CROWN).unwrap());
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     let phys = &mut config.founders[BW.index()];
     let t = phys.larva.as_mut().unwrap();
     t.cover_full = 0.6;
@@ -102,7 +102,7 @@ fn existing_host_survives_displacement_to_the_understorey() {
     fc.vaulttree.crown_height_m = [2.0; 2];
     let mut flora = Flora::new(fc);
     let host = crown(&mut flora, &world, CROWN);
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     let t = cfg.founders[BW.index()].larva.as_mut().unwrap();
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
@@ -143,7 +143,7 @@ fn adult(fauna: &mut Fauna, world: &World, x: f64, y_m: f64) -> u64 {
 }
 
 fn found(world: &World, flora: &Flora, share: f64) -> Fauna {
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     let t = cfg.founders[BW.index()].larva.as_mut().unwrap();
     t.vaulttree_share = share;
     t.founding_hosts = 2;
@@ -213,7 +213,7 @@ fn freshly_loaded_reach_keeps_the_crown_area_and_wrapped_buckets() {
     let home = crown(&mut flora, &world, CROWN);
     let across = Site { x: WIDTH - 1, ..CROWN };
     let far = Site { x: 7, ..CROWN };
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     cfg.colony.forage_m = 2.0 * V;
     let workers = cfg.colony.world_found_workers;
     let area_per_leaf = cfg.colony.leaf_m2_per_foliage;
@@ -239,7 +239,7 @@ fn freshly_loaded_reach_keeps_the_crown_area_and_wrapped_buckets() {
 }
 
 fn laying_adult(world: &World) -> (Fauna, u64) {
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     let bw = &mut cfg.founders[BW.index()];
     let t = bw.larva.as_mut().unwrap();
     t.vaulttree_share = 1.0;
@@ -344,7 +344,7 @@ fn one_default_field_step_matches_the_full_crown_budget() {
     let world = world();
     let mut flora = Flora::new(FloraConfig::default());
     let host = crown(&mut flora, &world, CROWN);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let phys = fauna.config().founder(BW);
     let (sc, t) = (phys.core, phys.larva.unwrap());
     let c = stock(&fauna, 1.0, sc.reproduction.incubation_s);
