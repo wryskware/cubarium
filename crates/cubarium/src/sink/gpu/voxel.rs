@@ -3431,15 +3431,19 @@ fn figure_sight(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (min_p
         (n > 0.0).then(|| p.map(|v| v / n))
     })
     .collect::<Vec<_>>();
-    // A development switch for A/B timings: `CUBARIUM_FIGURE_KEEP_PLANES=0` leaves the plane
-    // test out (the copies' grounds alone, as before POSE-FAR).
+    // A development switch, off by default: `CUBARIUM_FIGURE_KEEP_PLANES=1` adds the plane and
+    // draw-distance tests. At World 5's opening view they leave out ~1 % of the animals, and
+    // the water's reflections showed some of those (up to 16 levels in a few hundred pixels):
+    // a look change, so not on until the reflections are part of the test.
     static PLANES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let planes = if *PLANES.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_PLANES").map_or(true, |v| v != "0")) { planes } else { Vec::new() };
+    let on = *PLANES.get_or_init(|| std::env::var("CUBARIUM_FIGURE_KEEP_PLANES").is_ok_and(|v| v == "1"));
+    let planes = if on { planes } else { Vec::new() };
+    let draw_distance = if on { f64::from(view.haze_full.max(0.0)) } else { 0.0 };
     let b = view.bend;
     crate::voxel::figure::FigureSight {
         planes,
         bend: [b.at[0], b.at[1], if b.is_flat() { 0.0 } else { b.k }, b.flat].map(f64::from),
-        draw_distance: f64::from(view.haze_full.max(0.0)),
+        draw_distance,
         eye: view.eye.map(f64::from),
         forward: view.forward.map(f64::from),
         focal_px: if step > 0.0 { 1.0 / step } else { 0.0 },
