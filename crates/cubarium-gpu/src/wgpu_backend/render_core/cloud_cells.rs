@@ -184,20 +184,25 @@ impl Fill {
         let z = 4.91 * (p.powf(0.14) - (1.0 - p).powf(0.14));
         let thr = 0.51 + 0.122 * z - 0.03 - 0.1 * storm;
         let mut t = smoothstep(thr, thr + 0.18, n) * smoothstep(0.0, 0.1, cover);
-        let relief = smoothstep(0.5, 1.0, cover) * (0.6 + 0.4 * storm);
+        // The cover's relief (high cover's gaps and thin stretches). A storm no longer deepens
+        // it: that lowered the field, so a storm thinned high cover (CLOUD-VOXELS-TESTS'
+        // finding); a storm only adds cloud (the lower threshold above, the lumps under the
+        // floor in `span`).
+        let relief = smoothstep(0.5, 1.0, cover) * 0.6;
         t *= mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), relief);
         t
     }
 
     /// A column's cloud floor and roof (world y) for field `f`, over a slab from `floor`
     /// `h` thick: a nearly flat floor and a domed roof, meeting at a fifth of the slab as the
-    /// field thins; a storm's floor hangs in lumps.
+    /// field thins; a storm's floor hangs in lumps below it (down to the slab's floor), so a
+    /// storm only adds cloud cells (it lifted the floor, which thinned high cover).
     fn span(&self, q: [f32; 2], f: f32, floor: f32, h: f32) -> (f32, f32) {
         let mut lo = floor + h * 0.2 * (1.0 - f);
         let storm = self.storm.clamp(0.0, 1.0);
         if storm > 0.0 {
             let bump = vnoise(q, 3.0 / self.size.max(1.0), 5, SALT + 2, self.map, self.wrap_z);
-            lo += h * 0.3 * storm * smoothstep(0.35, 0.75, bump) * f;
+            lo = (lo - h * 0.3 * storm * smoothstep(0.35, 0.75, bump) * f).max(floor);
         }
         (lo, floor + h * (0.2 + 0.8 * f))
     }
