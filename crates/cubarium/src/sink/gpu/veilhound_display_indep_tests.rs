@@ -78,9 +78,9 @@ fn body(id: u64) -> FineAnimal {
 /// **The order around the display.** Two seconds of frames, every body still but one:
 /// 1 displaying (the control: display); 2 displaying and asleep (asleep); 3 displaying and
 /// eating (graze); 4 displaying and moving (walk or run); 5 displaying and alert (display above
-/// upright); 6 displaying and calling its pack (display above the howl); 7 alert only (upright:
+/// upright); 6 displaying and calling its pack (the howl first, since 2026-12-07); 7 alert only (upright:
 /// the entry does stand upright, so 5's display is the order's doing); 8 calling only (a howl:
-/// the call is one the entry howls, so 6's display is the order's doing).
+/// the call is one the entry howls).
 #[test]
 fn a_displaying_veilhound_shows_asleep_moving_and_eating_over_the_display_and_the_display_over_upright_and_howl() {
     let mut r = rigged(&entry());
@@ -105,7 +105,8 @@ fn a_displaying_veilhound_shows_asleep_moving_and_eating_over_the_display_and_th
     // The call: body 8 (calling only) howls at some frame; body 6 (calling and displaying) never.
     let ever = |id: u64, act: Act| frames.iter().any(|f| f.iter().any(|&(i, a)| i == id && a == act));
     assert!(ever(8, Act::Howl), "control: the regroup call alone is howled");
-    assert!(!ever(6, Act::Howl) && last[&6] == Act::Display, "displaying and calling: the display, never the howl");
+    // Wrysk, 2026-12-07 ("probably howl first"): the call that comes with the display is howled.
+    assert!(ever(6, Act::Howl), "displaying and calling: the howl comes first");
 }
 
 /// **The meeting's opening as the app sees it** (HOWL-FIRST, Wrysk 2026-12-07: "probably howl

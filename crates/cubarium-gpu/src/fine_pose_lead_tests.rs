@@ -283,8 +283,8 @@ fn upright_and_display_are_one_posture_and_display_rises_from_standing() {
 
 /// A call (the body entering `calling`) plays one howl: the howl clip `howl_loops` times from
 /// its start, then what it did before, however long the signal stays on. A moving caller walks
-/// and an eating one grazes (the call is then over: no howl once it stops); display beats it,
-/// it beats upright. Upright, it settles before it howls.
+/// and an eating one grazes (the call is then over: no howl once it stops); it beats upright
+/// (and, since 2026-12-07, the display: the howl-first tests below). Upright, it settles before it howls.
 #[test]
 fn a_call_plays_one_howl_where_nothing_above_it_wins() {
     for loops in [1u32, 2] {
@@ -300,7 +300,7 @@ fn a_call_plays_one_howl_where_nothing_above_it_wins() {
     let mut d = PoseDriver::with_clips(&rig(), UNIT, [None, None], &led());
     let mut b = Body::new();
     b.run(&mut d, 20, STILL);
-    for (doing, want) in [(Doing { v: 2.0, ..STILL }, Act::Walk), (Doing { eating: true, ..STILL }, Act::Graze), (Doing { display: true, ..STILL }, Act::Display)] {
+    for (doing, want) in [(Doing { v: 2.0, ..STILL }, Act::Walk), (Doing { eating: true, ..STILL }, Act::Graze)] {
         let frames = b.run(&mut d, 20, Doing { calling: true, ..doing });
         assert!(frames.iter().all(|f| f.act != Act::Howl), "calling while {want:?}");
         // Stopped (the call long since over): no howl.
