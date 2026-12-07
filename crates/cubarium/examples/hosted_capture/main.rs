@@ -60,6 +60,7 @@ use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
 mod vine_wall;
 mod night;
 mod year;
+mod clouds_cost;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -257,6 +258,17 @@ struct Args {
     year_film: f64,
     #[arg(long, default_value_t = 19.25)]
     year_hour: f32,
+    /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
+    #[arg(long)]
+    clouds_cost: bool,
+    /// CLOUDS-COST: the sizes timed, `W,H[,W,H...]`.
+    #[arg(long, value_delimiter = ',', default_value = "3840,2160,2560,1440")]
+    cost_sizes: Vec<u32>,
+    /// CLOUDS-COST: untimed frames before the timed ones, and the timed frames, per cell.
+    #[arg(long, default_value_t = 8)]
+    cost_warm: u32,
+    #[arg(long, default_value_t = 72)]
+    cost_frames: u32,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -1180,6 +1192,9 @@ fn main() -> Result<()> {
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+    }
+    if args.clouds_cost {
+        clouds_cost::cost(&args, &mut live, out, opening, &world_config)?;
     }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();

@@ -150,6 +150,97 @@ fn clSpan(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> vec2<f32> {
     return r;
 }
 
+// CLOUDS-COST: the world height along drawn ray o + t d (its drawn height lifted by the curve's
+// drop), and its slope. Along a line the drop `k max(0, r - flat)^2` is convex in t, so the
+// height falls (or not at all) and then only rises: a level is crossed at most twice, and the
+// height's highest point over a stretch is at one of its ends (`clouds::ray_height`).
+fn clRayY(o: vec3<f32>, d: vec3<f32>, t: f32) -> f32 {
+    let p = o + d * t;
+    return p.y + rcBendDrop(cam.bend, p);
+}
+fn clRaySlope(o: vec3<f32>, d: vec3<f32>, t: f32) -> f32 {
+    let rel = o.xz + d.xz * t - cam.bend.xy;
+    let r = length(rel);
+    var s = d.y;
+    if (r > cam.bend.w) {
+        s += 2.0 * cam.bend.z * (1.0 - cam.bend.w / r) * dot(rel, d.xz);
+    }
+    return s;
+}
+
+// How finely the bend's crossings are found: a span halved this many times (2048 voxels of
+// ray to an eighth of a voxel or less).
+const CL_HALVINGS: i32 = 16;
+
+// Where in [a, b] the world height crosses `level`, the height on one side at `a` and on the
+// other at `b` (one crossing between): the bracket [x, y] round it, `a`'s side at x.
+fn clCross(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32, level: f32) -> vec2<f32> {
+    var lo = a;
+    var hi = b;
+    let under = clRayY(o, d, a) < level;
+    for (var i = 0; i < CL_HALVINGS; i++) {
+        let m = 0.5 * (lo + hi);
+        if ((clRayY(o, d, m) < level) == under) { lo = m; } else { hi = m; }
+    }
+    return vec2(lo, hi);
+}
+
+// The height's lowest point in [a, b]: the bracket [x, y] round it (the slope only grows).
+fn clLowest(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32) -> vec2<f32> {
+    var lo = a;
+    var hi = b;
+    for (var i = 0; i < CL_HALVINGS; i++) {
+        let m = 0.5 * (lo + hi);
+        if (clRaySlope(o, d, m) < 0.0) { lo = m; } else { hi = m; }
+    }
+    return vec2(lo, hi);
+}
+
+// CLOUDS-COST: **the part of span `s` where the ray's world height is within [y0, y1]**: from
+// the first such point to the last (a ray that dips under the band and climbs back in keeps
+// the stretch between), never short of either and at most a bracket's width past them. Empty:
+// y < x. The span `clSpan` gives lowers the floor by the curve's largest drop out to the reach,
+// which is often under the eye: every land pixel used to march from the eye to the ground
+// through empty air (`clouds::band_span`).
+fn clBand(o: vec3<f32>, d: vec3<f32>, s: vec2<f32>, y0: f32, y1: f32) -> vec2<f32> {
+    let g0 = clRayY(o, d, s.x);
+    let g1 = clRayY(o, d, s.y);
+    var r = vec2(1.0, 0.0);
+    if (g0 >= y0 || g1 >= y0) {
+        if (g0 > y1 && g1 > y1) {
+            // Above the band at both ends: in it only round the lowest point, if that is low
+            // enough (the tangent at the bracket's start bounds the height from below).
+            let m = clLowest(o, d, s.x, s.y);
+            let floorAt = clRayY(o, d, m.x) + min(clRaySlope(o, d, m.x), 0.0) * (m.y - m.x);
+            if (floorAt <= y1) {
+                let mid = 0.5 * (m.x + m.y);
+                if (clRayY(o, d, mid) <= y1) {
+                    r = vec2(clCross(o, d, s.x, mid, y1).x, clCross(o, d, mid, s.y, y1).y);
+                } else {
+                    r = m;
+                }
+            }
+        } else {
+            // In from the start, or in from above (down through y1), or in from below (up
+            // through y0); out symmetrically. Each a single crossing of [s.x, s.y].
+            var a = s.x;
+            if (g0 > y1) {
+                a = clCross(o, d, s.x, s.y, y1).x;
+            } else if (g0 < y0) {
+                a = clCross(o, d, s.x, s.y, y0).x;
+            }
+            var b = s.y;
+            if (g1 > y1) {
+                b = clCross(o, d, s.x, s.y, y1).y;
+            } else if (g1 < y0) {
+                b = clCross(o, d, s.x, s.y, y0).y;
+            }
+            r = vec2(a, b);
+        }
+    }
+    return r;
+}
+
 // How much of the cloud at drawn point `p` is drawn: the land's fade at the draw distance,
 // and `clear-view`'s cone round the line from the eye to the focus (inside it, in front of
 // the focus, the clouds thin out; elsewhere they stay).
@@ -182,11 +273,20 @@ fn clSoft(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>, px: vec2<u32>) -> vec4<f3
     let L = u.sunK.xyz;
     var tr = 1.0;
     var col = vec3(0.0);
-    for (var i = 0; i < n; i++) {
+    // CLOUDS-COST: the same samples, taken only where the ray is in the slab (a voxel's margin):
+    // a sample outside it has no density (`clSoftAt`: the column's cloud lies within the slab),
+    // so the ones skipped drew nothing.
+    let band = clBand(o, d, span, sk.c0.x - 1.0, sk.c0.y + 1.0);
+    let i0 = max(i32(floor((band.x - span.x) / dt - j)), 0);
+    var i1 = min(i32(ceil((band.y - span.x) / dt - j)) + 1, n);
+    if (band.y < band.x) { i1 = 0; }
+    for (var i = i0; i < i1; i++) {
         if (tr < 0.01) { break; }
         var p = o + d * (span.x + (f32(i) + j) * dt);
         let keep = clKeep(p);
         p.y += rcBendDrop(cam.bend, p);
+        // Under or over the slab (where a ray dips out of it and back): no noise.
+        if (p.y < sk.c0.x || p.y > sk.c0.y) { continue; }
         let f = clField(p.xz);
         if (f <= 0.002 || keep <= 0.0) { continue; }
         let dens = clSoftAt(p, f);
@@ -221,6 +321,13 @@ fn clCellSize() -> vec3<f32> {
 fn clCellAt(c: vec3<i32>, cs: vec3<f32>) -> vec2<f32> {
     let centre = (vec3<f32>(c) + 0.5) * cs;
     let f = clField(centre.xz);
+    var lo = 0.0;
+    if (f > 0.002 && clLook() != 3) { lo = clFloor(centre.xz, f); }
+    return vec2(select(0.0, 1.0, clCellIn(c, cs, f, lo)), f);
+}
+// Whether cell `c` of a column of field `f` (its floor `lo`, `clFloor`; unused for decks) holds
+// cloud: `clCellAt` with the column's field and floor already known.
+fn clCellIn(c: vec3<i32>, cs: vec3<f32>, f: f32, lo: f32) -> bool {
     var occ = false;
     if (f > 0.002) {
         if (clLook() == 3) {
@@ -228,10 +335,16 @@ fn clCellAt(c: vec3<i32>, cs: vec3<f32>) -> vec2<f32> {
             let row1 = i32(floor((sk.c0.x + 0.8 * clH()) / cs.y));
             occ = (c.y == row0 && f > 0.04) || (c.y == row1 && f > 0.5);
         } else {
-            occ = centre.y >= clFloor(centre.xz, f) && centre.y <= clRoof(f);
+            let y = (f32(c.y) + 0.5) * cs.y;
+            occ = y >= lo && y <= clRoof(f);
         }
     }
-    return vec2(select(0.0, 1.0, occ), f);
+    return occ;
+}
+// CLOUDS-COST: the rows of cells that can hold cloud, [x, y]: a blocky cell's middle lies in
+// the slab (`clFloor` and `clRoof` stay within it), and both decks' rows lie in these too.
+fn clCellRows(cs: vec3<f32>) -> vec2<i32> {
+    return vec2(i32(floor(sk.c0.x / cs.y)), i32(floor(sk.c0.y / cs.y)));
 }
 
 // A cell face's colour (normal `n`): soft light, the sun on the face as deep as it reaches
@@ -263,6 +376,18 @@ fn clCellColour(n: vec3<f32>, c: vec3<i32>, cs: vec3<f32>, f: f32) -> vec3<f32> 
 // terraces in rings round the eye.
 fn clWorldY(p: vec3<f32>) -> f32 { return p.y + rcBendDrop(cam.bend, p); }
 
+// CLOUDS-COST: the rows the true world height passes over from row `ra` at `a` to row `rb` at
+// `b`: straight, or down to its lowest and back up (it falls, then only rises).
+fn clRowsCrossed(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32, ra: i32, rb: i32, h: f32) -> i32 {
+    var n = abs(rb - ra);
+    if (clRaySlope(o, d, a) < 0.0 && clRaySlope(o, d, b) > 0.0) {
+        let m = clLowest(o, d, a, b);
+        let rm = i32(floor(clRayY(o, d, 0.5 * (m.x + m.y)) / h));
+        n = max(ra - rm, 0) + max(rb - rm, 0);
+    }
+    return n;
+}
+
 fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
     let cs = clCellSize();
     let p0 = o + d * (span.x + 1e-3);
@@ -272,21 +397,47 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
     let st = select(vec3(-1), vec3(1), pos);
     let dd = select(d, select(vec3(-1e-9), vec3(1e-9), pos), abs(d) < vec3(1e-9));
     let inv = 1.0 / dd;
-    var tMax = ((vec3<f32>(c) + select(vec3(0.0), vec3(1.0), pos)) * cs - o) * inv;
     let tDelta = abs(cs * inv);
     // Entered through the slab's floor or roof; from inside, lit as if facing the eye.
     var n = select(vec3(0.0, -sign(d.y), 0.0), -d, span.x <= 0.0);
+    var t = span.x;
+    // CLOUDS-COST: the walk is the one it always was, started where it reaches the rows that
+    // can hold cloud (a voxel's margin) and stopped once past them. It starts at the x, z cell
+    // it reaches them in, as it entered it (the face, and the cells it had walked so far
+    // counted against the cap), and every cell it no longer walks was out of those rows, so
+    // empty. A cell out of them is passed without reading the field; a column's field and
+    // floor are read once, not again for each row the walk climbs in it.
+    let rows = clCellRows(cs);
+    let band = clBand(o, d, span, f32(rows.x) * cs.y - 1.0, f32(rows.y + 1) * cs.y + 1.0);
+    var first = 0;
+    if (band.y < band.x) {
+        first = CL_CELL_STEPS;
+    } else if (band.x > span.x) {
+        let cb = vec2<i32>(floor((o.xz + d.xz * band.x) / cs.xz));
+        let enter = ((vec2<f32>(cb) + select(vec2(1.0), vec2(0.0), pos.xz)) * cs.xz - o.xz) * inv.xz;
+        let tJ = max(enter.x, enter.y);
+        if (tJ > span.x) {
+            let cy = i32(floor(clWorldY(o + d * (tJ + 1e-3)) / cs.y));
+            first = abs(cb.x - c.x) + abs(cb.y - c.z) + clRowsCrossed(o, d, span.x, tJ, c.y, cy, cs.y);
+            c = vec3(cb.x, cy, cb.y);
+            t = tJ;
+            n = select(vec3(0.0, 0.0, -f32(st.z)), vec3(-f32(st.x), 0.0, 0.0), enter.x >= enter.y);
+        }
+    }
+    var tMax = ((vec3<f32>(c) + select(vec3(0.0), vec3(1.0), pos)) * cs - o) * inv;
     // CLOUDS-R2: the face the ray came into the cloud through. A run of filled cells is lit
     // by the face it was entered by: the faces between two filled cells are inside the cloud
     // and are not drawn (round 1 lit each cell by the face it was entered through, so the
     // inner faces' shade showed as dark lines along every cell edge, a tiled floor from above).
     var entry = n;
     var inside = false;
-    var t = span.x;
     var tr = 1.0;
     var col = vec3(0.0);
-    for (var i = 0; i < CL_CELL_STEPS; i++) {
-        if (t >= span.y || tr < 0.01) { break; }
+    var fxz = vec2<i32>(-2147483647, -2147483647);
+    var fCol = 0.0;
+    var loCol = 0.0;
+    for (var i = first; i < CL_CELL_STEPS; i++) {
+        if (t >= span.y || t > band.y || tr < 0.01) { break; }
         // This x, z cell's stretch of the ray, and the world height along it.
         let tXZ = min(tMax.x, tMax.z);
         let tSeg = max(min(tXZ, span.y), t + 1e-4);
@@ -300,12 +451,22 @@ fn clCells(o: vec3<f32>, d: vec3<f32>, span: vec2<f32>) -> vec4<f32> {
         }
         let tOut = min(min(tY, tXZ), span.y);
         let mid = o + d * (0.5 * (t + tOut));
-        let at = clCellAt(c, cs);
-        if (at.x > 0.0) {
+        var filled = false;
+        if (c.y >= rows.x && c.y <= rows.y) {
+            if (any(c.xz != fxz)) {
+                fxz = c.xz;
+                let xz = (vec2<f32>(c.xz) + 0.5) * cs.xz;
+                fCol = clField(xz);
+                loCol = 0.0;
+                if (fCol > 0.002 && clLook() != 3) { loCol = clFloor(xz, fCol); }
+            }
+            filled = clCellIn(c, cs, fCol, loCol);
+        }
+        if (filled) {
             if (!inside) { entry = n; }
             inside = true;
             let a = (1.0 - exp(-CL_CELL_SIGMA * max(tOut - t, 0.0))) * clKeep(mid);
-            col += tr * a * clCellColour(entry, c, cs, at.y);
+            col += tr * a * clCellColour(entry, c, cs, fCol);
             tr *= 1.0 - a;
         } else {
             inside = false;
