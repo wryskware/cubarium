@@ -252,7 +252,8 @@ pub fn plant_eater_readiness(
 }
 
 /// **A hunter's readiness**: `share ×` its prey's yearly yield, each prey lineage's
-/// living bodies `n` making `young` a year grown to `carcass` ([`pyramid::prey_yield`],
+/// breeding adults `n` (bodies at `birth_body`; [`check`] counts them, young add nothing)
+/// making `young` a year grown to `carcass` ([`pyramid::prey_yield`],
 /// the whole carcass eaten), against `bodies ×` its yearly need of carrion
 /// ([`pyramid::swallowed_need`] at its carrion yield).
 pub fn hunter_readiness(phys: &FounderPhysiology, b: &Budget, bodies: f64, share: f64, prey: &[(f64, Budget)]) -> Readiness {
@@ -369,12 +370,18 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     let meter = meter_now(flora, now);
     let production = Production::between(&fauna.arrivals().meter, &meter, clocks.bio_year_s);
     let mut alive = [0usize; Founder::COUNT];
+    // The bodies at breeding size (`birth_body` of the physiology the body runs, the test
+    // its own births apply): the adults a prey yield counts ([`pyramid::prey_yield`]).
+    let mut adults = [0usize; Founder::COUNT];
     let mut clutches = [0usize; Founder::COUNT];
     {
         let v = fauna.view();
         for a in v.animals.iter() {
             if let Some(f) = a.founder {
                 alive[f.index()] += 1;
+                if a.body >= cubarium_voxel_fauna::effective_config(fauna.config(), a).birth_body {
+                    adults[f.index()] += 1;
+                }
             }
         }
         for c in v.clutches.iter() {
@@ -429,7 +436,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             plant_eater_readiness(phys, b, bodies, cfg.plant_take_share, &foods)
         } else {
             let prey: Vec<(f64, Budget)> =
-                prey_of(fauna.config(), f).into_iter().map(|q| (alive[q.index()] as f64, budgets[q.index()])).collect();
+                prey_of(fauna.config(), f).into_iter().map(|q| (adults[q.index()] as f64, budgets[q.index()])).collect();
             hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         };
         let r = &mut roster.lineages[f.index()];

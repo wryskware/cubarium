@@ -329,3 +329,85 @@ fn a_check_brings_in_what_its_supply_carries_and_fill_off_brings_the_floor() {
     assert_eq!(run(false, 1.6), (4, 4));
     assert_eq!(run(true, 100.0), (10, 10));
 }
+
+/// ARRIVAL-ADULTS: a hunter's prey yield counts **breeding adults** (bodies at their
+/// `birth_body`), the `n_adults` of [`crate::pyramid::prey_yield`]; young add nothing. One
+/// Veilhound pack pending on an otherwise empty roster; frondgrazers placed by hand: young
+/// ones alone (a fifth of `body_max`, under `birth_body`) yield nothing; three grown ones
+/// added (at `body_max`) yield `share × 3 × young × carcass` whatever the young number.
+#[test]
+fn a_hunters_prey_yield_counts_breeding_adults_and_young_add_nothing() {
+    use cubarium_voxel_fauna::{Command, StartingStores};
+    let mut cfg = FaunaConfig::default();
+    for f in Founder::ALL {
+        cfg.founders[f.index()].founding_count = 0;
+    }
+    cfg.founders[Founder::Chorister.index()].founding_count = 1;
+    cfg.founding.arrival.mode = ArrivalMode::ByCapacity;
+    cfg.founding.arrival.sustain_days = 1000.0;
+    cfg.founding.arrival.rearrive = false;
+    cfg.founding.reference_land_m2 = 0.0;
+    let grazer = Founder::Browser;
+    let gp = cfg.founder(grazer);
+    let young_fraction = 0.2;
+    assert!(young_fraction * gp.core.body_max < gp.core.birth_body, "fixture: the young are under birth_body");
+    assert!(arrival::prey_of(&cfg, Founder::Chorister).contains(&grazer), "fixture: the Veilhound hunts frondgrazers");
+    let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
+    let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+    crate::habitat::seed(&mut world, &mut flora, &mut fauna);
+    assert_eq!(fauna.arrivals().of(Founder::Chorister).state, ArrivalState::Pending, "fixture");
+    // The tree-guard colony is founded per host and is not on the roster, so the world may
+    // hold its body; the fixture needs only that no frondgrazer or Veilhound stands yet.
+    assert_eq!(
+        fauna.view().animals.iter().filter(|a| a.founder == Some(grazer) || a.founder == Some(Founder::Chorister)).count(),
+        0,
+        "fixture: no frondgrazer or Veilhound founded"
+    );
+    let place = |world: &cubarium_voxel::World, fauna: &mut cubarium_voxel_fauna::Fauna, xs: &[i64], body: f64| {
+        for &x in xs {
+            let stores = StartingStores { body, reserve: 1.0 };
+            assert!(fauna.apply(world, Command::IntroduceFounder { x, z: 2, founder: grazer, stores, heading_rad: 0.0 }), "placed at {x}");
+        }
+    };
+    let read = |world: &cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora, fauna: &mut cubarium_voxel_fauna::Fauna| {
+        fauna.arrivals_mut().next_check_s = Some(arrival::now_s(world));
+        arrival::check(world, flora, fauna);
+        *fauna.arrivals().of(Founder::Chorister)
+    };
+    place(&world, &mut fauna, &[4, 8, 12, 16, 20], young_fraction);
+    let young_only = read(&world, &mut flora, &mut fauna);
+    assert_eq!(young_only.checks, 1);
+    assert_eq!(young_only.supply_kg_yr, 0.0, "five young frondgrazers yielded {young_only:?}");
+    assert!(young_only.need_kg_yr > 0.0);
+    place(&world, &mut fauna, &[28, 36, 44], 1.0);
+    assert_eq!(fauna.view().animals.iter().filter(|a| a.founder == Some(grazer)).count(), 8, "fixture: 5 young + 3 grown");
+    let with_adults = read(&world, &mut flora, &mut fauna);
+    let clocks = world.config().ecology_clocks();
+    let b = arrival::budget(grazer, cfg.founder(grazer), &clocks, &cfg.founding.arrival);
+    let want = cfg.founding.arrival.hunter_take_share * crate::pyramid::prey_yield(3.0, b.young, b.carcass, 1.0);
+    assert!(want > 0.0, "fixture: frondgrazers breed");
+    assert!(close(with_adults.supply_kg_yr, want), "{} against 3 adults' {want}", with_adults.supply_kg_yr);
+}
+
+/// ARRIVAL-ADULTS point 2: every lineage a Veilhound's readiness counts is one its strike
+/// can take grown. The strike's window ([`cubarium_voxel_fauna::window_size`]
+/// against `prey_max_ratio ×` the window body) is measured for a pack against the summed
+/// size of the striker and its participating packmates (`pack::window_body`), so a full
+/// founded pack of grown hounds bounds what it can take; a prey's grown body counts at
+/// `size(body_max) × adult_size_window_factor`.
+#[test]
+fn every_lineage_a_veilhounds_readiness_counts_fits_a_grown_packs_window() {
+    let cfg = FaunaConfig::default();
+    let vh = cfg.founder(Founder::Chorister);
+    let h = vh.hunter.expect("the Veilhound hunts");
+    let pack = vh.pack.map_or(1, |k| k.pack_size) as f64;
+    let window = h.prey_max_ratio * pack * vh.size(vh.core.body_max);
+    let prey = arrival::prey_of(&cfg, Founder::Chorister);
+    assert!(!prey.is_empty());
+    for q in prey {
+        let p = cfg.founder(q);
+        let grown = p.size(p.core.body_max) * p.adult_size_window_factor.max(1.0);
+        assert!(grown <= window, "{q:?} grown {grown} outside a full pack's window {window}");
+    }
+}
