@@ -8990,6 +8990,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.bellwing.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.bellwing.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.bellwing.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
@@ -9002,6 +9003,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.bellwing.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.bellwing.walk_rate_max` | 1.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.bellwing.walk_rate_min` | 1.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.chorister.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.chorister.levels` | 5 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.chorister.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.chorister.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
@@ -9014,6 +9016,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.chorister.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.chorister.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.frondgrazer.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.frondgrazer.levels` | 6 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.frondgrazer.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.frondgrazer.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
@@ -9026,6 +9029,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.frondgrazer.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.frondgrazer.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.frondgrazer.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.littershredder.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.littershredder.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.littershredder.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.offset.1` | 0.01600000075995922 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |

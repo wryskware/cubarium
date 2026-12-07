@@ -98,6 +98,16 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// VEILHOUND-CLIPS: the call and the held intent reaching the howl and the display.
+#[cfg(test)]
+#[path = "veilhound_clips_tests.rs"]
+mod veilhound_clips_tests;
+
+/// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
+#[cfg(test)]
+#[path = "veilhound_clips_indep_tests.rs"]
+mod veilhound_clips_indep_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
@@ -3383,8 +3393,15 @@ pub struct FineAnimal {
     /// (`alert_ticks`), or braced in the guard stance.
     pub alert: bool,
     /// VEILHOUND-FINE: the intent it holds (its lineage's menu name; empty: none), which a rig's
-    /// `upright_intents` may read as alert too.
+    /// `upright_intents` may read as alert too (VEILHOUND-CLIPS: `display_intents` as showing
+    /// aggression).
     pub intent: &'static str,
+    /// VEILHOUND-CLIPS: the call it made at its current decision sample (its lineage's call
+    /// kind by name, `calls::kinds_of`; empty: none, or the sample is over), which a rig's
+    /// `howl_calls` may read as calling its pack. The sim's call is one tick's emission; its
+    /// intent record (`IntentRecord::executed.call`) holds it until the next sample, one
+    /// controller period on.
+    pub call: &'static str,
     /// VEILHOUND-FINE: the share of its drawn lifespan lived (`age_ticks / lifespan_ticks`),
     /// 0..255 for 0..1 (0 with no lifespan), rounded: a rig's `old_at` reads it only when
     /// `lived` is unknown (fixtures).
@@ -3406,7 +3423,7 @@ pub struct FineAnimal {
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", call: "", age: 0, lived: [0; 2], hang_mm: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3445,6 +3462,7 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     asleep: a.state == cubarium_voxel_fauna::State::Asleep,
                     alert: a.strike.is_some() || a.alert_ticks > 0 || a.stance == cubarium_voxel_fauna::perception::stance::GUARD,
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
+                    call: call_of(&fauna, founder, a),
                     age: age_share(a.age_ticks, a.lifespan_ticks),
                     lived: [a.age_ticks, a.lifespan_ticks],
                     hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
@@ -3452,6 +3470,16 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                         .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
                 })
         }));
+}
+
+/// VEILHOUND-CLIPS: the call body `a` made at its current decision sample, by kind name
+/// ([`FineAnimal::call`]): its intent record's executed call while that sample is current (less
+/// than a controller period old), else none.
+fn call_of(fauna: &FaunaView<'_>, founder: cubarium_voxel_fauna::Founder, a: &cubarium_voxel_fauna::Animal) -> &'static str {
+    let Some(k) = usize::from(a.intent.executed.call).checked_sub(1) else { return "" };
+    let period = fauna.config.manifest(founder).controller_period_s;
+    let current = (fauna.tick.saturating_sub(a.intent.sample_tick) as f64) * cubarium_voxel::DT < period.max(cubarium_voxel::DT);
+    if current { cubarium_voxel_fauna::calls::kinds_of(founder).get(k).copied().unwrap_or("") } else { "" }
 }
 
 /// POSE-FAR: [`crate::voxel::figure::FigureSight`] of the free camera's `view`, with the
@@ -3564,6 +3592,9 @@ fn pose_fine_animals(
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
             alert: of().filter(|a| a.alert || r.upright_intents.iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
             hanging: of().filter_map(|a| Some((a.id, f32::from(a.hang_mm?) / 1000.0))).collect(),
+            // VEILHOUND-CLIPS: the rig's own readings of the intent and the call.
+            display: of().filter(|a| !a.intent.is_empty() && r.driver.display_when().iter().any(|i| i == a.intent)).map(|a| a.id).collect(),
+            calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
         if let Some((model, at)) = r.old {
