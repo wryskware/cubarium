@@ -908,6 +908,9 @@ pub struct RenderCore {
     target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps, microseconds
+    /// from its start (0: not reached), whether or not the GPU stamps.
+    record_cpu_us: [u32; STAMPS as usize],
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
@@ -1930,6 +1933,7 @@ impl RenderCore {
             target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
+            record_cpu_us: [0; STAMPS as usize],
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             prev_bend: None,
@@ -2959,6 +2963,13 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.style())
     }
 
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps (microseconds
+    /// from its start; 0 where a stamp was not reached): the CPU each pass's recording took,
+    /// as [`CoreTimes`] maps the GPU's stamps to passes.
+    pub fn record_cpu_us(&self) -> [u32; STAMPS as usize] {
+        self.record_cpu_us
+    }
+
     /// LIVE-WARM-2: the fine pass's CPU wall of its last frame (`None` without a fine pass).
     pub fn fine_cpu(&self) -> Option<FineCpu> {
         self.fine.as_ref().map(|f| f.cpu)
@@ -3556,7 +3567,11 @@ impl RenderCore {
         self.prev_view_proj = Some(view.view_proj);
         self.prev_bend = Some(view.bend);
 
+        // VINE-PREP: the CPU's clock at each stamp too ([`Self::record_cpu_us`]).
+        let cpu_at = std::time::Instant::now();
+        let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = Default::default();
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
+            cpu_us[i as usize].set(cpu_at.elapsed().as_micros().max(1) as u32);
             if let Some(f) = timing {
                 f.stamp(encoder, i);
             }
@@ -3981,6 +3996,7 @@ impl RenderCore {
             self.image_aa = Some(f);
         }
         stamp(encoder, 10);
+        self.record_cpu_us = cpu_us.each_ref().map(std::cell::Cell::get);
         if let Some(ray) = &t.ray {
             encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
         }

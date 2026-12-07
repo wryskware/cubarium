@@ -3009,7 +3009,8 @@ impl Shared {
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
-                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
+                    "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
@@ -4598,6 +4599,11 @@ impl Hosted {
     /// driver cache takes tens of seconds), or its structures not yet made. The app draws the
     /// march meanwhile (a first-frame fallback); a capture waits this out, or its still is
     /// the march's picture on a cold start and the traced one on a warm start.
+    #[cfg(not(feature = "rtx"))]
+    pub fn hardware_sun_pending(&self) -> bool { false }
+
+    /// See the build without the hardware sun above: nothing is ever pending there.
+    #[cfg(feature = "rtx")]
     pub fn hardware_sun_pending(&self) -> bool {
         let look = self.shared.controls.lock().ok().and_then(|c| c.free.as_ref().map(|f| f.look));
         let Some(look) = look.map(super::sun_allowed) else { return false };

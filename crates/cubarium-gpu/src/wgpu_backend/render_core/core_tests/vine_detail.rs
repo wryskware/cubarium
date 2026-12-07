@@ -37,7 +37,7 @@ fn counted_fine_vine_picks_its_plain_owner_and_disabling_restores_every_pixel() 
         assert_eq!(pick(plain.surface[p]), (2, cell(11, 5, 6)));
         core.set_vine_draws(
             &rig.gpu,
-            vec![CopyDraw {
+            vec![CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
                 ranges: None,
                 origin: [8, 0, 0],
                 lap: (0, 0),
@@ -74,7 +74,7 @@ fn held_and_staged_vine_buffers_share_one_byte_cap() {
     let held = Arc::new(vec![[0, 0]]);
     let staged = Arc::new(vec![[1, 0], [2, 0]]);
     let next = Arc::new(vec![[3, 0]]);
-    let draw = || CopyDraw {
+    let draw = || CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin: [0; 3], lap: (0, 0), ranges: None, weight_b: 0.,
         layers: [Some(held.clone()), None],
     };
@@ -105,7 +105,7 @@ fn released_vine_meshes_leave_the_cap_when_no_copy_draws_them() {
     core.sync_meshes(&rig.gpu, &rig.r, &Scene::empty().cells).unwrap();
     let a = Arc::new(vec![[0, 0]]);
     let b = Arc::new(vec![[1, 0], [2, 0]]);
-    let copy = |origin: [i32; 3], faces: &Arc<Vec<[u32; 2]>>| CopyDraw {
+    let copy = |origin: [i32; 3], faces: &Arc<Vec<[u32; 2]>>| CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin, lap: (0, 0), ranges: None, weight_b: 0., layers: [Some(faces.clone()), None],
     };
     // Eight bytes drawn twice; sixteen more do not fit a cap of sixteen.
@@ -142,7 +142,7 @@ fn new_mark_in_a_held_brick_keeps_its_plain_pixels() {
     let mut core = rig.core();
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let old = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21, 0]]);
-    let held = || CopyDraw {
+    let held = || CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
         layers: [Some(old.clone()), None],
     };
@@ -187,7 +187,7 @@ fn filtering_a_held_vine_spill_restores_the_plain_cell_across_the_edge() {
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let front = 42 << 6 | 52 << 12 | 1 << 21;
     let mesh = Arc::new(vec![[front, 7], [front | 8, 0]]);
-    let held = |ranges| CopyDraw {
+    let held = |ranges| CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin: [8, 0, 0], lap: (0, 0), ranges, weight_b: 0.,
         layers: [Some(mesh.clone()), None],
     };
@@ -244,7 +244,7 @@ fn vine_allocations_that_fail_are_forgotten_and_the_core_draws_plain() {
     let p = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
     let look = CoreLook { primary: Primary::Mesh { samples: 1 }, stamped: true, haze: false, water: false, ..plain() };
     let faces = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23, 0]]);
-    let draw = || CopyDraw { ranges: None, origin: [8, 0, 0], lap: (0, 0), weight_b: 0., layers: [Some(faces.clone()), None] };
+    let draw = || CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES, ranges: None, origin: [8, 0, 0], lap: (0, 0), weight_b: 0., layers: [Some(faces.clone()), None] };
     let plain = rig.shot(&mut core, &view, look);
     // A refusal by the vine's own byte cap is no fault and asks the device for nothing.
     core.begin_vine_uploads(4);
@@ -309,7 +309,7 @@ fn the_same_vine_copies_again_keep_their_draws_and_a_change_builds_afresh() {
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let a = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21, 0]]);
     let b = Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21, 0]]);
-    let copy = |layers: [Option<Arc<Vec<[u32; 2]>>>; 2], weight_b| CopyDraw { origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b, layers };
+    let copy = |layers: [Option<Arc<Vec<[u32; 2]>>>; 2], weight_b| CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES, origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b, layers };
     let view = CoreCamera::orthographic([12., 5.5, 6.5], 0., 0., 4.).view(PIC);
     let look = CoreLook { primary: Primary::Mesh { samples: 1 }, stamped: true, water: false, haze: false, ..plain() };
     let plain_shot = rig.shot(&mut core, &view, look);
