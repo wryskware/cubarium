@@ -79,7 +79,7 @@ fn publication(tick: u64, animals: &[(&str, u32)], series: &mut CountSeries) {
         tick, sim_elapsed_s: tick as f64, mode: "cycle".into(), day_length_s: day_s,
         day: 1, day_start: 0.0, day_phase: phase, hour: phase * 24.0, time_of_day: String::new(),
         sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 0.0, night: true,
-        year: None, dry_season: false,
+        year: None, dry_season: false, year_days: 0.0, season: None,
     }, &Populations {
         social: Default::default(),
         tick, animals: counts, plants: vec![], vines: VineCount { vines: 0, faces: 0 },
@@ -216,7 +216,7 @@ fn clock_publication(series: &mut CountSeries, tick: u64, mode: &str, day_start:
         tick, sim_elapsed_s: sim_s, mode: mode.into(), day_length_s: day_s,
         day, day_start, day_phase: phase, hour: phase * 24.0, time_of_day: String::new(),
         sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 1.0, night: false,
-        year: None, dry_season: false,
+        year: None, dry_season: false, year_days: 0.0, season: None,
     }, &Populations {
         social: Default::default(),
         tick, animals: vec![], plants: vec![], vines: VineCount { vines: 0, faces: 0 },

@@ -584,6 +584,19 @@ impl CubariumSession {
         to_variant(&serde_json::to_value(self.session.status()).unwrap_or(Value::Null))
     }
 
+    /// TOP-BAR: what the loop's ticks cost, for the dev panel: `stepped` (ticks stepped over
+    /// the session) and `step_ns` (nanoseconds spent stepping them, over the session; a
+    /// reader differences both over its own span for the mean), and `worst_ms`, the slowest
+    /// tick since the last call (taken: call it from one reader only). Never waits on the loop.
+    #[func]
+    fn tick_costs(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        put(&mut d, "stepped", self.session.status().stepped as i64);
+        put(&mut d, "step_ns", self.session.loop_stages().get(cubarium_session::LoopStage::Step) as i64);
+        put(&mut d, "worst_ms", self.session.take_step_peak_ms());
+        d
+    }
+
     /// A query over the latest published snapshot (`summary`, `clock`, `environment`,
     /// `populations`, `run`, `animals`, `animal` {id}, `history` {since}, `vitals` {since
     /// minute}, `species`, `status`, `candidates`, `saves` {dir}). On a refusal:

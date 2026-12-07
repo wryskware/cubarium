@@ -10,6 +10,7 @@ const Brush := preload("res://ui/colony/colony_brush.gd")
 const Log := preload("res://ui/colony/colony_log.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const HudScene := preload("res://ui/colony/colony_hud.tscn")
+const TopBarScene := preload("res://ui/top_bar.tscn")
 const DIRS := ["res://tests/colony_fixtures/"]
 ## Keys a paint payload may carry or leave out (`priority` is optional, `instant` dev-only).
 const OPTIONAL := ["priority", "instant"]
@@ -517,25 +518,38 @@ func test_hud_one_line_per_edit() -> void:
 	hud.queue_free()
 
 
-## In colony mode Paused is the HUD clock's (round 5 option F puts it in the clock frame; main.gd
-## hides its own badge there): it shows while the session is paused, and the clock frame touches
-## neither the tools (the dev menu open or not) nor the rail.
+## TOP-BAR: Paused is the shell's top bar's (the clock frame the HUD once had; main.gd hides its
+## own badge while the bar shows): it shows while the session is paused, and the bar touches
+## neither the tools (the dev menu open or not) nor the rail, which the HUD lays out under it.
 func check_clock_paused(hud) -> void:
-	# The app's smallest canvas (window_fit.gd), not the headless window's.
+	# The app's smallest canvas (window_fit.gd), not the headless window's: the HUD and the bar
+	# side by side in it, as main.gd's UI holds them.
+	var canvas := Control.new()
+	canvas.size = Vector2(1920, 1080)
+	root.add_child(canvas)
+	hud.reparent(canvas)
 	hud.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	hud.size = Vector2(1920, 1080)
+	var bar = TopBarScene.instantiate()
+	canvas.add_child(bar)
+	bar.setup(hud.session)
+	bar.visible = true
+	hud.set_top_bar(bar)
 	for dev_open in [false, true]:
 		hud.dev_menu.visible = dev_open
 		await process_frame
 		await process_frame
-		var paused: Control = hud.clock.get_node("Margin/Row/Paused")
-		var r: Rect2 = hud.clock.get_global_rect()
+		var paused: Control = bar.get_node("Margin/Lines/Row/Paused")
+		var r: Rect2 = bar.get_global_rect()
 		check(paused.is_visible_in_tree(), "clock: Paused shows while the session is paused")
 		check(not r.intersects(hud.tools.get_global_rect()) and not r.intersects(hud.dev_menu.get_global_rect()),
 			"clock: clear of the tools, dev menu %s (%s vs %s)" % [dev_open, r, hud.tools.get_global_rect()])
 		check(not hud.rail.visible or not r.intersects(hud.rail.get_global_rect()),
 			"clock: clear of the rail (%s vs %s)" % [r, hud.rail.get_global_rect()])
 	hud.dev_menu.visible = false
+	hud.set_top_bar(null)
+	hud.reparent(root)
+	canvas.queue_free()
 
 
 # --- helpers ---------------------------------------------------------------------------------

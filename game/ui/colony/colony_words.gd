@@ -201,6 +201,23 @@ const TABLE := {
 	"fear": "F",
 	"page": "Page",
 }
+## TOP-BAR: the shell's top bar (ui/top_bar.gd), over every world: the day and time, the speed
+## buttons, and the dev panel's Full weather line. Interim words: Wrysk sets the real ones.
+const BAR := {
+	"pause": "Pause",
+	"speed": "{x}×",
+	"paused": "Paused",
+	"season_before_first": "Wet, before the first dry season · day {in} of {long}",
+	"season_dry": "Dry season {n} · day {in} of {long}",
+	"season_wet": "Wet season {n} · day {in} of {long}",
+	"season_off": "No dry seasons",
+	"year": "Year {n} · day {day} of {long}",
+	"rain_clear": "Clear",
+	"rain": "{rain} {mm} mm/h",
+	"air": "{t} °C · RH {rh} %",
+	"sky": "Cloud {cloud} % · fog {fog} %",
+	"front": "Cold front −{c} °C",
+}
 const HUD := {
 	"brush": "Brush",
 	"brush_armed": "Brush on",
