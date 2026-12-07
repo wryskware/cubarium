@@ -116,7 +116,9 @@ fn meet_config(sight_m: f64) -> FaunaConfig {
     t.resolve_meat = 0.0;
     t.resolve_ally = 1.0;
     t.resolve_old = 0.0;
-    t.resolve_wound_half = 0.0;
+    // The wound term off by a valid value (the knob's range is (0, inf)): 0.5^(wound / 1e9)
+    // reads 1 for any wound these scenes give. Rule 1's scene sets its own half.
+    t.resolve_wound_half = 1e9;
     t.rival_factor = 0.0;
     t.rival_keep_s = 1.0;
     t.yield_keep_off_s = 60.0;
@@ -611,7 +613,10 @@ struct Call {
     own_there: bool,
     /// A stranger's fresh mark on the cell it stands on.
     stranger_here: bool,
-    /// Its own dependent pup stands at the call's place, in its senses.
+    /// Its own dependent pup stands at the call's place, in its senses. The pup is old enough
+    /// to travel (`pup_travel_age_fraction` of `independence_age_s`, still dependent): a mother
+    /// of a pup under the travel age is nursing and holds the den (BONDS-STAY,
+    /// `crate::pack::holds_den`), a rule that keeps it off the search walk whatever the call.
     pup_there: bool,
 }
 
@@ -649,7 +654,14 @@ fn call_sample(case: Call, howl: bool) -> ((Actions, &'static str), (f64, f64), 
     let mut tracks = Vec::new();
     if case.pup_there {
         let p = introduce(&mut f, &w, CH, StartingStores { body: 0.3, reserve: 0.5 });
+        let pk = f.config.founder(CH).pack.expect("the Veilhound's pack table");
+        // Past the travel age by a second, under independence (the default fraction is 0.5).
+        let travel_s = pk.pup_travel_age_fraction * pk.independence_age_s + 1.0;
+        assert!(travel_s < pk.independence_age_s, "fixture: a travelling pup is still dependent");
+        animal_mut(&mut f, p).age_ticks = ticks(travel_s);
         make_dependent(&mut f, p, h);
+        assert!(crate::pack::tactics::pup_travels(&pk, &animal(&f, p)), "fixture: the pup travels");
+        assert!(!crate::pack::holds_den(&f, &animal(&f, h)), "fixture: its mother does not hold the den");
         place(&mut f, p, to.0, to.1, WEST);
         drive(&mut f, p, 0.0, false);
         assert!(crate::social::dependent(f.config(), &animal(&f, p)), "fixture: a dependent pup");
