@@ -55,10 +55,7 @@ stamp="$wt/.merge-checks-built"
 
 build() {
     if [[ $mode == worktree ]]; then
-        # Generated, uncommitted inputs the app reads: the fine models, the rig and the fonts.
-        for d in fine-voxel-2026-10-23/models frondgrazer-rig-2026-10-24/rig; do
-            [[ -d art/gen/runs/$d ]] || { mkdir -p "art/gen/runs/$(dirname "$d")"; cp -a --reflink=auto "$main/art/gen/runs/$d" "art/gen/runs/$d"; }
-        done
+        # Uncommitted inputs the app reads: the fonts (the models and rigs are tracked in assets/).
         mkdir -p game/fonts
         for f in "$main"/game/fonts/*.ttf; do [[ -e game/fonts/$(basename "$f") ]] || cp "$f" game/fonts/; done
         rm -f "$stamp"

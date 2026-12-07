@@ -22,6 +22,8 @@ use crate::wgpu_backend::Gpu;
 mod plant_dispatch;
 mod temporal;
 mod vine_detail;
+/// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
+mod vine_sides_indep;
 mod image_aa;
 mod taa_independent;
 mod plant_face_coverage;

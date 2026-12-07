@@ -329,7 +329,7 @@ fungal_half_life_s = 300.0
 
 [render.buildings]
 enabled = true
-models_dir = "art/gen/runs/building-models/models"
+models_dir = "assets/building-models"
 store = "store-tech-a"      # store-tech-a, store-wood-a, store-stone-a
 workbench = "bench-tech-a"  # bench-tech-a, bench-wood-a, bench-stone-a
 rack = "rack-tech-a"        # rack-tech-a, rack-wood-a, rack-stone-a, rack-wood-b

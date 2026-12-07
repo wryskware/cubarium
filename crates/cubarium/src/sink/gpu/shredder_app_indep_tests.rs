@@ -14,8 +14,8 @@
 //!   counts and chains: each species reaches its own; a broken entry stays local; replacing
 //!   the table matches starting with it; LIVE draws the frondgrazer's mesh alone.
 //!
-//! Rigs are written here (tiny synthetic ones), so nothing depends on the main checkout's
-//! ignored `art/gen/runs/` folders and nothing pins a tuned default.
+//! Rigs are written here (tiny synthetic ones), so nothing depends on the shipped rigs in
+//! `assets/fine-rigs/` and nothing pins a tuned default.
 use super::*;
 use crate::sink::gpu::voxel::warm::Deadline;
 use crate::sink::gpu::voxel::{FineAnimal, FineRigged, fine_animals, pose_fine_animals};

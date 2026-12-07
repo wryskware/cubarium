@@ -74,6 +74,8 @@ pub mod sparse;
 /// R3-PACKER-TESTS: the sparse grid against a dense `Vec` model.
 #[cfg(test)]
 mod sparse_model_tests;
+#[cfg(test)]
+mod assets_home_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
@@ -561,12 +563,12 @@ impl WaterConfig {
 /// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
 /// detail = "normal" # normal_px (4) or fine_px (2): pixels a fine voxel at 1080 rows, scaled
 ///                   # with the frame's height (8 or 4 at 4K)
-/// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
-/// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
+/// models_dir = "assets/fine-models"
+/// rig_dir = "assets/fine-rigs/frondgrazer"  # the frondgrazer's rig ("": static)
 /// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
 /// [render.buildings]  # MODELS-WORLD: the colony's buildings as fine models (`buildings`)
 /// enabled = true
-/// models_dir = "art/gen/runs/building-models/models"  # scripts/make-building-models.sh
+/// models_dir = "assets/building-models"  # tracked; scripts/make-building-models.sh remakes them
 /// store = "store-tech-a"   # each subject's candidate (info.json's names); working defaults
 /// workbench = "bench-tech-a"
 /// rack = "rack-tech-a"

@@ -5999,6 +5999,11 @@ mod present_pace_independent;
 #[path = "hosted_live_option_indep_tests.rs"]
 mod hosted_live_option_indep_tests;
 
+/// PIC-TESTS: the hardware sun's pending flag in both feature sets (no GPU).
+#[cfg(test)]
+#[path = "hosted_sun_pending_indep_tests.rs"]
+mod hosted_sun_pending_indep_tests;
+
 #[cfg(test)]
 mod core_wait_tests {
     use super::{CORE_WAIT_AGAIN, CORE_WAIT_NOTE, CoreWait};

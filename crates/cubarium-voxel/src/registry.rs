@@ -1771,7 +1771,8 @@ pub struct FineConfig {
     pub normal_px: f32,
     /// `fine` detail: the same, smaller.
     pub fine_px: f32,
-    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    /// The folder of the fine plant model (`bloomcrown.fvx`), relative to the checkout's root:
+    /// a tracked game folder (`assets/fine-models`).
     pub models_dir: std::path::PathBuf,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
@@ -1812,7 +1813,7 @@ impl Default for FineConfig {
             detail: FineDetail::Normal,
             normal_px: 4.0,
             fine_px: 2.0,
-            models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            models_dir: "assets/fine-models".into(),
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -1839,7 +1840,8 @@ impl Default for FineConfig {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FineRig {
-    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root.
+    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root (the
+    /// shipped rigs are tracked game files under `assets/fine-rigs/`).
     pub dir: std::path::PathBuf,
     /// Fine voxels a world voxel along an edge at the finest level (a power of two).
     pub per_world: u32,
@@ -1930,7 +1932,7 @@ impl Default for FineRig {
 impl FineRig {
     /// The frondgrazer's entry (FINE-SKIN-APP's rig, as it drew before entries existed).
     pub fn frondgrazer() -> FineRig {
-        FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
+        FineRig { dir: "assets/fine-rigs/frondgrazer".into(), ..FineRig::default() }
     }
 
     /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
@@ -1952,7 +1954,7 @@ impl FineRig {
     ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
+            dir: "assets/fine-rigs/littershredder".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -1986,7 +1988,7 @@ impl FineRig {
     ///   the row of its own nectar pigment.
     pub fn bellwing() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/bellwing-rig-2026-12-06-perch/rig".into(),
+            dir: "assets/fine-rigs/bellwing".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -2024,7 +2026,7 @@ impl FineRig {
     ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
     pub fn veilhound() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/veilhound-rig-2026-12-06/young/rig".into(),
+            dir: "assets/fine-rigs/veilhound/young".into(),
             per_world: 16,
             scale: 1.0,
             levels: 5,
@@ -2043,7 +2045,7 @@ impl FineRig {
             asleep_clip: "asleep".into(),
             upright_clip: "upright".into(),
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
-            old_dir: "art/gen/runs/veilhound-rig-2026-12-06/old/rig".into(),
+            old_dir: "assets/fine-rigs/veilhound/old".into(),
             old_at: 0.6,
         }
     }
@@ -2593,6 +2595,32 @@ mod shade_cap_tests {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod assets_home_tests {
+    use super::*;
+
+    /// ASSETS-HOME (Wrysk 2026-12-07: "make a rule that game is not allowed to import anything
+    /// from art/"): every folder the fine pass reads by default is a game folder under
+    /// `assets/`, never one with an `art` component. The full walk (every shipped config, the
+    /// folders loading) is `cubarium::voxel::assets_home_tests`.
+    #[test]
+    fn the_fine_defaults_read_from_assets_never_from_art() {
+        let c = FineConfig::default();
+        let mut paths = vec![("render.fine.models_dir".to_string(), c.models_dir.clone())];
+        for (name, r) in c.rig_entries() {
+            paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
+            if !r.old_dir.as_os_str().is_empty() {
+                paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            }
+        }
+        assert!(paths.len() >= 2, "the defaults name a model folder and at least one rig");
+        for (key, p) in paths {
+            assert!(!p.components().any(|c| c.as_os_str() == "art"), "{key} {} reads from art/", p.display());
+            assert!(p.starts_with("assets"), "{key} {} is not a game folder under assets/", p.display());
         }
     }
 }

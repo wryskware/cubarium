@@ -150,7 +150,7 @@ root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 
 # shared target's cargo units); a task that builds in a tree needs tree_disk_gb free there (a cold debug
 # build of the workspace into the shared target), any other min_free_gb, or the host is skipped.
 # /build here is 932 GB, mostly labd's (2026-12-07: 37 GB used). The old root held a 251 GB target.
-disk_budget_gb = 600
+disk_budget_gb = 800   # the whole /build drive (932 GB) less room for worker mirrors; Wrysk 12-07: no budget on /build
 tree_disk_gb = 40
 min_free_gb = 5
 python = "python3"
@@ -186,7 +186,7 @@ external_load = true
 launcher = "auto"           # setsid until linger is enabled there
 root = "~/cubarium-train/lab"   # labd writes only here
 # Disk (LAB-PRUNE; see eidolon): /home is 950 GB, 126 GB used (2026-12-07; labd's target 89 GB, artifacts 23).
-disk_budget_gb = 400
+disk_budget_gb = 700   # the drive is 950 GB, shared with the system; Wrysk 12-07: no budget on /build
 tree_disk_gb = 40
 min_free_gb = 5
 python = "python3"
@@ -224,7 +224,7 @@ root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 
 # Disk (LAB-PRUNE; see eidolon): /build is 477 GB and also holds worker slot mirrors (/build/targets,
 # /build/cubarium-worktrees: 13 GB on 2026-12-07). The old root's real footprint was ~90 GB on btrfs
 # (its target 118 GB apparent; trees 214 GB apparent but mostly reflinks of one another).
-disk_budget_gb = 250
+disk_budget_gb = 400   # the whole /build drive (477 GB) less room for worker mirrors; Wrysk 12-07: no budget on /build
 tree_disk_gb = 40
 min_free_gb = 5
 python = "python3"

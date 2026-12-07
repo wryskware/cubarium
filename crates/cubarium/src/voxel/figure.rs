@@ -3683,6 +3683,16 @@ mod rig_states_tests;
 #[path = "figure_par_tests.rs"]
 mod figure_par_tests;
 
+/// PIC-TESTS: the independent pass on the keep by on-screen size (POSE-FAR).
+#[cfg(test)]
+#[path = "figure_keep_indep_tests.rs"]
+mod figure_keep_indep_tests;
+
+/// PIC-TESTS: the independent pass on the parallel walk (POSE-PAR).
+#[cfg(test)]
+#[path = "figure_par_indep_tests.rs"]
+mod figure_par_indep_tests;
+
 #[cfg(test)]
 mod action_reach_tests {
     use super::*;

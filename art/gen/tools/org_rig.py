@@ -4,6 +4,7 @@ weights and clips, as a normal skinned glTF and the engine's FRIG1 folder (stage
 frondgrazer's route). No Blender, no GPU, no window: the fine model's own voxels are the mesh.
 
     org_rig.py NAME [--seed A] [--run DIR] [--out DIR] [--plain walk=a,cropping=a] [--no-today]
+               [--install assets/fine-rigs/NAME]
 
 NAME is a row of ORGANISMS. Reads RUN/NAME/models/NAME-seedX.fvx (stage 1's fine model: its
 voxels, the art's colours) and writes into OUT (default: the main checkout's
@@ -18,6 +19,11 @@ art/gen/runs/NAME-rig):
                     a cell), for drawing the two side by side (`org_rig_sheets.py`)
   report.json       what was measured (grooves, limbs), the bones, each clip's checks (bones
                     keep their length, planted feet, how far neighbouring voxels pull apart)
+
+The game loads nothing from art/ (AGENTS.md): a picked rig is installed into its tracked game
+folder, `--install assets/fine-rigs/NAME` (the littershredder: `assets/fine-rigs/littershredder`,
+`FineRig::littershredder()`), which copies rig/'s rig.json and the files it names there; the
+commit that changes the rig carries that folder.
 
 How, in order (every step is measured from the model; nothing is placed by hand):
 1. **A sealed body.** Stage 1's model is a shell with holes; the body used for weights is
@@ -1154,6 +1160,7 @@ def main():
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--plain", default="", help="which reading takes each clip's plain name: walk=a,cropping=b")
     ap.add_argument("--no-today", action="store_true")
+    ap.add_argument("--install", type=pathlib.Path, help="copy the FRIG1 folder (rig.json and the files it names) into this game folder, e.g. assets/fine-rigs/NAME")
     ap.add_argument("--measure", action="store_true", help="stop after the skeleton: print what was measured")
     a = ap.parse_args()
     need_scipy()
@@ -1216,6 +1223,25 @@ def main():
                         "validated": validate(out / "today", len(doc["bones"]))}
     (out / "report.json").write_text(json.dumps(rep, indent=1) + "\n")
     log(f"wrote {out}")
+    if a.install:
+        install_frig(out / "rig", a.install)
+
+
+def install_frig(src: pathlib.Path, dest: pathlib.Path):
+    """Copy a FRIG1 folder's rig.json and the files it names (meshes, clips, tints.json when
+    present) into the game folder `dest`, replacing what was there."""
+    import shutil
+    doc = json.loads((src / "rig.json").read_text())
+    names = ["rig.json"] + [x["file"] for x in doc.get("meshes", []) + doc.get("clips", [])]
+    names += [n for n in ("tints.json",) if (src / n).exists()]
+    dest = dest.resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    for old in dest.iterdir():
+        if old.is_file():
+            old.unlink()
+    for n in names:
+        shutil.copy2(src / n, dest / n)
+    log(f"installed {len(names)} files into {dest}")
 
 
 if __name__ == "__main__":
