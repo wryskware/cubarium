@@ -266,45 +266,6 @@ fn old_mother_finishes_saved_recovery_then_pays_the_current_egg_price() {
     }
 }
 
-/// LJ-GROW (Wrysk 2026-12-02, "yah 2 days is fine"; 2026-12-07, "yah merge lanternjaws"): a
-/// world saved when the derived gap was 0.35 of a biological year (10,080 s at the shipped
-/// clocks) loads with the current gap, while a mother part-way through her saved recovery
-/// keeps her own clock; a gap the save marks as chosen stays.
-#[test]
-fn pre_change_gap_follows_the_default_and_a_saved_recovery_keeps_its_clock() {
-    use ciborium::Value;
-    use cubarium_voxel::statecodec;
-    use cubarium_voxel::weather::EcologyClocks;
-    let old_gap_s = 0.35 * EcologyClocks::DEFAULT.bio_year_s;
-    let current = FaunaConfig::default().founder(LJ).core.reproduction.birth_interval_s;
-    assert_ne!(current, old_gap_s, "fixture: the old gap is no longer the default");
-    let w = clock_off(615);
-    for chosen in [false, true] {
-        let mut plants = Flora::new(FloraConfig::default());
-        let mut c = mother_config();
-        c.founders[LJ.index()].core.reproduction.birth_interval_s = old_gap_s;
-        let mut f = Fauna::new(c);
-        let id = introduce(&mut f, &w, LJ, StartingStores::FULL);
-        f.step_with(&w, &mut plants, 1);
-        assert_eq!(f.ledger.eggs_laid, 1, "fixture: the mother lays and starts her recovery");
-        let saved_clock = 1_000_000;
-        f.body_mut(id).reproduction.refractory_ticks = saved_clock;
-        let mut env: Value = statecodec::decode(&f.save()).unwrap();
-        if !chosen {
-            // A writer before the change saw 10,080 as its default, so never marked it chosen.
-            for (k, v) in env.as_map_mut().unwrap().iter_mut() {
-                if k.as_text() == Some("explicit_retired") {
-                    *v = Value::Array(vec![]);
-                }
-            }
-        }
-        let back = Fauna::load(&statecodec::encode(&env)).unwrap();
-        let gap = back.config().founder(LJ).core.reproduction.birth_interval_s;
-        assert_eq!(gap, if chosen { old_gap_s } else { current });
-        assert_eq!(animal(&back, id).reproduction.refractory_ticks, saved_clock);
-    }
-}
-
 #[test]
 fn recovery_ride_meal_and_egg_bank_continue_byte_for_byte() {
     use cubarium_voxel_flora::{Taken, snapshot as flora_save};

@@ -3591,7 +3591,7 @@ fauna.founders.lanternjaw.core.maintenance_per_s	0.000016983695652173917
 fauna.founders.lanternjaw.core.n_pool_cap	0.05
 fauna.founders.lanternjaw.core.n_pool_half_life_s	900.0
 fauna.founders.lanternjaw.core.n_tissue	0.035
-fauna.founders.lanternjaw.core.reproduction.birth_interval_s	1440.0
+fauna.founders.lanternjaw.core.reproduction.birth_interval_s	10080.0
 fauna.founders.lanternjaw.core.reproduction.breeding_after_dry_days	0.0
 fauna.founders.lanternjaw.core.reproduction.breeding_phase	0.0
 fauna.founders.lanternjaw.core.reproduction.breeding_window	0.0

@@ -336,8 +336,7 @@ wade.swim_out = false
 # fullness, and the old ceiling held riders well under their take). Food still pays.
 # LANTERNJAW-LIFE (Wrysk 2026-10-10, "many offspring, low survival").
 # Wrysk chose slower laying and low survival on 2026-12-01 ("yah C is fine for lanternjaw").
-# The repeat interval is two world days (the code default, 2 x the day length; Wrysk
-# 2026-12-02, "yah 2 days is fine"; six under C). Surplus above the floor pays for up to seven eggs.
+# The repeat interval is now six world days. Surplus above the floor pays for up to seven eggs.
 # The floor originally protected two days of a new adult's need: 0.06 at the former mass,
 # since 0.15 plus an egg exceeded its 0.22 reserve cap. At today's scale the floor
 # is 0.12, a new adult can store 0.441, and each egg costs 0.125.

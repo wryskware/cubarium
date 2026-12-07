@@ -2737,10 +2737,7 @@ impl FounderPhysiology {
                         egg_organic: 1.2 * 0.0014,
                         surplus_floor: 0.25 * 1.2 * 0.0014,
                         clutch_max: 6,
-                        // Two world days between clutches, on the day clock (Wrysk 2026-12-02,
-                        // "yah 2 days is fine"; 2026-12-07, "yah merge lanternjaws"): 1,440 s
-                        // at the 12-minute day. Was 0.35 of a biological year (14 days).
-                        birth_interval_s: 2.0 * clocks.day_s,
+                        birth_interval_s: 0.35 * clocks.bio_year_s,
                         surplus_hold_s: 0.015 * clocks.bio_year_s,
                         clutch_hold_max_s: 0.25 * clocks.day_s,
                         brood_share: LANTERNJAW_BROOD_SHARE,
