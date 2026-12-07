@@ -206,12 +206,68 @@ fn shared_front_voxel_is_the_existing_plain_cell_including_its_accent() {
 
 #[test]
 fn the_ball_mask_preserves_undrawn_child_weights() {
-    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bell)]);
+    // FRUIT-BUNCH: a leaf cell (an accent is held to its fill: the test below).
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Leaf)]);
     assert_eq!(quarter.grid.cover, vec![1.0 / 8.0]);
     assert_eq!(quarter.drawn, vec![true]);
     assert_eq!(half.grid.cover, vec![1.0 / 64.0]);
-    assert_eq!(half.grid.colour, vec![Tone::Bell as u16]);
+    assert_eq!(half.grid.colour, vec![Tone::Leaf as u16]);
     assert_eq!(half.drawn, vec![false]);
+}
+
+/// **FRUIT-BUNCH: a coarser level keeps a bead block about its size.** A 4 × 4 × 4 block of
+/// beads one finest cell off the quarter grid spans 3 × 3 × 3 quarter cells, each filled
+/// 1/2 or 1 along each axis: the ball rule alone draws all 27 (3.4 times its volume), held to
+/// half full only the 7 with at most one half axis (56 finest cells of its 64). On the half
+/// grid one finest cell off it fills one half cell 27/64 and the rest at most 9/64: one cell.
+/// A lone bead is gone at both. A leaf block is drawn by the ball alone: all 27 quarter
+/// cells, and the 4 half cells with at most one axis on the cell whose only finest row there
+/// (4) is an outer one.
+#[test]
+fn a_coarse_level_keeps_a_bead_block_about_its_size() {
+    let block = |tone: Tone| -> Vec<(Cell, Tone)> {
+        (1..5).flat_map(|x| (1..5).flat_map(move |y| (1..5).map(move |z| ([x, y, z], tone)))).collect()
+    };
+    let drawn = |l: &VineLevel| l.drawn.iter().filter(|&&d| d).count();
+    let [_, quarter, half] = levels(block(Tone::Bead));
+    assert_eq!(drawn(&quarter), 7, "quarter level: the cells at least half full");
+    assert_eq!(drawn(&half), 1, "half level: the one cell a quarter full");
+    let [_, quarter, half] = levels(block(Tone::Leaf));
+    assert_eq!((drawn(&quarter), drawn(&half)), (27, 4), "leaves keep the ball rule");
+    let [_, quarter, half] = levels([([0, 0, 0], Tone::Bead)]);
+    assert_eq!((drawn(&quarter), drawn(&half)), (0, 0), "a lone bead is too small for a coarse cell");
+}
+
+/// **FRUIT-BUNCH: a bunch is drawn on the face that holds one, and nowhere else.** A patch of
+/// faces, one in fruit and one in flower, the rest bare: every bead is the fruiting face's and
+/// every bell the flowering face's; with every face bare there are none.
+#[test]
+fn a_bunch_is_drawn_where_the_sim_holds_one() {
+    let w = config();
+    // A wall of 4 × 4 faces looking along +z at z = 5.
+    let mut faces: Vec<_> = (4..8)
+        .flat_map(|x| (3..7).map(move |y| {
+            let mut f = face(x, 5, FaceDir::PosZ);
+            f.draw.face = Face::new(x, y, 5, FaceDir::PosZ);
+            f
+        }))
+        .collect();
+    let solid = |p: Cell| p[2] <= 5;
+    let bare = Wall::new(&w, faces.clone()).cubes(&Look::default(), solid);
+    assert!(!bare.values().any(|v| v.1.is_accent()), "bare faces: no bunch");
+    faces[5].draw.spur = SpurPhase::Fruit;
+    faces[10].draw.spur = SpurPhase::Flower;
+    let (fruit, flower) = (faces[5].draw.face, faces[10].draw.face);
+    let cubes = Wall::new(&w, faces).cubes(&Look::default(), solid);
+    assert!(cubes.values().any(|v| v.1 == Tone::Bead), "the fruiting face draws beads");
+    assert!(cubes.values().any(|v| v.1 == Tone::Bell), "the flowering face draws bells");
+    for (p, (f, tone)) in &cubes {
+        match tone {
+            Tone::Bead => assert_eq!(*f, fruit, "bead at {p:?} is the fruiting face's"),
+            Tone::Bell => assert_eq!(*f, flower, "bell at {p:?} is the flowering face's"),
+            _ => {}
+        }
+    }
 }
 
 #[test]

@@ -360,10 +360,28 @@ pub(super) fn clumps(
     }
 }
 
+/// **FRUIT-BUNCH: one bunch on the face** (Wrysk 2026-12-07 chose layout 3, "fewer and
+/// bigger"): two spurs at twice the size round a point of the face, both in its phase, each
+/// with its own shape. The sim hangs a bunch only on its bunch faces, so this is drawn only
+/// where it holds one ([`accent`] draws nothing bare or spent).
+pub(super) fn bunch(w: &Wall<'_>, input: Input, surface: &Layer, solid: &impl Fn(Cell) -> bool, out: &mut Layer) {
+    let s = seed(input);
+    let h = hash(&[s, 91]);
+    let centre = [(h % 8) as i32, ((h >> 12) % 8) as i32];
+    for k in 0..2 {
+        let hk = hash(&[s, k, 92]);
+        let at = [(centre[0] + (hk % 9) as i32 - 4).clamp(0, 7), (centre[1] + ((hk >> 10) % 9) as i32 - 4).clamp(0, 7)];
+        let mut one = input;
+        one.draw.owner = one.draw.owner.wrapping_add(k as u64 * 7919);
+        accent(w, one, at, 2, surface, solid, out);
+    }
+}
+
 pub(super) fn accent(
     w: &Wall<'_>,
     input: Input,
     [i, j]: UV,
+    scale: i32,
     surface: &Layer,
     solid: &impl Fn(Cell) -> bool,
     out: &mut Layer,
@@ -406,13 +424,20 @@ pub(super) fn accent(
     for n in top(i, j) + 1..k {
         write(cell(f, 8, [i, j], n), Tone::Runner);
     }
-    let mut put = |a, h, o, tone| {
-        let p = if under {
-            cell(f, 8, [i + a, j + o], k + h)
-        } else {
-            cell(f, 8, [i + a, j - h], k + o)
-        };
-        write(p, tone);
+    let mut put = |a: i32, h: i32, o: i32, tone| {
+        for da in 0..scale {
+            for dh in 0..scale {
+                for dz in 0..scale {
+                    let (a, h, o) = (a * scale + da, h * scale + dh, o * scale + dz);
+                    let p = if under {
+                        cell(f, 8, [i + a, j + o], k + h)
+                    } else {
+                        cell(f, 8, [i + a, j - h], k + o)
+                    };
+                    write(p, tone);
+                }
+            }
+        }
     };
     let hs = hash(&[seed(input), 41]);
     put(0, 0, 0, Tone::Runner);
