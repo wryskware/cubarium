@@ -364,7 +364,7 @@ fn vine_rows() -> Vec<Row> {
             .scale(area).evolve().grade("C"),
         r("spread_hold", "multiples of spur_reserve_min per face", nonneg, "reserve kept back from spreading and sisters for flowering; 0 spends it all")
             .search(0.0, 6.0),
-        r("spur_share", "fraction of covered faces", Range::fraction(), "long-run share of faces carrying a flower or fruit at once; each face rests a random (exponential) time between cycles")
+        r("spur_share", "fraction of covered faces", Range::fraction(), "long-run share of bunches carrying a flower or fruit at once (FRUIT-BUNCH: of a bloom's bunches; with blooms off, of faces); each rests a random (exponential) time between cycles")
             .search(0.02, 0.5),
         r("bud_s", "s", nonneg, "bud phase").evolve().grade("C"),
         r("flower_s", "s", nonneg, "flower phase").evolve().grade("C"),

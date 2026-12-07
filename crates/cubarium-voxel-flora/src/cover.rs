@@ -1801,7 +1801,9 @@ pub struct VineConfig {
     /// fruit and spent. The rest's mean is what makes this share:
     /// `(flower_s + fruit_s) / spur_share` is a face's mean cycle ([`VineConfig::spur_cycle_s`]),
     /// never shorter than the four phases back to back (1 or more: no rest at all). 0
-    /// never flowers.
+    /// never flowers. FRUIT-BUNCH: with blooms on only a bloom's bunches cycle
+    /// ([`VineConfig::bunch_square`]), each for its share of the bloom's faces, so this is the
+    /// share of bunches in flower or fruit; a bloom's nectar and fruit are unchanged.
     pub spur_share: f64,
     /// Phase lengths, seconds.
     pub bud_s: f64,
