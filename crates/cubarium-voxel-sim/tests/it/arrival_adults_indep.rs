@@ -61,7 +61,12 @@ fn set_prey(cfg: &mut FaunaConfig, q: Founder, birth_frac: f64, k: u32) {
     let bm = p.core.body_max;
     p.core.body_min = 0.05 * bm;
     p.core.birth_body = birth_frac * bm;
+    // A valid config: an egg or a newborn package must build a body of the new floor. The
+    // hunter's yield counts adults' young and carcasses (`body_max`), never these costs.
+    let floor = p.core.body_min;
+    p.core.birth_cost = p.core.birth_cost.max(floor);
     let r = &mut p.core.reproduction;
+    r.egg_organic = r.egg_organic.max(floor);
     r.breeds = true;
     r.litters_per_year = LITTERS;
     r.young_per_birth = k;
