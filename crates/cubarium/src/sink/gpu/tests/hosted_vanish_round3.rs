@@ -492,16 +492,12 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     // failure too: a device kept past the test crashed or hung its exit in the driver.
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(true, false);
-    // The close fine model is the subject: without the models (they live in the main
-    // checkout's ignored art/gen/runs/, and the merge checks' lab slots lack them) the
-    // renderer draws the bloomcrown without it, fine on and off are the same picture, and
-    // nothing here can be checked (EDITOR-VANISH-FIX5: that, not load, failed this test in
-    // the device suite). Skipped as `turning_the_animals_fine_drawing_on_or_off_..` is.
+    // The close fine model is the subject: without it the renderer draws the bloomcrown
+    // without it, fine on and off are the same picture, and nothing here can be checked
+    // (EDITOR-VANISH-FIX5). It is a tracked game file (assets/fine-models), so a missing one
+    // is a failure, not a skip.
     let models = crate::manifest_dir().join("../..").join(&d.host.shared.cfg.render.fine.models_dir);
-    if !models.join("bloomcrown.fvx").exists() {
-        eprintln!("skipped: no fine bloomcrown model in {} (copy or link them there)", models.display());
-        return;
-    }
+    assert!(models.join("bloomcrown.fvx").exists(), "no fine bloomcrown model in {} (a tracked game file)", models.display());
     let mut live = plot(false);
     ripe(&mut live, 10);
     let cam = CoreCamera::orthographic([10.5, 4.0, 5.5], 0.0, 22.0, 7.0);

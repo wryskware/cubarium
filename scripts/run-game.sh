@@ -41,9 +41,6 @@ cpus=${CUBARIUM_CPUS-$cpus}
 # __GL_SHADER_DISK_CACHE_PATH is kept.
 export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/cubarium/nvidia}"
 mkdir -p -- "$__GL_SHADER_DISK_CACHE_PATH"
-# MODELS-WORLD: the colony's building models, made when missing or older than their sources.
-"$repo_dir/scripts/make-building-models.sh" \
-    || echo "warning: the building models were not made; buildings keep today's picture" >&2
 # The played game runs under the process name "cubarium-game" (a link to Godot), so priority
 # rules and process lists can tell it from headless Godot jobs and from the `cubarium` sim
 # binary (config/ananicy/90-cubarium-game.rules). An agent's run keeps Godot's own name.
