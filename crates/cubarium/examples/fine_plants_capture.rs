@@ -3,7 +3,7 @@
 //! `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! fine_plants_capture films|cost|models|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]
+//! fine_plants_capture films|cost|models|quads|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]
 //! ```
 //!
 //! Each world is flat and small, its volume composed on the GPU from the encoder's lists as the
@@ -22,6 +22,8 @@
 //! - `cost OUT`: a plant-dense patch (the four species on a 3-voxel grid, sizes spread), at
 //!   3840 x 2160: GPU ms (median of 30 after the models are in) with the fine plants on and off,
 //!   at two zooms, and the fine pass's device bytes and plant models' bytes (`cost.txt`).
+//! - `quads OUT`: no GPU; FINE-PLANTS-3: the umbrellafrond's and bloomcrown's largest models, each
+//!   level's faces against the rectangles a greedy mesher would merge them into (`quads.txt`).
 //! - `models OUT`: no GPU; every baked model built once as the app builds it: count, bytes and
 //!   build ms by species (`models.txt`).
 //! - `smoke OUT`: `films` for the glowcap and `cost` at 320 x 180, a few frames.
@@ -657,10 +659,87 @@ fn models(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
+// --- FINE-PLANTS-3: what merged quads would save (measured, not built) -----------------------
+
+/// Rectangles a greedy mesher makes of `faces` (a level's face words): faces of one direction
+/// in one plane, side by side, merged into rectangles; `colour` splits them where the colour pair
+/// changes (else colour is taken to come from a texture).
+fn merged_quads(faces: &[[u32; 2]], colour: bool) -> usize {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut planes: BTreeMap<(u32, u32), BTreeMap<(u32, u32), u32>> = BTreeMap::new();
+    for f in faces {
+        let p = [f[0] & 511, (f[0] >> 9) & 511, (f[0] >> 18) & 511];
+        let dir = (f[0] >> 27) & 7;
+        let a = (dir / 2) as usize;
+        let (u, v) = ([1, 0, 0][a], [2, 2, 1][a]);
+        planes.entry((dir, p[a])).or_default().insert((p[v], p[u]), if colour { f[1] & 4095 } else { 0 });
+    }
+    let mut n = 0;
+    for cells in planes.values() {
+        let mut done: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for (&(v, u), &k) in cells {
+            if done.contains(&(v, u)) {
+                continue;
+            }
+            let same = |done: &BTreeSet<(u32, u32)>, vv: u32, uu: u32| cells.get(&(vv, uu)) == Some(&k) && !done.contains(&(vv, uu));
+            let mut w = 1;
+            while same(&done, v, u + w) {
+                w += 1;
+            }
+            let mut h = 1;
+            while (0..w).all(|i| same(&done, v + h, u + i)) {
+                h += 1;
+            }
+            for dv in 0..h {
+                for du in 0..w {
+                    done.insert((v + dv, u + du));
+                }
+            }
+            n += 1;
+        }
+    }
+    n
+}
+
+fn quads(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let fc = FloraConfig::default();
+    let lib = cubarium::voxel::load_models(cfg).context("the plant models")?;
+    let source = Source::new(&cfg.render.fine.plants_dir, cfg.sim.world.voxel_m, cfg.light.emission);
+    let mut text = String::from("FINE-PLANTS-3: merged quads against today's faces, each species' largest model (most faces), per level (0 finest)\n");
+    for species in [Species::Umbrellafrond, Species::Bloomcrown] {
+        let dir = cfg.render.fine.plants_dir.join(species.name());
+        let thins = lib.plant(species).is_some_and(|m| m.state_count() < 2);
+        let straw = fc.species(species).cured_srgb;
+        let mut best: Option<(usize, String, fine_plants::Built)> = None;
+        for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".fvx") else { continue };
+            let p: Vec<&str> = stem.split('-').collect();
+            ensure!(p.len() == 3, "{name}");
+            let (step, variant, state) = (p[0][1..].parse()?, p[1][1..].parse()?, p[2][1..].parse()?);
+            let b = source.build(&Key::One(Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw, thins }))?;
+            let n = b.model.levels.iter().map(|l| l.faces.len()).sum::<usize>();
+            if best.as_ref().is_none_or(|x| n > x.0) {
+                best = Some((n, stem.to_string(), b));
+            }
+        }
+        let (_, name, b) = best.context("no models")?;
+        text.push_str(&format!("{} {name}:\n  level     faces   quads, split by colour   quads, colour from a texture\n", species.name()));
+        for (k, l) in b.model.levels.iter().enumerate() {
+            let (c, t) = (merged_quads(&l.faces, true), merged_quads(&l.faces, false));
+            let f = l.faces.len().max(1) as f64;
+            text.push_str(&format!("  {k}  {:>12}  {c:>12} ({:>3.0}%)  {t:>12} ({:>3.0}%)\n", l.faces.len(), 100.0 * c as f64 / f, 100.0 * t as f64 / f));
+        }
+    }
+    run.note(&text);
+    std::fs::write(run.out.join("quads.txt"), text)?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_plants_capture films|cost|models|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
+    let usage = "fine_plants_capture films|cost|models|quads|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -709,6 +788,7 @@ fn main() -> Result<()> {
         }
         "cost" => cost(&cfg, &mut run, (3840, 2160), false)?,
         "models" => models(&cfg, &mut run)?,
+        "quads" => quads(&cfg, &mut run)?,
         "smoke" => {
             film(&cfg, &mut run, Species::Glowcap, (320, 270), true, None)?;
             cost(&cfg, &mut run, (320, 180), true)?;
