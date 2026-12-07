@@ -61,6 +61,7 @@ mod vine_wall;
 mod night;
 mod year;
 mod clouds_cost;
+mod cloud_sheet;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -269,6 +270,16 @@ struct Args {
     cost_warm: u32,
     #[arg(long, default_value_t = 72)]
     cost_frames: u32,
+    /// CLOUD-VOXELS: the cloud looks' stills, side by side ([`cloud_sheet`]; needs `--start`):
+    /// `LABEL[:key=value...]` specs over the app's `[render]` defaults.
+    #[arg(long, value_delimiter = ',')]
+    cloud_sheet: Vec<String>,
+    /// CLOUD-VOXELS: time `--cloud-sheet`'s looks (and `sky`) at 4K instead of the stills.
+    #[arg(long)]
+    cloud_sheet_cost: bool,
+    /// CLOUD-VOXELS: per look a real-time clip ([`cloud_sheet::film`]).
+    #[arg(long, value_delimiter = ',')]
+    cloud_sheet_film: Vec<String>,
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -1195,6 +1206,12 @@ fn main() -> Result<()> {
     }
     if args.clouds_cost {
         clouds_cost::cost(&args, &mut live, out, opening, &world_config)?;
+    }
+    if !args.cloud_sheet.is_empty() {
+        cloud_sheet::sheet(&args, &mut live, out, opening, &world_config)?;
+    }
+    if !args.cloud_sheet_film.is_empty() {
+        cloud_sheet::film(&args, &mut live, out, opening, &world_config, &mut clips)?;
     }
     // The config's rock draw, each spec's starting point (so one spec's cap does not carry on).
     let rock_base = live.host.free_look().map(|l| l.rock).unwrap_or_default();
