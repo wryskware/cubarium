@@ -203,7 +203,7 @@ const TABLE := {
 }
 ## TOP-BAR: the shell's top bar (ui/top_bar.gd), over every world: the day and time, the speed
 ## buttons, and the dev panel's Full weather line. Interim words: Wrysk sets the real ones.
-const BAR := {
+const TOP_BAR := {
 	"pause": "Pause",
 	"speed": "{x}×",
 	"paused": "Paused",

@@ -60,12 +60,12 @@ var _pause: BaseButton
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_pause = _add_button(Words.BAR["pause"])
+	_pause = _add_button(Words.TOP_BAR["pause"])
 	_pause.pressed.connect(_on_pause)
 	for x in SPEEDS:
-		var b := _add_button(Words.BAR["speed"].format({"x": _num(x)}))
+		var b := _add_button(Words.TOP_BAR["speed"].format({"x": _num(x)}))
 		b.pressed.connect(set_speed.bind(x))
-	(_row().get_node("Paused") as Label).text = Words.BAR["paused"]
+	(_row().get_node("Paused") as Label).text = Words.TOP_BAR["paused"]
 	_sync_status()
 
 
@@ -184,7 +184,7 @@ func _sync_status() -> void:
 	var odd: Label = row.get_node("Speed")
 	odd.visible = lit < 0 and not st.is_empty()
 	if odd.visible:
-		odd.text = Words.BAR["speed"].format({"x": _num(speed)})
+		odd.text = Words.TOP_BAR["speed"].format({"x": _num(speed)})
 
 
 ## The clock, and with Full weather on the second line.
@@ -220,28 +220,28 @@ static func weather_line(c: Dictionary, e: Dictionary) -> String:
 		var words := {"before_first": "season_before_first", "dry": "season_dry", "wet": "season_wet"}
 		var key: String = words.get(str(season.get("state", "")), "")
 		if key != "":
-			parts.append(Words.BAR[key].format({"n": int(season.get("cycle", 0)) + 1,
+			parts.append(Words.TOP_BAR[key].format({"n": int(season.get("cycle", 0)) + 1,
 				"in": int(floorf(float(season.get("days_in", 0.0)))) + 1,
 				"long": _num(snappedf(float(season.get("days_long", 0.0)), 0.1))}))
 	elif c.has("season"):
-		parts.append(Words.BAR["season_off"])
+		parts.append(Words.TOP_BAR["season_off"])
 	var year = c.get("year")
 	var year_days := float(c.get("year_days", 0.0))
 	if year is Dictionary and year_days > 0.0:
-		parts.append(Words.BAR["year"].format({"n": int(year.get("number", 0)) + 1,
+		parts.append(Words.TOP_BAR["year"].format({"n": int(year.get("number", 0)) + 1,
 			"day": int(floorf(float(year.get("phase", 0.0)) * year_days)) + 1, "long": _num(year_days)}))
 	if e.has("rain"):
 		var rain := str(e.get("rain", "clear"))
-		parts.append(Words.BAR["rain_clear"] if rain == "clear" else Words.BAR["rain"].format(
+		parts.append(Words.TOP_BAR["rain_clear"] if rain == "clear" else Words.TOP_BAR["rain"].format(
 			{"rain": rain.capitalize(), "mm": "%.1f" % float(e.get("rain_mm_per_h", 0.0))}))
 	if e.has("temperature_c"):
-		parts.append(Words.BAR["air"].format({"t": "%.1f" % float(e.get("temperature_c", 0.0)),
+		parts.append(Words.TOP_BAR["air"].format({"t": "%.1f" % float(e.get("temperature_c", 0.0)),
 			"rh": int(roundf(100.0 * float(e.get("rh", 0.0))))}))
 	if e.has("cloud_cover"):
-		parts.append(Words.BAR["sky"].format({"cloud": int(roundf(100.0 * float(e.get("cloud_cover", 0.0)))),
+		parts.append(Words.TOP_BAR["sky"].format({"cloud": int(roundf(100.0 * float(e.get("cloud_cover", 0.0)))),
 			"fog": int(roundf(100.0 * float(e.get("fog", 0.0))))}))
 	if e.get("front_depth_c") != null:
-		parts.append(Words.BAR["front"].format({"c": "%.1f" % float(e.get("front_depth_c"))}))
+		parts.append(Words.TOP_BAR["front"].format({"c": "%.1f" % float(e.get("front_depth_c"))}))
 	return "  ·  ".join(parts)
 
 
@@ -251,7 +251,7 @@ func line_text() -> String:
 		return ""
 	var st := _status()
 	var v: String = Words.PLAN["time_value"].format({"day": day, "time": clock_text,
-		"speed": Words.BAR["speed"].format({"x": _num(float(st.get("speed", 1.0)))})})
+		"speed": Words.TOP_BAR["speed"].format({"x": _num(float(st.get("speed", 1.0)))})})
 	if bool(st.get("paused", false)):
 		v += " · " + Words.PLAN["paused"]
 	return v
