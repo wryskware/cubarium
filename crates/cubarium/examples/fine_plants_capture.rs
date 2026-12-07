@@ -384,7 +384,8 @@ fn compose(out: &Path, sides: &[(PathBuf, String)], stages: &[(f64, f64, String)
         graph.push_str(&format!("[c{i}];"));
     }
     graph.push_str(&(0..sides.len()).map(|i| format!("[c{i}]")).collect::<String>());
-    graph.push_str(&format!("hstack=inputs={}[v]", sides.len()));
+    // ffmpeg's hstack takes two or more; one film passes through.
+    graph.push_str(&if sides.len() > 1 { format!("hstack=inputs={}[v]", sides.len()) } else { "null[v]".into() });
     let ok = cmd
         .args(["-filter_complex", &graph, "-map", "[v]", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv444p", "-r", &FPS.to_string()])
         .arg(out)
