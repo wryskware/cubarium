@@ -1703,7 +1703,7 @@ impl FineAnimalDraw {
 }
 
 /// BELLWING-PERCH: **what a landed bellwing looks like** (perched, resting or asleep), options
-/// built for the owner to pick from; `hover` is the look before and the default until they do.
+/// built for the owner to pick from; `folded` is their pick and the default (`hover` is the look before).
 /// On a wall each keeps the bell upright at the body's own height, hugging the wall no nearer
 /// than the sim holds it; under a roof `folded` and `idle` hang the bell's crown from it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1807,7 +1807,7 @@ impl Default for FineConfig {
             walk_min_bl_s: 0.05,
             speed_smooth_s: 0.25,
             pigment_override: None,
-            bellwing_perch: BellwingPerch::Hover,
+            bellwing_perch: BellwingPerch::Folded,
             bellwing_perch_fold_s: 0.35,
             bellwing_perch_idle_s: 4.0,
         }
