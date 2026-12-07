@@ -854,6 +854,22 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   realize that the day stuff wasnt merged yet either ... 200 is a LOT to be diverged. we needa work on getting this
   all back to main." And for the World 5 run: "go ahead and try to get this ran on eidolon headless btw since its
   totalyl quiet rn".
+- **Veilhound meeting leftovers and the hunter arrival count** (2026-12-07, agent-made rule details
+  on Wrysk's standing go of 12-06 "just do your recommendation"; Wrysk, 12-07, on the list of open
+  work: "do the remaining veilhound tasks"; not canon):
+  - A hound that won a meeting and runs the loser down bites it; it does not assess again and cannot
+    yield to the hound it beat. A chase begun on a yield from before this meeting still assesses.
+  - A hound keeps off up to `pack.tactics.keep_off_max` rivals (default 4), each on its own clock;
+    real need ends all. Schema-102 saves load unchanged.
+  - Walks to a howl or cue keep off other packs' marked ground (where it stands, or where the call
+    came from), except near its own den or with its own dependent young at the call's place. The wolf
+    reference document is silent on catches and on travelling across neighbours' ground: both rest on
+    the agent's recommendation. Left as they were: pups' walks to a howl; a sleeper woken by a howl it
+    then will not walk to. Dependent young never howl today, so "its young's call" is read as "its
+    dependent young sensed at the call's place".
+  - A hunter's arrival counts only prey at breeding size (a rule bug: every living body was counted,
+    so 83 lanternjaw hatchlings brought the Veilhounds in on day 8 of the World 5 run). Open with
+    Wrysk: how many Veilhounds arrive on the 512 map (a pair, one pack of four, or two packs as now).
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
