@@ -119,6 +119,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("top -l 2 -n 0 -s 3", sent.scripts[0])
 
     def test_a_linux_probe_is_byte_for_byte_what_it_was(self):
+        from labkit.daemon import disk_probe_line
         sent = Recorder("")
         probe = types.SimpleNamespace(transports={"box": sent}, PROBE_CPU_S=3)
         Daemon.probe(probe, linux())
@@ -128,7 +129,7 @@ class ProbeTests(unittest.TestCase):
                   'echo "mem $(awk \'/MemAvailable/ {print $2}\' /proc/meminfo)"; '
                   f'a=$({busy}); sleep 3; b=$({busy}); '
                   'echo "busy $((b - a)) $(getconf CLK_TCK) 3"; '
-                  + toolchain.probe_lines("/home/u/lab") +
+                  + toolchain.probe_lines("/home/u/lab") + disk_probe_line("/home/u/lab") +   # LAB-PRUNE: free disk
                   'for f in /sys/devices/system/cpu/cpu*/cache/index3/shared_cpu_list; do echo "l3 $(cat $f)"; done | sort -u\n')
         self.assertEqual(sent.scripts[0], before)
 

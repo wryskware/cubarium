@@ -142,6 +142,15 @@ class Host:
     caffeinate: bool = False         # darwin only: tasks run under `caffeinate -i` (no idle sleep while they run)
     auto_place: bool = True          # False: only a spec naming this host lands here
     timing_named_only: bool = False  # timing / same-host jobs (`same_host`) land here only when they name it
+    # Remote disk (daemon.py prune_remotes, labkit/remote_prune.py). disk_budget_gb bounds labd's whole
+    # root there (trees, shared target, artifacts...): the janitor prunes oldest first to stay under it;
+    # None = trees are still kept to [build] remote_keep_trees, nothing else is pruned. A task that
+    # builds in a tree there (snaprun) needs tree_disk_gb free on the root's filesystem, any other
+    # min_free_gb, or the host is skipped with a reason (labd's last probe of free space).
+    disk_budget_gb: float | None = None
+    tree_disk_gb: float = 40
+    min_free_gb: float = 5
+    disk_free_gb: float | None = None   # measured: the probe's and the janitor's free space at root
 
     @property
     def gpu_names(self):

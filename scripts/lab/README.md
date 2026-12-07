@@ -341,6 +341,37 @@ clears the job's `DONE`, and the job finishes again normally; nonzero exits and 
 as they are. Code: `labkit/daemon.py` (`shutdown_kill`, `recorded_shutdown_kills`, `revive`);
 tests: `tests/test_reboot.py`.
 
+## Remote disk
+
+A remote host's labd root holds per-commit trees (`trees/<commit16>`, the source of a cargo-test or
+tree command), one shared cargo target (`target`, every cargo task's `CARGO_TARGET_DIR` there) and
+staged artifacts (`artifacts`). Until 2026-12-07 nothing pruned them: vesper held 68 trees (214 GB
+apparent: each cargo-test tree carried a reflink seed of an older tree's `target/debug` that cargo
+never read; snaprun no longer seeds a tree whose build goes to `--target-dir`), eidolon 260 trees,
+a 251 GB target and 65 GB of artifacts.
+
+- Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
+  source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
+  oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree
+  locks, by a detached low-priority rm (no next delete while it runs, up to an hour).
+- Over the host's `disk_budget_gb` (hosts.toml; vesper 250, eidolon 600, wardian 400; none = no
+  budget pruning), artifacts no active task stages and older than `remote_artifact_min_age_h` (6)
+  go oldest first (their upload marks are cleared, so a later job stages them again), then, only
+  while no labd task runs there, the shared target's cargo units (all files of one hash) oldest
+  first. At most `remote_prune_max_gb` (50) a tick. Sizes are apparent bytes (reflinked data counts
+  in full), so the budget errs toward pruning.
+- No pruning on a host running a timing task or staging an upload; no task starts on a host while
+  a prune that may touch its target runs.
+- Placement: a task that builds in a tree needs the host's `tree_disk_gb` (40) free at its root,
+  any other task `min_free_gb` (5), less what tasks started since the reading may write. Free
+  space comes from the probe and the janitor. A host short of it is skipped; the task's reason says
+  `far: N GB free at its labd root, a job that builds in a tree needs 40 GB (hosts.toml tree_disk_gb)`.
+
+Events: `remote-pruned` (host, tree, artifacts, target_units, freed_gb, free_gb, over_gb,
+trees_left). A root labd no longer uses (a moved `root`) is not pruned: delete it by hand. Code:
+`labkit/remote_prune.py`, `labkit/daemon.py` (`prune_remotes`, `disk_refusal`); tests:
+`tests/test_remote_prune.py`.
+
 ## History
 
 labd records one row per **execution** (each start of a task) in the `executions` table of

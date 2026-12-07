@@ -234,6 +234,10 @@ pub struct FigureConfig {
     /// POSE-FAR: an animal out of view stays posed for its shadow only while the shadow spans
     /// at least this many pixels on what is in view. 0: every size.
     pub shadow_min_px: f64,
+    /// POSE-PAR: threads that pose the animals each picture: the presenter and
+    /// `pose_threads - 1` helpers made from it, so on its own CPUs (its reserve), not the
+    /// sim's. 1: the presenter alone. Startup only.
+    pub pose_threads: usize,
 }
 
 fn positive_supersample<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -262,6 +266,7 @@ impl Default for FigureConfig {
             idle: idle::IdleConfig::default(),
             pose_min_px: 1.5,
             shadow_min_px: 1.5,
+            pose_threads: 4,
         }
     }
 }
@@ -426,6 +431,7 @@ mod preset_tests {
             idle: super::idle::IdleConfig::default(),
             pose_min_px: 3.0,
             shadow_min_px: 2.0,
+            pose_threads: 3,
         }
     }
 
@@ -1774,6 +1780,10 @@ pub fn on_grid(pos: [f64; 3], orient: Orient) -> [f64; 3] {
 
 #[derive(Clone, Debug)]
 struct Live {
+    /// POSE-PAR: its key (the track holds the live figures in slots, [`FigureTrack::live`]).
+    key: (u64, u8),
+    /// POSE-PAR: in the tick being pushed ([`FigureTrack::push_roster`]'s mark).
+    seen: bool,
     /// When it was first drawn, sim seconds; `None` for one there from the start.
     born: Option<f64>,
     model: ModelId,
@@ -1814,12 +1824,17 @@ pub struct FigureTrack {
     depth: f64,
     prev: Option<Snap>,
     cur: Option<Snap>,
-    live: FxHashMap<(u64, u8), Live>,
-    /// PIC-COST: every live figure's key in key order, with its place in the newest tick's
-    /// specs and in the one before: what [`FigureTrack::frame`] walks every picture, made
-    /// again only when a tick's figures come ([`FigureTrack::push_roster`]) instead of every
-    /// picture (a collect, a sort and two lookups a figure, ~10 000 figures on World 5).
-    order: Vec<((u64, u8), Option<usize>, Option<usize>)>,
+    /// POSE-PAR: the live figures, in slots (in no order: a figure that leaves takes the
+    /// last one's place), and each key's slot.
+    live: Vec<Live>,
+    slots: FxHashMap<(u64, u8), u32>,
+    /// PIC-COST: every live figure's key in key order, with its slot (POSE-PAR) and its place
+    /// in the newest tick's specs and in the one before: what [`FigureTrack::frame`] walks
+    /// every picture, made again only when a tick's figures come
+    /// ([`FigureTrack::push_roster`]) instead of every picture: no lookup a figure.
+    order: Vec<Walked>,
+    /// POSE-PAR: each part of the walk's lists, kept from picture to picture (their room).
+    outs: Vec<WalkOut>,
     /// PIC-COST: the last frame's figures, palette entries, bones and picks: the next frame's
     /// lists start that big instead of growing (and copying) from nothing.
     sizes: [usize; 3],
@@ -2109,7 +2124,7 @@ impl FigureTrack {
             return false;
         }
         self.cfg = self.cfg.with_motion(m);
-        for l in self.live.values_mut() {
+        for l in &mut self.live {
             l.step = None;
         }
         true
@@ -2136,7 +2151,7 @@ impl FigureTrack {
     }
 
     pub(crate) fn drawn_keys(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
-        self.live.iter().filter_map(|(&key, l)| l.drawn.then_some(key))
+        self.live.iter().filter_map(|l| l.drawn.then_some(l.key))
     }
 
     /// PIC-COST: the next frame poses only what `keep` says it can show (`None`: every
@@ -2161,21 +2176,23 @@ impl FigureTrack {
             self.prev = None;
             self.cur = None;
             self.live.clear();
+            self.slots.clear();
         }
         // A paused edit replaces the endpoint and keeps the preceding distinct tick.
         let replace = self.cur.as_ref().is_some_and(|c| c.tick == tick);
         let started = self.cur.is_some() || self.prev.is_some();
         let index = specs.iter().enumerate().map(|(i, s)| (s.key, i)).collect();
         let snap = Snap { tick, specs: specs.to_vec(), index };
-        let mut seen = rustc_hash::FxHashSet::default();
+        for l in &mut self.live {
+            l.seen = false;
+        }
         for s in specs {
-            seen.insert(s.key);
             let arrival = change(s.key);
-            if arrival.as_ref().is_some_and(|a| a.reset) {
-                self.live.remove(&s.key);
-            }
-            match self.live.get_mut(&s.key) {
-                Some(l) => {
+            let reset = arrival.as_ref().is_some_and(|a| a.reset);
+            match self.slots.get(&s.key).map(|&i| i as usize) {
+                Some(i) if !reset => {
+                    let l = &mut self.live[i];
+                    l.seen = true;
                     if l.gone.is_some() {
                         l.gone = None;
                         l.awaiting_departure_frame = false;
@@ -2197,40 +2214,55 @@ impl FigureTrack {
                     }
                     l.last = s.clone();
                 }
-                None => {
+                slot => {
+                    // New, or reset (dropped and come again: drawn afresh).
                     let (at, still) = arrival.map_or((now_s, still), |a| (a.at, a.still));
-                    self.live.insert(
-                        s.key,
-                        Live {
-                            born: (started && !still).then_some(at),
-                            model: s.model,
-                            swap: None,
-                            glide: None,
-                            step: None,
-                            gone: None,
-                            drawn: false,
-                            awaiting_departure_frame: false,
-                            last: s.clone(),
-                        },
-                    );
+                    let fresh = Live {
+                        key: s.key,
+                        seen: true,
+                        born: (started && !still).then_some(at),
+                        model: s.model,
+                        swap: None,
+                        glide: None,
+                        step: None,
+                        gone: None,
+                        drawn: false,
+                        awaiting_departure_frame: false,
+                        last: s.clone(),
+                    };
+                    match slot {
+                        Some(i) => self.live[i] = fresh,
+                        None => {
+                            self.slots.insert(s.key, self.live.len() as u32);
+                            self.live.push(fresh);
+                        }
+                    }
                 }
             }
         }
         let fade = self.cfg.fade_s;
-        self.live.retain(|k, l| {
-            if !seen.contains(k) {
-                let departure = change(*k);
+        let mut i = 0;
+        while i < self.live.len() {
+            let l = &mut self.live[i];
+            if !l.seen {
+                let departure = change(l.key);
                 if l.gone.is_none() || departure.is_some() {
                     let (at, still) = departure.map_or((now_s, still), |d| (d.at, d.still));
                     if still || (handoff && !l.drawn) {
-                        return false;
+                        self.drop_slot(i);
+                        continue;
                     }
                     l.gone = Some(at);
                     l.awaiting_departure_frame = handoff && fade > 0.0;
                 }
             }
-            l.awaiting_departure_frame || l.gone.is_none_or(|g| now_s - g < fade)
-        });
+            let l = &self.live[i];
+            if l.awaiting_departure_frame || l.gone.is_none_or(|g| now_s - g < fade) {
+                i += 1;
+            } else {
+                self.drop_slot(i);
+            }
+        }
         if !replace {
             self.prev = self.cur.take();
         }
@@ -2238,17 +2270,43 @@ impl FigureTrack {
         self.reorder();
     }
 
+    /// POSE-PAR: drop the figure in slot `i`; the last slot's takes its place.
+    fn drop_slot(&mut self, i: usize) {
+        let gone = self.live.swap_remove(i);
+        self.slots.remove(&gone.key);
+        if let Some(moved) = self.live.get(i) {
+            self.slots.insert(moved.key, i as u32);
+        }
+    }
+
     /// PIC-COST: [`FigureTrack::order`] for the live figures and the two ticks held.
     fn reorder(&mut self) {
-        let at = |snap: &Option<Snap>, key| snap.as_ref().and_then(|s| s.index.get(&key).copied());
+        let at = |snap: &Option<Snap>, key| snap.as_ref().and_then(|s| s.index.get(&key).map(|&i| i as u32));
         self.order.clear();
-        self.order.extend(self.live.keys().map(|&key| (key, at(&self.cur, key), at(&self.prev, key))));
-        self.order.sort_unstable_by_key(|&(key, _, _)| key);
+        self.order.extend(self.live.iter().enumerate().map(|(slot, l)| Walked {
+            key: l.key,
+            slot: slot as u32,
+            now: at(&self.cur, l.key),
+            before: at(&self.prev, l.key),
+        }));
+        self.order.sort_unstable_by_key(|w| w.key);
     }
 
     /// The frame at clock `t` (ticks), `highlight` leaning that animal toward white by
     /// `mix`, from the models in `models`: what the model pass draws, and what a pick reads.
     pub fn frame(&mut self, t: f64, highlight: Option<(u64, f32)>, models: &FigureModels) -> (FigureFrame, Vec<PickFigure>) {
+        self.frame_on(t, highlight, models, None, 1)
+    }
+
+    /// [`FigureTrack::frame`], POSE-PAR: the figures walked in `parts` runs of the key order
+    /// at once on `pool` (on the calling thread without one), each figure read alone (its
+    /// slot, the two ticks' specs, the models) and its lists written to its run's own; the
+    /// runs' lists are joined in key order and the figures' own states (fades, turn steps)
+    /// written after, so the frame is the same whatever the runs and the threads.
+    pub fn frame_on(
+        &mut self, t: f64, highlight: Option<(u64, f32)>, models: &FigureModels,
+        pool: Option<&rayon::ThreadPool>, parts: usize,
+    ) -> (FigureFrame, Vec<PickFigure>) {
         let stepped = self.cfg.movement == Movement::Stepped;
         let [figures_n, palette_n, bones_n] = self.sizes;
         let mut frame = FigureFrame {
@@ -2258,8 +2316,6 @@ impl FigureTrack {
             palette: Vec::with_capacity(palette_n),
             bones: Vec::with_capacity(bones_n),
         };
-        let mut bones = Vec::new();
-        let mut clip_ats: Vec<rig::ClipAt> = Vec::new();
         let mut picks = Vec::with_capacity(figures_n);
         // PIC-COST: a frame at the last one's clock poses everything (see `last_t`).
         let keep = self.keep.take().filter(|_| self.keep_still || self.last_t != Some(t));
@@ -2275,231 +2331,371 @@ impl FigureTrack {
             }
             _ => (tc, 1.0),
         };
-        let td = tp + (tc - tp) * u;
-        let cfg = self.cfg.clone();
-        let (width, depth) = (self.width, self.depth);
-        for &(key, now_at, before_at) in &self.order {
-            let Some(l) = self.live.get_mut(&key) else { continue };
-            let glide = l.glide;
-            let now = now_at.map(|i| &cur.specs[i]);
-            let before = self.prev.as_ref().and_then(|p| before_at.map(|i| &p.specs[i]));
-            // The place first (no trig): an unposed figure needs nothing more.
-            let (spec, pos, alpha) = match (now, l.gone) {
-                (Some(b), None) => {
-                    let pos = match before {
-                        Some(a) => pos_between(a, b, u, width, depth),
-                        None => b.pos,
-                    };
-                    let alpha = l.born.map_or(1.0, |born| blend_weight(now_s - born, cfg.fade_s));
-                    (b, pos, alpha)
-                }
-                _ => {
-                    let mut g = l.gone.unwrap_or(now_s);
-                    if std::mem::take(&mut l.awaiting_departure_frame) && now_s - g >= cfg.fade_s {
-                        // A stalled presenter still owes a fade to a figure it showed alive.
-                        g = now_s;
-                        l.gone = Some(g);
-                    }
-                    let alpha = 1.0 - blend_weight(now_s - g, cfg.fade_s);
-                    if alpha <= 0.0 {
-                        continue;
-                    }
-                    (&l.last, l.last.pos, alpha)
-                }
-            };
-            // Stepped: the glide's place, on the voxel grid; it hops a voxel each time the
-            // glide crosses into the next.
-            // A swap that jumped the anchor: from where it was drawn, over the swap's fade.
-            let pos = match glide {
-                Some((from, at)) if alpha > 0.0 && now_s - at < cfg.swap_s => {
-                    let w = f64::from(blend_weight(now_s - at, cfg.swap_s));
-                    [
-                        from[0] + w * ring_delta(from[0], pos[0], width),
-                        from[1] + w * (pos[1] - from[1]),
-                        from[2] + w * ring_delta(from[2], pos[2], depth),
-                    ]
-                }
-                _ => pos,
-            };
-            let pos = if stepped { on_grid(pos, spec.orient) } else { pos };
-            // PIC-COST: a figure the picture cannot show is not posed. Its sphere: its model's
-            // (and a swap's old one's) round its anchor, at its frame's scale.
-            let swap = l.swap.as_ref().filter(|(_, _, at)| now_s - at < cfg.swap_s).cloned();
-            if swap.is_none() {
-                l.swap = None;
+        let walk = Walk {
+            cfg: &self.cfg,
+            models,
+            keep: keep.as_ref(),
+            cur,
+            prev: self.prev.as_ref(),
+            u,
+            now_s,
+            td: tp + (tc - tp) * u,
+            width: self.width,
+            depth: self.depth,
+            stepped,
+            highlight,
+        };
+        // Runs of at least WALK_RUN figures; a run's lists start at its last picture's size.
+        let parts = parts.clamp(1, self.order.len().div_ceil(WALK_RUN).max(1));
+        let run = self.order.len().div_ceil(parts).max(1);
+        if self.outs.len() < parts {
+            self.outs.resize_with(parts, WalkOut::default);
+        }
+        let (live, order) = (&self.live, &self.order);
+        let outs = &mut self.outs[..parts];
+        let walk_run = |(k, out): (usize, &mut WalkOut)| {
+            out.clear();
+            for w in order.iter().skip(k * run).take(run) {
+                let upd = walk.one(w, &live[w.slot as usize], out);
+                out.upd.push((w.slot, upd));
             }
-            let seen = keep.as_ref().is_none_or(|k| {
-                k.always.contains(&key.0) || {
-                    let reach = |m: ModelId| {
-                        let i = models.info(m);
-                        f64::from(i.centre.iter().map(|v| v * v).sum::<f32>().sqrt() + i.radius)
-                    };
-                    let scale = match spec.orient {
-                        Orient::Ground(_) => 1.0,
-                        Orient::Axes(a) => frame_scale(a).max(1.0),
-                    };
-                    let r = reach(spec.model).max(swap.as_ref().map_or(0.0, |s| reach(s.0))) * scale;
-                    // POSE-FAR: the body's own sphere, for its size in the picture.
-                    let body = |m: ModelId| f64::from(models.info(m).radius);
-                    let body = body(spec.model).max(swap.as_ref().map_or(0.0, |s| body(s.0))) * scale;
-                    k.keeps(pos, r, body, width, depth)
-                }
-            });
-            // Turn steps keep a state from frame to frame (the step shown, the blend under
-            // way): kept up for an unposed figure too, so it comes back as it would have been.
-            let step_turns = stepped || cfg.turn == Turn::Steps;
-            if !seen && !step_turns {
-                l.drawn |= alpha > 0.0;
-                self.unposed.push((key.0, pos.map(|v| v as f32)));
-                continue;
+        };
+        match pool {
+            Some(pool) if parts > 1 => {
+                use rayon::prelude::*;
+                pool.install(|| outs.par_iter_mut().enumerate().with_max_len(1).for_each(walk_run));
             }
-            let axes = match (now, l.gone, before) {
-                (Some(b), None, Some(a)) => between_in(a, b, u, width, depth).1,
-                (Some(b), None, None) => b.orient.axes(),
-                _ => l.last.orient.axes(),
+            _ => outs.iter_mut().enumerate().for_each(walk_run),
+        }
+        // Joined in key order: each run's palette and bones follow the runs before it. The
+        // first run's lists become the frame's as they are (nothing to move along), and the
+        // frame's empty ones (their room the last picture's) that run's for the next.
+        for (k, out) in self.outs[..parts].iter_mut().enumerate() {
+            if k == 0 {
+                std::mem::swap(&mut frame.figures, &mut out.figures);
+                std::mem::swap(&mut frame.palette, &mut out.palette);
+                std::mem::swap(&mut frame.bones, &mut out.bones);
+                std::mem::swap(&mut picks, &mut out.picks);
+                std::mem::swap(&mut self.unposed, &mut out.unposed);
+            }
+            let (palette_at, bones_at) = (frame.palette.len() as u32, frame.bones.len() as u32);
+            let moved = |mut tile: FigureTile| {
+                tile.palette += palette_at;
+                tile.bones = tile.bones.map(|(first, n)| (first + bones_at, n));
+                tile
             };
-            let heading = match spec.orient {
-                Orient::Ground(_) => Some(axes[0][0].atan2(axes[0][2])),
-                Orient::Axes(_) => None,
-            };
-            // Turn steps: the step the heading is nearest, blended from the last one.
-            let mut step_pair: Option<([[f64; 3]; 3], [[f64; 3]; 3], f32)> = None;
-            let mut axes = axes;
-            let blend_s = if stepped { cfg.stepped_turn_blend_s } else { cfg.turn_blend_s };
-            if step_turns
-                && let Some(h) = heading
-            {
-                let k = heading_step(h, cfg.turn_steps);
-                let (shown, from, at) = match l.step {
-                    None => (k, k, now_s - blend_s),
-                    Some((shown, from, at)) if shown != k => {
-                        // Mid-blend, it leaves whichever of the two shows more.
-                        let w = blend_weight(now_s - at, blend_s);
-                        let left = if w >= 0.5 { shown } else { from };
-                        (k, left, now_s)
-                    }
-                    Some(s) => s,
-                };
-                l.step = Some((shown, from, at));
-                let on = Orient::Ground(step_heading(shown, cfg.turn_steps)).axes();
-                axes = on;
-                let w = blend_weight(now_s - at, blend_s);
-                if from != shown && w < 1.0 {
-                    step_pair = Some((Orient::Ground(step_heading(from, cfg.turn_steps)).axes(), on, w));
+            frame.figures.extend(out.figures.iter().map(|f| FigureInstance { a: moved(f.a), b: f.b.map(moved), ..*f }));
+            frame.palette.extend_from_slice(&out.palette);
+            frame.bones.extend_from_slice(&out.bones);
+            picks.extend_from_slice(&out.picks);
+            self.unposed.extend_from_slice(&out.unposed);
+            for &(slot, upd) in &out.upd {
+                let l = &mut self.live[slot as usize];
+                l.gone = upd.gone;
+                l.step = upd.step;
+                l.awaiting_departure_frame = upd.awaiting;
+                l.drawn = upd.drawn;
+                if !upd.swap {
+                    l.swap = None;
                 }
             }
-            if !seen {
-                l.drawn |= alpha > 0.0;
-                self.unposed.push((key.0, pos.map(|v| v as f32)));
-                continue;
-            }
-            // The pose: the older tick's entries run on to the drawn time (they end where
-            // the newer ones start), else the newer's from its own tick.
-            let rig_on = cfg.rig != RigDraw::Off;
-            let pose = match (before.and_then(|a| a.pose), spec.pose) {
-                (Some(p), _) => p.at(td - p.tick as f64, rig_on),
-                (None, Some(p)) => p.at((td - p.tick as f64).max(0.0), rig_on),
-                (None, None) => [0.0; 4],
-            };
-            // The rig's clips (FEED-RIG, FEED-ROLLOUT): each one's weight at the drawn time,
-            // as the pose's (the older tick's entry run on, else the newer's from its own
-            // tick), and a loop's place on the frame clock at the animal's own phase.
-            clip_ats.clear();
-            if rig_on {
-                let older = before.map(|a| a.clips.as_slice()).unwrap_or_default();
-                let newer = spec.clips.iter().filter(|c| !older.iter().any(|o| o.clip == c.clip && o.action == c.action));
-                let ats = older
-                    .iter()
-                    .map(|c| (c, c.at(td - c.tick as f64)))
-                    .chain(newer.map(|c| (c, c.at((td - c.tick as f64).max(0.0)))));
-                let hz = f64::from(cubarium_voxel::TICK_HZ);
-                for (c, w) in ats {
-                    // an idle action only between its start and its end (rest outside)
-                    let time_s = match c.action {
-                        Some((start, ticks)) if td < start as f64 || td > (start + ticks) as f64 => continue,
-                        Some((start, _)) => (td - start as f64) / hz,
-                        None => td / hz + c.phase_s,
-                    };
-                    if w > 0.0 {
-                        clip_ats.push(rig::ClipAt { clip: usize::from(c.clip), time_s, weight: w });
-                    }
-                }
-                // layered in the rig's clip order, whichever tick each came from
-                clip_ats.sort_by_key(|c| c.clip);
-            }
-            // The aim at the drawn time: the newest tick's track (it starts where the older
-            // one was at its tick, so it runs on from it).
-            let aim = spec.aim.map(|a| a.at(td, f64::from(cubarium_voxel::TICK_HZ)));
-            let f32s = |a: [[f64; 3]; 3]| a.map(|c| c.map(|v| v as f32));
-            let mut tile_of = |model: ModelId, palette: &[PaletteEntry], axes: [[f64; 3]; 3], frame: &mut FigureFrame| {
-                let info = models.info(model);
-                let drawing = match (&info.rig, info.without_tracks) {
-                    (Some((rig, bin)), Some(rest))
-                        if !rig.tracks_playing(*bin, &clip_ats, aim)
-                            && !clip_ats.iter().any(|at| info.action_tracks.get(at.clip).copied().unwrap_or(false)) =>
-                    {
-                        models.info(rest)
-                    }
-                    _ => info,
-                };
-                let at = frame.palette.len() as u32;
-                frame.palette.extend_from_slice(palette);
-                let rigged = match &info.rig {
-                    Some((rig, bin)) if !clip_ats.is_empty() => {
-                        rig.pose_aimed(*bin, &clip_ats, aim, &mut bones);
-                        let first = frame.bones.len() as u32;
-                        frame.bones.extend_from_slice(&bones);
-                        Some((first, bones.len() as u32))
-                    }
-                    _ => None,
-                };
-                FigureTile {
-                    first: drawing.first,
-                    count: drawing.count,
-                    pos: pos.map(|v| v as f32),
-                    axes: f32s(axes),
-                    centre: drawing.centre,
-                    radius: drawing.radius,
-                    pose,
-                    palette: at,
-                    bones: rigged,
-                }
-            };
-            let (a, b, weight_b) = match (&swap, step_pair) {
-                (Some((old, old_pal, at)), _) => {
-                    let ta = tile_of(*old, old_pal, axes, &mut frame);
-                    let tb = tile_of(spec.model, &spec.palette, axes, &mut frame);
-                    (ta, Some(tb), blend_weight(now_s - at, cfg.swap_s))
-                }
-                (None, Some((from, on, w))) => {
-                    let ta = tile_of(spec.model, &spec.palette, from, &mut frame);
-                    let tb = tile_of(spec.model, &spec.palette, on, &mut frame);
-                    (ta, Some(tb), w)
-                }
-                (None, None) => (tile_of(spec.model, &spec.palette, axes, &mut frame), None, 0.0),
-            };
-            let shown = b.unwrap_or(a);
-            picks.push(PickFigure {
-                id: key.0,
-                first: shown.first,
-                count: shown.count,
-                pos: shown.pos,
-                axes: shown.axes,
-                centre: shown.centre,
-                radius: shown.radius,
-            });
-            frame.figures.push(FigureInstance {
-                id: key.0,
-                a,
-                b,
-                weight_b,
-                alpha,
-                highlight: highlight.filter(|h| h.0 == key.0).map_or(0.0, |h| h.1),
-            });
-            l.drawn |= alpha > 0.0;
         }
         self.sizes = [frame.figures.len(), frame.palette.len(), frame.bones.len()];
         (frame, picks)
+    }
+}
+
+/// POSE-PAR: the fewest figures a run of the walk takes ([`FigureTrack::frame_on`]): fewer
+/// are not worth a thread.
+const WALK_RUN: usize = 256;
+
+/// POSE-PAR: one live figure in the walk's key order: its key, its slot, and its place in the
+/// newest tick's specs and in the one before.
+#[derive(Clone, Copy, Debug)]
+struct Walked {
+    key: (u64, u8),
+    slot: u32,
+    now: Option<u32>,
+    before: Option<u32>,
+}
+
+/// POSE-PAR: a run of the walk's lists: what its figures draw (palette and bones from 0, moved
+/// along when the runs are joined), their picks, the unposed, and each figure's own state.
+#[derive(Clone, Debug, Default)]
+struct WalkOut {
+    figures: Vec<FigureInstance>,
+    palette: Vec<PaletteEntry>,
+    bones: Vec<rig::BoneRows>,
+    picks: Vec<PickFigure>,
+    unposed: Vec<(u64, [f32; 3])>,
+    upd: Vec<(u32, LiveNow)>,
+    /// One figure's bones and clips, reused.
+    pose_bones: Vec<rig::BoneRows>,
+    clip_ats: Vec<rig::ClipAt>,
+}
+
+impl WalkOut {
+    fn clear(&mut self) {
+        self.figures.clear();
+        self.palette.clear();
+        self.bones.clear();
+        self.picks.clear();
+        self.unposed.clear();
+        self.upd.clear();
+    }
+}
+
+/// POSE-PAR: a figure's own state after a picture, written to its slot once the walk is done.
+#[derive(Clone, Copy, Debug)]
+struct LiveNow {
+    gone: Option<f64>,
+    step: Option<(i64, i64, f64)>,
+    awaiting: bool,
+    drawn: bool,
+    /// Its swap still under way (else it is dropped).
+    swap: bool,
+}
+
+/// POSE-PAR: what every figure of a picture is walked with, read only.
+struct Walk<'a> {
+    cfg: &'a FigureConfig,
+    models: &'a FigureModels,
+    keep: Option<&'a FigureKeep>,
+    cur: &'a Snap,
+    prev: Option<&'a Snap>,
+    /// Between the two ticks, 0..1, and the drawn time (ticks).
+    u: f64,
+    now_s: f64,
+    td: f64,
+    width: f64,
+    depth: f64,
+    stepped: bool,
+    highlight: Option<(u64, f32)>,
+}
+
+impl Walk<'_> {
+    /// Figure `w` (live as `l`) at this picture's clock into `out`: drawn, unposed or faded
+    /// away; returns its own state after it.
+    fn one(&self, w: &Walked, l: &Live, out: &mut WalkOut) -> LiveNow {
+        let Walk { cfg, models, cur, u, now_s, td, width, depth, stepped, .. } = *self;
+        let key = w.key;
+        let mut st = LiveNow { gone: l.gone, step: l.step, awaiting: l.awaiting_departure_frame, drawn: l.drawn, swap: l.swap.is_some() };
+        let glide = l.glide;
+        let now = w.now.map(|i| &cur.specs[i as usize]);
+        let before = self.prev.and_then(|p| w.before.map(|i| &p.specs[i as usize]));
+        // The place first (no trig): an unposed figure needs nothing more.
+        let (spec, pos, alpha) = match (now, st.gone) {
+            (Some(b), None) => {
+                let pos = match before {
+                    Some(a) => pos_between(a, b, u, width, depth),
+                    None => b.pos,
+                };
+                let alpha = l.born.map_or(1.0, |born| blend_weight(now_s - born, cfg.fade_s));
+                (b, pos, alpha)
+            }
+            _ => {
+                let mut g = st.gone.unwrap_or(now_s);
+                if std::mem::take(&mut st.awaiting) && now_s - g >= cfg.fade_s {
+                    // A stalled presenter still owes a fade to a figure it showed alive.
+                    g = now_s;
+                    st.gone = Some(g);
+                }
+                let alpha = 1.0 - blend_weight(now_s - g, cfg.fade_s);
+                if alpha <= 0.0 {
+                    return st;
+                }
+                (&l.last, l.last.pos, alpha)
+            }
+        };
+        // Stepped: the glide's place, on the voxel grid; it hops a voxel each time the
+        // glide crosses into the next.
+        // A swap that jumped the anchor: from where it was drawn, over the swap's fade.
+        let pos = match glide {
+            Some((from, at)) if alpha > 0.0 && now_s - at < cfg.swap_s => {
+                let w = f64::from(blend_weight(now_s - at, cfg.swap_s));
+                [
+                    from[0] + w * ring_delta(from[0], pos[0], width),
+                    from[1] + w * (pos[1] - from[1]),
+                    from[2] + w * ring_delta(from[2], pos[2], depth),
+                ]
+            }
+            _ => pos,
+        };
+        let pos = if stepped { on_grid(pos, spec.orient) } else { pos };
+        // PIC-COST: a figure the picture cannot show is not posed. Its sphere: its model's
+        // (and a swap's old one's) round its anchor, at its frame's scale.
+        let swap = l.swap.as_ref().filter(|(_, _, at)| now_s - at < cfg.swap_s);
+        st.swap = swap.is_some();
+        let seen = self.keep.is_none_or(|k| {
+            k.always.contains(&key.0) || {
+                let reach = |m: ModelId| {
+                    let i = models.info(m);
+                    f64::from(i.centre.iter().map(|v| v * v).sum::<f32>().sqrt() + i.radius)
+                };
+                let scale = match spec.orient {
+                    Orient::Ground(_) => 1.0,
+                    Orient::Axes(a) => frame_scale(a).max(1.0),
+                };
+                let r = reach(spec.model).max(swap.map_or(0.0, |s| reach(s.0))) * scale;
+                // POSE-FAR: the body's own sphere, for its size in the picture.
+                let body = |m: ModelId| f64::from(models.info(m).radius);
+                let body = body(spec.model).max(swap.map_or(0.0, |s| body(s.0))) * scale;
+                k.keeps(pos, r, body, width, depth)
+            }
+        });
+        // Turn steps keep a state from frame to frame (the step shown, the blend under
+        // way): kept up for an unposed figure too, so it comes back as it would have been.
+        let step_turns = stepped || cfg.turn == Turn::Steps;
+        if !seen && !step_turns {
+            st.drawn |= alpha > 0.0;
+            out.unposed.push((key.0, pos.map(|v| v as f32)));
+            return st;
+        }
+        let axes = match (now, st.gone, before) {
+            (Some(b), None, Some(a)) => between_in(a, b, u, width, depth).1,
+            (Some(b), None, None) => b.orient.axes(),
+            _ => l.last.orient.axes(),
+        };
+        // Turn steps: the step the heading is nearest, blended from the last one. (The
+        // heading, an atan2, only for them.)
+        let mut step_pair: Option<([[f64; 3]; 3], [[f64; 3]; 3], f32)> = None;
+        let mut axes = axes;
+        let blend_s = if stepped { cfg.stepped_turn_blend_s } else { cfg.turn_blend_s };
+        if step_turns
+            && let Orient::Ground(_) = spec.orient
+        {
+            let h = axes[0][0].atan2(axes[0][2]);
+            let k = heading_step(h, cfg.turn_steps);
+            let (shown, from, at) = match st.step {
+                None => (k, k, now_s - blend_s),
+                Some((shown, from, at)) if shown != k => {
+                    // Mid-blend, it leaves whichever of the two shows more.
+                    let w = blend_weight(now_s - at, blend_s);
+                    let left = if w >= 0.5 { shown } else { from };
+                    (k, left, now_s)
+                }
+                Some(s) => s,
+            };
+            st.step = Some((shown, from, at));
+            let on = Orient::Ground(step_heading(shown, cfg.turn_steps)).axes();
+            axes = on;
+            let w = blend_weight(now_s - at, blend_s);
+            if from != shown && w < 1.0 {
+                step_pair = Some((Orient::Ground(step_heading(from, cfg.turn_steps)).axes(), on, w));
+            }
+        }
+        if !seen {
+            st.drawn |= alpha > 0.0;
+            out.unposed.push((key.0, pos.map(|v| v as f32)));
+            return st;
+        }
+        // The pose: the older tick's entries run on to the drawn time (they end where
+        // the newer ones start), else the newer's from its own tick.
+        let rig_on = cfg.rig != RigDraw::Off;
+        let pose = match (before.and_then(|a| a.pose), spec.pose) {
+            (Some(p), _) => p.at(td - p.tick as f64, rig_on),
+            (None, Some(p)) => p.at((td - p.tick as f64).max(0.0), rig_on),
+            (None, None) => [0.0; 4],
+        };
+        // The rig's clips (FEED-RIG, FEED-ROLLOUT): each one's weight at the drawn time,
+        // as the pose's (the older tick's entry run on, else the newer's from its own
+        // tick), and a loop's place on the frame clock at the animal's own phase.
+        let WalkOut { figures, palette, bones, picks, pose_bones, clip_ats, .. } = out;
+        clip_ats.clear();
+        if rig_on {
+            let older = before.map(|a| a.clips.as_slice()).unwrap_or_default();
+            let newer = spec.clips.iter().filter(|c| !older.iter().any(|o| o.clip == c.clip && o.action == c.action));
+            let ats = older
+                .iter()
+                .map(|c| (c, c.at(td - c.tick as f64)))
+                .chain(newer.map(|c| (c, c.at((td - c.tick as f64).max(0.0)))));
+            let hz = f64::from(cubarium_voxel::TICK_HZ);
+            for (c, w) in ats {
+                // an idle action only between its start and its end (rest outside)
+                let time_s = match c.action {
+                    Some((start, ticks)) if td < start as f64 || td > (start + ticks) as f64 => continue,
+                    Some((start, _)) => (td - start as f64) / hz,
+                    None => td / hz + c.phase_s,
+                };
+                if w > 0.0 {
+                    clip_ats.push(rig::ClipAt { clip: usize::from(c.clip), time_s, weight: w });
+                }
+            }
+            // layered in the rig's clip order, whichever tick each came from
+            clip_ats.sort_by_key(|c| c.clip);
+        }
+        // The aim at the drawn time: the newest tick's track (it starts where the older
+        // one was at its tick, so it runs on from it).
+        let aim = spec.aim.map(|a| a.at(td, f64::from(cubarium_voxel::TICK_HZ)));
+        let f32s = |a: [[f64; 3]; 3]| a.map(|c| c.map(|v| v as f32));
+        let clip_ats = &*clip_ats;
+        let mut tile_of = |model: ModelId, colours: &[PaletteEntry], axes: [[f64; 3]; 3]| {
+            let info = models.info(model);
+            let drawing = match (&info.rig, info.without_tracks) {
+                (Some((rig, bin)), Some(rest))
+                    if !rig.tracks_playing(*bin, clip_ats, aim)
+                        && !clip_ats.iter().any(|at| info.action_tracks.get(at.clip).copied().unwrap_or(false)) =>
+                {
+                    models.info(rest)
+                }
+                _ => info,
+            };
+            let at = palette.len() as u32;
+            palette.extend_from_slice(colours);
+            let rigged = match &info.rig {
+                Some((rig, bin)) if !clip_ats.is_empty() => {
+                    rig.pose_aimed(*bin, clip_ats, aim, pose_bones);
+                    let first = bones.len() as u32;
+                    bones.extend_from_slice(pose_bones);
+                    Some((first, pose_bones.len() as u32))
+                }
+                _ => None,
+            };
+            FigureTile {
+                first: drawing.first,
+                count: drawing.count,
+                pos: pos.map(|v| v as f32),
+                axes: f32s(axes),
+                centre: drawing.centre,
+                radius: drawing.radius,
+                pose,
+                palette: at,
+                bones: rigged,
+            }
+        };
+        let (a, b, weight_b) = match (swap, step_pair) {
+            (Some((old, old_pal, at)), _) => {
+                let ta = tile_of(*old, old_pal, axes);
+                let tb = tile_of(spec.model, &spec.palette, axes);
+                (ta, Some(tb), blend_weight(now_s - at, cfg.swap_s))
+            }
+            (None, Some((from, on, w))) => {
+                let ta = tile_of(spec.model, &spec.palette, from);
+                let tb = tile_of(spec.model, &spec.palette, on);
+                (ta, Some(tb), w)
+            }
+            (None, None) => (tile_of(spec.model, &spec.palette, axes), None, 0.0),
+        };
+        let shown = b.unwrap_or(a);
+        picks.push(PickFigure {
+            id: key.0,
+            first: shown.first,
+            count: shown.count,
+            pos: shown.pos,
+            axes: shown.axes,
+            centre: shown.centre,
+            radius: shown.radius,
+        });
+        figures.push(FigureInstance {
+            id: key.0,
+            a,
+            b,
+            weight_b,
+            alpha,
+            highlight: self.highlight.filter(|h| h.0 == key.0).map_or(0.0, |h| h.1),
+        });
+        st.drawn |= alpha > 0.0;
+        st
     }
 }
 
@@ -3484,6 +3680,10 @@ mod colony_render_tests;
 mod rig_states_tests;
 
 #[cfg(test)]
+#[path = "figure_par_tests.rs"]
+mod figure_par_tests;
+
+#[cfg(test)]
 mod action_reach_tests {
     use super::*;
 
@@ -3544,8 +3744,17 @@ impl cubarium_voxel::memory::HeapBytes for FigureModels {
 impl cubarium_voxel::memory::HeapBytes for FigureTrack {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
-        crate::memory::map(r, &child(path, "live.payload_lower_bound"), &self.live);
+        r.vec(&child(path, "live"), &self.live);
+        crate::memory::map(r, &child(path, "slots.payload_lower_bound"), &self.slots);
         r.vec(&child(path, "order"), &self.order);
+        for out in &self.outs {
+            r.vec(&child(path, "outs.figures"), &out.figures);
+            r.vec(&child(path, "outs.palette"), &out.palette);
+            r.vec(&child(path, "outs.bones"), &out.bones);
+            r.vec(&child(path, "outs.picks"), &out.picks);
+            r.vec(&child(path, "outs.unposed"), &out.unposed);
+            r.vec(&child(path, "outs.upd"), &out.upd);
+        }
         for snap in [&self.prev, &self.cur].into_iter().flatten() {
             r.vec(&child(path, "snap.specs"), &snap.specs);
             for spec in &snap.specs {
@@ -3557,7 +3766,7 @@ impl cubarium_voxel::memory::HeapBytes for FigureTrack {
                 &snap.index,
             );
         }
-        for live in self.live.values() {
+        for live in &self.live {
             live.last.heap_bytes(r, &child(path, "live.last"));
             if let Some((_, palette, _)) = &live.swap {
                 r.vec(&child(path, "live.swap"), palette);
