@@ -9,6 +9,9 @@
 //! act above the howl). A displaying id that names no drawn fine animal is harmless. A hound whose
 //! memory still says display while it sleeps draws asleep.
 //!
+//! HOWL-FIRST (2026-12-07) changed the call's place: a due howl now comes before the display,
+//! and a call that comes as the display opens is howled first (the driver's module note).
+//!
 //! The implementer's pass (`veilhound_display_tests`) covers a still displaying body (display),
 //! a moving one (walk or run) and an entry without a display clip; this pass takes the rest of
 //! the order and the stale cases. Each run uses the real Veilhound rig
@@ -105,15 +108,16 @@ fn a_displaying_veilhound_shows_asleep_moving_and_eating_over_the_display_and_th
     assert!(!ever(6, Act::Howl) && last[&6] == Act::Display, "displaying and calling: the display, never the howl");
 }
 
-/// **The meeting's opening as the app sees it**: the sim calls the regroup howl the tick a
-/// display begins (tactics' display step), so the fine animal arrives displaying and calling
-/// together; the call lasts one decision sample (here 0.5 s), the display 3 s, then the body
-/// stands at rest, still. By the driver's rule (a call whose signal ends while an act above the
-/// howl is shown is dropped), it shows the display from the first frame and never howls, during
-/// the display or after it. The same opening with the display moved half a second later (the
-/// call alone first) howls: the howl is lost to the display's rank, not to the call.
+/// **The meeting's opening as the app sees it** (HOWL-FIRST, Wrysk 2026-12-07: "probably howl
+/// first i guess"): the sim calls the regroup howl the tick a display begins (tactics' display
+/// step), so the fine animal arrives displaying and calling together; the call lasts one
+/// decision sample (here 0.5 s), the display 3 s, then the body stands at rest, still. The
+/// opening call is howled first, from the first frame, once (one unbroken howl, never again),
+/// and then the display plays until its signal ends. The control, the same opening with the
+/// display half a second later (the call alone first), howls the same howl: the display's
+/// opening neither drops nor shortens it.
 #[test]
-fn the_howl_called_as_a_display_opens_is_dropped_under_the_display() {
+fn the_howl_called_as_a_display_opens_is_howled_first_then_the_display_plays() {
     let run = |display_from: usize| {
         let mut r = rigged(&entry());
         acts(&mut r, 300, &[], |f| {
@@ -125,12 +129,15 @@ fn the_howl_called_as_a_display_opens_is_dropped_under_the_display() {
         .map(|f| f[0].1)
         .collect::<Vec<Act>>()
     };
+    let howled = |acts: &[Act]| acts.iter().filter(|&&a| a == Act::Howl).count();
     let together = run(1);
-    assert_eq!(together[0], Act::Display, "the first frame of the meeting shows the display");
-    assert!(together[..180].iter().all(|&a| a == Act::Display), "the display throughout its 3 s");
-    assert!(!together.contains(&Act::Howl), "the opening howl is never shown");
+    assert_eq!(together[0], Act::Howl, "the first frame of the meeting shows the howl");
+    let n = howled(&together);
+    assert!(together[..n].iter().all(|&a| a == Act::Howl), "one unbroken howl from the first frame");
+    let shown = &together[n..179];
+    assert!(!shown.is_empty() && shown.iter().all(|&a| a == Act::Display), "then the display while its signal lasts: {:?}", &together[n..]);
     let howl_first = run(31);
-    assert!(howl_first[..30].contains(&Act::Howl), "control: with the display half a second later the call is howled");
+    assert_eq!(howled(&howl_first), n, "control: the call alone first is howled for as long");
 }
 
 /// **Requirement 6 and the harmless id, through the real views.** Three Veilhounds placed by the

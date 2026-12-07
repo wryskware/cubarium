@@ -18,15 +18,29 @@
 //!   in [`States`].
 //! - **VEILHOUND-CLIPS: the shows**: showing aggression plays its display clip, calling its
 //!   pack a howl (one call, `howl_loops` loops of the clip, once it stands).
-//! - **The order** (asleep first): asleep; moving (run, walk); eating; display; howl; alert
-//!   (upright); rest. Eating beats the shows (a body at a kill that calls goes on feeding);
-//!   a calling or displaying body that moves walks.
+//! - **The order** (asleep first): asleep; moving (run, walk); eating; a due howl; display;
+//!   alert (upright); rest. Eating beats the shows (a body at a kill that calls goes on
+//!   feeding); a calling or displaying body that moves walks.
 //! - **When a call is howled**: a call (the body entering the calling set) is due while the
-//!   signal that carries it lasts; it howls once the body stands (still, awake, not eating, not
-//!   displaying) with the signal still there, and is dropped when the signal ends before that,
-//!   so a call made on the run, at a kill or asleep is never howled later. A howl begun plays
-//!   through after the signal ends unless an act above it cuts in. A call arriving as the body
-//!   stops is howled even though its smoothed drawn speed reads walking for a few frames more.
+//!   signal that carries it lasts; it howls once the body stands (still, awake, not eating)
+//!   with the signal still there, and is dropped when the signal ends before that, so a call
+//!   made on the run, at a kill or asleep is never howled later. A howl begun plays through
+//!   after the signal ends unless an act above it cuts in. A call arriving as the body stops is
+//!   howled even though its smoothed drawn speed reads walking for a few frames more.
+//! - **A call at a display** (HOWL-FIRST, Wrysk 2026-12-07: "probably howl first i guess"):
+//!   the pack meeting howls on the tick its display opens, so a due howl comes before the
+//!   display: the body howls standing, then rises into the display if its signal is still on.
+//!   - A call that comes with a display signal (or one whose display opens before the body
+//!     stood for it) stays due while either signal lasts, until the body stands: a hound that
+//!     walks up as the meeting opens (its smoothed speed reads walking for longer than the
+//!     call's signal) howls once it stands, then displays. When both signals end before it
+//!     stands the call is dropped, never howled later. A call with no display signal keeps the
+//!     rule above exactly.
+//!   - A call that comes while the body is already reared in the display's loop (the display
+//!     act with its lead-in done, or with no lead) and the display signal on is dropped: the
+//!     display is not broken by a settle, a howl and a second rise. One that comes before that
+//!     (standing, upright, or during the rise, which reverses from where it is) is howled
+//!     first. A body first seen displaying is in the display's loop already.
 //! - **Leads** (VEILHOUND-CLIPS, [`LeadClips`]): a state may have a one-shot clip that leads
 //!   into its loop from standing and one that leads out back to standing. Entering the state
 //!   plays the lead-in from its start and then the state's loop from its start; leaving plays
@@ -262,6 +276,9 @@ struct Track {
     /// The due call has had the body standing (its howl chosen) on some frame: it outlives
     /// its signal (module note, when a call is howled).
     howl_stood: bool,
+    /// HOWL-FIRST: the due call came with a display signal (or a display opened before it
+    /// stood): it stays due while either signal lasts (module note, a call at a display).
+    howl_display: bool,
 }
 
 /// A state's lead (a [`LeadClips`] or a [`PerchClips`] landing) found in a rig.
@@ -627,8 +644,8 @@ impl PoseDriver {
     /// VEILHOUND-FINE: as [`PoseDriver::step_flying`], with each body's sleep and alertness
     /// too ([`States`]). The act, in order: in the air as `step_flying` says; asleep, its sleep
     /// clip; moving, the run above its speed or the walk; eating, the graze; VEILHOUND-CLIPS:
-    /// still and displaying, the display; still with a call not yet howled, the howl; alert and
-    /// still, upright; else rest. An act whose clip the rig lacks (or the entry leaves empty)
+    /// still with a call not yet howled, the howl (HOWL-FIRST: before the display); still and
+    /// displaying, the display; alert and still, upright; else rest. An act whose clip the rig lacks (or the entry leaves empty)
     /// falls through. A state with a lead is entered and left through it (module note).
     /// BELLWING-PERCH: with a landing ([`PerchClips`]), at rest the landing runs on and any
     /// other act waits for it to run back (`hanging` as [`PoseDriver::step_aloft`] says).
@@ -689,6 +706,7 @@ impl PoseDriver {
                     calling,
                     howl_due: act == Act::Howl,
                     howl_stood: act == Act::Howl,
+                    howl_display: false,
                 });
                 continue;
             };
@@ -704,13 +722,22 @@ impl PoseDriver {
             let walking = if moving { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
             let running = self.run.is_some() && if tr.act == Act::Run { bl_s > RUN_HOLD * self.run_min_bl_s } else { bl_s > self.run_min_bl_s };
             // A call (the body entering `calling`) makes a howl due; one howled through is done.
+            // HOWL-FIRST: one that comes once the body is reared in its display's loop is
+            // dropped (module note, a call at a display).
             if calling && !tr.calling {
-                tr.howl_due = true;
+                let reared = tr.act == Act::Display && (self.lead(Act::Display).is_none() || tr.lead >= 1.0);
+                tr.howl_due = !(display && reared);
                 tr.howl_stood = false;
+                tr.howl_display = false;
             }
             tr.calling = calling;
-            // Its signal over before the body stood: the call is dropped, never howled later.
-            if !calling && !tr.howl_stood {
+            // HOWL-FIRST: a due call not yet stood for is carried by a display signal too.
+            if tr.howl_due && !tr.howl_stood && display {
+                tr.howl_display = true;
+            }
+            let held = calling || (tr.howl_display && display);
+            // Its signals over before the body stood: the call is dropped, never howled later.
+            if !held && !tr.howl_stood {
                 tr.howl_due = false;
             }
             // (Its clip time this frame would be the howl's length or more.)
@@ -729,10 +756,11 @@ impl PoseDriver {
                 Act::Walk
             } else if s.eating && self.graze.is_some() {
                 Act::Graze
+            } else if tr.howl_due && !walking && self.howl.is_some() {
+                // HOWL-FIRST: a due howl before the display (module note).
+                Act::Howl
             } else if display && !walking {
                 Act::Display
-            } else if tr.howl_due && !walking && self.howl.is_some() {
-                Act::Howl
             } else if alert && !walking {
                 // Moving is never upright, with a walk clip or without.
                 Act::Upright
@@ -744,8 +772,11 @@ impl PoseDriver {
             }
             // An act above the howl takes the call's place once its signal has ended (module
             // note): a call still held stays due, so a body that called as it stopped howls
-            // when its smoothed speed settles.
-            if !calling && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze | Act::Display) {
+            // when its smoothed speed settles. Not yet stood for, a call at a display is held
+            // by the display's signal too (a hound that walks up as the meeting opens); once
+            // stood for, by its own signal alone.
+            let still_held = if tr.howl_stood { calling } else { held };
+            if !still_held && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze) {
                 tr.howl_due = false;
             }
             // Leads (and BELLWING-PERCH's landing, rest's lead): into the act's posture (or on
