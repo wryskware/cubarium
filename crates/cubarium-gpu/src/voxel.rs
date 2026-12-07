@@ -1514,7 +1514,7 @@ impl VoxelParams {
                 look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 look.band,
             ],
-            day_l: [look.unlit, look.sun_strength, look.sun_disc_light, 0.0],
+            day_l: [look.unlit, look.sun_strength, look.sun_disc_light, look.sun_height],
             sun_lean: [
                 look.sun_lean[0],
                 look.sun_lean[1],

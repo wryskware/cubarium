@@ -8156,10 +8156,13 @@ mode_scenes.young_age_s	60.0
 mode_scenes.young_fullness	0.2
 render.clouds	"blocky"
 render.clouds_base	8.0
-render.clouds_cell	8.0
+render.clouds_cell	4.0
 render.clouds_clear_share	0.6000000238418579
 render.clouds_far	true
-render.clouds_reach	2.5
+render.clouds_glow	0.800000011920929
+render.clouds_glow_reach	6.0
+render.clouds_opacity	0.4099999964237213
+render.clouds_reach	1.5
 render.clouds_shadow	0.5
 render.clouds_shadow_from	"smooth"
 render.clouds_size	160.0

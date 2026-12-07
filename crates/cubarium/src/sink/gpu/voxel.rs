@@ -7583,7 +7583,6 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
     Clouds {
         look: match render.clouds {
             C::Sky => CloudLook::Sky,
-            C::Soft => CloudLook::Soft,
             C::Blocky => CloudLook::Blocky,
             C::Decks => CloudLook::Decks,
         },
@@ -7591,6 +7590,9 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
         thickness: render.clouds_thickness,
         size: render.clouds_size,
         cell: render.clouds_cell,
+        opacity: render.clouds_opacity,
+        glow: render.clouds_glow,
+        glow_reach: render.clouds_glow_reach,
         shadow: render.clouds_shadow,
         shadow_from: match render.clouds_shadow_from {
             S::Smooth => ShadowFrom::Smooth,

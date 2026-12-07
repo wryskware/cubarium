@@ -1,6 +1,7 @@
-//! CLOUDS: the cloud volumes' mechanism on a small torus (`render_core/clouds.rs`,
-//! `shaders/rcore_clouds.wgsl`). Expectations are comparisons between settings and the field's
-//! own law (a torus is periodic), never recorded pictures. Skips without an adapter.
+//! CLOUDS and CLOUD-VOXELS: the cloud cells' mechanism on a small torus through whole frames
+//! (`render_core/clouds.rs`, `cloud_cells.rs`, `cloud_layer.rs`, `shaders/rcore_clouds.wgsl`,
+//! `rcore_cloud_cells.wgsl`). Expectations are comparisons between settings, never recorded
+//! pictures. Skips without an adapter.
 #![forbid(unsafe_code)]
 
 use super::*;
@@ -110,10 +111,41 @@ fn sky_draws_todays_picture_whatever_the_volume_knobs() {
         let knobs = Clouds { shadow: 1.0, view: CloudView::ClearView, base: 0.0, thickness: 4.0, size: 8.0, far: false, ..Clouds::SKY };
         let sky = draw(&mut rig, &mut core, &cam, 0.9, knobs);
         assert_eq!(differ(&today, &sky), 0, "the painted sky's look ignores the volume knobs");
-        let soft = draw(&mut rig, &mut core, &cam, 0.9, volumes(CloudLook::Soft));
-        let n = differ(&today, &soft);
-        assert!(n * 10 > today.len() / 4, "the volumes change the picture ({n} pixels)");
+        assert!(core.cloud_layer.cells().grid().is_none(), "the painted sky stores no cells");
+        let cells = draw(&mut rig, &mut core, &cam, 0.9, volumes(CloudLook::Blocky));
+        let n = differ(&today, &cells);
+        assert!(n * 10 > today.len() / 4, "the cells change the picture ({n} pixels)");
+        assert!(core.cloud_layer.cells().grid().is_some() && !core.cloud_layer.cells().quads().is_empty());
+        let again = draw(&mut rig, &mut core, &cam, 0.9, Clouds::SKY);
+        assert_eq!(differ(&today, &again), 0, "back to the painted sky: today's picture");
+        assert!(core.cloud_layer.cells().grid().is_none() && core.cloud_layer.cells().quads().is_empty(), "and no cells kept");
     }
+    rig.no_errors();
+}
+
+/// CLOUD-VOXELS: the cells are filled and their faces made only when the weather or a setting
+/// changes them: frames under the same weather (the camera moved, the clouds drifted) fill
+/// nothing and upload nothing.
+#[test]
+fn frames_under_the_same_weather_rebuild_nothing() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    draw(&mut rig, &mut core, &above(), 0.6, volumes(CloudLook::Blocky));
+    let first = core.cloud_layer.stats;
+    assert!(first.faces > 0 && first.upload_bytes > 0, "{first:?}");
+    let moved = CoreCamera { yaw_deg: 50.0, ..above() };
+    draw(&mut rig, &mut core, &moved, 0.6, volumes(CloudLook::Blocky));
+    let p = rig.r.params();
+    let drifted = Look { drift: 9.5, ..weather(&p, 0.6) };
+    rig.r.force_look_for_test(drifted);
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+    let look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds: volumes(CloudLook::Blocky), ..CoreLook::default() };
+    core.render(&rig.gpu, &rig.r, &above().view(SIZE), look, SIZE).expect("core frame");
+    let after = core.cloud_layer.stats;
+    assert_eq!((after.fills, after.meshes, after.upload_bytes), (first.fills, first.meshes, 0), "{after:?}");
+    draw(&mut rig, &mut core, &above(), 0.95, volumes(CloudLook::Blocky));
+    assert!(core.cloud_layer.stats.fills > first.fills, "a new cover fills the cells again");
     rig.no_errors();
 }
 
@@ -129,12 +161,12 @@ fn a_clear_sky_draws_no_cloud_and_no_shadow() {
     let mut core = sky_core(&rig);
     for cam in [above(), under()] {
         let clear = draw(&mut rig, &mut core, &cam, 0.0, Clouds::SKY);
-        for look in [CloudLook::Soft, CloudLook::Blocky, CloudLook::Decks] {
+        for look in [CloudLook::Blocky, CloudLook::Decks] {
             let got = draw(&mut rig, &mut core, &cam, 0.0, volumes(look));
             assert_eq!(differ(&clear, &got), 0, "{look:?}: cover 0 drew something");
         }
     }
-    for look in [CloudLook::Soft, CloudLook::Blocky, CloudLook::Decks] {
+    for look in [CloudLook::Blocky, CloudLook::Decks] {
         let sky = draw(&mut rig, &mut core, &above(), 0.95, Clouds::SKY);
         let got = draw(&mut rig, &mut core, &above(), 0.95, volumes(look));
         let n = differ(&sky, &got);
@@ -157,7 +189,7 @@ fn off_draws_no_cloud() {
     let Some(mut rig) = torus_rig() else { return };
     rig.load(&floor());
     let mut core = sky_core(&rig);
-    for look in [CloudLook::Soft, CloudLook::Blocky, CloudLook::Decks] {
+    for look in [CloudLook::Blocky, CloudLook::Decks] {
         let none = Clouds { base: 1.0e5, far: false, shadow: 0.0, ..volumes(look) };
         let off = Clouds { view: CloudView::Off, shadow: 0.0, ..volumes(look) };
         let want = draw(&mut rig, &mut core, &above(), 0.95, none);
@@ -172,164 +204,21 @@ fn off_draws_no_cloud() {
     rig.no_errors();
 }
 
-// --- the field loops: the production WGSL, sampled ----------------------------------------------
-
-fn function(source: &str, name: &str) -> String {
-    let start = source.find(&format!("fn {name}(")).expect(name);
-    let open = start + source[start..].find('{').unwrap();
-    let mut depth = 0;
-    for (i, c) in source[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return source[start..open + i + 1].to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("unterminated {name}")
-}
-
-/// A probe of `clField`, `clSoftAt` and `clCellAt` as the app compiles them, on a 64 x 48 torus
-/// with the field drifted 7.25 voxels: each invocation samples a point (x 0..64, z 0..48, in
-/// the slab, a quarter voxel past the grid), the same point a lap over in x (z 1), a lap back
-/// in z (z 2), and the point 0.26 back along x (z 3) and along z (z 4): at x 0 or z 0 that
-/// one is just across the wrap.
-fn probe_source() -> String {
-    let world = include_str!("../../../../shaders/world.wgsl");
-    let voxel = include_str!("../../../../shaders/voxel.wgsl");
-    let clouds = include_str!("../../../../shaders/rcore_clouds.wgsl");
-    let mut s = String::from(
-        r#"
-        const W = 64; const D = 48;
-        override WRAP_Z: bool = false;
-        struct Weather { cloudK: vec4<f32> }
-        struct Sky { c0: vec4<f32>, c1: vec4<f32> }
-        var<private> u: Weather;
-        var<private> sk: Sky;
-        const CL_SALT: i32 = 150;
-        @group(0) @binding(0) var<storage, read_write> samples: array<vec4<f32>>;
-    "#,
-    );
-    for (text, names) in [
-        (world, vec!["wrapMod", "cellHash"]),
-        (voxel, vec!["wrapI", "hash01", "vnoise", "vnoiseZ"]),
-        (clouds, vec!["clLook", "clH", "clNoise", "clField", "clFloor", "clRoof", "clSoftAt", "clCellSize", "clCellIn", "clCellAt"]),
-    ] {
-        for name in names {
-            s.push_str(&function(text, name));
-            s.push('\n');
-        }
-    }
-    s.push_str(
-        r#"
-        @compute @workgroup_size(8, 8)
-        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-            if (g.x >= 64u || g.y >= 48u) { return; }
-            u.cloudK = vec4(0.6, 7.25, 0.3, 0.0);
-            sk.c0 = vec4(24.0, 72.0, 8.0, 2.0);
-            sk.c1 = vec4(32.0, 0.0, 0.0, 0.0);
-            var p = vec3(f32(g.x) + 0.25, 41.0, f32(g.y) + 0.25);
-            if (g.z == 1u) { p.x += f32(W); }
-            if (g.z == 2u) { p.z -= f32(D); }
-            if (g.z == 3u) { p.x -= 0.26; }
-            if (g.z == 4u) { p.z -= 0.26; }
-            let f = clField(p.xz);
-            let cs = clCellSize();
-            let cell = clCellAt(vec3<i32>(floor(p / cs)), cs);
-            samples[(g.z * 48u + g.y) * 64u + g.x] = vec4(f, clSoftAt(p, f), cell.x, cell.y);
-        }
-    "#,
-    );
-    s
-}
-
-#[test]
-fn cloud_probe_shader_validates_with_both_topologies() {
-    crate::wgpu_backend::shader::assert_wrap_specialises(&probe_source());
-}
-
-/// The field loops with no seam at the map's wrap: a point and the same point a lap over
-/// (either way, either axis) read the same field, soft density and cell; and a point just
-/// short of the wrap reads what the point at the wrap's start does, as near as neighbours
-/// within the map are to each other.
-#[test]
-fn the_field_loops_with_no_seam_at_the_wrap() {
-    let Ok(gpu) = Gpu::open() else { return };
-    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("cloud field samples"),
-        source: wgpu::ShaderSource::Wgsl(probe_source().into()),
-    });
-    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("cloud field samples"),
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("WRAP_Z", 1.0)], ..Default::default() },
-        cache: None,
-    });
-    let bytes = 64 * 48 * 5 * 16;
-    let buffer = |usage| gpu.buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage, mapped_at_creation: false });
-    let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-    let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
-    });
-    let mut encoder = gpu.encoder("cloud field samples");
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(8, 6, 5);
-    }
-    encoder.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
-    let v: Vec<[f32; 4]> = map_read(&gpu, encoder, &read, |b| b.chunks_exact(16).map(bytemuck::pod_read_unaligned).collect());
-    let at = |lap: usize, x: usize, z: usize| v[(lap * 48 + z) * 64 + x];
-    for z in 0..48 {
-        for x in 0..64 {
-            let a = at(0, x, z);
-            for b in [at(1, x, z), at(2, x, z)] {
-                for c in 0..4 {
-                    assert!((a[c] - b[c]).abs() < 2e-4, "({x},{z}) value {c}: {a:?} a lap over is {b:?}");
-                }
-            }
-        }
-    }
-    // Across the seam: a point and its neighbour 0.26 back read fields as near each other at
-    // the wrap (x 0, z 0: the neighbour is on the map's far side) as anywhere else.
-    for (lap, name) in [(3, "x"), (4, "z")] {
-        let gap = |x: usize, z: usize| (at(0, x, z)[0] - at(lap, x, z)[0]).abs();
-        let seam = |i: usize| if lap == 3 { gap(0, i) } else { gap(i, 0) };
-        let inside = (1..48).flat_map(|z| (1..64).map(move |x| (x, z))).map(|(x, z)| gap(x, z)).fold(0.0f32, f32::max);
-        let across = (0..if lap == 3 { 48 } else { 64 }).map(seam).fold(0.0f32, f32::max);
-        // (a seam would jump by a good share of the field's range; the neighbours inside move
-        // by its gradient times 0.26, and the seam's few pairs may land on a steep stretch)
-        assert!(across <= 1.5 * inside + 1e-3, "{name}: a step of {across} across the wrap, at most {inside} inside the map");
-    }
-    let f: Vec<f32> = v[..3072].iter().map(|s| s[0]).collect();
-    assert!(f.iter().any(|&x| x > 0.5) && f.iter().any(|&x| x < 0.05), "the fixture has cloud and clear sky");
-    assert!(gpu.take_errors().is_empty());
-}
-
-/// CLOUDS-R2: the shadows' source is its own setting: under the slab (no ray reaches a cloud,
-/// so the floor's shading is all the clouds do), blocky bodies with smooth shadows shade the
-/// floor exactly as the soft look does, and with cell shadows differently.
+/// CLOUDS-R2 and CLOUD-VOXELS: the shadows' source is its own setting: under the slab (no ray
+/// reaches a cloud, so the floor's shading is all the clouds do), the smooth shadows come from
+/// the columns' field, the same for blocky and decks (one field, two ways of keeping its
+/// cells), and the cells cast other shadows.
 #[test]
 fn the_shadows_come_from_the_smooth_shapes_or_the_cells_as_set() {
     let Some(mut rig) = torus_rig() else { return };
     rig.load(&floor());
     let mut core = sky_core(&rig);
     let with = |look, from| Clouds { shadow_from: from, ..volumes(look) };
-    let soft = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Soft, ShadowFrom::Smooth));
+    let decks = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Decks, ShadowFrom::Smooth));
     let smooth = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Blocky, ShadowFrom::Smooth));
     let cells = draw(&mut rig, &mut core, &under(), 0.6, with(CloudLook::Blocky, ShadowFrom::Cells));
     let lit = draw(&mut rig, &mut core, &under(), 0.6, Clouds { shadow: 0.0, ..with(CloudLook::Blocky, ShadowFrom::Smooth) });
-    assert_eq!(differ(&soft, &smooth), 0, "blocky's smooth shadows are soft's");
+    assert_eq!(differ(&decks, &smooth), 0, "the smooth shadows are the field's, whatever cells it keeps");
     assert!(differ(&lit, &smooth) * 10 > lit.len() / 4, "the smooth shadows shade the floor");
     assert!(differ(&smooth, &cells) * 20 > lit.len() / 4, "the cells cast other shadows");
     rig.no_errors();
@@ -359,12 +248,45 @@ fn from_the_ground_the_clouds_go_on_past_the_land_toward_the_horizon() {
         d[1] > 0.0 && ground > land && ground < fade
     }).map(|(x, y)| (y * SIZE.0 + x) as usize).collect();
     assert!(past.len() > 200, "the view has a band of sky past the land ({} pixels)", past.len());
-    for look in [CloudLook::Soft, CloudLook::Blocky] {
+    for look in [CloudLook::Blocky, CloudLook::Decks] {
         let clouds = Clouds { far: false, reach, shadow: 0.0, ..volumes(look) };
         let clear = draw_under(&mut rig, &mut core, &cam, 0.95, Clouds { view: CloudView::Off, ..clouds }, horizon);
         let overcast = draw_under(&mut rig, &mut core, &cam, 0.95, clouds, horizon);
         let changed = past.iter().filter(|&&i| (0..3).any(|c| clear[4 * i + c].abs_diff(overcast[4 * i + c]) > 1)).count();
         assert!(changed * 2 > past.len(), "{look:?}: {changed} of {} pixels past the land carry cloud", past.len());
     }
+    rig.no_errors();
+}
+
+/// CLOUD-VOXELS-LOOK: the sunset glow shows at dusk (Wrysk, 2026-12-07: "sunsets with glows
+/// reflecting from the clouds"). Round 1 gated it by the day sky's share, which is gone by
+/// 6 degrees, so at dusk it changed nothing. From the floor tilted up under an overcast dusk
+/// (the sun 6 degrees up in the afternoon), the cloud faces with the glow on are warmer (red
+/// over blue) than with it off; at noon the glow changes nothing (it is a low sun's).
+#[test]
+fn the_sunset_glow_warms_the_clouds_at_dusk_and_not_at_noon() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    let p = rig.r.params();
+    let dusk = Weather { cloud_cover: 0.95, day_phase: 0.72, sun_elevation: 6f32.to_radians(), ..Weather::CLEAR_NOON };
+    let dusk = crate::weather::look(&WeatherEase::default().advance(&dusk, 0.0, p.width, 0.0), &p);
+    let noon = weather(&p, 0.95);
+    let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
+    let mut shot = |look: Look, glow: f32| {
+        rig.r.force_look_for_test(look);
+        rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+        let clouds = Clouds { shadow: 0.0, glow, glow_reach: 31.0, ..volumes(CloudLook::Blocky) };
+        let core_look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, ..CoreLook::default() };
+        core.render(&rig.gpu, &rig.r, &cam.view(SIZE), core_look, SIZE).expect("core frame").0
+    };
+    let (off, on) = (shot(dusk, 0.0), shot(dusk, 1.0));
+    let warm = |p: &[u8]| i32::from(p[0]) - i32::from(p[2]);
+    let warmer = off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(a, b)| warm(b) > warm(a) + 4).count();
+    let cooler = off.chunks_exact(4).zip(on.chunks_exact(4)).filter(|(a, b)| warm(b) + 4 < warm(a)).count();
+    assert!(warmer > 500, "at dusk the glow warms the clouds ({warmer} pixels warmer)");
+    assert!(cooler * 10 < warmer, "and cools almost none ({cooler} cooler, {warmer} warmer)");
+    let (off, on) = (shot(noon, 0.0), shot(noon, 1.0));
+    assert_eq!(differ(&off, &on), 0, "at noon the glow changes nothing");
     rig.no_errors();
 }

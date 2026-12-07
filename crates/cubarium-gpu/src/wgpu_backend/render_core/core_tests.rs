@@ -1676,6 +1676,9 @@ mod clouds;
 // CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
 mod clouds_indep;
 
+// CLOUD-VOXELS-TESTS: the stored cloud cells, their faces, drift, thickness, shadows and glow (independent pass).
+mod cloud_voxels_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 
