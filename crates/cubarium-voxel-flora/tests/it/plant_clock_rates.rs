@@ -95,6 +95,10 @@ fn colony(mut c: FloraConfig, depth: u32, fill: f64) -> (World, Flora, Vec<Face>
     c.latticevine.spread_cost = 1e12;
     c.latticevine.sister_cost = 1e12;
     c.latticevine.transpiration_m3_per_s = 0.0;
+    // FRUIT-BUNCH: every face a bunch of its own (a square of one face), as before bunches:
+    // this file is about the spur clock and the blooms, not where bunches hang
+    // (`vine_bunch.rs` is).
+    c.latticevine.bunch_square = 1;
     let mut flora = Flora::new(c);
     let wf = |y: u32, z: u32| Face::new(WALL_X, y, z, FaceDir::NegX);
     let id = flora
