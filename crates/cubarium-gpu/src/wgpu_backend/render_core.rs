@@ -67,7 +67,7 @@ use super::shader::Specialization;
 use super::voxel::VoxelRenderer;
 use crate::voxel::VoxelParams;
 pub use camera::{CoreCamera, CoreView, Mat4, Projection, RayMap};
-pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats};
+pub use fine::{FineCpu, FineInstance, FineLive, FinePick, FinePlace, FineScene, FineStats, PlantMorph, PlantTiming};
 pub use fine_live::{LiveArm, LiveCounts, LivePipelines, LiveStats, LiveTimes};
 pub use sky::{HazeRule, SkyLook, SkyMap, full_haze_coverage};
 
@@ -2884,6 +2884,13 @@ impl RenderCore {
     pub fn set_fine_appear(&mut self, seconds: f32) {
         if let Some(f) = &mut self.fine {
             f.set_appear(seconds);
+        }
+    }
+
+    /// FINE-PLANTS: how a grown plant's voxels change ([`fine::FinePlace::Grown`]).
+    pub fn set_fine_plant_timing(&mut self, timing: fine::PlantTiming) {
+        if let Some(f) = &mut self.fine {
+            f.set_plant_timing(timing);
         }
     }
 

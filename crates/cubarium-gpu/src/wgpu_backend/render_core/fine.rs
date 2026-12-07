@@ -91,6 +91,59 @@ pub enum FinePlace {
     /// pose list ([`FinePass::set_poses`]), model frame (world voxels). A skinned model's
     /// voxels follow them; a model without skin moves each voxel by its face's bone, rigidly.
     Posed { pos: [f32; 3], heading: f32, first: u32, count: u32 },
+    /// FINE-PLANTS: a plant placed and swaying as [`FinePlace::Plant`], whose model's voxels
+    /// grow in and shrink out one by one when it changes ([`PlantMorph`]).
+    Grown { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32, morph: PlantMorph },
+}
+
+/// **FINE-PLANTS: a grown plant's change under way** ([`FinePlace::Grown`]). Its model is one
+/// whose faces name colour **pairs** (`fine_plants` in the `cubarium` crate): each pair two
+/// palette rows a look, the colour it leaves and the one it reaches, and its rows' `emit.w`
+/// says whether the voxel stays (0), arrives (1) or leaves (2). A voxel arriving grows from its
+/// own middle over the pass's [`PlantTiming::grow_s`] at its moment in the change (its place
+/// in the grow order, mixed with a draw by `jitter`), one leaving shrinks in the reverse order,
+/// one staying stands still; so does a foliage voxel its layer's fill keeps or drops
+/// (`fill`, `from_fill`: `cubarium::voxel::model::keeps` of its world voxel). A change of look
+/// mixes the two looks' colours by `colour_share`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlantMorph {
+    /// Palette rows from the model's first to the look it shows, and to the one it leaves.
+    pub look: u32,
+    pub from_look: u32,
+    /// How far the change of look has gone, 0..1 (1: the look shown alone).
+    pub colour_share: f32,
+    /// Seconds since its change began (past the change's length: nothing under way).
+    pub since: f32,
+    /// Each foliage layer's fill now and before the change, 24 bits (`fill_q24`).
+    pub fill: [u32; 4],
+    pub from_fill: [u32; 4],
+    /// Whether its foliage thins by its fills (a species without foliage states).
+    pub thins: bool,
+    /// Its stand's id (the thinning's and the draws' hash).
+    pub id: u64,
+    /// Its highest point and widest reach from its axis, model units (the grow order's ranks).
+    pub top: f32,
+    pub radius: f32,
+}
+
+/// **FINE-PLANTS: how a grown plant's voxels change** (`[plants] grow_s`, `jitter`, `order` and
+/// `foliage_fade_s`, as the plant pass's cells change).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlantTiming {
+    /// Seconds over which the voxels' moments are spread (`foliage_fade_s` less `grow_s`).
+    pub window: f32,
+    /// Seconds one voxel takes to grow in or shrink out.
+    pub grow_s: f32,
+    /// How much of a voxel's moment is its draw rather than its place, 0..1.
+    pub jitter: f32,
+    /// Ranks out from the axis (true) or up from the root (false).
+    pub centre_out: bool,
+}
+
+impl Default for PlantTiming {
+    fn default() -> PlantTiming {
+        PlantTiming { window: 1.65, grow_s: 0.35, jitter: 0.3, centre_out: false }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -185,7 +238,7 @@ pub struct FinePick {
     pub ndc: [f32; 2],
 }
 
-const ENTRY_BYTES: u64 = 8 * 16;
+const ENTRY_BYTES: u64 = 13 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
@@ -214,6 +267,24 @@ struct EntryGpu {
     /// MODELS-SHADOW, an entry the sun map draws: whole laps along x and z into the map's
     /// window, and the share of the dither it covers (`[from, to)`).
     cast: [f32; 4],
+    /// FINE-PLANTS, a grown plant's change ([`grown_words`]); zero for every other entry.
+    grown: [[u32; 4]; 5],
+}
+
+const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
+
+/// FINE-PLANTS: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): its
+/// change's time, look mix, the leaving look's first row (absolute, `from_pal`) and flags;
+/// its fills now and before; its id, top and reach; the pass's timing.
+fn grown_words(m: &PlantMorph, from_pal: i32, t: &PlantTiming) -> [[u32; 4]; 5] {
+    let f = f32::to_bits;
+    [
+        [f(m.since), f(m.colour_share.clamp(0.0, 1.0)), from_pal as u32, 1 | u32::from(m.thins) << 1],
+        m.fill,
+        m.from_fill,
+        [m.id as u32, (m.id >> 32) as u32, f(m.top), f(m.radius)],
+        [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), u32::from(t.centre_out)],
+    ]
 }
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -736,6 +807,8 @@ pub(super) struct FinePass {
     appear_s: f32,
     /// The levels were forgotten: keys first seen on the next frame appear whole.
     forgot: bool,
+    /// FINE-PLANTS: how a grown plant's voxels change ([`Self::set_plant_timing`]).
+    plant_timing: PlantTiming,
 }
 
 /// The device buffers of a list of models: faces, palette, skin, each model's table and the
@@ -1143,6 +1216,7 @@ impl FinePass {
             tile: MeadowGrid::TILE,
             appear_s: 0.0,
             forgot: false,
+            plant_timing: PlantTiming::default(),
         })
     }
 
@@ -1242,6 +1316,11 @@ impl FinePass {
     /// The instances and look drawn.
     pub(super) fn instances(&self) -> (&[FineInstance], LodLook) {
         (&self.scene.instances, self.scene.look)
+    }
+
+    /// FINE-PLANTS: how a grown plant's voxels change ([`FinePlace::Grown`]).
+    pub(super) fn set_plant_timing(&mut self, timing: PlantTiming) {
+        self.plant_timing = timing;
     }
 
     /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
@@ -1436,7 +1515,8 @@ impl FinePass {
         let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();
         let mut casters = 0u32;
         let pal_of: Vec<i32> = self.models.iter().map(|m| m.palette as i32).collect();
-        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4]| {
+        let timing = self.plant_timing;
+        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4], grown: [[u32; 4]; 5]| {
             let lv = &lm.levels[level as usize];
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             EntryGpu {
@@ -1448,6 +1528,7 @@ impl FinePass {
                 sway,
                 k: [bone_base, local, pal, debug],
                 cast,
+                grown,
             }
         };
         let mut meadow_projection = None;
@@ -1456,7 +1537,7 @@ impl FinePass {
         let anchors: Vec<[f32; 3]> = if self.scene.instances.len() > room {
             self.scene.instances.iter().map(|inst| match inst.place {
                 FinePlace::Figure { id, .. } => by_id.get(&id).map_or(eye, |&fi| frame.figures[fi].a.pos),
-                FinePlace::Plant { root, .. } => root,
+                FinePlace::Plant { root, .. } | FinePlace::Grown { root, .. } => root,
                 FinePlace::Meadow { pos, .. } => {
                     let c = self.scene.models.get(inst.model).map_or([0.0; 3], |m| m.centre);
                     [pos[0] + c[0], pos[1] + c[1], pos[2] + c[2]]
@@ -1490,7 +1571,13 @@ impl FinePass {
             }
             // MODELS-WORLD: the model it shows over time (a switch of model cross-fades).
             let mut swap = self.swaps.get(&inst.key).copied().unwrap_or_else(|| ModelSwap::new(inst.model));
-            if self.scene.models.get(swap.shown()).is_none() {
+            // FINE-PLANTS: a grown plant's model changes voxel by voxel ([`PlantMorph`]), never
+            // by a cross-fade of the whole.
+            let morph = match inst.place {
+                FinePlace::Grown { morph, .. } => Some(morph),
+                _ => None,
+            };
+            if self.scene.models.get(swap.shown()).is_none() || morph.is_some() {
                 swap = ModelSwap::new(inst.model);
             }
             let shown = swap.shown();
@@ -1519,7 +1606,7 @@ impl FinePass {
                     };
                     (t.pos, t.axes, t.bones, f.alpha, f.highlight, fi as i32, [0.0; 4])
                 }
-                FinePlace::Plant { root, quarter, plant, exponent, top } => {
+                FinePlace::Plant { root, quarter, plant, exponent, top } | FinePlace::Grown { root, quarter, plant, exponent, top, .. } => {
                     let sway = match plant {
                         Some(k) => [k as f32, exponent, 1.0, top],
                         None => [0.0; 4],
@@ -1552,8 +1639,19 @@ impl FinePass {
             };
             // BELLWING-LOOK: its colour row, in each model that holds it.
             let pal = |m: usize| -> i32 {
-                let within = (tint as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
-                pal_of[m] + if within { tint as i32 } else { 0 }
+                let look = morph.map_or(tint, |g| g.look);
+                let within = (look as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
+                pal_of[m] + if within { look as i32 } else { 0 }
+            };
+            // FINE-PLANTS: a grown plant's change words, with the look it leaves in model `m`.
+            let grown_of = |m: usize| -> [[u32; 4]; 5] {
+                match morph {
+                    Some(g) => {
+                        let within = (g.from_look as usize) < self.scene.models.get(m).map_or(0, |lm| lm.palette.len());
+                        grown_words(&g, pal_of[m] + if within { g.from_look as i32 } else { 0 }, &timing)
+                    }
+                    None => [[0; 4]; 5],
+                }
             };
             // MODELS-WORLD: a building eases in from the frame its key is first seen.
             let appear_w = if building {
@@ -1620,7 +1718,7 @@ impl FinePass {
 
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
-            let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
+            let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. } | FinePlace::Grown { .. }));
             let shadow_seen = casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
                 let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
                 let drop = c[1] + r;
@@ -1656,7 +1754,7 @@ impl FinePass {
                         };
                         let c = world_of(lm);
                         let r = lm.radius + if still { 1.0 } else { CULL_MARGIN };
-                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, r));
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, bone_base, 0, pal(inst.model), 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)], grown_of(inst.model)), c, r));
                         casters += 1;
                         if raster.is_some() && frame_index >= 0 {
                             hidden[frame_index as usize] = true;
@@ -1856,7 +1954,7 @@ impl FinePass {
                     // Its own model's sphere: a switch's arriving model joins the window only
                     // once it draws a share.
                     let r = lm.radius + if bone_span.is_some() || posed.is_some() || sway[2] > 0.5 { CULL_MARGIN } else { 1.0 };
-                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
+                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal(m), 0, [0.0, 0.0, span[0], span[1]], grown_of(m)), world_of(lm), r));
                     cast_any = true;
                 }
                 casters += u32::from(cast_any);
@@ -1898,7 +1996,7 @@ impl FinePass {
                         let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
                         let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
                         let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
-                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
+                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS, [[0; 4]; 5]);
                         keyed.push(((inst.model, level, false), entry, eye_dist2(p)));
                     }
                     continue;
@@ -1920,6 +2018,7 @@ impl FinePass {
                             sway,
                             k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: [0.0; 4],
+                            grown: grown_of(m),
                         },
                         eye_dist2(at),
                     ));
@@ -2022,7 +2121,7 @@ impl FinePass {
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
         let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
-            match i.place { FinePlace::Plant { plant, .. } => plant, _ => None }
+            match i.place { FinePlace::Plant { plant, .. } | FinePlace::Grown { plant, .. } => plant, _ => None }
         }).collect();
         let mut plant_cell_bytes = 0;
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {

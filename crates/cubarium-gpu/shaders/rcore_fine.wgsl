@@ -54,6 +54,12 @@ struct FineEntry {
     sunCast: vec4<f32>, // MODELS-SHADOW, an entry the sun map draws: the whole laps it moves by
                         // into the map's window (x, z), and the share of the map's dither it
                         // covers (from z to w: a fade's two layers take complementary shares)
+    // FINE-PLANTS, a grown plant's change (`fine.rs`'s `grown_words`; all zero otherwise):
+    // [0] seconds since it began, its look's share, the leaving look's first row, flags (1: a
+    // grown plant, 2: it thins by its fills); [1] its fills now and [2] before (24 bits);
+    // [3] its id (low, high), top and reach (f32 bits); [4] the pass's window, grow seconds,
+    // jitter and order (1: out from the axis).
+    grown: array<vec4<u32>, 5>,
 }
 
 struct FinePal {
@@ -103,6 +109,9 @@ struct FineV {
     @location(3) @interpolate(flat) vN: vec3<f32>,
     @location(4) @interpolate(flat) vLevel: i32,
     @location(5) @interpolate(flat) vMeadowRoot: vec3<f32>,
+    // FINE-PLANTS: the palette row the colour mixes from, and the share of `vInfo.x`'s.
+    @location(6) @interpolate(flat) vFrom: i32,
+    @location(7) @interpolate(flat) vShare: f32,
 }
 
 fn fineCull() -> FineV {
@@ -185,8 +194,103 @@ const FINE_COORD_BITS = 9u;
 const FINE_COORD_MASK = 511u;
 const FINE_FACE_SHIFT = 27u;
 
+// --- FINE-PLANTS: a grown plant's voxels arriving, leaving and thinning ----------------------
+//
+// A grown plant's face word (`cubarium::voxel::fine_plants`): bits 0-11 its colour pair (two
+// palette rows a look: the colour it leaves, then the one it reaches), 12-14 its voxel's
+// thinning layer (0 never thinned, else the foliage index + 1), 15-17 the layer of the voxel
+// beyond it, 18-25 the crease, 26 a face between two voxels of different world voxels that thin
+// apart (drawn while the voxel beyond is not whole), 27 a face between voxels of a change that
+// do not both stay (drawn whenever its own voxel is), 28-29 its voxel's part in the change
+// (0 stays, 1 arrives, 2 leaves).
+
+fn fineMul32(a: u32, b: u32) -> vec2<u32> {
+    let a0 = a & 0xFFFFu;
+    let a1 = a >> 16u;
+    let b0 = b & 0xFFFFu;
+    let b1 = b >> 16u;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let p11 = a1 * b1;
+    let mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+    return vec2<u32>((p00 & 0xFFFFu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+}
+
+fn fineMul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+    let q = fineMul32(a.x, b.x);
+    return vec2<u32>(q.x, q.y + a.x * b.y + a.y * b.x);
+}
+
+fn fineShr64(a: vec2<u32>, n: u32) -> vec2<u32> {
+    return vec2<u32>((a.x >> n) | (a.y << (32u - n)), a.y >> n);
+}
+
+// `model::mix64` (splitmix64's finaliser), in u32 pairs (x low, y high).
+fn fineMix64(z0: vec2<u32>) -> vec2<u32> {
+    var z = z0;
+    z = fineMul64(z ^ fineShr64(z, 30u), vec2<u32>(0x1CE4E5B9u, 0xBF58476Du));
+    z = fineMul64(z ^ fineShr64(z, 27u), vec2<u32>(0x133111EBu, 0x94D049BBu));
+    return z ^ fineShr64(z, 31u);
+}
+
+// `model::keeps` of world voxel offset `off` (unturned, from the root) in foliage layer
+// `layer` at fill `q` (24 bits): `idmix` is `mix64(stand id)`.
+fn fineKeeps(idmix: vec2<u32>, off: vec3<i32>, layer: u32, q: u32) -> bool {
+    let key = vec2<u32>(
+        (bitcast<u32>(off.x) & 0xFFFFu) | ((bitcast<u32>(off.y) & 0xFFFFu) << 16u),
+        (bitcast<u32>(off.z) & 0xFFFFu) | (layer << 16u),
+    );
+    return q != 0u && (fineMix64(idmix ^ key).y >> 8u) < q;
+}
+
+// A voxel's draw in [0, 1) (its moment's jitter): its place in its level's box, and the level.
+fn fineDraw(idmix: vec2<u32>, c: vec3<f32>, size: f32) -> f32 {
+    let k = vec2<u32>(u32(c.x) | (u32(c.y) << 16u), u32(c.z) | (u32(size * 256.0) << 16u));
+    return f32(fineMix64(idmix ^ fineMix64(k)).y >> 8u) / 16777216.0;
+}
+
+// The size a grown plant's voxel shows (0..1): whether it is in the model the change leaves
+// (`was`) and the one it reaches (`is`), each kept by its layer's fill then and now when the
+// plant thins (`layer` 0: never thinned). Arriving it grows from its middle over the grow
+// seconds at its moment, leaving it shrinks in the reverse order (`PlantTracker::moment`'s
+// rule): its place up from the root (or out from the axis), mixed with its draw by the jitter.
+// `vm` is its middle (model frame), `c` its place in its level's box.
+fn fineGrowScale(e: FineEntry, was0: bool, is0: bool, layer: u32, vm: vec3<f32>, c: vec3<f32>, size: f32) -> f32 {
+    let idmix = fineMix64(vec2<u32>(e.grown[3].x, e.grown[3].y));
+    var was = was0;
+    var is = is0;
+    if (layer > 0u && (e.grown[0].w & 2u) != 0u && layer <= 4u) {
+        let off = vec3<i32>(floor(vm + vec3(0.5, 0.0, 0.5)));
+        was = was && fineKeeps(idmix, off, layer - 1u, e.grown[2][layer - 1u]);
+        is = is && fineKeeps(idmix, off, layer - 1u, e.grown[1][layer - 1u]);
+    }
+    if (was == is) {
+        return select(0.0, 1.0, is);
+    }
+    let since = bitcast<f32>(e.grown[0].x);
+    let window = bitcast<f32>(e.grown[4].x);
+    let grow = bitcast<f32>(e.grown[4].y);
+    let jitter = bitcast<f32>(e.grown[4].z);
+    let top = max(bitcast<f32>(e.grown[3].z), 1e-3);
+    let reach = max(bitcast<f32>(e.grown[3].w), 1e-3);
+    var rank = clamp(vm.y / top, 0.0, 1.0);
+    if (e.grown[4].w == 1u) {
+        rank = clamp(length(vm.xz) / reach, 0.0, 1.0);
+    }
+    let place = select(rank, 1.0 - rank, was);
+    let at = window * ((1.0 - jitter) * place + jitter * fineDraw(idmix, c, size));
+    var r = select(0.0, 1.0, since >= at);
+    if (grow > 0.0) {
+        r = clamp((since - at) / grow, 0.0, 1.0);
+    }
+    let sm = r * r * (3.0 - 2.0 * r);
+    return select(sm, 1.0 - sm, was);
+}
+
 // A face corner of an entry: where it lies in the world (`q`), its face's middle and
-// normal, and its face word.
+// normal, and its face word; FINE-PLANTS: whether it is not drawn (`cull`), the palette rows
+// it mixes (`fromRow` to `toRow` by `share`).
 struct FineCorner {
     q: vec3<f32>,
     mid: vec3<f32>,
@@ -194,6 +298,10 @@ struct FineCorner {
     ab: vec2<f32>,
     face: i32,
     w: vec2<u32>,
+    cull: bool,
+    toRow: i32,
+    fromRow: i32,
+    share: f32,
 }
 
 fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
@@ -222,6 +330,38 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     if (pc.k.w == 1) { ab = FV_QUAD[vertexIndex % 4u]; }
     var midLocal = base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size;
     var cornerLocal = base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size;
+    var toRow = e.k.z + i32(w.y & 4095u);
+    var fromRow = toRow;
+    var share = 1.0;
+    var cull = false;
+    if ((e.grown[0].w & 1u) != 0u) {
+        // FINE-PLANTS: the voxel's part in its plant's change, and its colour pair's two rows.
+        let pair = i32(w.y & 4095u);
+        let part = (w.y >> 28u) & 3u;
+        toRow = e.k.z + 2 * pair + 1;
+        fromRow = bitcast<i32>(e.grown[0].z) + 2 * pair;
+        share = bitcast<f32>(e.grown[0].y);
+        if (part == 1u) {
+            fromRow = toRow;
+            share = 1.0;
+        } else if (part == 2u) {
+            toRow = fromRow;
+            share = 1.0;
+        }
+        let vm = base + (c + 0.5) * size;
+        let s = fineGrowScale(e, part != 1u, part != 2u, (w.y >> 12u) & 7u, vm, c, size);
+        cull = s <= 0.0;
+        if (!cull && ((w.y >> 26u) & 3u) == 1u) {
+            // A face between world voxels that thin apart: drawn while the one beyond is not
+            // whole (taken to stay in the change, in its own layer).
+            let vn = vm + FV_N[face] * size;
+            cull = fineGrowScale(e, true, true, (w.y >> 15u) & 7u, vn, c + FV_N[face], size) >= 1.0;
+        }
+        if (s < 1.0) {
+            midLocal = vm + (midLocal - vm) * s;
+            cornerLocal = vm + (cornerLocal - vm) * s;
+        }
+    }
     if (skinned) {
         let sk = fineSkinned(e.k.x, fineSkin[u32(pc.k.z) + faceIndex], base + (c + 0.5) * size, size);
         let off = (FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face] - 0.5) * size;
@@ -241,6 +381,10 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     out.ab = ab;
     out.face = face;
     out.w = w;
+    out.cull = cull;
+    out.toRow = toRow;
+    out.fromRow = fromRow;
+    out.share = share;
     return out;
 }
 
@@ -259,7 +403,7 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
     let e = fineEntries[instanceIndex];
     let fc = fineCorner(instanceIndex, vertexIndex);
-    if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
+    if (fc.cull || !lifeFacing(fc.n, fc.mid)) { return fineCull(); }
     var q = fc.q;
     var gain = 1.0;
     var sheen = 0.0;
@@ -320,7 +464,9 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.position = lifeCamClip(q);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
-    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
+    out.vInfo = vec4(fc.toRow, i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
+    out.vFrom = fc.fromRow;
+    out.vShare = fc.share;
     out.vN = fc.n;
     if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
         // A meadow face is lit as the ground it grows from; x carries its sheen.
@@ -350,7 +496,7 @@ fn rcFineSunVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_in
     let fc = fineCorner(instanceIndex, vertexIndex);
     var out: FineSunV;
     out.span = e.sunCast.zw;
-    if (dot(fc.n, vec3(fineSunU.k.x, 1.0, fineSunU.k.y)) <= 0.0) {
+    if (fc.cull || dot(fc.n, vec3(fineSunU.k.x, 1.0, fineSunU.k.y)) <= 0.0) {
         out.position = vec4(2.0, -2.0, 2.0, 1.0);
         return out;
     }
@@ -425,6 +571,29 @@ fn rcFineFrag(f: FineV) -> FineOut {
     let hz = rcHaze(f.vWorld.z);
     var out: FineOut;
     out.fig = u32(f.vInfo.w);
+    // Moving tips keep the light of their support instead of crossing a discrete
+    // sky, canopy or shadow lookup boundary on the way through a wind crest.
+    let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
+    let shown = fineShade(pe, base, lightingPoint, n, ao, hz);
+    out.colour = shown.colour;
+    out.emit = shown.emit;
+    if (f.vShare < 1.0 && f.vFrom != f.vInfo.x && f.vInfo.y >= 0) {
+        // FINE-PLANTS: a grown plant's look changing: the colour it leaves mixed in.
+        let left = fineShade(finePal[f.vFrom], finePal[f.vFrom].base.rgb, lightingPoint, n, ao, hz);
+        out.colour = mix(left.colour, shown.colour, f.vShare);
+        out.emit = mix(left.emit, shown.emit, f.vShare);
+    }
+    return out;
+}
+
+struct FineShaded {
+    colour: vec4<f32>,
+    emit: vec4<f32>,
+}
+
+// A face's colour in palette entry `pe` (its base colour `base`) lit at `p`, or its glow.
+fn fineShade(pe: FinePal, base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, hz: f32) -> FineShaded {
+    var out: FineShaded;
     out.emit = vec4(0.0);
     if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
         let drawn = hazed(pe.emit.rgb, hz);
@@ -432,9 +601,6 @@ fn rcFineFrag(f: FineV) -> FineOut {
         out.emit = vec4(rcEmitted(drawn, hz), 1.0);
         return out;
     }
-    // Moving tips keep the light of their support instead of crossing a discrete
-    // sky, canopy or shadow lookup boundary on the way through a wind crest.
-    let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
-    out.colour = vec4(hazed(fineLit(base, lightingPoint, n, ao), hz), 1.0);
+    out.colour = vec4(hazed(fineLit(base, p, n, ao), hz), 1.0);
     return out;
 }
