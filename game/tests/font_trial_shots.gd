@@ -16,10 +16,10 @@ extends SceneTree
 ## pen position, y up from the baseline), hinting, and per role the size, axes, baseline
 ## offset and the lit dot's side in px at that size (for the report only).
 const FONTS := {
-	"B": {"name": "Gridlite PE (trial), lit dots only", "file": "res://fonts/GridlitePEVFTRIAL-All.ttf",
+	"B": {"name": "Gridlite PE, lit dots only", "file": "res://fonts/gridlite-pe-vf-all.ttf",
 		"upm": 5200.0, "pitch": 400.0, "cx": 0.0, "cy": 0.0, "hinting": TextServer.HINTING_LIGHT,
-		"title": {"size": 91, "axes": {"wght": 700.0, "BACK": 1.0, "RECT": 1.0, "ELSH": 3.5}, "baseline": -0.038},
-		"chrome": {"size": 26, "axes": {"wght": 691.0, "BACK": 1.0, "RECT": 1.0, "ELSH": 2.65}, "baseline": -0.0765}},
+		"title": {"size": 91, "axes": {"wght": 700.0, "BACK": 1.0, "RECT": 1.0, "ELSH": 3.5}, "baseline": 0.0},
+		"chrome": {"size": 26, "axes": {"wght": 691.0, "BACK": 1.0, "RECT": 1.0, "ELSH": 2.65}, "baseline": -0.038}},
 	"C": {"name": "Doto", "file": "res://fonts/Doto[ROND,wght].ttf",
 		"upm": 1000.0, "pitch": 100.0, "cx": 50.0, "cy": 50.0, "hinting": TextServer.HINTING_NONE,
 		"title": {"size": 70, "axes": {"wght": 652.4, "ROND": 50.0}, "baseline": 0.0},
@@ -118,7 +118,7 @@ func run() -> void:
 	await RenderingServer.frame_post_draw
 	var targets := _targets()
 	var geo: Dictionary = spec if not spec.is_empty() else GRIDLITE
-	var report := {"variant": variant, "font": spec.get("name", "Gridlite PE (trial), today"),
+	var report := {"variant": variant, "font": spec.get("name", "Gridlite PE, today"),
 		"ui_scale": main.ui.scale.x, "labels": []}
 	for t in targets:
 		var l: Label = t.label

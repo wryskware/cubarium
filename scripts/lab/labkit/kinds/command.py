@@ -64,9 +64,10 @@ FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only",
           "needs", "gpu_fallback", "outputs")
 WINDOWED = ("window",)
 # What a capture needs in its tree that the source archive (kinds/build.py SOURCE_EXCLUDES) or git
-# leaves out: the voxel textures (crates/cubarium/src/voxel/mod.rs textures_dir). The fine models, the
-# rigs and the building models are tracked game files under assets/ (ASSETS-HOME, 2026-12-07), so the
-# commit carries them. [lab] tree_files overrides; a job's own too.
+# leaves out. The fine models, the rigs, the building models and (archive v3, RENDER-OFFDESK) the voxel
+# textures are tracked game files under assets/ (ASSETS-HOME, 2026-12-07), so the commit carries them;
+# the textures stay listed for a commit that has none (portrun links a listed path only where the
+# commit lacks it). [lab] tree_files overrides; a job's own too.
 PORTABLE_TREE_FILES = ("assets/voxel-textures",)
 SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".toml")
 LOCAL_PATH = re.compile(r"(?<![\w.~-])(/(?:build|home)/[^\s'\"`;|&<>()$,\]]+)")

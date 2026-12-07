@@ -44,6 +44,12 @@ fn driver_configured(
     shared.quit.store(false, Ordering::SeqCst);
     shared.packing.store(true, Ordering::SeqCst);
     let cfg = &mut shared.cfg;
+    // The renderer draws solid faces and plain vine cells when the textures are gone, so a
+    // tree without them fails these tests on a wrong pixel; say what is missing instead.
+    assert!(!(tex || tiles) || cfg.textures_dir.is_dir(),
+        "input assets/voxel-textures is missing (looked in {}): the face textures and vine tiles \
+         are tracked files, and a tree made without them cannot run this test",
+        cfg.textures_dir.display());
     cfg.textures = tex;
     cfg.vine_tiles = tiles;
     cfg.lighting = crate::voxel::Lighting::Lit;

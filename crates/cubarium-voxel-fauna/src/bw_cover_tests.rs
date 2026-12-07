@@ -59,9 +59,9 @@ fn flora() -> Flora {
 
 /// No larval death or upkeep; cover `HIDE` on a full crown, curve exponent `shape`.
 fn config(shape: f64) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     let f = &mut c.founders[BW.index()];
-    let mut t = f.larva.expect("the bellwing has a larva table");
+    let mut t = crate::larva::insect_life(f);
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
     t.cover_full = HIDE;

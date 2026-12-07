@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::wgpu_backend::life_feed::read_words;
-use crate::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters, GroundWords, WORDS_AT};
+use crate::wgpu_backend::render_core::meadow::{GroundPaint, GroundQuarters, GroundWords, words_at};
 
 /// Paint at `n` supports and `q` quarter-painted ones from a fixed LCG (`seed`), inside a
 /// world of `world` (some flat paint bare: high byte 0, left out of the table).
@@ -35,8 +35,8 @@ fn paint(n: usize, q: usize, seed: u32, world: (u32, u32, u32)) -> (Vec<GroundPa
 
 /// The device's ground table: `len` words at the table's place.
 fn table(gpu: &Gpu, core: &RenderCore, len: usize) -> Vec<u32> {
-    let at = (WORDS_AT / 4) as usize;
-    let words = read_words(gpu, &core.fine_sun.buffer, WORDS_AT + 4 * len as u64).expect("read the scene words");
+    let at = (words_at() / 4) as usize;
+    let words = read_words(gpu, &core.fine_sun.buffer, words_at() + 4 * len as u64).expect("read the scene words");
     words[at..at + len].to_vec()
 }
 

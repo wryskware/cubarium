@@ -68,6 +68,10 @@ fn config(target: u32, root: u32) -> FloraConfig {
     let v = &mut c.latticevine;
     v.faces_per_bloom = f64::from(target);
     v.bloom_span_m = f64::from(root) * 0.25;
+    // FRUIT-BUNCH: every face a bunch of its own (a square of one face), as before bunches:
+    // this file is about the spur clock and the blooms, not where bunches hang
+    // (`vine_bunch.rs` is).
+    v.bunch_square = 1;
     v.spread_cost = 1e12;
     v.sister_cost = 1e12;
     v.transpiration_m3_per_s = 0.0;

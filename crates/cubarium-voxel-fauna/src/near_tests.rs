@@ -470,7 +470,7 @@ fn the_larva_stand_goal_is_the_old_walks_choice_across_the_wrap() {
         let mut flight = cfg.founders[BW.index()].flight.expect("a flyer");
         flight.nest_search_m = 2.5;
         cfg.founders[BW.index()].flight = Some(flight);
-        let mut t = cfg.founders[BW.index()].larva.expect("a larva table");
+        let mut t = crate::larva::insect_life(&mut cfg.founders[BW.index()]);
         t.vaulttree_share = 1.0;
         cfg.founders[BW.index()].larva = Some(t);
         for x in [a, b] {

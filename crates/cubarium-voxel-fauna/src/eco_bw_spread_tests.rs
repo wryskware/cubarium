@@ -54,13 +54,13 @@ fn two_trees() -> (World, Flora, (Site, u64), (Site, u64)) {
     let (sa, sb) = (fv.stand_at(a.0).expect("tree a"), fv.stand_at(b.0).expect("tree b"));
     assert_eq!(fv.edible_foliage(sa), fv.edible_foliage(sb), "fixture: equal leaf, so loads compare by count");
     let radius = flora.config().species(Plant::Vaulttree).crown_radius_m_at(sa.wood);
-    let reach = larva_table_of(&FaunaConfig::default()).lay_reach_m;
+    let reach = larva_table_of(&crate::larva::insect_config()).lay_reach_m;
     assert!(radius + reach < 2.5, "fixture: a crown's laying disc ({radius} m) reaches neither the other tree 5 m off nor the midpoint");
     (world, flora, a, b)
 }
 
 fn larva_table_of(cfg: &FaunaConfig) -> crate::larva::Larva {
-    cfg.founders[BW.index()].larva.expect("the bellwing's larva table")
+    cfg.founders[BW.index()].larva.unwrap_or(crate::larva::Larva::BELLWING)
 }
 
 /// A bellwing held still in tree `at`'s crown, at its band's foot over the trunk: laying

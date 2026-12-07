@@ -3822,3 +3822,8 @@ mod horizon_indep_tests;
 #[cfg(test)]
 #[path = "free_cam_clouds_indep_tests.rs"]
 mod clouds_indep_tests;
+
+/// CLOUD-VOXELS: the cloud cells' settings through the config.
+#[cfg(test)]
+#[path = "cloud_voxels_config_tests.rs"]
+mod cloud_voxels_config_tests;

@@ -46,7 +46,7 @@ class NamedLaneTests(guard.GuardCase):
                             **dict({"vram_gb": 2} if gpu == "5080" else {}, **kw))
 
     def test_parallel_devices_but_no_second_job_on_either_even_when_paused(self):
-        self.pending_gpu("compute", True)
+        self.pending_gpu("compute", "5090")   # named: exclusive (gpu = true would share: LAB-IDLE)
         self.pending_gpu("display", "5080")
         self.pending_gpu("compute-next", "5090")
         self.pending_gpu("display-next", "5080")
@@ -63,7 +63,7 @@ class NamedLaneTests(guard.GuardCase):
     def test_admission_margin_and_game_wait_leave_compute_lane_available(self):
         self.free_mib = 8 * 1024 - 1
         self.pending_gpu("display", "5080", vram_gb=5)
-        self.pending_gpu("compute", True)
+        self.pending_gpu("compute", "5090")
         self.d.schedule()
         self.assertEqual([j for j, *_ in self.launched], ["compute"])
         self.assertIn("3 GiB reserve", self.row("display", "t")["reason"])

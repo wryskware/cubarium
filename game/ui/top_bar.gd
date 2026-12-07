@@ -222,14 +222,14 @@ static func weather_line(c: Dictionary, e: Dictionary) -> String:
 		if key != "":
 			parts.append(Words.TOP_BAR[key].format({"n": int(season.get("cycle", 0)) + 1,
 				"in": int(floorf(float(season.get("days_in", 0.0)))) + 1,
-				"long": _num(snappedf(float(season.get("days_long", 0.0)), 0.1))}))
+				"long": int(ceilf(float(season.get("days_long", 0.0)) - 0.0001))}))
 	elif c.has("season"):
 		parts.append(Words.TOP_BAR["season_off"])
 	var year = c.get("year")
 	var year_days := float(c.get("year_days", 0.0))
 	if year is Dictionary and year_days > 0.0:
 		parts.append(Words.TOP_BAR["year"].format({"n": int(year.get("number", 0)) + 1,
-			"day": int(floorf(float(year.get("phase", 0.0)) * year_days)) + 1, "long": _num(year_days)}))
+			"day": int(floorf(float(year.get("phase", 0.0)) * year_days)) + 1, "long": int(ceilf(year_days - 0.0001))}))
 	if e.has("rain"):
 		var rain := str(e.get("rain", "clear"))
 		parts.append(Words.TOP_BAR["rain_clear"] if rain == "clear" else Words.TOP_BAR["rain"].format(

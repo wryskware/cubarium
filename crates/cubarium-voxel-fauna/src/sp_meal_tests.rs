@@ -97,7 +97,7 @@ fn flora_config() -> FloraConfig {
 
 /// Every lineage awake, no ground response, no troop pull, no bellwing catching.
 fn config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     for p in &mut c.founders {
         p.active = crate::Activity::Always;
         p.vigilance = crate::Vigilance::default();

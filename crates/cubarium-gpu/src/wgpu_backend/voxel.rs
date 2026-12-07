@@ -205,6 +205,8 @@ pub struct VoxelRenderer {
     /// PIC-COST: the animals the presenter left out of [`Self::figure_frame`] (out of the
     /// picture: not posed), each one's id and place, in id order ([`Self::set_unposed_figures`]).
     unposed_figures: Vec<(u64, [f32; 3])>,
+    /// FINE-PREP: counts the changes of [`Self::unposed_figures`] ([`Self::unposed_version`]).
+    unposed_version: u64,
     /// RESOLVE-DEFAULT: counts the changes of [`Self::figure_frame`] ([`Self::figures_version`]).
     figures_version: u64,
     figures_dropped: u64,
@@ -834,8 +836,18 @@ impl VoxelRenderer {
     /// their levels up from it, so one coming into view shows the level it would have. Not a
     /// change of what is drawn (no redraw).
     pub fn set_unposed_figures(&mut self, unposed: &[(u64, [f32; 3])]) {
+        if self.unposed_figures == unposed {
+            return;
+        }
+        self.unposed_version += 1;
         self.unposed_figures.clear();
         self.unposed_figures.extend_from_slice(unposed);
+    }
+
+    /// FINE-PREP: a count that moves with every change of the animals left out
+    /// ([`Self::set_unposed_figures`]), and only then.
+    pub fn unposed_version(&self) -> u64 {
+        self.unposed_version
     }
 
     /// PIC-COST: where animal `id` is when the figures drawn leave it out
@@ -1406,6 +1418,7 @@ impl VoxelRenderer {
             world_suns: [([0.; 3], None); STAGING_RING],
             figure_frame: Default::default(),
             unposed_figures: Vec::new(),
+            unposed_version: 0,
             figures_version: 0,
             figures_dropped: 0,
             feed: FeedPlanes::default(),

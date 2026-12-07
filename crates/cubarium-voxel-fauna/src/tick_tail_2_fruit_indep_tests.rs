@@ -18,7 +18,7 @@
 use super::tick_tail_fruit_indep_tests::{Stats, main_fruit_offers_from};
 use super::*;
 use crate::larva::{Cohort, LarvaHost};
-use crate::{Command, FaunaConfig, Founder, StartingStores};
+use crate::{Command, Founder, StartingStores};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, SpurPhase, VineSeed};
@@ -115,7 +115,7 @@ fn long_wall(threads: usize) {
     let mut flora = Flora::new(FloraConfig::default());
     let (wall, n) = vine(&mut flora, &world, 0..DEPTH, 14, 0);
     assert!(n >= 6 * 256, "fixture: {n} fruit faces, six pool jobs at 8 threads");
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     larvae(&mut fauna, LarvaHost::Vine(wall), Site { x: WALL - 1, y: 2, z: 0 });
     let half_pi = std::f64::consts::FRAC_PI_2;
     for (x, z, h) in [(10_u32, 64_u32, half_pi), (20, 64, half_pi), (16, 40, half_pi + 0.2), (22, 90, half_pi - 0.3), (27, 64, half_pi), (12, 20, -half_pi)] {
@@ -136,7 +136,7 @@ fn short_vine(n: usize, threads: usize) {
     // 46 rows of z × 11 rows = 506 faces, plus `n - 506` more on row 14.
     let (id, got) = vine(&mut flora, &world, 0..46, 13, n - 506);
     assert_eq!(got, n, "fixture: {n} faces");
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     larvae(&mut fauna, LarvaHost::Vine(id), Site { x: WALL - 1, y: 2, z: 0 });
     for (x, z) in [(14_u32, 23_u32), (22, 10)] {
         assert!(fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder: Founder::Seedporter, stores: StartingStores::HUNGRY, heading_rad: std::f64::consts::FRAC_PI_2 }), "fixture: a seedporter");

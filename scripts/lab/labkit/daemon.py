@@ -32,11 +32,11 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
-from .core import gpu_device_id, gpu_vendor
+from .core import asked_threads, gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, cpu_host_order, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, timing_host_ok,
-                    timing_task, toolchain_note, unprobed_benefit)
+                    quiet_task, threads_hard, timing_task, toolchain_note, unprobed_benefit)
 from . import hostos
 from . import reserve
 from . import toolchain
@@ -50,7 +50,7 @@ from .evict import Evictions
 from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
 from .kinds.cargo_test import resume_skip
-from .learn import Learner, task_out
+from .learn import Learner, booked_threads, task_out
 from . import providers
 from . import transfer
 from .stops import band_decisions, evaluate, run_hook, validate_rules
@@ -102,6 +102,14 @@ def gpu_watch_card(task, host):
         return None
     from .gpuguard import amd_sysfs
     return dict(path=amd_sysfs(host, lane), device=":".join(gpu_device_id(lane)))
+
+
+TIMEOUT_LIMIT = "exceeded its time limit"
+
+
+def timeout_limit_reason(task, elapsed_s):
+    return (f"{TIMEOUT_LIMIT}: ran {elapsed_s / 60:.1f} min against its {task.timeout_h * 60:g} min cap "
+            f"(the task's timeout_h; systemd RuntimeMaxSec stopped it): raise timeout_h or split the job")
 
 
 def timing_limit_reason(task):
@@ -1190,12 +1198,17 @@ class Daemon:
         elif task.quick and state != "done" and task.timeout_h \
                 and elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
             state, reason = "failed", quick_limit_reason(task, elapsed)  # systemd's RuntimeMaxSec got there first
+        elif row["launcher"] == "systemd" and state == "cancelled" and task.timeout_h \
+                and timing_elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
+            # RuntimeMaxSec's SIGTERM reaches taskwrap as a cancel; nobody cancelled it (RENDER-OFFDESK:
+            # two render checks read "cancelled" at exactly their 90 min cap).
+            state, reason = "failed", timeout_limit_reason(task, timing_elapsed)
         if reason is None and state != "done":
             reason = f"exit {code}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state, rc=code,
                           finished=rc.get("ended", self.clock()), reason=reason)
         outcome = state if state in ("done", "cancelled") else (
-            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded")) else "failed")
+            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded", TIMEOUT_LIMIT)) else "failed")
         self.history.close(row["job"], row["name"], outcome, reason, rc=rc, state=state)
         if host and host.kind != "local":
             self.cleanup_task(row)
@@ -1740,11 +1753,15 @@ class Daemon:
         """Charges per host: running and start-uncertain tasks, staging tasks and EC2 tail-move
         claims (labkit/ec2.py) not yet charged otherwise; `skip_claim` (job, name) leaves one out."""
         usage = {h.name: Usage() for h in self.hosts()}
+        guard = getattr(self, "gpu", None)
+        joinable = guard.joinable() if guard is not None else set()   # idle exclusive holders (gpuguard idle_tick)
         for row in self.store.q("SELECT job, name, state, host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
             if row["host"] in usage:
                 task = self.running_task(row)
                 usage[row["host"]].add(task, row["grp"])
+                if (row["job"], row["name"]) in joinable and row["state"] == "running":
+                    usage[row["host"]].gpu_joinable.append(task)
                 if paused_info(row):   # paused: its threads are free for everyone; memory and GPU stay
                     usage[row["host"]].release(task, row["grp"])
         for stage in self.staging.values():  # a staging task holds its place
@@ -1752,6 +1769,39 @@ class Daemon:
                 usage[stage.host].add(stage.task, stage.group)
         self.ec2.charge_claims(usage, skip=skip_claim)  # a tail move's room, from decision to start
         return usage
+
+    def book_threads(self, row, task, job_spec):
+        """Book a pending task at the threads it was measured to use (LAB-IDLE, 2026-12-07: eidolon showed
+        24/24 threads booked at load 8, wardian 8/12 at load ~2). Task.threads becomes the booking, the ask
+        stays in meta threads_asked (labkit/learn.py booked_threads: repeated clean runs of its key used
+        far fewer). A quiet task (a timing, a hard thread need: hosts.threads_hard) and an A/B arm keep
+        their ask, and say why in meta threads_hard. Each pass starts again from the ask, so a retry or a
+        changed history books afresh. The spec is written only when the booking changes."""
+        if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
+            return
+        before = (task.threads, task.meta.get("threads_asked"), task.meta.get("threads_learned"),
+                  task.meta.get("threads_hard"))
+        asked = asked_threads(task)
+        task.threads = asked
+        for key in ("threads_asked", "threads_learned", "threads_hard"):
+            task.meta.pop(key, None)
+        hard = threads_hard(task, job_spec, self.inv.hosts)
+        if hard:
+            task.meta["threads_hard"] = hard
+        elif task.meta.get("kind") != "ab":
+            kind, job_name, _, _ = self.job_facts(row["job"])
+            if self.learner.version is None:
+                self.learner.refresh()
+            keys = self.learner.keys(task, job_spec, job_name, kind)
+            booked, note = booked_threads(self.learner.model, keys, asked, task.instances, task)
+            if booked < asked:
+                task.threads = booked
+                task.meta["threads_asked"] = asked
+                task.meta["threads_learned"] = note
+        after = (task.threads, task.meta.get("threads_asked"), task.meta.get("threads_learned"),
+                 task.meta.get("threads_hard"))
+        if after != before:
+            self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
 
     def idle_unmeasured(self, host):
         """Debit every new launch since the CPU sample began, plus uploads not yet running.
@@ -1799,6 +1849,16 @@ class Daemon:
                               or any(key.startswith("source:") for key in task.produces or {}))
             if task.quick:
                 task.timeout_h = quick_timeout_h(task, quick_min)
+            # LAB-IDLE (2026-12-07): a task that asks for any card shares whichever card it gets, as it
+            # already did off the desktop (moved_task: a remote card is always shared) under the default
+            # budget when it declared none. Only a timing job, a task naming its card and gpu_fallback =
+            # false (none of them any-card) hold a card alone; the 5080 stays one task by its own rule.
+            if any_card(task, job_spec) and not task.gpu_share and (row["job"], row["name"]) not in self.staging \
+                    and not (row["reason"] or "").startswith(UNCERTAIN_START):
+                task.gpu_share = True
+                task.vram_gb = task.vram_gb or self.gpu.default_vram()
+                self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
+            self.book_threads(row, task, job_spec)
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
         # job/task of each reserved task, for a wait reason naming what holds a backfill back.
         owners = {id(task): f"{row['job']}/{row['name']}" for row, task in rows}
@@ -1956,10 +2016,10 @@ class Daemon:
                     # This path sees full charges, never the preemptor's discounted view.
                     idle_max_h = float(self.inv.get("idle_overcommit_max_h", 1))
                     idle_h = (self.idle_h(task, host, row["job"], idle_max_h)
-                              if task.gpu and host.idle_overcommit else task.est_h)
+                              if host.idle_overcommit else task.est_h)
                     group, idle_reason = idle_overcommit_fit(
                         task, host, usage[host.name], live_mem if host.kind == "local" else None,
-                        max_threads=int(self.inv.get("gpu_lane_max_threads", 8)),
+                        max_threads=int(self.inv.get("idle_overcommit_max_threads", 8)),
                         max_h=idle_max_h, hours=idle_h,
                         margin=float(self.inv.get("idle_overcommit_margin_threads", 1)),
                         now=now, max_age=float(self.inv.get("probe_s", 300)),
@@ -3068,7 +3128,7 @@ class Daemon:
                 continue
             if host.root.startswith("~") or host.name in futures or self.backing_off(host.name):
                 continue
-            if any(timing_task(task) for task in running.get(host.name, ())):
+            if any(quiet_task(task) for task in running.get(host.name, ())):
                 self.log(f"remote prune {host.name}: deferred (a timing task runs there)")
                 continue
             if self.stage_busy(host.name):

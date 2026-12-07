@@ -597,8 +597,8 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
-    /// CLOUDS: how clouds are drawn (`blocky`, the default, `soft` and `decks` volumes in a
-    /// slab over the map; `sky` the painted clouds, as before;
+    /// CLOUDS: how clouds are drawn (`blocky`, the default, and `decks`: stored cloud cells in
+    /// a slab over the map, drawn as translucent cubes; `sky` the painted clouds, as before;
     /// [`cubarium_voxel::registry::clouds`]).
     pub clouds: cubarium_voxel::registry::Clouds,
     /// CLOUDS: the slab's floor, voxels above the map's top.
@@ -609,6 +609,12 @@ pub struct RenderConfig {
     pub clouds_size: f32,
     /// CLOUDS `blocky`, `decks`: a cloud cell's side, voxels.
     pub clouds_cell: f32,
+    /// CLOUD-VOXELS: how much each drawn cloud face covers.
+    pub clouds_opacity: f32,
+    /// CLOUD-VOXELS: the low sun's glow on the cloud faces.
+    pub clouds_glow: f32,
+    /// CLOUD-VOXELS: how far the glow reaches into a cloud, cells.
+    pub clouds_glow_reach: f32,
     /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
     pub clouds_shadow: f32,
     /// CLOUDS-R2: what the shadows are cast from (`smooth`, `cells`).
@@ -682,6 +688,9 @@ impl RenderConfig {
             clouds_thickness: self.clouds_thickness,
             clouds_size: self.clouds_size,
             clouds_cell: self.clouds_cell,
+            clouds_opacity: self.clouds_opacity,
+            clouds_glow: self.clouds_glow,
+            clouds_glow_reach: self.clouds_glow_reach,
             clouds_shadow: self.clouds_shadow,
             clouds_shadow_from: self.clouds_shadow_from,
             clouds_view: self.clouds_view,
@@ -707,6 +716,9 @@ impl Default for RenderConfig {
             clouds_thickness: cubarium_voxel::registry::CloudsConfig::default().clouds_thickness,
             clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
             clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
+            clouds_opacity: cubarium_voxel::registry::CloudsConfig::default().clouds_opacity,
+            clouds_glow: cubarium_voxel::registry::CloudsConfig::default().clouds_glow,
+            clouds_glow_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_glow_reach,
             clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
             clouds_shadow_from: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow_from,
             clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,

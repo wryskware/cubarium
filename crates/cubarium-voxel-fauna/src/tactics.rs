@@ -816,6 +816,13 @@ impl Meeting {
         Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, keep_off_earlier: self.keep_off_earlier, ran_off: self.ran_off, ..Meeting::default() }
     }
 
+    /// **VEILHOUND-DISPLAY:** it stands at this meeting's display now: a rival named and the
+    /// phase [`MeetPhase::Display`] (the reading [`meeting_holds_mouth`] makes of it). A readout
+    /// for the presenter ([`crate::FaunaView::displaying`]); no rule reads it.
+    pub fn displaying(&self) -> bool {
+        self.rival.is_some() && self.phase == MeetPhase::Display
+    }
+
     /// **VH-POINTS:** its yield records, newest first (the latest, then the earlier ones), packed
     /// to the front.
     pub fn kept(&self) -> [Option<KeepOff>; KEEP_OFF_CAP] {

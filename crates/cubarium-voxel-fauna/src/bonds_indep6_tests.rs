@@ -1156,7 +1156,8 @@ fn bonds_indep6_the_read_out_groups_by_odour_and_pairs_by_mutual_mate_memory() {
 /// and load: each odour equal, keys and weights; the mark field equal.
 #[test]
 fn bonds_indep6_save_and_load_keep_every_odour_and_mark_exactly() {
-    assert_eq!(crate::snapshot::SCHEMA, 102, "the odour save's schema");
+    // BELLWING-LIFE bumped the schema to 103; the odours have been saved since 102.
+    assert!(crate::snapshot::SCHEMA >= 102, "the odour save's schema");
     let w = plain40(613);
     let mut f = Fauna::new(sense_config());
     f.set_births_enabled(false);

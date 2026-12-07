@@ -185,6 +185,9 @@ struct FaunaPart {
     remains: Vec<cubarium_voxel_fauna::Remains>,
     colony_events: Vec<cubarium_voxel_fauna::colony::ColonyEvent>,
     ledger: FaunaLedger,
+    /// VEILHOUND-DISPLAY: the bodies at a meeting's display, ascending
+    /// ([`FaunaView::displaying_ids`]), read at every fill.
+    displaying: Vec<u64>,
 }
 
 /// COVER-WIRE: the tufts the stands carry: all of them, or with the cover looks on only those
@@ -234,6 +237,7 @@ impl Default for PackSnapshot {
                 remains: Vec::new(),
                 colony_events: Vec::new(),
                 ledger: FaunaLedger::default(),
+                displaying: Vec::new(),
             },
             wet: Vec::new(),
             wet_free: Vec::new(),
@@ -416,6 +420,7 @@ impl PackSnapshot {
             remains: &a.remains,
             ledger: &a.ledger,
             colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),
+            displays: cubarium_voxel_fauna::Displays::Ids(&a.displaying),
         }
     }
 }
@@ -777,6 +782,7 @@ impl SnapshotCopier {
         a.colony_events.extend_from_slice(fauna.colony_events);
         a.remains.clear();
         a.remains.extend_from_slice(fauna.remains);
+        fauna.displaying_ids(&mut a.displaying);
         lap("copy animals");
         if timed {
             // How the soil came forward: brick columns copied (0: none, it was current), or
@@ -946,6 +952,7 @@ impl SnapshotCopier {
                     a.ledger = *fauna.ledger;
                     a.remains.clear();
                     a.remains.extend_from_slice(fauna.remains);
+                    fauna.displaying_ids(&mut a.displaying);
                     rest_ms = ms(t);
                 });
             });

@@ -26,7 +26,7 @@ the tests that had not passed run again, on whichever card is open.
 | `-rtx` | `cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets` | CPU; either host | ~5 min |
 | `-release` | `cargo check --workspace --release --lib --bins --examples`: type-checks with `debug_assertions` off, so a `#[cfg(debug_assertions)]` item that release code still names (inside `debug_assert!`) fails, as do release-only warnings | CPU; either host | ~10 min cold |
 | `-godot` | the app's extension built at the commit (the desktop's dedicated worktree, or labd's tree of the commit elsewhere), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | any card on a host with Godot, shared (4 GB VRAM, 10 GB) | ~15-25 min |
-| `-render` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit | any card, shared (4 GB VRAM, 10 GB); only when a renderer path changed | ~20-30 min |
+| `-render-KofN` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit, split into N jobs by `nextest --partition hash:K/N` (`--render-shards N`, default 4; 1 gives one `-render` job) | any card each, shared (4 GB VRAM, 10 GB); only when a renderer path changed | ~25 min a shard on the 5090, about an hour on the 3080 Ti; the whole suite is ~85 min on the 5090 alone |
 | `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | any card, shared (4 GB VRAM, 6 GB); only when a water path changed | ~5-10 min |
 
 The renderer paths are the app and renderer crates, `cubarium-session`, `cubarium-water-gpu`,
@@ -45,7 +45,7 @@ generation and linking, which this workspace does not break on its own, at many 
 
 A test that opens a device belongs to the `gpu` group in `.config/nextest.toml` (by where it
 lives: the device crates, `sink::gpu::`, or a cubarium test module named `gpu_*`). The CPU
-suite runs everything outside it; the render job runs it on the 5090. A device test put
+suite runs everything outside it; the render shards run it on whatever cards labd gives them. A device test put
 elsewhere would open a device from the CPU suite: give its module a `gpu_` name.
 
 ## Not covered

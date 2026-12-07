@@ -498,14 +498,17 @@ fn every_mix_of_the_signals_settles_on_the_first_of_the_order() {
         for m in 0..64u32 {
             let bit = |i: u32| m & (1 << i) != 0;
             let doing = Doing { asleep: bit(0), v: if bit(1) { PACE } else { 0.0 }, eating: bit(2), display: bit(3), calling: bit(4), alert: bit(5) };
-            let want = |moving: bool| {
+            // Wrysk, 2026-12-07: "probably howl first": a call that comes to a standing body with
+            // the display is howled before the display. A body first seen already displaying is in
+            // its display, where a call is dropped.
+            let want = |moving: bool, first_seen: bool| {
                 if doing.asleep {
                     (Act::Asleep, "nap")
                 } else if moving {
                     (Act::Walk, "walk")
                 } else if doing.eating {
                     (Act::Graze, "graze")
-                } else if doing.display {
+                } else if doing.display && (first_seen || !doing.calling) {
                     (Act::Display, "threat")
                 } else if doing.calling {
                     (Act::Howl, "call")
@@ -519,14 +522,14 @@ fn every_mix_of_the_signals_settles_on_the_first_of_the_order() {
             let mut b = Body::new();
             b.run(&mut d, 20, STILL);
             let f = b.run(&mut d, 90, doing).pop().unwrap();
-            let (act, clip) = want(bit(1));
+            let (act, clip) = want(bit(1), false);
             if (f.act, f.clip.as_deref(), f.fading) != (act, Some(clip), false) {
                 wrong.push(format!("{label} {doing:?}: {:?} {:?} fading {}, want {act:?} {clip}", f.act, f.clip, f.fading));
             }
             if !bit(1) {
                 let mut d = driver(&clips);
                 let f = Body::new().run(&mut d, 90, doing).pop().unwrap();
-                let (act, clip) = want(false);
+                let (act, clip) = want(false, true);
                 if (f.act, f.clip.as_deref(), f.fading) != (act, Some(clip), false) {
                     wrong.push(format!("{label} first seen {doing:?}: {:?} {:?} fading {}, want {act:?} {clip}", f.act, f.clip, f.fading));
                 }

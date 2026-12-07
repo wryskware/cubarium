@@ -310,9 +310,12 @@ pub(super) fn depart(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flor
     // A body that dies carrying an escrow loses the gestation first: the loss fraction
     // is respired and the rest is back in the reserve before the corpse is weighed, so
     // "the rest returns to the reserve (or the corpse)" is one path and not two.
-    for &(i, _) in &dying {
+    for &(i, cause) in &dying {
         let rule = body::effective_config(&fauna.config, &fauna.animals[i]).reproduction;
         fail_gestation(fauna, i, &rule);
+        // BELLWING-LIFE: her nest fails to the litter at the nest, not with her corpse.
+        crate::nesting::book_death(fauna, i, cause);
+        crate::nesting::lose_nest(fauna, flora, i);
     }
     let dead: Vec<(Animal, Departure)> = dying
         .iter()

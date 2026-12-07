@@ -1676,6 +1676,9 @@ mod clouds;
 // CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
 mod clouds_indep;
 
+// CLOUD-VOXELS-TESTS: the stored cloud cells, their faces, drift, thickness, shadows and glow (independent pass).
+mod cloud_voxels_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 
@@ -2171,6 +2174,11 @@ mod torus_haze;
 
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
+
+// FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
+mod fine_prep;
+// FINE-TESTS: an independent pass over the fine pass's kept frames.
+mod fine_prep_indep;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
