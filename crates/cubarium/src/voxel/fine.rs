@@ -1209,3 +1209,8 @@ mod tests {
         eprintln!("rig rest pose (unskinned): mesh lowest {:.1} mm; drawn {:?} mm", mm(mesh_low(&l.rig, &vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; nb], unit)), rest.iter().map(|&v| mm(v)).collect::<Vec<_>>());
     }
 }
+
+/// PERCH-FOLDED-TESTS: the independent pass's tests of the folded landing as the default.
+#[cfg(test)]
+#[path = "fine_perch_indep_tests.rs"]
+mod perch_indep_tests;
