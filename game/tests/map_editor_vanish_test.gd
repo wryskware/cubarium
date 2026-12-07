@@ -3,13 +3,17 @@ extends SceneTree
 ## does not run, and a plant removed there leaves the picture at once. Through the real
 ## extension: the real session, the real world view and its renderer (headless; the renderer
 ## draws on the RTX 5090 through Vulkan, not Godot's GL), the smallest catalog size, Blank and
-## Add water as the editor runs them. A mound is raised and a velvetpad placed on it (through
+## Add water as the editor runs them. A mound is raised and a vaulttree placed on it (through
 ## the session, for the reply's editor id) on a ground face the view's pick finds; the camera
 ## closes in and the view's pointer is held on the plant's cell until the free pick names its
 ## stand; then the editor's own `edit` sends `life_remove`, and the pick at the still pointer
 ## must stop naming it within FRAMES process frames, the session's tick unchanged; Undo
 ## brings it back within FRAMES frames. With the renderer half of the fix reverted, the placed
 ## plant was never drawn (it grows in on the paused frame clock) and this test failed there.
+## A stand drawn as a plant (a vaulttree, as the renderer's own vanish tests use): since the
+## cover looks are on by default (712b531f7, COVER-WIRE-2 54e66f074) a velvetpad, springturf or
+## stonecushion stand is drawn only as ground cover by the fine pass, which no pick names a
+## stand of.
 ##
 ##   godot --headless --path game --script res://tests/map_editor_vanish_test.gd -- [--maps DIR]
 
@@ -100,7 +104,7 @@ func run() -> void:
 	check(await until_idle(300.0), "Add water finishes")
 	# A dry ground face: the pointer walks down the picture's middle column, then the columns
 	# beside it, a pixel a few frames; each ground face picked is tried with the editor's
-	# placement (velvetpads refuse deep water) until one takes. Placed through the session to
+	# placement (a plant refuses deep water) until one takes. Placed through the session to
 	# read its reply's editor id; the removal and the undo below go through the editor's own
 	# `edit` (its life_remove).
 	var cell := Vector3i(-1, -1, -1)
@@ -126,12 +130,12 @@ func run() -> void:
 			last = raised
 			continue
 		c.y += 8
-		last = await reply_of(main.session.map_edit({"op": "life_place", "kind": "plant", "code": "velvetpad", "at": {"face": [c.x, c.y, c.z]}}))
+		last = await reply_of(main.session.map_edit({"op": "life_place", "kind": "plant", "code": "vaulttree", "at": {"face": [c.x, c.y, c.z]}}))
 		if int(last.get("id", -1)) >= 0:
 			cell = c
 			id = int(last["id"])
 			break
-	check(id >= 0, "a velvetpad is placed on a ground face the view picks (%d faces tried; last %s)" % [tried.size(), str(last)])
+	check(id >= 0, "a vaulttree is placed on a ground face the view picks (%d faces tried; last %s)" % [tried.size(), str(last)])
 	if id < 0:
 		await finish()
 		return
@@ -156,7 +160,7 @@ func run() -> void:
 			return -2
 		return int(d.get("stand", -1))
 	got = await frames_until(func(): return stand_at.call() >= 0, 60.0)
-	check(got >= 0, "the placed velvetpad is drawn and picked at the still pointer (%s; %s; camera %s)" % [editor.status_label.text, str(view.free_pick()), str(view.renderer.free_camera())])
+	check(got >= 0, "the placed vaulttree is drawn and picked at the still pointer (%s; %s; camera %s)" % [editor.status_label.text, str(view.free_pick()), str(view.renderer.free_camera())])
 	if got < 0:
 		await finish()
 		return
@@ -165,7 +169,7 @@ func run() -> void:
 	var steady := await frames_until(func():
 		held[0] = held[0] + 1 if stand_at.call() >= 0 else 0
 		return held[0] >= 10, 10.0)
-	check(steady >= 0, "fixture: the velvetpad stays picked for 10 frames before the removal (%s)" % str(view.free_pick()))
+	check(steady >= 0, "fixture: the vaulttree stays picked for 10 frames before the removal (%s)" % str(view.free_pick()))
 	var before := tick()
 	editor.edit({"op": "life_remove", "id": id})
 	var gone := await frames_until(func(): return stand_at.call() == -1, 10.0)

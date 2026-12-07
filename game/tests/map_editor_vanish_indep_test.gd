@@ -6,8 +6,11 @@ extends SceneTree
 ## package's own test's fixture). Then, all through the editor's own `edit`: an animal (a
 ## frondgrazer) placed is picked at a still pointer within FRAMES process frames; removed, the
 ## pick names no animal within FRAMES; Undo brings it back within FRAMES; and a plant
-## (a velvetpad) placed on the mound once the animal is removed again is picked within FRAMES. The session's tick
+## (a vaulttree) placed on the mound once the animal is removed again is picked within FRAMES. The session's tick
 ## never moves. Expectations come from the requirement; the frame bound is the package's.
+## The plant is a stand drawn as a plant: since the cover looks are on by default (712b531f7,
+## COVER-WIRE-2 54e66f074) a velvetpad stand is drawn only as ground cover by the fine pass,
+## which no pick names a stand of.
 ##
 ##   godot --headless --path game --script res://tests/map_editor_vanish_indep_test.gd -- [--maps DIR]
 
@@ -166,7 +169,7 @@ func run() -> void:
 	check(gone >= 0 and gone <= FRAMES, "removed again, the animal leaves the pick within %d frames (%d frames; %s)" % [FRAMES, gone, str(view.free_pick())])
 	var site := Vector3i(cell.x + 2, cell.y, cell.z)
 	var plant := Vector3(site.x + 0.5, site.y + 1.5, site.z + 0.5)
-	editor.edit({"op": "life_place", "kind": "plant", "code": "velvetpad", "at": {"face": [site.x, site.y, site.z]}})
+	editor.edit({"op": "life_place", "kind": "plant", "code": "vaulttree", "at": {"face": [site.x, site.y, site.z]}})
 	var grew := await frames_until(func(): return int(pick_at.call(plant).get("stand", -2)) >= 0, 10.0)
 	check(grew >= 0 and grew <= FRAMES, "a plant placed with the editor is drawn and picked within %d frames, the world paused (%d frames; %s; %s)" % [FRAMES, grew, editor.status_label.text, str(view.free_pick())])
 	check(tick() == before, "no world step: the tick is %d before and %d after" % [before, tick()])
