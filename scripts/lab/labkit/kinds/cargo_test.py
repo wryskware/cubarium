@@ -15,7 +15,8 @@ host), with its exit status. The suite runs in the slot, so it holds the slot's 
 No `hosts` needed: the suite runs only where labd's rust at the desktop's version is (a remote host
 after `lab bootstrap HOST`), a `cargo nextest` command only where nextest is too (hosts.toml `tools`
 or the probe), a GPU suite on the 5090, and a remote host builds from the commit's source archive
-(kinds/build.py SOURCE_EXCLUDES; assets/atelier ships, so `-p cubarium --lib` runs there too). On a
+(kinds/build.py SOURCE_EXCLUDES; everything tracked under assets/ ships, so `-p cubarium --lib` and the
+render check's device tests read the same art pack, models and voxel textures there). On a
 remote host the daemon runs the command under labkit/toolchain.py env_script with labd's homes under
 the host's root and the desktop's version at launch, never the host's own rustc.
 
