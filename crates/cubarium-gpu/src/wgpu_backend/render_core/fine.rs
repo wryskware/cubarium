@@ -34,6 +34,8 @@
 //! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
 
+mod cover;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -140,6 +142,10 @@ pub struct FineCpu {
     pub stage_us: [u32; 8],
     /// FINE-PREP: the frame was the last one again (nothing it is made from changed).
     pub reused: bool,
+    /// FINE-MOVE: cover bricks' rows made again this frame (their place or model changed),
+    /// and the bricks the cover walk took (the rest walked one by one, as before).
+    pub rows_made: u32,
+    pub cover_walked: u32,
 }
 
 /// What the last frame drew.
@@ -432,12 +438,31 @@ fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>
 /// and whose model stands as its own (no switch fading), is out of view as its own test would
 /// find it (a box inside one outside a plane is outside it too), so it is passed over at once.
 /// Made again when the instances or a model change.
+/// FINE-MOVE: each cover brick's row ([`cover::CoverRow`]) is kept here with its tile, made
+/// again only for an instance whose place or model changed ([`MeadowGrid::refresh`]).
 #[derive(Clone, Debug, Default)]
 struct MeadowGrid {
     /// Each instance's tile ([`MeadowGrid::NONE`]: not a layered meadow instance in the
     /// ring's first lap, tested on its own).
     of: Vec<u32>,
     boxes: Vec<([f32; 3], [f32; 3])>,
+    /// FINE-MOVE: each instance's row (a cover brick's: where `of` names a tile).
+    rows: Vec<cover::CoverRow>,
+    /// FINE-MOVE: the tiles by column and row (a remade row keeps its tile's number), and the
+    /// columns a tile spans.
+    ids: FxHashMap<(i32, i32), u32>,
+    tile: f32,
+    /// FINE-MOVE: rows made since the grid was (tests and diagnostics).
+    made: u64,
+}
+
+/// FINE-MOVE: what changed since the grid was last brought up to date: everything, or these
+/// models (put in place) and these instances (by index; the list's length the same).
+#[derive(Clone, Debug, Default)]
+struct GridDirty {
+    all: bool,
+    models: Vec<usize>,
+    instances: Vec<usize>,
 }
 
 impl MeadowGrid {
@@ -445,36 +470,71 @@ impl MeadowGrid {
     /// Columns a tile spans each way.
     const TILE: f32 = 64.0;
 
-    /// `tile`: the columns a tile spans each way.
-    fn new(instances: &[FineInstance], models: &[Model], (w, d): (f32, f32), tile: f32) -> MeadowGrid {
-        let mut tiles: FxHashMap<(i32, i32), u32> = FxHashMap::default();
-        let mut grid = MeadowGrid::default();
-        for inst in instances {
-            let at = match (inst.place, models.get(inst.model)) {
-                (FinePlace::Meadow { pos, layered: true, .. }, Some(m))
-                    if (0.0..w).contains(&pos[0]) && (0.0..d).contains(&pos[2]) =>
-                {
-                    let c = [0, 1, 2].map(|k| pos[k] + m.centre[k]);
-                    // A hair wider than the instance's own box, so rounding never passes over
-                    // one its own test would keep.
-                    let r = m.radius + CULL_MARGIN + 0.01;
-                    let key = ((pos[0] / tile).floor() as i32, (pos[2] / tile).floor() as i32);
-                    let at = *tiles.entry(key).or_insert_with(|| {
-                        grid.boxes.push(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
-                        grid.boxes.len() as u32 - 1
-                    });
-                    let b = &mut grid.boxes[at as usize];
-                    for k in 0..3 {
-                        b.0[k] = b.0[k].min(c[k] - r);
-                        b.1[k] = b.1[k].max(c[k] + r);
-                    }
-                    at
-                }
-                _ => Self::NONE,
-            };
-            grid.of.push(at);
+    /// FINE-MOVE: **brought up to date with `instances` and `models`**: made whole when
+    /// `dirty` says everything changed (or the list's length or the tile did); else only the
+    /// rows of the instances it names and of those standing on the models it names are made
+    /// again, and the tiles' boxes gathered afresh from the rows (a box is the same whichever
+    /// order its rows come in). `dirty` is emptied.
+    fn refresh(&mut self, instances: &[FineInstance], models: &[Model], (w, d): (f32, f32), tile: f32, dirty: &mut GridDirty) {
+        let whole = dirty.all || self.of.len() != instances.len() || self.tile != tile;
+        if !whole && dirty.models.is_empty() && dirty.instances.is_empty() {
+            return;
         }
-        grid
+        let row = |ids: &mut FxHashMap<(i32, i32), u32>, inst: &FineInstance| match (inst.place, models.get(inst.model)) {
+            (FinePlace::Meadow { pos, layered: true, .. }, Some(m)) if (0.0..w).contains(&pos[0]) && (0.0..d).contains(&pos[2]) => {
+                let key = ((pos[0] / tile).floor() as i32, (pos[2] / tile).floor() as i32);
+                let n = ids.len() as u32;
+                (*ids.entry(key).or_insert(n), cover::CoverRow::new(pos, m))
+            }
+            _ => (Self::NONE, cover::CoverRow::default()),
+        };
+        if whole {
+            self.ids.clear();
+            self.of.clear();
+            self.rows.clear();
+            self.tile = tile;
+            for inst in instances {
+                let (at, r) = row(&mut self.ids, inst);
+                self.of.push(at);
+                self.rows.push(r);
+            }
+            self.made += instances.len() as u64;
+        } else {
+            let mut redo = std::mem::take(&mut dirty.instances);
+            if !dirty.models.is_empty() {
+                dirty.models.sort_unstable();
+                redo.extend(instances.iter().enumerate().filter(|(_, i)| dirty.models.binary_search(&i.model).is_ok()).map(|(n, _)| n));
+            }
+            redo.sort_unstable();
+            redo.dedup();
+            for &n in redo.iter().filter(|&&n| n < instances.len()) {
+                let (at, r) = row(&mut self.ids, &instances[n]);
+                self.of[n] = at;
+                self.rows[n] = r;
+                self.made += 1;
+            }
+            redo.clear();
+            dirty.instances = redo;
+        }
+        dirty.all = false;
+        dirty.models.clear();
+        // Each tile's box holds its instances' cull boxes, a hair wider than the instance's
+        // own, so rounding never passes over one its own test would keep.
+        self.boxes.clear();
+        self.boxes.resize(self.ids.len(), ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
+        for (inst, &at) in instances.iter().zip(&self.of) {
+            if at == Self::NONE {
+                continue;
+            }
+            let (FinePlace::Meadow { pos, .. }, Some(m)) = (inst.place, models.get(inst.model)) else { continue };
+            let c = [0, 1, 2].map(|k| pos[k] + m.centre[k]);
+            let r = m.radius + CULL_MARGIN + 0.01;
+            let b = &mut self.boxes[at as usize];
+            for k in 0..3 {
+                b.0[k] = b.0[k].min(c[k] - r);
+                b.1[k] = b.1[k].max(c[k] + r);
+            }
+        }
     }
 
     /// The laps each tile is in view on, a bit a lap (`shifts`: the laps' x and z; a lap past
@@ -848,6 +908,10 @@ pub(super) struct FinePass {
     near_buf: Vec<(f32, u32)>,
     order_buf: Vec<(u64, u32)>,
     entry_buf: Vec<EntryGpu>,
+    /// FINE-MOVE: the list the next frame's entries are made into, and whether `entry_buf` is
+    /// what the device's entries hold (a frame uploads only the span that differs).
+    entry_spare: Vec<EntryGpu>,
+    entries_held: bool,
     /// FINE-PREP: counts every change the setters make to the models, instances, poses and
     /// books a frame is made from ([`PrepKey`]); whether the instances hold figures or plants
     /// (whose frames read the renderer's figures and plant cells).
@@ -865,6 +929,15 @@ pub(super) struct FinePass {
     /// PIC-FINE: the cover bricks by tile (`None`: made again on the next frame), and
     /// whether a frame passes over the tiles out of view (on; off tests each one, a test's A/B).
     meadow_grid: Option<MeadowGrid>,
+    /// FINE-MOVE: what changed since the grid was brought up to date.
+    grid_dirty: GridDirty,
+    /// FINE-MOVE: the cover walk's runs' lists, kept for their room, and the presenter's
+    /// helpers the runs go to (`None`: the calling thread walks them all).
+    cover_chunks: Vec<cover::CoverChunk>,
+    helpers: Option<Arc<rayon::ThreadPool>>,
+    /// FINE-MOVE: whether settled cover bricks take the cover walk (on; off walks each one
+    /// by the general walk, a test's A/B).
+    pub(super) cover_walk: bool,
     pub(super) tiles: bool,
     /// Columns a tile spans ([`MeadowGrid::TILE`]; a test's smaller world, smaller).
     pub(super) tile: f32,
@@ -1009,8 +1082,32 @@ pub(super) fn draw_order(n: usize, anchors: &[[f32; 3]], eye: [f32; 3], period: 
 #[derive(Default)]
 pub(super) struct Cands {
     key: Vec<u64>,
-    entry: Vec<EntryGpu>,
     dist: Vec<f32>,
+    /// FINE-MOVE: where each candidate's entry comes from: one made by the walk, or a cover
+    /// brick's (instance, lap, level), written out only once the cap has kept it.
+    src: Vec<Src>,
+    /// The walk's own entries ([`Src::Entry`]).
+    entry: Vec<EntryGpu>,
+}
+
+/// FINE-MOVE: a candidate's entry: the walk's `n`th, or cover instance `inst`'s on lap `lap`
+/// (of the frame's laps) at `level`, its figure record `local`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Src {
+    Entry(u32),
+    Cover { inst: u32, local: u32, lap: u16, level: u8 },
+}
+
+/// FINE-MOVE: what a cover candidate's entry is made from, besides its own.
+pub(super) struct CoverLook<'a> {
+    instances: &'a [FineInstance],
+    models: &'a [Model],
+    pal_of: &'a [i32],
+    laps: &'a [(i32, i32)],
+    period: (f32, f32),
+    wrap_z: bool,
+    focal: f32,
+    debug: bool,
 }
 
 impl Cands {
@@ -1018,6 +1115,28 @@ impl Cands {
         self.key.clear();
         self.entry.clear();
         self.dist.clear();
+        self.src.clear();
+    }
+
+    /// FINE-MOVE: a cover candidate ([`Src::Cover`]).
+    fn push_cover(&mut self, key: u64, dist: f32, src: Src) {
+        self.key.push(key);
+        self.dist.push(dist);
+        self.src.push(src);
+    }
+
+    /// Candidate `c`'s entry.
+    fn entry_at(&self, c: u32, look: &CoverLook<'_>) -> EntryGpu {
+        match self.src[c as usize] {
+            Src::Entry(n) => self.entry[n as usize],
+            Src::Cover { inst, local, lap, level } => {
+                let i = &look.instances[inst as usize];
+                let FinePlace::Meadow { pos, still, .. } = i.place else { unreachable!("a cover candidate is a meadow instance's") };
+                let (dx, dz) = lap_shift(pos, look.period, look.wrap_z, look.laps[lap as usize]);
+                cover_entry(&look.models[i.model], level, [pos[0] + dx, pos[1], pos[2] + dz], still, look.focal, local as i32,
+                    look.pal_of[i.model], look.debug)
+            }
+        }
     }
 
     /// The draw key (model, level, layer B), ordered as the tuple.
@@ -1031,6 +1150,7 @@ impl Cands {
 
     fn push(&mut self, key: (usize, u8, bool), entry: EntryGpu, dist: f32) {
         self.key.push(Self::pack(key));
+        self.src.push(Src::Entry(self.entry.len() as u32));
         self.entry.push(entry);
         self.dist.push(dist);
     }
@@ -1084,6 +1204,69 @@ fn copy_shifts(pos: [f32; 3], period: (f32, f32), wrap_z: bool, laps: &[(i32, i3
     laps.iter().enumerate().map(move |(i, &(x, z))| (i, x0 + x as f32 * period.0, z0 + z as f32 * period.1))
 }
 
+/// FINE-MOVE: the shift of the copy of `pos` on lap `(x, z)` (one of [`copy_shifts`]'s).
+fn lap_shift(pos: [f32; 3], period: (f32, f32), wrap_z: bool, (x, z): (i32, i32)) -> (f32, f32) {
+    let [x0, z0] = base_shift(pos, period, wrap_z);
+    (x0 + x as f32 * period.0, z0 + z as f32 * period.1)
+}
+
+/// The layered levels' projection of `view`: the pixels a voxel spans times clip w (the same
+/// at any depth, perspective or parallel), and the clip w a voxel of depth spans.
+fn meadow_projection_of(view: &CoreView, lod_size: (u32, u32)) -> (f32, f32) {
+    let probe = [0, 1, 2].map(|i| view.eye[i] + 8.0 * view.forward[i]);
+    let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
+    let scale = (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
+    (focal, scale)
+}
+
+/// FINE-MOVE: **the span of `new` to write over `held`** (what the device holds), as indices
+/// `from..to`: from the first entry that differs to the last; past `held`'s end everything.
+/// Entries compare by their bytes.
+fn changed_span(new: &[EntryGpu], held: &[EntryGpu]) -> (usize, usize) {
+    let same = |a: &EntryGpu, b: &EntryGpu| bytemuck::bytes_of(a) == bytemuck::bytes_of(b);
+    let from = new.iter().zip(held).take_while(|(a, b)| same(a, b)).count();
+    let mut to = new.len();
+    while to > from && to <= held.len() && same(&new[to - 1], &held[to - 1]) {
+        to -= 1;
+    }
+    (from, to)
+}
+
+/// FINE-MOVE: a settled cover brick's figure record: no layer B, whole, follows no figure,
+/// layered (`figs`' layout, [`FineFrame::figs`]).
+fn cover_fig() -> [u32; 12] {
+    [0f32.to_bits(), 0f32.to_bits(), 0f32.to_bits(), 1f32.to_bits(), (-1i32) as u32, (-1i32) as u32, (-1i32) as u32, 1,
+        0f32.to_bits(), 0, 0, 0]
+}
+
+/// The squared distance from `eye` to `q` (a candidate's, for the cap's nearest).
+fn eye_dist2(eye: [f32; 3], q: [f32; 3]) -> f32 {
+    (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>()
+}
+
+/// A layered level's band by its voxel edge (fine, middle, coarse: the levels' debug colours).
+fn band(size: f32) -> usize {
+    if size < 0.25 { 0 } else if size < 0.5 { 1 } else { 2 }
+}
+
+/// FINE-MOVE: **a layered (cover) entry**: level `level` of `lm` at `at`, upright, its
+/// distance blend over the bands ([`super::meadow::BANDS`]) at `focal` (px times clip w).
+#[allow(clippy::too_many_arguments)]
+fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, local: i32, pal: i32, debug: bool) -> EntryGpu {
+    let lv = &lm.levels[level as usize];
+    let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+    EntryGpu {
+        pos: v(at, lv.size),
+        ax: [1.0, 0.0, 0.0, 0.0],
+        ay: [0.0, 1.0, 0.0, 0.0],
+        az: [0.0, 0.0, 1.0, 0.0],
+        origin: v(lv.origin, lm.top),
+        sway: [focal, f32::from(u8::from(still)), -2.0, 0.0],
+        k: [-1, local, pal, if debug { band(lv.size) as i32 + 1 } else { 0 }],
+        cast: super::meadow::BANDS,
+    }
+}
+
 /// FINE-SEAM: where the viewer sees an instance at `pos` drawn at `shifts` (x, z): the copy
 /// with the most pixels a voxel, and those pixels; with no copy, `pos` itself.
 fn seen_copy(view: &CoreView, size: (u32, u32), pos: [f32; 3], shifts: impl Iterator<Item = (f32, f32)>) -> ([f32; 3], f32) {
@@ -1099,7 +1282,16 @@ fn seen_copy(view: &CoreView, size: (u32, u32), pos: [f32; 3], shifts: impl Iter
 /// Pixels one world voxel spans at world point `p` across the view (perpendicular to its
 /// forward direction): 0 behind the camera.
 pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
-    let side = unit(cross(view.forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
+    px_along(view, size, p, view_side(view))
+}
+
+/// The side [`px_per_voxel`] measures a voxel along: the view's right, level.
+fn view_side(view: &CoreView) -> [f32; 3] {
+    unit(cross(view.forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0])
+}
+
+/// [`px_per_voxel`] along `side` ([`view_side`], made once a frame by a walk).
+fn px_along(view: &CoreView, size: (u32, u32), p: [f32; 3], side: [f32; 3]) -> f32 {
     let a = transform(&view.view_proj, p, 1.0);
     let q = [p[0] + side[0], p[1] + side[1], p[2] + side[2]];
     let b = transform(&view.view_proj, q, 1.0);
@@ -1321,6 +1513,8 @@ impl FinePass {
             near_buf: Vec::new(),
             order_buf: Vec::new(),
             entry_buf: Vec::new(),
+            entry_spare: Vec::new(),
+            entries_held: false,
             inputs: 0,
             has_figures,
             has_plants,
@@ -1328,6 +1522,10 @@ impl FinePass {
             last: None,
             frames: [0; 2],
             meadow_grid: None,
+            grid_dirty: GridDirty { all: true, ..GridDirty::default() },
+            cover_chunks: Vec::new(),
+            helpers: None,
+            cover_walk: true,
             tiles: true,
             tile: MeadowGrid::TILE,
             appear_s: 0.0,
@@ -1353,9 +1551,21 @@ impl FinePass {
         self.palette_slots = up.palette_slots;
         self.stats.model_bytes = up.bytes;
         self.scene.models = models;
-        self.meadow_grid = None;
+        self.grid_dirty.all = true;
         self.inputs += 1;
         Ok(())
+    }
+
+    /// FINE-MOVE: the entries the last frame made, as uploaded (tests).
+    #[cfg(test)]
+    pub(super) fn entry_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.entry_buf)
+    }
+
+    /// FINE-MOVE: the presenter's helpers a frame's cover walk runs on (`None`: the calling
+    /// thread alone). The frame is the same either way.
+    pub(super) fn set_helpers(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
+        self.helpers = pool;
     }
 
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
@@ -1411,7 +1621,8 @@ impl FinePass {
             gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
         let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
-        self.meadow_grid = None;
+        // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
+        self.grid_dirty.models.push(index);
         if index == self.models.len() {
             self.models.push(entry);
             self.scene.models.push(model);
@@ -1474,8 +1685,12 @@ impl FinePass {
             FinePlace::Meadow { pos, layered: true, .. } => Some((i.model, pos)),
             _ => None,
         };
-        if !instances.iter().map(meadow).eq(self.scene.instances.iter().map(meadow)) {
-            self.meadow_grid = None;
+        // FINE-MOVE: by instance: only those whose place or model changed are made again.
+        if instances.len() != self.scene.instances.len() {
+            self.grid_dirty.all = true;
+        } else if !self.grid_dirty.all {
+            let changed = instances.iter().zip(&self.scene.instances).enumerate().filter(|(_, (a, b))| meadow(a) != meadow(b)).map(|(n, _)| n);
+            self.grid_dirty.instances.extend(changed);
         }
         if instances != self.scene.instances || look != self.scene.look || level != self.scene.level {
             self.inputs += 1;
@@ -1652,7 +1867,6 @@ impl FinePass {
         let mut keyed = std::mem::take(&mut self.cands);
         keyed.clear();
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
-        let eye_dist2 = |q: [f32; 3]| (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>();
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
         let mut stats = FineStats { model_bytes: self.stats.model_bytes, ..FineStats::default() };
@@ -1718,7 +1932,6 @@ impl FinePass {
                 cast,
             }
         };
-        let mut meadow_projection = None;
         // COVER-FAULTS: past the room, nearest the eye first: what is left out is the
         // farthest, never whatever the list holds last (the cover bricks).
         let anchors: Vec<[f32; 3]> = if self.scene.instances.len() > room {
@@ -1736,10 +1949,103 @@ impl FinePass {
         };
         let period = [Some(wf), p.wrap_z.then_some(d as f32)];
         let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
-        let grid = self.meadow_grid.take().unwrap_or_else(|| MeadowGrid::new(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile));
+        let mut grid = self.meadow_grid.take().unwrap_or_default();
+        let made_before = grid.made;
+        grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
+        cpu.rows_made = (grid.made - made_before) as u32;
         let tile_seen = grid.seen(view, &lap_shifts);
         stage(&mut cpu, 0);
-        for &index in &order {
+        // FINE-MOVE: the settled cover bricks walked first, in runs on the helpers: each one's
+        // laps in view, levels and candidates, into its run's lists; the walk below takes them
+        // in the draw order, and every other instance as before.
+        let (focal, depth_scale) = meadow_projection_of(view, lod_size);
+        let mut meadow_projection = Some((focal, depth_scale));
+        let mut chunks = std::mem::take(&mut self.cover_chunks);
+        chunks.resize_with(order.len().div_ceil(cover::CHUNK), Default::default);
+        {
+            let walk = cover::CoverWalk {
+                instances: &self.scene.instances,
+                models: &self.scene.models,
+                gpu_models: &self.models,
+                grid: &grid,
+                swaps: &self.swaps,
+                tile_seen: &tile_seen,
+                tiles: self.tiles,
+                view,
+                size,
+                lod_size,
+                laps: &laps,
+                period: (wf, d as f32),
+                wrap_z: p.wrap_z,
+                target_px: look.target_px,
+                eye,
+                focal,
+                depth_scale,
+                side: view_side(view),
+                needs: tiles.is_some(),
+                on: self.cover_walk,
+            };
+            match &self.helpers {
+                Some(pool) if chunks.len() > 1 => pool.install(|| {
+                    use rayon::prelude::*;
+                    order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                }),
+                _ => order.chunks(cover::CHUNK).zip(chunks.iter_mut()).for_each(|(o, c)| walk.run(o, c)),
+            }
+        }
+        let mut cursor = (0usize, 0usize, 0usize);
+        for (at, &index) in order.iter().enumerate() {
+            let (chunk, j) = (&chunks[at / cover::CHUNK], at % cover::CHUNK);
+            if j == 0 {
+                cursor = (0, 0, 0);
+            }
+            let out = chunk.out[j];
+            cpu.cover_walked += u32::from(!matches!(out, cover::CoverOut::General));
+            match out {
+                cover::CoverOut::General => {}
+                cover::CoverOut::Passed => {
+                    if figs.len() >= room {
+                        stats.dropped += 1;
+                    }
+                    stats.passed += 1;
+                    continue;
+                }
+                cover::CoverOut::Hidden => {
+                    if figs.len() >= room {
+                        stats.dropped += 1;
+                    }
+                    continue;
+                }
+                cover::CoverOut::Drawn { cands, spheres, needs: needs_end, bands, pick } => {
+                    let (c0, s0, n0) = cursor;
+                    cursor = (cands as usize, spheres as usize, needs_end as usize);
+                    if figs.len() >= room {
+                        stats.dropped += 1;
+                        continue;
+                    }
+                    stats.instances += 1;
+                    self.picks.push(pick);
+                    let local = figs.len() as u32;
+                    figs.push(cover_fig());
+                    for &s in &chunk.spheres[s0..spheres as usize] {
+                        a_spheres.push(s);
+                        if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
+                    }
+                    if let Some(mask) = tiles.as_deref_mut() {
+                        for &n in &chunk.needs[n0..needs_end as usize] {
+                            mask.add(n);
+                            needs.push(n);
+                        }
+                    }
+                    for c in &chunk.cands[c0..cands as usize] {
+                        keyed.push_cover(c.key, c.dist, Src::Cover { inst: index as u32, local, lap: c.lap, level: c.level });
+                    }
+                    for (n, b) in bands.iter().enumerate() {
+                        stats.per_level[n] += b;
+                    }
+                    continue;
+                }
+            }
             let inst = &self.scene.instances[index];
             if self.scene.models.get(inst.model).is_none() {
                 continue;
@@ -2167,32 +2473,22 @@ impl FinePass {
                     }
                 }
             }
-            for &(_, dx, dz) in in_laps.iter() {
+            for &(lap, dx, dz) in in_laps.iter() {
                 if layered {
                     let p = [centre[0]+dx, centre[1], centre[2]+dz];
                     let depth = transform(&view.view_proj, p, 1.0)[3];
                     // For either an orthographic or perspective view px * clip.w is constant.
-                    let (focal, depth_scale) = *meadow_projection.get_or_insert_with(|| {
-                        let probe = [0, 1, 2].map(|i| view.eye[i] + 8.0 * view.forward[i]);
-                        let focal = px_per_voxel(view, lod_size, probe) * transform(&view.view_proj, probe, 1.0)[3];
-                        let scale = (0..3).map(|i| view.view_proj[i][3].powi(2)).sum::<f32>().sqrt();
-                        (focal, scale)
-                    });
+                    let (focal, depth_scale) = *meadow_projection.get_or_insert_with(|| meadow_projection_of(view, lod_size));
                     let span = r * depth_scale;
                     let min_px = focal / (depth + span).max(1e-5);
                     let max_px = focal / (depth - span).max(1e-5);
-                    let at = [pos[0] + dx, pos[1], pos[2] + dz];
                     let model = &self.scene.models[inst.model];
-                    for (index, lv) in model.levels.iter().enumerate() {
+                    // FINE-MOVE: its entries made once the cap has kept them ([`Cands::entry_at`]).
+                    for (level, lv) in model.levels.iter().enumerate() {
                         if !super::meadow::visible(lv.size, min_px, max_px) { continue; }
-                        let level = index as u8;
-                        let band = if lv.size < 0.25 { 0 } else if lv.size < 0.5 { 1 } else { 2 };
-                        stats.per_level[band] += 1;
-                        let debug = if self.debug_levels { band as i32 + 1 } else { 0 };
-                        let still = matches!(inst.place, FinePlace::Meadow { still: true, .. });
-                        let entry = entry_of(model, level, at, axes, [focal, f32::from(u8::from(still)), -2.0, 0.0],
-                            -1, local, pal_of[inst.model], debug, super::meadow::BANDS);
-                        keyed.push((inst.model, level, false), entry, eye_dist2(p));
+                        stats.per_level[band(lv.size)] += 1;
+                        keyed.push_cover(Cands::pack((inst.model, level as u8, false)), eye_dist2(eye, p),
+                            Src::Cover { inst: index as u32, local: local as u32, lap: lap as u16, level: level as u8 });
                     }
                     continue;
                 }
@@ -2214,7 +2510,7 @@ impl FinePass {
                             k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: [0.0; 4],
                         },
-                        eye_dist2(at),
+                        eye_dist2(eye, at),
                     );
                 }
             }
@@ -2222,6 +2518,7 @@ impl FinePass {
         self.lap_buf = lap_buf;
         self.layer_buf = layer_buf;
         self.meadow_grid = Some(grid);
+        self.cover_chunks = chunks;
         stage(&mut cpu, 1);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
         // 128-byte entries are moved once, into their place.
@@ -2239,9 +2536,40 @@ impl FinePass {
             }
         }
         draws.retain(|d| d.faces > 0);
-        let mut entries = std::mem::take(&mut self.entry_buf);
+        // FINE-MOVE: made into the spare list; `entry_buf` keeps what the device holds.
+        let mut entries = std::mem::take(&mut self.entry_spare);
         entries.clear();
-        entries.extend(order.iter().map(|&(_, c)| keyed.entry[c as usize]));
+        {
+            // FINE-MOVE: the kept candidates' entries, cover bricks' made now (on the helpers
+            // in runs, each into its own place: the same whatever the threads).
+            let look = CoverLook {
+                instances: &self.scene.instances,
+                models: &self.scene.models,
+                pal_of: &pal_of,
+                laps: &laps,
+                period: (wf, d as f32),
+                wrap_z: p.wrap_z,
+                focal: meadow_projection.map_or(0.0, |m| m.0),
+                debug: self.debug_levels,
+            };
+            entries.resize(order.len(), EntryGpu::default());
+            const RUN: usize = 2048;
+            match &self.helpers {
+                Some(pool) if order.len() > RUN => pool.install(|| {
+                    use rayon::prelude::*;
+                    entries.par_chunks_mut(RUN).zip(order.par_chunks(RUN)).for_each(|(e, o)| {
+                        for (e, &(_, c)) in e.iter_mut().zip(o) {
+                            *e = keyed.entry_at(c, &look);
+                        }
+                    });
+                }),
+                _ => {
+                    for (e, &(_, c)) in entries.iter_mut().zip(order.iter()) {
+                        *e = keyed.entry_at(c, &look);
+                    }
+                }
+            }
+        }
         self.order_buf = order;
         self.cands = keyed;
         stage(&mut cpu, 3);
@@ -2289,10 +2617,18 @@ impl FinePass {
         stage(&mut cpu, 4);
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
         if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
-            if !entries.is_empty() {
-                gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
-                stats.upload_bytes += std::mem::size_of_val(entries.as_slice()) as u64;
+            // FINE-MOVE: only the span that differs from what the device holds goes up.
+            let held: &[EntryGpu] = if self.entries_held { &self.entry_buf } else { &[] };
+            let (from, to) = changed_span(&entries, held);
+            if from < to {
+                gpu.queue.write_buffer(&self.entries, from as u64 * ENTRY_BYTES, bytemuck::cast_slice(&entries[from..to]));
+                stats.upload_bytes += ((to - from) as u64) * ENTRY_BYTES;
             }
+            self.entries_held = true;
+        } else {
+            self.entries_held = false;
+        }
+        if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
             if !bones.is_empty() {
                 gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
                 stats.upload_bytes += std::mem::size_of_val(bones.as_slice()) as u64;
@@ -2309,7 +2645,7 @@ impl FinePass {
             }
         };
         stats.entries = entries.len() as u32;
-        self.entry_buf = entries;
+        self.entry_spare = std::mem::replace(&mut self.entry_buf, entries);
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
@@ -2603,5 +2939,88 @@ mod tests {
         s.grow(200);
         assert_eq!(s.cap(), 200);
         assert_eq!(s.take(200 - 129 + 1), Some(128), "grown: the new slots join the free one before them");
+    }
+
+    fn entry(x: f32) -> EntryGpu {
+        EntryGpu { pos: [x, 0.0, 0.0, 1.0], ..EntryGpu::default() }
+    }
+
+    /// FINE-MOVE: the span uploaded runs from the first entry that differs from what the device
+    /// holds to the last; a longer list writes its new tail; the same list writes nothing.
+    #[test]
+    fn only_the_span_that_differs_is_written() {
+        let held: Vec<EntryGpu> = (0..8).map(|i| entry(i as f32)).collect();
+        assert_eq!(changed_span(&held, &held), (8, 8), "the same: nothing");
+        let mut one = held.clone();
+        one[3] = entry(30.0);
+        assert_eq!(changed_span(&one, &held), (3, 4), "one changed: that one");
+        one[6] = entry(60.0);
+        assert_eq!(changed_span(&one, &held), (3, 7), "two: the span between");
+        let mut longer = held.clone();
+        longer.push(entry(8.0));
+        assert_eq!(changed_span(&longer, &held), (8, 9), "longer: its new tail");
+        assert_eq!(changed_span(&held[..5], &held), (5, 5), "shorter, the rest the same: nothing");
+        assert_eq!(changed_span(&held, &[]), (0, 8), "nothing held: all");
+        let mut signed = held.clone();
+        signed[0].pos[1] = -0.0;
+        assert_eq!(changed_span(&signed, &held), (0, 1), "compared by bytes (-0 is not 0)");
+    }
+
+    fn brick_model(n: i32, finest: f32) -> Model {
+        use crate::fine::{Colour, Fill, Grid, ModelSpec};
+        Model::build(&ModelSpec { name: "brick".into(), finest, anchor: [0.0; 3], levels: 2, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..n).map(|i| ([i % 3, 0, i / 3], 0u16, 0))),
+            vec![Colour { base: [0.2, 0.7, 0.3], emit: None }]).unwrap()
+    }
+
+    /// FINE-MOVE: a grid brought up to date row by row (a brick moved, a model put, a brick
+    /// turned unlayered) holds what a grid made whole holds, and makes only those rows.
+    #[test]
+    fn a_grid_kept_row_by_row_is_the_grid_made_whole() {
+        let mut models = vec![brick_model(4, 1.0), brick_model(9, 0.5)];
+        let wd = (64.0, 32.0);
+        let mut list: Vec<FineInstance> = (0..40)
+            .map(|i| FineInstance { key: i, model: (i % 2) as usize,
+                place: FinePlace::Meadow { pos: [(i * 3 % 64) as f32, 2.0, (i * 5 % 32) as f32], layered: true, still: false } })
+            .collect();
+        list.push(FineInstance { key: 99, model: 0, place: FinePlace::Free { pos: [3.0, 2.0, 3.0], heading: 0.0 } });
+        let whole = |list: &[FineInstance], models: &[Model]| {
+            let mut g = MeadowGrid::default();
+            g.refresh(list, models, wd, 16.0, &mut GridDirty { all: true, ..GridDirty::default() });
+            g
+        };
+        // Tiles are numbered as first met: compare each instance's tile's box and its row.
+        let same = |a: &MeadowGrid, b: &MeadowGrid| {
+            assert_eq!(a.rows, b.rows);
+            for (n, (&ta, &tb)) in a.of.iter().zip(&b.of).enumerate() {
+                assert_eq!(ta == MeadowGrid::NONE, tb == MeadowGrid::NONE, "instance {n}");
+                if ta != MeadowGrid::NONE {
+                    assert_eq!(a.boxes[ta as usize], b.boxes[tb as usize], "instance {n}'s tile box");
+                }
+            }
+        };
+        let mut kept = whole(&list, &models);
+        assert_eq!(kept.made, list.len() as u64);
+        // One brick moved to another tile.
+        list[7].place = FinePlace::Meadow { pos: [60.0, 2.0, 30.0], layered: true, still: false };
+        let before = kept.made;
+        kept.refresh(&list, &models, wd, 16.0, &mut GridDirty { instances: vec![7], ..GridDirty::default() });
+        assert_eq!(kept.made - before, 1);
+        same(&kept, &whole(&list, &models));
+        // Model 1 put in place: the bricks on it, and only they.
+        models[1] = brick_model(12, 0.25);
+        let before = kept.made;
+        kept.refresh(&list, &models, wd, 16.0, &mut GridDirty { models: vec![1], ..GridDirty::default() });
+        assert_eq!(kept.made - before, list.iter().filter(|i| i.model == 1).count() as u64);
+        same(&kept, &whole(&list, &models));
+        // A brick no longer layered leaves its tile.
+        list[4].place = FinePlace::Meadow { pos: [9.0, 2.0, 9.0], layered: false, still: false };
+        kept.refresh(&list, &models, wd, 16.0, &mut GridDirty { instances: vec![4], ..GridDirty::default() });
+        assert_eq!(kept.of[4], MeadowGrid::NONE);
+        same(&kept, &whole(&list, &models));
+        // Nothing changed: nothing made.
+        let before = kept.made;
+        kept.refresh(&list, &models, wd, 16.0, &mut GridDirty::default());
+        assert_eq!(kept.made, before);
     }
 }

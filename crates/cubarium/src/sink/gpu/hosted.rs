@@ -3015,6 +3015,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
+                // and the bytes the fine pass uploaded.
+                let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),
+                    "fine_upload_bytes":fine.map(|f| f.upload_bytes)});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), moved) {
+                    m.extend(v);
+                }
                 // POSE-PAR: the clock move before this submit, and its figure parts.
                 let f = st.sink.figure_laps;
                 let figs = serde_json::json!({"clocks_ms":f.clocks_ms,"figure_walk_ms":f.walk_ms,"figure_seen_ms":f.seen_ms,
