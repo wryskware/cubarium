@@ -210,11 +210,14 @@ fn colour_of(species: Species, ck: Ck, looks: &Looks, block: usize, straw: u32, 
     };
     let (style, glow) = stand::model_colours(key, cured.then_some(straw), emission);
     // FINE-PLANTS-3: a fruit's seam cells are the coarse glyph's marked seam rows: the plates'
-    // shadow colour, and the ripe fruit's seam glow over the whole cell.
+    // shadow colour, and the ripe fruit's seam glow over the whole cell. A glowcap's lip glows
+    // on its marked rows on the coarse cell; its fine lip cells (a rim a fine voxel or two
+    // thick) glow whole.
     let seam = ck.tag == Tag::Fruit && ck.material == 1;
+    let lit_lip = !matches!(key.lip, Lip::None);
     Colour {
         base: if ck.tag == Tag::Trunk || seam { style.wood } else { style.crown },
-        emit: glow.filter(|g| g.whole || seam).map(|g| srgb_linear(g.rgb)),
+        emit: glow.filter(|g| g.whole || seam || lit_lip).map(|g| srgb_linear(g.rgb)),
     }
 }
 

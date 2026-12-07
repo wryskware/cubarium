@@ -3,7 +3,7 @@
 //! `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! fine_plants_capture films|cost|models|quads|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]
+//! fine_plants_capture films|cost|models|quads|stills|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]
 //! ```
 //!
 //! Each world is flat and small, its volume composed on the GPU from the encoder's lists as the
@@ -24,6 +24,8 @@
 //!   at two zooms, and the fine pass's device bytes and plant models' bytes (`cost.txt`).
 //! - `quads OUT`: no GPU; FINE-PLANTS-3: the umbrellafrond's and bloomcrown's largest models, each
 //!   level's faces against the rectangles a greedy mesher would merge them into (`quads.txt`).
+//! - `stills OUT`: FINE-PLANTS-3: a dense patch at 1920 x 1080, every plant handing over from its
+//!   coarse cells as the camera jumps close (a still every 0.1 s), and the glowcap's candle twice.
 //! - `models OUT`: no GPU; every baked model built once as the app builds it: count, bytes and
 //!   build ms by species (`models.txt`).
 //! - `smoke OUT`: `films` for the glowcap and `cost` at 320 x 180, a few frames.
@@ -736,10 +738,106 @@ fn quads(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
+// --- FINE-PLANTS-3: stills of the hand-over and the candle -------------------------------------
+
+fn png(path: &Path, size: (u32, u32), rgba: &[u8]) -> Result<()> {
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1), "-i", "-"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            c.stdin.take().context("stdin").map_err(std::io::Error::other)?.write_all(rgba)?;
+            c.wait()
+        })?
+        .success();
+    ensure!(ok, "ffmpeg png failed");
+    Ok(())
+}
+
+/// The cost run's patch at 1920 x 1080: (1) the camera jumps from bare ground far from the
+/// plants (every plant coarse) to them, 40 voxels across (every plant near): each hands over from its coarse cells to its fine
+/// model, plants standing in front of and behind one another; a still every 0.1 s over the
+/// hand-over. (2) Two stills 0.5 s apart of the glowcaps up close (the candle's flicker), and
+/// how many pixels differ between them.
+fn stills(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let fc = FloraConfig::default();
+    let size = (1920u32, 1080u32);
+    let side = 36u32;
+    let kinds = [Species::Bloomcrown, Species::Umbrellafrond, Species::Siphonreed, Species::Glowcap];
+    let mut seeds = Vec::new();
+    let mut n = 0usize;
+    for z in (2..side - 2).step_by(3) {
+        for x in (2..side - 2).step_by(3) {
+            let sp = kinds[n % kinds.len()];
+            let sc = fc.species(sp);
+            let u = ((n * 7919) % 97) as f64 / 96.0;
+            seeds.push((i64::from(x), z, sp, sc.alive_min * 1.05 * (sc.wood_max / (sc.alive_min * 1.05)).powf(0.5 + 0.5 * u)));
+            n += 1;
+        }
+    }
+    // A wide world, the plants in its corner: the camera first looks at bare ground far from
+    // them (every plant coarse), then at them.
+    let s = scene(cfg, (256, 32, 256), &seeds)?;
+    let stands: Vec<Stand> = s.flora.view().stands.to_vec();
+    let mid = side as f32 / 2.0;
+    let near = camera([mid, 3.0, mid], 40.0, size);
+    // The same view drawn coarse, for reference.
+    {
+        let mut c = open(&s, &stands, false)?;
+        let mut f = c.frame(0.0, &near, size, true)?;
+        for _ in 0..30 {
+            f = c.frame(0.0, &near, size, false)?;
+        }
+        png(&run.out.join("handover-coarse-reference.png"), size, &f.rgba)?;
+    }
+    let mut d = open(&s, &stands, true)?;
+    let far = camera([180.0, 3.0, 180.0], 40.0, size);
+    for i in 0..400 {
+        d.frame(0.0, &far, size, i == 0)?;
+        if i >= 30 && !d.building() {
+            break;
+        }
+    }
+    let mut t = 0.0f64;
+    let step = 1.0 / f64::from(FPS);
+    let mut next = 0.0f64;
+    let mut k = 0;
+    while t <= 1.0 + 1e-9 {
+        let f = d.frame(t, &near, size, false)?;
+        if t + 1e-9 >= next {
+            let path = run.out.join(format!("handover-{k:02}-{:03}ms.png", (t * 1e3).round() as u32));
+            png(&path, size, &f.rgba)?;
+            let p = d.sink.fine_plant_stats().unwrap_or_default();
+            run.note(format!("  handover t {:.2} s: drawn fine {}, waiting {} -> {}", t, p.drawn, p.waiting, path.display()));
+            next += 0.1;
+            k += 1;
+        }
+        t += step;
+    }
+    // The candle: the glowcaps up close, two moments 0.5 s apart.
+    let cap = stands.iter().find(|st| st.species == Species::Glowcap).context("a glowcap")?;
+    let focus = [cap.site.x as f32 + 0.5, cap.site.y as f32 + 1.0, cap.site.z as f32 + 0.5];
+    let close = camera(focus, 8.0, size);
+    let mut shots = Vec::new();
+    for (i, at) in [2.0f64, 2.5].into_iter().enumerate() {
+        let mut f = d.frame(at - 0.2, &close, size, false)?;
+        for j in 1..=12 {
+            f = d.frame(at - 0.2 + 0.2 * f64::from(j) / 12.0, &close, size, false)?;
+        }
+        let path = run.out.join(format!("glowcap-candle-{i}.png"));
+        png(&path, size, &f.rgba)?;
+        shots.push(f.rgba);
+    }
+    let differ = shots[0].chunks_exact(4).zip(shots[1].chunks_exact(4)).filter(|(a, b)| a.iter().zip(b.iter()).take(3).any(|(x, y)| x.abs_diff(*y) > 2)).count();
+    run.note(format!("  glowcap candle: {differ} of {} pixels differ by more than 2 levels between the two stills", size.0 * size.1));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_plants_capture films|cost|models|quads|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
+    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -789,6 +887,7 @@ fn main() -> Result<()> {
         "cost" => cost(&cfg, &mut run, (3840, 2160), false)?,
         "models" => models(&cfg, &mut run)?,
         "quads" => quads(&cfg, &mut run)?,
+        "stills" => stills(&cfg, &mut run)?,
         "smoke" => {
             film(&cfg, &mut run, Species::Glowcap, (320, 270), true, None)?;
             cost(&cfg, &mut run, (320, 180), true)?;
