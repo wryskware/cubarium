@@ -1025,7 +1025,7 @@ func _rest_cursor() -> void:
 ## Shown with a world and nothing full-screen over it; hidden in the colony's plan view, whose
 ## time line stands in for it. Kept left of the dev panel when that is docked on the right.
 func _sync_top_bar() -> void:
-	var want := has_world() and not overlay_open() and not (colony.active and colony.plan_open())
+	var want: bool = has_world() and not overlay_open() and not (colony.active and colony.plan_open())
 	if want and not top_bar.visible:
 		top_bar.sync()
 	top_bar.visible = want
