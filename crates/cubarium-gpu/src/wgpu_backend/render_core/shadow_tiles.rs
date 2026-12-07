@@ -171,7 +171,9 @@ impl Epoch {
             );
             a.start.max(0)..a.end.min(row as i32)
         };
-        frame.laps.iter().flat_map(move |&(lx, lz)| {
+        // VIEW-DISTANCE: a brick wholly outside a capped map's height band casts nowhere.
+        let keep = frame.in_band(y, y + 8.);
+        frame.laps.iter().filter(move |_| keep).flat_map(move |&(lx, lz)| {
             let xs = axis(x, win.a, w, lx, win.x0, win.kx);
             let zs = axis(z, win.b, d, lz, win.z0, win.kz);
             zs.flat_map(move |tz| xs.clone().map(move |tx| ((tz * row as i32 + tx) as usize, (brick, lx, lz))))

@@ -255,8 +255,8 @@ func declare_rows() -> Array:
 		_option_row("Haze and horizon", "Horizon", "light.horizon", "options", "live", {"options": [
 			["today", "Today"], ["haze", "Haze"], ["curve", "Curve"], ["curve-deep", "Curve deep"], ["curve-haze", "Curve haze"]]},
 			"How a wrapping world's land ends at the draw distance ([light] horizon)."),
-		_option_row("Haze and horizon", "Draw distance", "light.horizon_worlds", "slider", "live", {"range": [0.5, 4.0, 0.25]},
-			"The horizon's draw distance, map widths ([light] horizon_worlds)."),
+		_option_row("Haze and horizon", "Draw distance", "light.horizon_distance_m", "slider", "live", {"range": [32.0, 256.0, 8.0]},
+			"How far you see before the haze is full, metres ([light] horizon_distance_m)."),
 
 		_option_row("Plants", "Drape cords", "drape.cords", "toggle", "restart", {},
 			"The vaulttree's drapes as thin cords ([drape] cords). The next world loaded."),

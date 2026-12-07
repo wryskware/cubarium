@@ -42,7 +42,7 @@ fn a_copy_drawn_with_its_sides_is_the_picture_drawn_with_every_side() {
     let focus = [11.5f32, 5.5, 6.5];
     let flat = CoreLook { primary: Primary::Mesh { samples: 1 }, stamped: true, water: false, haze: false, ..plain() };
     // A strong bend: radius 0.25 of the world (10 voxels), no flat middle.
-    let bent = CoreLook { horizon: Horizon { end: LandEnd::CurveDeep, deep_curve_worlds: 0.25, flat_worlds: 0.0, ..Horizon::TODAY }, ..flat };
+    let bent = CoreLook { horizon: Horizon { end: LandEnd::CurveDeep, distance_vox: 60.0, deep_curve_vox: 10.0, flat_vox: 0.0, ..Horizon::TODAY }, ..flat };
     let mut views = Vec::new();
     for yaw in [0.0f32, 90.0, 150.0, 235.0, 320.0] {
         for pitch in [5.0f32, 35.0, 70.0] {

@@ -345,7 +345,7 @@ fn from_the_ground_the_clouds_go_on_past_the_land_toward_the_horizon() {
     let Some(mut rig) = torus_rig() else { return };
     rig.load(&floor());
     let mut core = sky_core(&rig);
-    let horizon = Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 0.25, ..Horizon::TODAY };
+    let horizon = Horizon { end: LandEnd::Haze, distance_vox: 64.0, band_vox: 16.0, ..Horizon::TODAY };
     let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
     let reach = 5.0;
     // The pixels whose ray first meets the slab's floor past the land (with a margin) and

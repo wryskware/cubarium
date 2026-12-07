@@ -940,18 +940,18 @@ pub struct LightConfig {
     /// HORIZON: how a torus's land ends at the draw distance (`today`, `haze`, `curve`,
     /// `curve-deep`, `curve-haze`; `today` is the picture before it).
     pub horizon: cubarium_voxel::registry::Horizon,
-    /// HORIZON: the draw distance from the eye, larger map widths.
-    pub horizon_worlds: f32,
-    /// HORIZON `haze`: the fade's width before the draw distance, map widths.
-    pub horizon_band_worlds: f32,
-    /// HORIZON `curve-haze`: the thin fade's width, map widths.
-    pub horizon_limb_worlds: f32,
-    /// HORIZON `curve`, `curve-haze`: the small world's radius, map widths.
-    pub horizon_curve_worlds: f32,
-    /// HORIZON `curve-deep`: the smaller world's radius, map widths.
-    pub horizon_deep_curve_worlds: f32,
-    /// HORIZON curves: the play area round the camera's focus left unbent, map widths.
-    pub horizon_flat_worlds: f32,
+    /// HORIZON: the draw distance from the eye, where the haze is full, metres.
+    pub horizon_distance_m: f32,
+    /// HORIZON `haze`: the fade's width before the draw distance, metres.
+    pub horizon_band_m: f32,
+    /// HORIZON `curve-haze`: the thin fade's width, metres.
+    pub horizon_limb_m: f32,
+    /// HORIZON `curve`, `curve-haze`: the small world's radius, metres.
+    pub horizon_curve_m: f32,
+    /// HORIZON `curve-deep`: the smaller world's radius, metres.
+    pub horizon_deep_curve_m: f32,
+    /// HORIZON curves: the play area round the camera's focus left unbent, metres.
+    pub horizon_flat_m: f32,
     /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
     /// it; 5 before).
     pub camera_pitch_min_deg: f32,
@@ -1249,12 +1249,12 @@ impl LightConfig {
     pub fn horizon_config(&self) -> cubarium_voxel::registry::HorizonConfig {
         cubarium_voxel::registry::HorizonConfig {
             horizon: self.horizon,
-            horizon_worlds: self.horizon_worlds,
-            horizon_band_worlds: self.horizon_band_worlds,
-            horizon_limb_worlds: self.horizon_limb_worlds,
-            horizon_curve_worlds: self.horizon_curve_worlds,
-            horizon_deep_curve_worlds: self.horizon_deep_curve_worlds,
-            horizon_flat_worlds: self.horizon_flat_worlds,
+            horizon_distance_m: self.horizon_distance_m,
+            horizon_band_m: self.horizon_band_m,
+            horizon_limb_m: self.horizon_limb_m,
+            horizon_curve_m: self.horizon_curve_m,
+            horizon_deep_curve_m: self.horizon_deep_curve_m,
+            horizon_flat_m: self.horizon_flat_m,
             camera_pitch_min_deg: self.camera_pitch_min_deg,
         }
     }
@@ -1327,12 +1327,12 @@ impl Default for LightConfig {
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             horizon: cubarium_voxel::registry::HorizonConfig::default().horizon,
-            horizon_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_worlds,
-            horizon_band_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_band_worlds,
-            horizon_limb_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_worlds,
-            horizon_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_worlds,
-            horizon_deep_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_worlds,
-            horizon_flat_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_worlds,
+            horizon_distance_m: cubarium_voxel::registry::HorizonConfig::default().horizon_distance_m,
+            horizon_band_m: cubarium_voxel::registry::HorizonConfig::default().horizon_band_m,
+            horizon_limb_m: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_m,
+            horizon_curve_m: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_m,
+            horizon_deep_curve_m: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_m,
+            horizon_flat_m: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_m,
             camera_pitch_min_deg: cubarium_voxel::registry::HorizonConfig::default().camera_pitch_min_deg,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,

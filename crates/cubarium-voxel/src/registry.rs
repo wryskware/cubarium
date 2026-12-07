@@ -1270,13 +1270,13 @@ pub fn torus_haze() -> &'static Registry {
 pub enum Horizon {
     /// The picture before HORIZON: the torus haze alone (`torus_haze_*`), no bend.
     Today,
-    /// The land fades into the sky behind it over `horizon_band_worlds` before the distance.
+    /// The land fades into the sky behind it over `horizon_band_m` before the distance.
     Haze,
-    /// The ground drops away with distance as on a small world (`horizon_curve_worlds`).
+    /// The ground drops away with distance as on a small world (`horizon_curve_m`).
     Curve,
-    /// The same on a smaller world (`horizon_deep_curve_worlds`): the first copy sinks.
+    /// The same on a smaller world (`horizon_deep_curve_m`): the first copy sinks.
     CurveDeep,
-    /// The curve with a thin fade (`horizon_limb_worlds`) at the distance. The default (Wrysk,
+    /// The curve with a thin fade (`horizon_limb_m`) at the distance. The default (Wrysk,
     /// 2026-12-06: "curve haze probably").
     #[default]
     CurveHaze,
@@ -1301,25 +1301,26 @@ impl Horizon {
 }
 
 /// HORIZON's `[light]` knobs: where a torus's copies stop, how the land ends, and how far the
-/// free camera may tilt up to see it. Distances in larger map widths, ground distance from the
-/// camera eye.
+/// free camera may tilt up to see it. Distances in metres (VIEW-DISTANCE, Wrysk 2026-12-07: the
+/// view is fixed in metres, never in map sizes: "96m as the true invariant if voxel size were to
+/// change"), ground distance from the camera eye; the world's `voxel_m` turns them into voxels.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HorizonConfig {
     pub horizon: Horizon,
-    /// The draw distance: nothing past it is drawn (positive).
-    pub horizon_worlds: f32,
+    /// The draw distance, where the haze is full: nothing past it is drawn (positive).
+    pub horizon_distance_m: f32,
     /// `haze`: the fade's width before the draw distance.
-    pub horizon_band_worlds: f32,
+    pub horizon_band_m: f32,
     /// `curve-haze`: the thin fade's width before the draw distance.
-    pub horizon_limb_worlds: f32,
+    pub horizon_limb_m: f32,
     /// `curve`, `curve-haze`: the small world's radius.
-    pub horizon_curve_worlds: f32,
+    pub horizon_curve_m: f32,
     /// `curve-deep`: the smaller world's radius.
-    pub horizon_deep_curve_worlds: f32,
+    pub horizon_deep_curve_m: f32,
     /// The curves: the play area round the camera's focus that is never bent (the drop is
     /// measured from the focus, beyond this radius).
-    pub horizon_flat_worlds: f32,
+    pub horizon_flat_m: f32,
     /// The free camera's lowest tilt, degrees below the horizon (negative: above it; 5 before).
     pub camera_pitch_min_deg: f32,
 }
@@ -1328,12 +1329,14 @@ impl Default for HorizonConfig {
     fn default() -> Self {
         Self {
             horizon: Horizon::default(),
-            horizon_worlds: 1.5,
-            horizon_band_worlds: 0.5,
-            horizon_limb_worlds: 0.15,
-            horizon_curve_worlds: 2.0,
-            horizon_deep_curve_worlds: 0.75,
-            horizon_flat_worlds: 0.25,
+            // Today's 1.5, 0.5, 0.15, 2.0, 0.75 and 0.25 widths of a 512 map of 0.125 m voxels:
+            // the curve-haze default fades from 86.4 m and is full at 96 m.
+            horizon_distance_m: 96.0,
+            horizon_band_m: 32.0,
+            horizon_limb_m: 9.6,
+            horizon_curve_m: 128.0,
+            horizon_deep_curve_m: 48.0,
+            horizon_flat_m: 16.0,
             camera_pitch_min_deg: -10.0,
         }
     }
@@ -1341,21 +1344,21 @@ impl Default for HorizonConfig {
 
 impl HorizonConfig {
     /// Every knob in its registry range, and the fade the chosen land's end uses
-    /// (`horizon_band_worlds` for `haze`, `horizon_limb_worlds` for `curve-haze`) no longer
-    /// than the draw distance `horizon_worlds`: a longer one would start behind the eye, so
+    /// (`horizon_band_m` for `haze`, `horizon_limb_m` for `curve-haze`) no longer
+    /// than the draw distance `horizon_distance_m`: a longer one would start behind the eye, so
     /// the land would fade from the eye outward.
     pub fn check(&self) -> Result<(), String> {
         horizon().check(self)?;
         let fade = match self.horizon {
-            Horizon::Haze => Some(("light.horizon_band_worlds", self.horizon_band_worlds)),
-            Horizon::CurveHaze => Some(("light.horizon_limb_worlds", self.horizon_limb_worlds)),
+            Horizon::Haze => Some(("light.horizon_band_m", self.horizon_band_m)),
+            Horizon::CurveHaze => Some(("light.horizon_limb_m", self.horizon_limb_m)),
             Horizon::Today | Horizon::Curve | Horizon::CurveDeep => None,
         };
         match fade {
-            Some((key, worlds)) if worlds > self.horizon_worlds => Err(format!(
-                "`{key}` = {worlds} is longer than the draw distance `light.horizon_worlds` = {} (horizon = \"{}\"); \
+            Some((key, metres)) if metres > self.horizon_distance_m => Err(format!(
+                "`{key}` = {metres} is longer than the draw distance `light.horizon_distance_m` = {} (horizon = \"{}\"); \
                  the fade must end at the draw distance, not start behind the eye",
-                self.horizon_worlds,
+                self.horizon_distance_m,
                 self.horizon.name()
             )),
             _ => Ok(()),
@@ -1369,17 +1372,17 @@ pub fn horizon() -> &'static Registry {
     TABLE.get_or_init(|| Registry::new("light", vec![
         Row::new("light.horizon", "mode (today, haze, curve, curve-deep, curve-haze)", Range::any(),
             "torus: how the land ends at the draw distance; today keeps the torus haze alone"),
-        Row::new("light.horizon_worlds", "larger world-widths", Range::positive(),
-            "torus: draw distance from the camera eye; nothing past it is drawn (not today)"),
-        Row::new("light.horizon_band_worlds", "larger world-widths", Range::nonneg(),
-            "haze: the fade's width, ending at the draw distance; no longer than horizon_worlds"),
-        Row::new("light.horizon_limb_worlds", "larger world-widths", Range::nonneg(),
-            "curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds"),
-        Row::new("light.horizon_curve_worlds", "larger world-widths", Range::positive(),
+        Row::new("light.horizon_distance_m", "metres", Range::positive(),
+            "torus: draw distance from the camera eye, where the haze is full; nothing past it is drawn (not today)"),
+        Row::new("light.horizon_band_m", "metres", Range::nonneg(),
+            "haze: the fade's width, ending at the draw distance; no longer than horizon_distance_m"),
+        Row::new("light.horizon_limb_m", "metres", Range::nonneg(),
+            "curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_distance_m"),
+        Row::new("light.horizon_curve_m", "metres", Range::positive(),
             "curve, curve-haze: radius of the small world the ground bends round"),
-        Row::new("light.horizon_deep_curve_worlds", "larger world-widths", Range::positive(),
+        Row::new("light.horizon_deep_curve_m", "metres", Range::positive(),
             "curve-deep: radius of the smaller world"),
-        Row::new("light.horizon_flat_worlds", "larger world-widths", Range::nonneg(),
+        Row::new("light.horizon_flat_m", "metres", Range::nonneg(),
             "curves: radius round the camera's focus left unbent; the drop grows past it"),
         Row::new("light.camera_pitch_min_deg", "degrees", Range::closed(-30.0, 90.0).open_hi(),
             "free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON)"),

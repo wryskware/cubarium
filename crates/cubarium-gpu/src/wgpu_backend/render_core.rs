@@ -2345,14 +2345,14 @@ impl RenderCore {
         if !self.wrap_z {
             return today;
         }
-        horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
+        horizon.haze_depths(today)
     }
 
     /// HORIZON's bend under `horizon`, measured from the ground point `at` (x, z: the
     /// camera's focus, `CoreView::bend`'s): a torus only (flat on a ring).
     pub fn bend(&self, horizon: horizon::Horizon, at: [f32; 2]) -> horizon::Bend {
         if self.wrap_z {
-            horizon.bend(self.world_size.0.max(self.world_size.2) as f32, at)
+            horizon.bend(at)
         } else {
             horizon::Bend { at, ..horizon::Bend::default() }
         }

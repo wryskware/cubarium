@@ -588,7 +588,7 @@ mod tests {
         for look in [CloudLook::Soft, CloudLook::Blocky] {
             let clouds = Clouds { look, ..Clouds::SKY };
             // The furthest zoom the app allows under the layer (the measured far view).
-            let under = under_zoom_max(&start, clouds.slab(256).0, &horizon.bend(512.0, [0.0; 2]));
+            let under = under_zoom_max(&start, clouds.slab(256).0, &horizon.bend([0.0; 2]));
             for (name, cam) in [
                 ("opening", start),
                 ("level", CoreCamera { pitch_deg: -10.0, ..start }),
@@ -596,7 +596,7 @@ mod tests {
                 ("far over", CoreCamera { zoom: 600.0, ..start }),
             ] {
                 let mut view = cam.view(size);
-                view.bend = horizon.bend(512.0, [cam.focus[0], cam.focus[2]]);
+                view.bend = horizon.bend([cam.focus[0], cam.focus[2]]);
                 assert!(!view.bend.is_flat());
                 // The ground: the level at the focus's height as the bend draws it, met by rays
                 // that fall (the eye looking up from below it sees sky).

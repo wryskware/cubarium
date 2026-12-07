@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(reach("render.meadow.sheen"), Reach::Meadow);
         assert_eq!(reach("render.meadow.cover_looks"), Reach::Restart);
         assert_eq!(reach("light.horizon"), Reach::Horizon);
-        assert_eq!(reach("light.horizon_worlds"), Reach::Horizon);
+        assert_eq!(reach("light.horizon_distance_m"), Reach::Horizon);
         assert_eq!(reach("light.torus_haze_enabled"), Reach::Haze);
         assert_eq!(reach("vine_tiles"), Reach::Restart);
         assert_eq!(reach("render.rockery"), Reach::Restart);

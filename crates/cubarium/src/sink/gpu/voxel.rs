@@ -2051,13 +2051,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// DEV-ROWS: a torus's distance haze and horizon from `light` (`[light] torus_haze_*`,
     /// `horizon*`), in the renderer's numbers and the render core's haze, from the next
     /// picture.
-    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig) -> Result<()> {
+    pub fn set_torus_view(&mut self, light: &crate::voxel::LightConfig, voxel_m: f64) -> Result<()> {
         let mut params = self.renderer.params();
         params.torus_haze_enabled = light.torus_haze_enabled;
         params.torus_haze_start_worlds = light.torus_haze_start_worlds;
         params.torus_haze_ramp_worlds = light.torus_haze_ramp_worlds;
         params.torus_haze_curve = light.torus_haze_curve;
-        params.horizon = horizon_of(light);
+        params.horizon = horizon_of(light, voxel_m);
         self.renderer.set_params(params)?;
         if let Some((core, _)) = &mut self.core {
             core.set_torus_haze(light.torus_haze_enabled, light.torus_haze_start_worlds,
@@ -5596,7 +5596,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         torus_zoom_steep_pitch_deg: cfg.light.torus_zoom_steep_pitch_deg,
         torus_zoom_haze_fraction: cfg.light.torus_zoom_haze_fraction,
         torus_haze_enabled: cfg.light.torus_haze_enabled,
-        horizon: horizon_of(&cfg.light),
+        horizon: horizon_of(&cfg.light, cfg.sim.world.voxel_m),
         camera_pitch_min_deg: cfg.light.camera_pitch_min_deg,
         shade_cap_under_px: cfg.light.shade_cap_under_px.max(0.0),
         shade_cap_texels: cfg.light.shade_cap_texels,
@@ -7524,25 +7524,20 @@ mod fine_rig_tests {
     }
 }
 
-/// HORIZON: the render core's horizon from the `[light]` knobs.
-pub fn horizon_of(light: &crate::voxel::LightConfig) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
+/// HORIZON: the render core's horizon from the `[light]` knobs, on a world of `voxel_m` metre
+/// voxels (VIEW-DISTANCE: the distances are metres, the same on any map).
+pub fn horizon_of(light: &crate::voxel::LightConfig, voxel_m: f64) -> cubarium_gpu::wgpu_backend::render_core::horizon::Horizon {
     use cubarium_gpu::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
     use cubarium_voxel::registry::Horizon as H;
-    Horizon {
-        end: match light.horizon {
-            H::Today => LandEnd::Today,
-            H::Haze => LandEnd::Haze,
-            H::Curve => LandEnd::Curve,
-            H::CurveDeep => LandEnd::CurveDeep,
-            H::CurveHaze => LandEnd::CurveHaze,
-        },
-        distance_worlds: light.horizon_worlds,
-        band_worlds: light.horizon_band_worlds,
-        limb_worlds: light.horizon_limb_worlds,
-        curve_worlds: light.horizon_curve_worlds,
-        deep_curve_worlds: light.horizon_deep_curve_worlds,
-        flat_worlds: light.horizon_flat_worlds,
-    }
+    let end = match light.horizon {
+        H::Today => LandEnd::Today,
+        H::Haze => LandEnd::Haze,
+        H::Curve => LandEnd::Curve,
+        H::CurveDeep => LandEnd::CurveDeep,
+        H::CurveHaze => LandEnd::CurveHaze,
+    };
+    Horizon::from_metres(end, [light.horizon_distance_m, light.horizon_band_m, light.horizon_limb_m,
+        light.horizon_curve_m, light.horizon_deep_curve_m, light.horizon_flat_m], voxel_m)
 }
 
 /// CLOUDS: the render core's clouds from the `[render]` knobs.

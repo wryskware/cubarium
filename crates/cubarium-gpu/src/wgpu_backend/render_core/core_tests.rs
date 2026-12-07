@@ -2192,3 +2192,6 @@ mod shadow_off_audit;
 
 // NIGHT-LIGHT-TESTS: the night's sky light on the drawn picture, checked independently.
 mod night_light_independent;
+
+// VIEW-DISTANCE: the view a fixed distance in metres; laps, the sun map cap, the particle loop.
+mod view_distance;

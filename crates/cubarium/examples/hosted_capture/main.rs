@@ -725,7 +725,7 @@ fn horizon_marks(args: &Args, live: &mut Live) -> Result<Vec<serde_json::Value>>
     Ok(marks)
 }
 
-fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
+fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>, voxel_m: f64,
     shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
     // The opening camera as `--start` pictured it, before any `--cameras` was aimed.
     let start = start.context("--horizons needs the opening camera (--start)")?;
@@ -734,7 +734,7 @@ fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>,
     let tilt = args.horizon_tilt;
     for name in &args.horizons {
         light.horizon = cubarium_voxel::registry::Horizon::from_name(name).with_context(|| format!("unknown horizon {name:?}"))?;
-        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light);
+        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light, voxel_m);
         live.host.free_edit_look(|look| look.horizon = horizon);
         let tilted = CoreCamera { pitch_deg: tilt, ..start };
         let mut shots = vec![(format!("start-{name}"), start, None), (format!("level-{name}"), CoreCamera { pitch_deg: 0.0, ..start }, None),
@@ -1190,7 +1190,7 @@ fn main() -> Result<()> {
     }
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
-        horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+        horizons(&args, &mut live, out, opening, night_sky, world_config.voxel_m, &mut shown, &mut clips)?;
     }
     if args.year {
         year::year(&args, &mut live, out, opening, &world_config, &mut clips)?;

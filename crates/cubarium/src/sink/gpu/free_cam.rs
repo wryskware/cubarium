@@ -91,7 +91,7 @@ pub const COLLIDE: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
 fn haze_start_worlds(p: &cubarium_gpu::voxel::VoxelParams) -> f32 {
     let side = p.width.max(p.depth).max(1) as f32;
     let today = (p.torus_haze_start_worlds * side, (p.torus_haze_start_worlds + p.torus_haze_ramp_worlds) * side);
-    p.horizon.haze_depths(side, today).0 / side
+    p.horizon.haze_depths(today).0 / side
 }
 
 /// The tilt at or above `cam`'s that keeps its eye clear under `collide`, to about a

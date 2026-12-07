@@ -21,9 +21,31 @@ pub(crate) struct Frame {
     pub(crate) still_plants: bool,
     coarse: bool,
     pub(crate) laps: Vec<(i32, i32)>,
+    /// VIEW-DISTANCE: on a torus whose sun is low enough that its casters would need more
+    /// than the 3 x 3 shifts round the map ([`SHIFTS`]), the heights the kept shifts hold for
+    /// every texel: `(centre, half span)`. A caster outside it would land in some texels of
+    /// the map and not others (a hard edge in the shadows at a fixed place on the map), so it
+    /// is not drawn at all; `None`: every height (today's laps).
+    pub(crate) band: Option<(f32, f32)>,
 }
 
+/// VIEW-DISTANCE (Wrysk, 2026-12-07: "i would limit it to 3x3 tbh"): on a torus the sun map
+/// draws the map at most at the shifts `-SHIFTS..=SHIFTS` each way (a 3 x 3 tile of copies),
+/// whatever the sun's height.
+pub(crate) const SHIFTS: i32 = 1;
+
 impl Frame {
+    /// Whether any height in `lo..=hi` is one the kept shifts draw ([`Self::band`]).
+    pub(crate) fn in_band(&self, lo: f32, hi: f32) -> bool {
+        self.band.is_none_or(|(c, half)| (c.clamp(lo, hi) - c).abs() <= half)
+    }
+
+    /// The terrain caster's push words 10 and 11 (`raster_terrain.wgsl`'s `depth.yz`): the
+    /// band's centre and half span, an unbounded span with no band.
+    pub(crate) fn band_words(&self) -> [f32; 2] {
+        self.band.map_or([0., 1.0e9], |(c, half)| [c, half])
+    }
+
     /// Project the complete caster bounds onto the same receiver tiles as the retained depths.
     pub(crate) fn reaches(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
         let Some((xs, zs)) = &self.receiver_axes else { return true };
@@ -65,31 +87,41 @@ impl Frame {
         };
         let side = if small { MAP / 2 } else { MAP };
         let mut laps = Vec::new();
+        let mut band = None;
         let window = (sun[1] >= crate::wgpu_backend::render_core::fine_sun::LOW_SUN).then(|| {
             let (a, b) = (sun[0] / sun[1], sun[2] / sun[1]);
             let (w, h, d) = (w as f32, h as f32, d as f32);
-            let z0 = if torus { 0. } else { (-h * b).min(0.) };
             let deep = if torus { d } else { d + h * b.abs() };
+            let (kx, kz) = (side as f32 / w, side as f32 / deep);
+            // VIEW-DISTANCE: on a torus the window's sheared origin is the world's middle height
+            // (on its texel grid, so the texels are today's, only stored turned round the map):
+            // the shifts round the map then hold the heights either side of it alike, the most
+            // the 3 x 3 tile can hold. On a ring, as before.
+            let mid = (h * 0.5).floor();
+            let snap = |v: f32, k: f32| if k >= 1.0 { (v * k).floor() / k } else { v };
+            let (x0, z0) = if torus { (snap(-mid * a, kx), snap(-mid * b, kz)) } else { (0., (-h * b).min(0.)) };
             // Extra room for posed limbs and wind-blown cells crossing a seam.
-            let range = |slope: f32, period: f32| {
+            let range = |slope: f32, period: f32, origin: f32| {
                 let shear = slope * h;
-                ((shear.min(0.) - 16.) / period).floor() as i32
-                    ..=((shear.max(0.) + 16.) / period).ceil() as i32
+                ((origin + shear.min(0.) - 16.) / period).floor() as i32
+                    ..=((origin + shear.max(0.) + 16.) / period).ceil() as i32
             };
-            for x in range(a, w) {
-                for z in if torus { range(b, d) } else { 0..=0 } {
+            let (xs, zs) = (range(a, w, x0), if torus { range(b, d, z0) } else { 0..=0 });
+            let capped = torus && [&xs, &zs].iter().any(|r| *r.start() < -SHIFTS || *r.end() > SHIFTS);
+            let cap = |r: std::ops::RangeInclusive<i32>| if torus { (*r.start()).max(-SHIFTS)..=(*r.end()).min(SHIFTS) } else { r };
+            for x in cap(xs) {
+                for z in cap(zs.clone()) {
                     laps.push((x, z));
                 }
             }
-            SunWindow {
-                a,
-                b,
-                x0: 0.,
-                z0,
-                kx: side as f32 / w,
-                kz: side as f32 / deep,
-                strength: 1.,
+            // A texel at `s` past the origin draws the height `y` caster at `s + (y - mid) a`
+            // (less under a voxel of snap): inside the kept shifts' `-W .. 2W` for every `s`
+            // while `|y - mid| |a|` is at most `W` less the margin and the snap.
+            if capped {
+                let half = |slope: f32, period: f32| if slope == 0. { f32::INFINITY } else { (period - 17.) / slope.abs() };
+                band = Some((mid, half(a, w).min(half(b, d)).max(0.)));
             }
+            SunWindow { a, b, x0, z0, kx, kz, strength: 1. }
         });
         Some(Self {
             window,
@@ -105,6 +137,7 @@ impl Frame {
             receiver_axes: None,
             still_plants: false,
             laps,
+            band,
         })
     }
 }
@@ -313,8 +346,8 @@ impl Pipelines {
                         x as f32 * w as f32,
                         z as f32 * d as f32,
                         1. / h as f32,
-                        0.,
-                        0.,
+                        r.band_words()[0],
+                        r.band_words()[1],
                         0.,
                     ];
                     pass.set_immediates(0, bytemuck::cast_slice(&u));
@@ -401,6 +434,9 @@ impl Pipelines {
                     .as_ref()
                     .is_some_and(|f| f.hides(packed.core_frame_index(fig)))
             {
+                continue;
+            }
+            if packed.reach.get(tile as usize).is_some_and(|&(c, radius)| !r.in_band(c[1] - radius, c[1] + radius)) {
                 continue;
             }
             for &(x, z) in &r.laps {

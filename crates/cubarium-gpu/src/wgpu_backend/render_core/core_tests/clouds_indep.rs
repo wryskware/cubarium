@@ -416,7 +416,7 @@ fn ground_up() -> CoreCamera {
 
 /// The land ends in haze a map width out, as in the clouds' own reach test.
 fn haze() -> Horizon {
-    Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 0.25, ..Horizon::TODAY }
+    Horizon { end: LandEnd::Haze, distance_vox: W.max(D) as f32, band_vox: 0.25 * W.max(D) as f32, ..Horizon::TODAY }
 }
 
 /// Requirement 3 through the whole frame: over the corner where both wraps meet, the camera
