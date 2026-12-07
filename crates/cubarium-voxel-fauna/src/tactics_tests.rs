@@ -72,6 +72,10 @@ mod bonds_third;
 #[path = "vh_points_tests.rs"]
 mod vh_points;
 
+// VH-POINTS-INDEP: the independent pass over the three VH-POINTS rules.
+#[path = "vh_points_indep_tests.rs"]
+mod vh_points_indep;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};
