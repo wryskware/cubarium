@@ -1261,14 +1261,28 @@ pub fn laps_2d(view: &CoreView, [w, h, d]: [f32; 3], wrap_z: bool, margin: f32) 
     let sink = view.bend.drop(reach + off).min(1.0e5);
     let Some((xs, zs)) = extents(view, h, None, margin + sink) else { return Laps { x: 0..0, z: 0..0 } };
     let m = f64::from(margin);
-    let axis = |[lo, hi]: [f64; 2], size: f32| -> std::ops::Range<i32> {
+    // VIEW-DISTANCE: no copy wholly past the full haze (`haze_reach`: ground distance from the
+    // eye) is a lap at all: each axis also stops at the eye's ground position plus or minus
+    // that distance, so the rectangle is the copies the distance reaches (3 x 3 round an eye
+    // mid-map on a 512 map at 96 m, at most 4 x 4 near a corner), not the frustum's far plane.
+    let haze = f64::from(view.haze_full);
+    let axis = |[lo, hi]: [f64; 2], size: f32, eye: f32| -> std::ops::Range<i32> {
         let size = f64::from(size);
         let first = ((lo - m) / size).floor().clamp(-1e6, 1e6) as i32;
         let last = ((hi + m) / size).floor().clamp(-1e6, 1e6) as i32;
+        let (first, last) = if haze > 0.0 && haze.is_finite() {
+            let eye = f64::from(eye);
+            // A copy whose nearest edge is exactly the distance away is fully hazed (strict `<`).
+            let near = ((eye - haze - m) / size).floor().clamp(-1e6, 1e6) as i32;
+            let far = (((eye + haze + m) / size).ceil() - 1.0).clamp(-1e6, 1e6) as i32;
+            (first.max(near), last.min(far))
+        } else {
+            (first, last)
+        };
         let first = first.max(-TORUS_LAPS);
         first..(last + 1).min(TORUS_LAPS).max(first)
     };
-    Laps { x: axis(xs, w), z: axis(zs, d) }
+    Laps { x: axis(xs, w, view.eye[0]), z: axis(zs, d, view.eye[2]) }
 }
 
 /// PIC-COST: **the ground each drawn copy of the world shows**: for each lap pair of `laps`

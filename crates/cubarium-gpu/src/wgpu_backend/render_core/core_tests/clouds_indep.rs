@@ -2,7 +2,8 @@
 //! a multiple of neither the cloud cell (8) nor the field's feature size (32), through whole
 //! frames of the render core: a camera moved a lap and a drift of a lap draw the same
 //! picture; at night clouds are never brighter than the sky behind them and cast no shadow;
-//! from the ground the clouds fade out toward `clouds_reach` instead of stopping there; the
+//! from the ground the clouds fade out toward their reach (the land's full haze distance)
+//! instead of stopping there; the
 //! shadow source never changes the cloud bodies drawn.
 //!
 //! CLOUD-VOXELS: the pass's probes of the per-pixel field and shadow WGSL (`clField`,
@@ -113,9 +114,9 @@ fn ground_up() -> CoreCamera {
     CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([30.0, 6.0, 22.0], 20.0, 10.0, 35.0, 10.0) }
 }
 
-/// The land ends in haze a map width out, as in the clouds' own reach test.
-fn haze() -> Horizon {
-    Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 0.25, ..Horizon::TODAY }
+/// The land ends in haze `widths` map widths out: VIEW-DISTANCE, the clouds' reach too.
+fn haze_at(widths: f32) -> Horizon {
+    Horizon { end: LandEnd::Haze, distance_vox: widths * W.max(D) as f32, band_vox: 0.25 * W.max(D) as f32, ..Horizon::TODAY }
 }
 
 /// Requirement 3 through the whole frame: over the corner where both wraps meet, the camera
@@ -181,7 +182,8 @@ fn at_night_clouds_never_glow_and_cast_no_shadow() {
 }
 
 /// Requirement 7: from the ground tilted up under an overcast sky, rays whose way into the
-/// slab is well past the land carry cloud; the cloud thins out toward `clouds_reach` and is
+/// slab is well out carry cloud; the cloud thins out toward its reach (VIEW-DISTANCE: the
+/// land's full haze distance, here five map widths) and is
 /// all but gone just short of it (a cut-off would leave those rays about as cloudy as the near
 /// ones: a dense look's few voxels of path cover them), with no cliff on the way (no twentieth
 /// of the reach loses over half the most cloud seen: a fade, not an earlier cut). How fast it
@@ -213,16 +215,16 @@ fn from_the_ground_clouds_fade_out_toward_their_reach() {
     let bins: Vec<Vec<usize>> = (5..20).map(|k| bin(k as f32 * 0.05, k as f32 * 0.05 + 0.05)).collect();
     assert!(bins.iter().all(|b| b.len() > 30));
     for look in [CloudLook::Blocky, CloudLook::Decks] {
-        let clouds = Clouds { reach, shadow: 0.0, ..volumes(look) };
-        let clear = draw(&mut rig, &mut core, &cam, overcast, Clouds { view: CloudView::Off, ..clouds }, haze());
-        let cloudy = draw(&mut rig, &mut core, &cam, overcast, clouds, haze());
+        let clouds = Clouds { shadow: 0.0, ..volumes(look) };
+        let clear = draw(&mut rig, &mut core, &cam, overcast, Clouds { view: CloudView::Off, ..clouds }, haze_at(reach));
+        let cloudy = draw(&mut rig, &mut core, &cam, overcast, clouds, haze_at(reach));
         let change = |px: &[usize]| px.iter().map(|&i| (0..3).map(|c| clear[4 * i + c].abs_diff(cloudy[4 * i + c])).max().unwrap() as f32).sum::<f32>() / px.len() as f32;
         let (n, f) = (change(&near), change(&far));
         // The change by twentieths of the reach, from the land out: how it falls off.
         let profile: Vec<f32> = bins.iter().map(|b| change(b)).collect();
         let peak = profile.iter().copied().fold(0.0f32, f32::max);
         let cliff = profile.windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
-        assert!(n > 8.0, "{look:?}: past the land the overcast shows ({n})");
+        assert!(n > 8.0, "{look:?}: well inside the reach the overcast shows ({n})");
         assert!(f < 0.35 * n, "{look:?}: just short of the reach the clouds still change the sky by {f} (near {n}): a cut, not a fade");
         assert!(cliff <= 0.5 * peak, "{look:?}: the clouds drop by {cliff} (of {peak}) within a twentieth of the reach: {profile:?}");
     }
@@ -247,10 +249,10 @@ fn the_shadow_source_leaves_the_cloud_bodies_alone() {
         .map(|(x, y)| (y * SIZE.0 + x) as usize).collect();
     assert!(rising.len() > 1000);
     for look in [CloudLook::Blocky, CloudLook::Decks] {
-        let with = |from| Clouds { shadow_from: from, reach: 5.0, ..volumes(look) };
-        let smooth = draw(&mut rig, &mut core, &cam, noon, with(ShadowFrom::Smooth), haze());
-        let cells = draw(&mut rig, &mut core, &cam, noon, with(ShadowFrom::Cells), haze());
-        let none = draw(&mut rig, &mut core, &cam, noon, Clouds { view: CloudView::Off, ..with(ShadowFrom::Smooth) }, haze());
+        let with = |from| Clouds { shadow_from: from, ..volumes(look) };
+        let smooth = draw(&mut rig, &mut core, &cam, noon, with(ShadowFrom::Smooth), haze_at(5.0));
+        let cells = draw(&mut rig, &mut core, &cam, noon, with(ShadowFrom::Cells), haze_at(5.0));
+        let none = draw(&mut rig, &mut core, &cam, noon, Clouds { view: CloudView::Off, ..with(ShadowFrom::Smooth) }, haze_at(5.0));
         let off = rising.iter().filter(|&&i| (0..3).any(|c| smooth[4 * i + c] != cells[4 * i + c])).count();
         assert_eq!(off, 0, "{look:?}: {off} rising pixels change with the shadow source");
         let shown = rising.iter().filter(|&&i| (0..3).any(|c| smooth[4 * i + c].abs_diff(none[4 * i + c]) > 1)).count();

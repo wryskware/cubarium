@@ -31,7 +31,7 @@ pub(super) fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phas
 
 /// The afternoon phase at which `s`'s sun stands `deg` above the horizon in the simulation
 /// (sunset when it never climbs that high).
-fn afternoon_at(s: &Season, deg: f64) -> f64 {
+pub(super) fn afternoon_at(s: &Season, deg: f64) -> f64 {
     let (rise, day) = (0.5 - s.daylight / 2.0, s.daylight);
     let k = (deg / s.noon_elevation_deg).clamp(0.0, 1.0);
     rise + day * (1.0 - k.asin() / core::f64::consts::PI)

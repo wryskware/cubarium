@@ -224,36 +224,46 @@ fn the_shadows_come_from_the_smooth_shapes_or_the_cells_as_set() {
     rig.no_errors();
 }
 
-/// CLOUDS-R2: from the ground the clouds go on past the land's draw distance. On a 64-voxel
-/// torus whose land stops 64 voxels from the eye, a camera on the floor tilted up sees the
-/// slab (y 24 to 72) along rays that reach its floor only past the land: under an overcast
-/// sky those pixels carry cloud (they differ from the same sky with no volumes drawn), each
-/// look alike. (Round 1 stopped every cloud at the land's draw distance: none of them would.)
+/// VIEW-DISTANCE (Wrysk, 2026-12-07: you see a fixed distance before the haze is full, the
+/// clouds included; 0a00b18e8: "the clouds reach the haze distance, no further"): the clouds'
+/// reach is the land's full haze distance, whatever it is set to. On a 64-voxel torus a camera
+/// on the floor tilted up sees the slab (y 24 to 72) along rays that first reach its floor
+/// between 1.1 and 2.5 map widths out. With the land's haze full at five map widths those
+/// pixels carry cloud under an overcast sky (they differ from the same sky with no volumes
+/// drawn: inside the near half of the reach, before the fade); with it full at one map width
+/// the same pixels show no cloud at all (every point of those rays is past the reach), each
+/// look alike. (CLOUDS-R2 had the clouds go past the land on a reach of their own; that
+/// setting, `clouds_reach`, is gone.)
 #[test]
-fn from_the_ground_the_clouds_go_on_past_the_land_toward_the_horizon() {
+fn the_clouds_reach_the_lands_haze_distance_and_no_further() {
     let Some(mut rig) = torus_rig() else { return };
     rig.load(&floor());
     let mut core = sky_core(&rig);
-    let horizon = Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 0.25, ..Horizon::TODAY };
+    let haze_at = |widths: f32| Horizon { end: LandEnd::Haze, distance_vox: widths * 64.0, band_vox: 16.0, ..Horizon::TODAY };
+    let (near, far) = (haze_at(1.0), haze_at(5.0));
     let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
-    let reach = 5.0;
-    // The pixels whose ray first meets the slab's floor past the land (with a margin) and
-    // before the clouds' fade begins (half the reach).
+    // The pixels whose ray first meets the slab's floor past the near haze (with a margin) and
+    // before the far reach's fade begins (half of it).
     let view = cam.view(SIZE);
-    let (land, fade) = (64.0 * 1.1, 0.5 * reach * 64.0);
-    let past: Vec<usize> = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))).filter(|&(x, y)| {
+    let (land, fade) = (64.0 * 1.1, 0.5 * 5.0 * 64.0);
+    let band: Vec<usize> = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))).filter(|&(x, y)| {
         let (o, d) = view.rays.at([x as f32 + 0.5, y as f32 + 0.5]);
         let t = (24.0 - o[1]) / d[1];
         let ground = t * d[0].hypot(d[2]);
         d[1] > 0.0 && ground > land && ground < fade
     }).map(|(x, y)| (y * SIZE.0 + x) as usize).collect();
-    assert!(past.len() > 200, "the view has a band of sky past the land ({} pixels)", past.len());
+    assert!(band.len() > 200, "the view has a band of sky between the two distances ({} pixels)", band.len());
     for look in [CloudLook::Blocky, CloudLook::Decks] {
-        let clouds = Clouds { far: false, reach, shadow: 0.0, ..volumes(look) };
-        let clear = draw_under(&mut rig, &mut core, &cam, 0.95, Clouds { view: CloudView::Off, ..clouds }, horizon);
-        let overcast = draw_under(&mut rig, &mut core, &cam, 0.95, clouds, horizon);
-        let changed = past.iter().filter(|&&i| (0..3).any(|c| clear[4 * i + c].abs_diff(overcast[4 * i + c]) > 1)).count();
-        assert!(changed * 2 > past.len(), "{look:?}: {changed} of {} pixels past the land carry cloud", past.len());
+        let clouds = Clouds { far: false, shadow: 0.0, ..volumes(look) };
+        let carried = |horizon: Horizon, core: &mut RenderCore, rig: &mut Rig| {
+            let clear = draw_under(rig, core, &cam, 0.95, Clouds { view: CloudView::Off, ..clouds }, horizon);
+            let overcast = draw_under(rig, core, &cam, 0.95, clouds, horizon);
+            band.iter().filter(|&&i| (0..3).any(|c| clear[4 * i + c].abs_diff(overcast[4 * i + c]) > 1)).count()
+        };
+        let inside = carried(far, &mut core, &mut rig);
+        assert!(inside * 2 > band.len(), "{look:?}: haze at five widths: {inside} of {} pixels carry cloud", band.len());
+        let past = carried(near, &mut core, &mut rig);
+        assert_eq!(past, 0, "{look:?}: haze at one width: {past} of {} pixels past it still carry cloud", band.len());
     }
     rig.no_errors();
 }

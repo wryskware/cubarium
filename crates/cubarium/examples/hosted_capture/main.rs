@@ -61,6 +61,7 @@ mod vine_wall;
 mod night;
 mod year;
 mod clouds_cost;
+mod view_cost;
 mod cloud_sheet;
 use serde_json::json;
 
@@ -270,6 +271,10 @@ struct Args {
     cost_warm: u32,
     #[arg(long, default_value_t = 72)]
     cost_frames: u32,
+    /// VIEW-DISTANCE: what iterating map copies costs per view, sun and rain ([`view_cost`];
+    /// needs `--start`; times the first of `--cost-sizes` with `--cost-warm`, `--cost-frames`).
+    #[arg(long)]
+    view_cost: bool,
     /// CLOUD-VOXELS: the cloud looks' stills, side by side ([`cloud_sheet`]; needs `--start`):
     /// `LABEL[:key=value...]` specs over the app's `[render]` defaults.
     #[arg(long, value_delimiter = ',')]
@@ -738,7 +743,7 @@ fn horizon_marks(args: &Args, live: &mut Live) -> Result<Vec<serde_json::Value>>
     Ok(marks)
 }
 
-fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>,
+fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, night: Option<[f32; 3]>, voxel_m: f64,
     shown: &mut BTreeMap<String, serde_json::Value>, clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
     // The opening camera as `--start` pictured it, before any `--cameras` was aimed.
     let start = start.context("--horizons needs the opening camera (--start)")?;
@@ -747,7 +752,7 @@ fn horizons(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>,
     let tilt = args.horizon_tilt;
     for name in &args.horizons {
         light.horizon = cubarium_voxel::registry::Horizon::from_name(name).with_context(|| format!("unknown horizon {name:?}"))?;
-        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light);
+        let horizon = cubarium::sink::gpu::voxel::horizon_of(&light, voxel_m);
         live.host.free_edit_look(|look| look.horizon = horizon);
         let tilted = CoreCamera { pitch_deg: tilt, ..start };
         let mut shots = vec![(format!("start-{name}"), start, None), (format!("level-{name}"), CoreCamera { pitch_deg: 0.0, ..start }, None),
@@ -1203,7 +1208,7 @@ fn main() -> Result<()> {
     }
     let mut clips = BTreeMap::new();
     if !args.horizons.is_empty() {
-        horizons(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
+        horizons(&args, &mut live, out, opening, night_sky, world_config.voxel_m, &mut shown, &mut clips)?;
     }
     if args.year {
         year::year(&args, &mut live, out, opening, &world_config, &mut clips)?;
@@ -1213,6 +1218,9 @@ fn main() -> Result<()> {
     }
     if args.clouds_cost {
         clouds_cost::cost(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.view_cost {
+        view_cost::cost(&args, &mut live, out, opening, &world_config)?;
     }
     if !args.cloud_sheet.is_empty() {
         cloud_sheet::sheet(&args, &mut live, out, opening, &world_config)?;

@@ -9286,12 +9286,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
 | `light.camera_pitch_min_deg` | -10.0 | degrees | [-30, 90) | free camera: lowest tilt below the horizon; negative looks above it (5 before HORIZON) |
-| `light.horizon_band_worlds` | 0.5 | larger world-widths | [0, inf) | haze: the fade's width, ending at the draw distance; no longer than horizon_worlds |
-| `light.horizon_curve_worlds` | 2.0 | larger world-widths | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
-| `light.horizon_deep_curve_worlds` | 0.75 | larger world-widths | (0, inf) | curve-deep: radius of the smaller world |
-| `light.horizon_flat_worlds` | 0.25 | larger world-widths | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
-| `light.horizon_limb_worlds` | 0.15000000596046448 | larger world-widths | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_worlds |
-| `light.horizon_worlds` | 1.5 | larger world-widths | (0, inf) | torus: draw distance from the camera eye; nothing past it is drawn (not today) |
+| `light.horizon_band_m` | 32.0 | metres | [0, inf) | haze: the fade's width, ending at the draw distance; no longer than horizon_distance_m |
+| `light.horizon_curve_m` | 128.0 | metres | (0, inf) | curve, curve-haze: radius of the small world the ground bends round |
+| `light.horizon_deep_curve_m` | 48.0 | metres | (0, inf) | curve-deep: radius of the smaller world |
+| `light.horizon_distance_m` | 96.0 | metres | (0, inf) | torus: draw distance from the camera eye, where the haze is full; nothing past it is drawn (not today) |
+| `light.horizon_flat_m` | 16.0 | metres | [0, inf) | curves: radius round the camera's focus left unbent; the drop grows past it |
+| `light.horizon_limb_m` | 9.600000381469727 | metres | [0, inf) | curve-haze: the thin fade's width, ending at the draw distance; no longer than horizon_distance_m |
 | `light.horizon` | "curve-haze" | mode (today, haze, curve, curve-deep, curve-haze) | (-inf, inf) | torus: how the land ends at the draw distance; today keeps the torus haze alone |
 
 **`light.*`** (NIGHT-LIGHT: the night's light from the sky; `[light]` in the desktop config)
@@ -9461,7 +9461,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.clouds_glow` | 0.800000011920929 | fraction | [0, 1] | how strongly cloud faces turned toward a low sun take its colour at dusk and dawn; 0 none |
 | `render.clouds_glow_reach` | 6.0 | cells | [0, inf) | how far the sunset glow reaches into a cloud toward the sun; thinner clouds glow all through (31+: all) |
 | `render.clouds_opacity` | 0.4099999964237213 | fraction | [0, 1] | how much of what is behind it each cloud face covers at a middling density (less at thin edges, more in dense middles); a look through n layers crosses n + 1 |
-| `render.clouds_reach` | 1.5 | larger world-widths | [0, inf) | how far from the eye clouds are drawn over the sky |
 | `render.clouds_shadow` | 0.5 | fraction | [0, 1] | how dark a cloud's shadow makes the ground at full day; 0 no shadows |
 | `render.clouds_size` | 160.0 | voxels | (0, inf) | the cloud field's largest feature (a cloud is about half this across) |
 | `render.clouds_thickness` | 48.0 | voxels | (0, inf) | the cloud slab's thickness |

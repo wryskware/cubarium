@@ -9,8 +9,11 @@
 //!
 //! - **The looks** ([`CloudLook`], Wrysk's call): `Sky` (the painted clouds, no volumes),
 //!   `Blocky` (the cells of the field), `Decks` (two layers of them).
-//! - **Where they end**: over the sky they go on to [`Clouds::reach`] map widths from the eye,
-//!   fading out over its far half; under the curve (`cam.bend`) the slab sinks with distance as
+//! - **Where they end** (VIEW-DISTANCE, Wrysk 2026-12-07: you see a fixed distance before the
+//!   haze is full, the clouds included): over the sky they go on to the land's full haze
+//!   distance from the eye (the render core's `torus_depths(horizon).1`, passed to
+//!   [`Clouds::rows`] and the cloud layer; none on a ring or with no haze), fading out over its
+//!   far half; under the curve (`cam.bend`) the slab sinks with distance as
 //!   the land does; flat, a far deck fills the last degrees.
 //! - **Shadows** on everything drawn, from the cells' columns along the sun: filtered (the
 //!   smooth shapes) or not (the cells) ([`ShadowFrom`]), easing out as the cover closes in.
@@ -108,8 +111,6 @@ pub struct Clouds {
     pub clear_share: f32,
     /// The far deck past the clouds' reach (flat land ends only).
     pub far: bool,
-    /// How far from the eye clouds are drawn over the sky, map widths (the larger side).
-    pub reach: f32,
 }
 
 impl Default for Clouds {
@@ -134,7 +135,6 @@ impl Clouds {
         view: CloudView::Under,
         clear_share: 0.6,
         far: true,
-        reach: 2.5,
     };
 
     /// Whether the atmosphere pass draws with the volume pipeline (any look but `Sky`: the
@@ -157,9 +157,9 @@ impl Clouds {
     /// `SkyCam`'s cloud rows (`c0`..`c3`) over map `map`: the slab, a cell's height and the
     /// look; 0 (whether the faces were drawn this frame: the sky pass sets it), the view, the
     /// shadow, the far deck; the clear cone, the focus's
-    /// view depth, the shadow's source and the reach (map widths); a cell's x and z sides and
-    /// the columns in x and z.
-    pub fn rows(&self, map: [u32; 3], focus_depth: f32) -> [f32; 16] {
+    /// view depth, the shadow's source and `reach` (ground voxels from the eye: the land's full
+    /// haze distance; 0 none); a cell's x and z sides and the columns in x and z.
+    pub fn rows(&self, map: [u32; 3], focus_depth: f32, reach: f32) -> [f32; 16] {
         let f = self.frame(map);
         let from = match self.shadow_from {
             ShadowFrom::Smooth => 0.0,
@@ -168,7 +168,7 @@ impl Clouds {
         [
             f.floor, f.top(), f.cs[1], self.look.code(),
             0.0, self.view.code(), self.shadow.clamp(0.0, 1.0), f32::from(self.far),
-            self.clear_share.max(0.0), focus_depth, from, self.reach.max(0.0),
+            self.clear_share.max(0.0), focus_depth, from, reach.max(0.0),
             f.cs[0], f.cs[2], f.n[0] as f32, f.n[2] as f32,
         ]
     }
