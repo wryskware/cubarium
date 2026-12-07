@@ -1390,16 +1390,16 @@ pub fn horizon() -> &'static Registry {
 /// like a virtual layer above the actual sim volume"): how the clouds are drawn. `blocky` is
 /// the default (Wrysk, 2026-12-06: "i like the blocky clouds for the vibes but the shadows look
 /// way better off the solid ones": blocky volumes, shadows from the smooth shapes); `sky` is
-/// the painted sky's clouds as before; the others are real volumes in a slab above the map.
+/// the painted sky's clouds as before; the others are stored cloud cells in a slab above the
+/// map, drawn as translucent cubes (CLOUD-VOXELS, Wrysk 2026-12-07: "theyre objects in the sky
+/// now").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clouds {
     /// The painted, drifting clouds in the sky backdrop, as before CLOUDS.
     Sky,
-    /// Smooth raymarched volumes: flat-bottomed, domed puffs with soft edges.
-    Soft,
-    /// The same field as coarse voxel cells (`clouds_cell` voxels a side), softly lit. The
-    /// default.
+    /// Cloud cells (`clouds_cell` voxels a side) in layers through the slab, drawn as
+    /// translucent cubes. The default.
     #[default]
     Blocky,
     /// Thin voxel decks: two sheets one cell thick at two heights in the slab, cut from the
@@ -1408,12 +1408,11 @@ pub enum Clouds {
 }
 
 impl Clouds {
-    pub const ALL: [Clouds; 4] = [Self::Sky, Self::Soft, Self::Blocky, Self::Decks];
+    pub const ALL: [Clouds; 3] = [Self::Sky, Self::Blocky, Self::Decks];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Sky => "sky",
-            Self::Soft => "soft",
             Self::Blocky => "blocky",
             Self::Decks => "decks",
         }
@@ -1466,10 +1465,10 @@ impl CloudView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CloudShadowFrom {
-    /// The field's smooth shapes: soft-edged shadows, the ones `soft` casts.
+    /// The cells' columns filtered between them: soft-edged shapes.
     #[default]
     Smooth,
-    /// The look's cells (`blocky`, `decks`): hard-edged square shadows.
+    /// The cells' columns as they stand: hard-edged square shadows.
     Cells,
 }
 
@@ -1543,8 +1542,18 @@ pub struct CloudsConfig {
     pub clouds_thickness: f32,
     /// The noise's largest feature, voxels (a cloud is about half this across).
     pub clouds_size: f32,
-    /// `blocky`, `decks`: a cloud cell's side, voxels.
+    /// `blocky`, `decks`: a cloud cell's side, voxels (the slab holds thickness / cell layers).
     pub clouds_cell: f32,
+    /// CLOUD-VOXELS: how much of what is behind it each drawn cloud face covers (a look through
+    /// n layers of cells crosses n + 1 faces).
+    pub clouds_opacity: f32,
+    /// CLOUD-VOXELS (Wrysk, 2026-12-07): how strongly the cloud faces turned toward a low sun
+    /// take its colour at dusk and dawn (the clouds' shading only; nothing else is lit).
+    pub clouds_glow: f32,
+    /// CLOUD-VOXELS (Wrysk, 2026-12-07: "some glow with color all teh way through"): how far
+    /// the glow reaches into a cloud, in cells toward the sun (31 or more: every cloud glows
+    /// all the way through).
+    pub clouds_glow_reach: f32,
     /// How dark a cloud's shadow makes the ground by full day (0: no shadows).
     pub clouds_shadow: f32,
     /// What the shadows are cast from.
@@ -1568,6 +1577,9 @@ impl Default for CloudsConfig {
             clouds_thickness: 48.0,
             clouds_size: 160.0,
             clouds_cell: 8.0,
+            clouds_opacity: 0.3,
+            clouds_glow: 0.8,
+            clouds_glow_reach: 3.0,
             clouds_shadow: 0.5,
             clouds_shadow_from: CloudShadowFrom::default(),
             clouds_view: CloudView::default(),
@@ -1583,8 +1595,8 @@ impl Default for CloudsConfig {
 pub fn clouds() -> &'static Registry {
     static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| Registry::new("render", vec![
-        Row::new("render.clouds", "mode (sky, soft, blocky, decks)", Range::any(),
-            "how clouds are drawn: sky keeps the painted clouds; the others are volumes over the map"),
+        Row::new("render.clouds", "mode (sky, blocky, decks)", Range::any(),
+            "how clouds are drawn: sky keeps the painted clouds; the others are cloud cells over the map"),
         Row::new("render.clouds_base", "voxels", Range::nonneg(),
             "the cloud slab's floor above the map's top"),
         Row::new("render.clouds_thickness", "voxels", Range::positive(),
@@ -1592,7 +1604,13 @@ pub fn clouds() -> &'static Registry {
         Row::new("render.clouds_size", "voxels", Range::positive(),
             "the cloud field's largest feature (a cloud is about half this across)"),
         Row::new("render.clouds_cell", "voxels", Range::positive(),
-            "blocky, decks: a cloud cell's side"),
+            "blocky, decks: a cloud cell's side (the slab holds thickness / cell layers)"),
+        Row::new("render.clouds_opacity", "fraction", Range::fraction(),
+            "how much of what is behind it each cloud face covers; a look through n layers crosses n + 1"),
+        Row::new("render.clouds_glow", "fraction", Range::fraction(),
+            "how strongly cloud faces turned toward a low sun take its colour at dusk and dawn; 0 none"),
+        Row::new("render.clouds_glow_reach", "cells", Range::nonneg(),
+            "how far the sunset glow reaches into a cloud toward the sun; thinner clouds glow all through (31+: all)"),
         Row::new("render.clouds_shadow", "fraction", Range::fraction(),
             "how dark a cloud's shadow makes the ground at full day; 0 no shadows"),
         Row::new("render.clouds_shadow_from", "mode (smooth, cells)", Range::any(),

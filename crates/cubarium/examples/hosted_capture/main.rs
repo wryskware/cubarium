@@ -181,7 +181,7 @@ struct Args {
     horizon_move: f64,
     #[arg(long, default_value_t = 300.0)]
     horizon_pan: f32,
-    /// CLOUDS: after the cameras, each cloud look in turn (`sky`, `soft`, `blocky`, `decks`,
+    /// CLOUDS: after the cameras, each cloud look in turn (`sky`, `blocky`, `decks`,
     /// each with `@cells` or `@smooth` for its shadows' source; the app's defaults otherwise),
     /// from the app's opening camera (`--start`, needed), the weather held at a preset, the
     /// view the app's default (CLOUDS-R2: under): `OUT/<row>-<look>[-<source>]/` for rows

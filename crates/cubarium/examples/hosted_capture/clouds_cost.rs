@@ -8,8 +8,8 @@
 //! zoomed out to its own furthest). Every look is drawn at the same four cameras.
 //! Patchy cover is held, at noon of year 1's spring (the sun up, so the cloud shadows run).
 //!
-//! Per size in `--cost-sizes` (W,H pairs), view and arm (`sky`, `soft`, `blocky`, `decks`, and
-//! `blocky-off`: blocky with `clouds_view = off`, its shadows kept and its march skipped):
+//! Per size in `--cost-sizes` (W,H pairs), view and arm (`sky`, `blocky`, `decks`, and
+//! `blocky-off`: blocky with `clouds_view = off`, its shadows kept and its faces not drawn):
 //! the frozen frame rendered `--cost-warm` times untimed, then `--cost-frames` times, each
 //! submitted alone and waited for, its passes read from the core's GPU timestamps
 //! ([`CoreTimes`](cubarium_gpu::wgpu_backend::render_core::CoreTimes)). Medians, the 10th
@@ -38,7 +38,6 @@ pub(super) fn cost(args: &Args, live: &mut Live, out: &Path, start: Option<CoreC
     let patchy = CloudWeather::Patchy.forced();
     let arms = [
         ("sky", CloudLook::Sky, base.view),
-        ("soft", CloudLook::Soft, base.view),
         ("blocky", CloudLook::Blocky, base.view),
         ("decks", CloudLook::Decks, base.view),
         ("blocky-off", CloudLook::Blocky, CloudView::Off),

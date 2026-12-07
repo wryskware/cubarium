@@ -58,6 +58,8 @@ pub mod screen_water;
 pub mod sky;
 pub mod horizon;
 pub mod clouds;
+pub mod cloud_cells;
+pub mod cloud_layer;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -910,6 +912,8 @@ pub struct RenderCore {
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
+    /// CLOUD-VOXELS: the stored cloud cells and their pass, before the sky pass.
+    cloud_layer: cloud_layer::CloudLayer,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
@@ -1212,6 +1216,7 @@ pub struct CorePipelines {
     region_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     life: life::LifePipelines,
     fine: fine::FinePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
@@ -1357,7 +1362,7 @@ impl CorePipelines {
             (primary, refine, life, mesh)
         });
         let (primary, refine, life, mesh) = (primary?, refine?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1381,6 +1386,7 @@ impl CorePipelines {
             region_layout,
             sky,
             particles,
+            clouds,
             life,
             fine,
             temporal,
@@ -1459,6 +1465,7 @@ struct Rest {
     flag: wgpu::ComputePipeline,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     sky_cut: skycut::SkyCutPipelines,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
@@ -1576,6 +1583,7 @@ impl Shared {
         let flag = compute(gpu, "core flag", &self.post_module, "flag", &[Some(&self.flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, self.core_module.wgsl(), world_layout, &self.cam_layout, constants);
         let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, constants))?;
+        let clouds = gpu.validated("core cloud cells", || cloud_layer::CloudPipelines::build(gpu, world_layout, constants))?;
         let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &self.source, constants))?;
         let level1 = compute(gpu, "core bricks 1", &self.bricks_module, "level1",
             &[Some(&self.build1_layout), None, Some(&self.region_layout)], &[]);
@@ -1618,7 +1626,7 @@ impl Shared {
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
         let temporal = temporal::Pipelines::build(gpu);
         let image_aa = image_aa::Pipelines::build(gpu);
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
+        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
 }
 
@@ -1775,6 +1783,7 @@ impl RenderCore {
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut, &fine_sun.buffer)?;
         let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
+        let cloud_layer = cloud_layer::CloudLayer::new(gpu, &pipes.clouds, &cam_buffer);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
@@ -1838,6 +1847,7 @@ impl RenderCore {
             sky,
             sky_look: SkyLook::default(),
             particles,
+            cloud_layer,
             mesh_pipes,
             mesh: None,
             sample_offer: None,
@@ -2437,6 +2447,11 @@ impl RenderCore {
     /// What the sky passes draw from the next frame on ([`sky`]).
     pub fn set_sky(&mut self, look: SkyLook) {
         self.sky_look = look;
+    }
+
+    /// CLOUD-VOXELS: the stored cloud cells, and what their pass did last frame.
+    pub fn cloud_cells(&self) -> (&cloud_cells::CloudCells, cloud_layer::CloudStats) {
+        (self.cloud_layer.cells(), self.cloud_layer.stats)
     }
 
     pub fn sky_look(&self) -> SkyLook {
@@ -3059,6 +3074,7 @@ impl RenderCore {
         }
         self.water_layer.release_targets();
         self.particles.release_targets();
+        self.cloud_layer.release_targets();
     }
 
     /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
@@ -3752,8 +3768,16 @@ impl RenderCore {
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, &params, look.water, jitter,
-                resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
+            let atmos_in = resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view));
+            let core_views = (&t.final_colour(look.water).view, &t.final_surface(look.water).view);
+            // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
+            let weather = renderer.look();
+            let (colour, surface) = atmos_in.unwrap_or(core_views);
+            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds,
+                [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
+                self.wrap_z, colour, surface, &self.sky.sky_buffer);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_inputs, core_views, &params,
+                look.water, jitter, atmos_in);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -4285,11 +4309,13 @@ mod tests {
         }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
+        validate(&super::cloud_layer::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.
         use crate::wgpu_backend::shader::assert_wrap_specialises;
         assert_wrap_specialises(&super::source().unwrap());
         assert_wrap_specialises(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         assert_wrap_specialises(&super::particles::source().unwrap());
+        assert_wrap_specialises(&super::cloud_layer::source().unwrap());
     }
 
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a
