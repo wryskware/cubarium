@@ -103,6 +103,11 @@ mod veilhound_fine_indep_tests;
 #[path = "veilhound_clips_tests.rs"]
 mod veilhound_clips_tests;
 
+/// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
+#[cfg(test)]
+#[path = "veilhound_clips_indep_tests.rs"]
+mod veilhound_clips_indep_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
