@@ -16,7 +16,17 @@ done
 timeout 270 uv run "$tool" --verify "$RUN"
 ```
 
-The build writes young/rig and old/rig, both rigged GLBs and report.json. The report gives each clip’s extrema across every frame, joint stretch, the GLB round trip, Blender imports and encoded stream checks. Previews require ffmpeg with libx264 and headless EGL. The sheet shows three instants per clip. Each 60 fps film plays three times.
+The build writes young/rig and old/rig, both rigged GLBs and report.json.
+
+The game loads nothing from `art/` (AGENTS.md). Install a picked rig into its tracked game folders, `assets/fine-rigs/veilhound/young` and `old` (`FineRig::veilhound()`), and commit them with the change. The copy takes each rig.json and the files it names:
+
+```sh
+for age in young old
+do
+  python3 -c 'import sys, pathlib; sys.path.insert(0, "art/gen/tools"); import org_rig; org_rig.install_frig(pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))' \
+    "$RUN/$age/rig" "assets/fine-rigs/veilhound/$age"
+done
+``` The report gives each clip’s extrema across every frame, joint stretch, the GLB round trip, Blender imports and encoded stream checks. Previews require ffmpeg with libx264 and headless EGL. The sheet shows three instants per clip. Each 60 fps film plays three times.
 
 Import either GLB into Blender with the scene at 60 fps. Edit the armature, paint weights and edit the named actions. Keep a single skinned mesh object and preserve its vertex colours, flat normals and the folded geometry at the lip seam. Mesh cleanup that dissolves degenerate faces removes the folded lining. Keep up to 64 deform bones. Export uncompressed binary glTF with Y Up, Skinning, Actions, active vertex colours and Custom Properties enabled.
 

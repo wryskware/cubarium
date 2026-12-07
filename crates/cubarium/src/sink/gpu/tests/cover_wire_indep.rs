@@ -327,10 +327,7 @@ fn bricks_reach_the_fine_pass_after_the_animals_and_a_late_building_library_keep
     sink.fine_config.rigs.clear();
     let mut late = sink.buildings_config().clone();
     late.models_dir = root.join(&late.models_dir);
-    if !late.models_dir.join("palette.json").exists() {
-        eprintln!("skipped: no building models at {} (art/gen/runs is not in git)", late.models_dir.display());
-        return;
-    }
+    assert!(late.models_dir.join("palette.json").exists(), "the building models are tracked game files: none at {}", late.models_dir.display());
     sink.set_buildings_config(crate::voxel::buildings::BuildingsConfig { enabled: false, ..late.clone() });
 
     let world = world();
@@ -361,12 +358,12 @@ fn bricks_reach_the_fine_pass_after_the_animals_and_a_late_building_library_keep
         && s.cover_scene.owed() == 0;
     assert!(frames_until(&mut sink, 400, |s| in_pass(s, 4)), "the bricks never reached the fine pass");
     let head = animals(&sink);
-    assert!(head > 0, "the animals' fine models loaded (art/gen/runs), so the bricks follow something");
+    assert!(head > 0, "the animals' fine models loaded (assets/fine-models), so the bricks follow something");
     assert_bricks_drawn(&sink, head, &want, "before the buildings");
 
     // The building library arrives after the bricks, with one store standing.
     sink.set_buildings_config(late.clone());
-    assert!(sink.wait_buildings(std::time::Duration::from_secs(60)), "the building models load (art/gen/runs/building-models)");
+    assert!(sink.wait_buildings(std::time::Duration::from_secs(60)), "the building models load (assets/building-models)");
     let lib = sink.buildings.lib.clone().expect("a library");
     let store = lib.index(crate::voxel::buildings::Subject::Store, late.candidate(crate::voxel::buildings::Subject::Store))
         .expect("the store's candidate");

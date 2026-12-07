@@ -102,56 +102,6 @@ theme_override_constants/margin_top = 12
 theme_override_constants/margin_right = 16
 theme_override_constants/margin_bottom = 14
 
-[node name="Clock" type="PanelContainer" parent="."]
-layout_mode = 1
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -34.0
-offset_top = 24.0
-offset_right = -24.0
-offset_bottom = 82.0
-grow_horizontal = 0
-theme_type_variation = &"BracketFrameDim"
-
-[node name="Margin" type="MarginContainer" parent="Clock"]
-layout_mode = 2
-mouse_filter = 2
-theme_override_constants/margin_left = 18
-theme_override_constants/margin_right = 18
-
-[node name="Row" type="HBoxContainer" parent="Clock/Margin"]
-layout_mode = 2
-mouse_filter = 2
-theme_type_variation = &"Clock"
-
-[node name="Day" type="Label" parent="Clock/Margin/Row"]
-layout_mode = 2
-theme_type_variation = &"FactLabel"
-text = "Day 3"
-vertical_alignment = 1
-uppercase = true
-
-[node name="Time" type="Label" parent="Clock/Margin/Row"]
-layout_mode = 2
-theme_type_variation = &"ChromeLabel"
-text = "06:24"
-vertical_alignment = 1
-uppercase = true
-
-[node name="Speed" type="Label" parent="Clock/Margin/Row"]
-layout_mode = 2
-theme_type_variation = &"ChromeLabel"
-text = "2×"
-vertical_alignment = 1
-
-[node name="Paused" type="Label" parent="Clock/Margin/Row"]
-layout_mode = 2
-theme_type_variation = &"WarningLabel"
-text = "Paused"
-vertical_alignment = 1
-uppercase = true
-
 [node name="Rail" type="PanelContainer" parent="."]
 layout_mode = 1
 anchors_preset = 1

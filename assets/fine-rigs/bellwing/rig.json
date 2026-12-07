@@ -1,0 +1,207 @@
+{
+ "format": "FRIG1",
+ "units": "m",
+ "length_m": 0.10546875,
+ "vertex_stride": 32,
+ "reserved_tail_bytes": 8,
+ "bones": [
+  {
+   "name": "bell",
+   "parent": -1,
+   "head": [
+    0.0,
+    0.1328125,
+    0.0
+   ],
+   "tail": [
+    0.0,
+    0.185546875,
+    0.0
+   ]
+  },
+  {
+   "name": "vane_upper_r",
+   "parent": 0,
+   "head": [
+    0.005859375,
+    0.1746875,
+    0.02588216145833333
+   ],
+   "tail": [
+    0.005859375,
+    0.23212989822424113,
+    0.11433569792132728
+   ]
+  },
+  {
+   "name": "vane_lower_r",
+   "parent": 0,
+   "head": [
+    -0.005859375,
+    0.1658984375,
+    0.02588216145833333
+   ],
+   "tail": [
+    -0.005859375,
+    0.1276034906706473,
+    0.08716688715713755
+   ]
+  },
+  {
+   "name": "vane_upper_l",
+   "parent": 0,
+   "head": [
+    0.005859375,
+    0.1746875,
+    -0.02588216145833333
+   ],
+   "tail": [
+    0.005859375,
+    0.23212989822424113,
+    -0.11433569792132728
+   ]
+  },
+  {
+   "name": "vane_lower_l",
+   "parent": 0,
+   "head": [
+    -0.005859375,
+    0.1658984375,
+    -0.02588216145833333
+   ],
+   "tail": [
+    -0.005859375,
+    0.1276034906706473,
+    -0.08716688715713755
+   ]
+  },
+  {
+   "name": "siphon",
+   "parent": 0,
+   "head": [
+    0.0,
+    0.143359375,
+    0.0
+   ],
+   "tail": [
+    0.0,
+    0.10429687500000001,
+    0.0
+   ]
+  },
+  {
+   "name": "coil_a",
+   "parent": 5,
+   "head": [
+    0.0,
+    0.10429687500000001,
+    0.0
+   ],
+   "tail": [
+    0.0,
+    0.08476562500000001,
+    0.0
+   ]
+  },
+  {
+   "name": "coil_b",
+   "parent": 6,
+   "head": [
+    0.0,
+    0.08476562500000001,
+    0.0
+   ],
+   "tail": [
+    0.0,
+    0.06523437500000001,
+    0.0
+   ]
+  }
+ ],
+ "meshes": [
+  {
+   "name": "full",
+   "vertices": 59781,
+   "triangles": 43116,
+   "file": "full.bin"
+  }
+ ],
+ "clips": [
+  {
+   "name": "hover",
+   "fps": 60,
+   "frames": 24,
+   "loop": true,
+   "file": "hover.bin",
+   "beat_s": 0.4,
+   "beat_deg": 12.0
+  },
+  {
+   "name": "feed",
+   "fps": 60,
+   "frames": 24,
+   "loop": true,
+   "file": "feed.bin",
+   "beat_s": 0.4,
+   "beat_deg": 12.0,
+   "pose": "build_bellwing sipping"
+  },
+  {
+   "name": "perch",
+   "fps": 60,
+   "frames": 25,
+   "loop": false,
+   "file": "perch.bin",
+   "pose": "folded",
+   "drop_m": 0.076171875,
+   "siphon_squash": 0.4141689373297002,
+   "fold": {
+    "deg": [
+     -62.0,
+     -52.0
+    ],
+    "sweep": [
+     -28.0,
+     38.0
+    ],
+    "pitch": [
+     82.0,
+     82.0
+    ],
+    "siphon_clear": 2.0
+   }
+  },
+  {
+   "name": "settle",
+   "fps": 60,
+   "frames": 25,
+   "loop": false,
+   "file": "settle.bin",
+   "pose": "spread",
+   "drop_m": 0.076171875,
+   "siphon_squash": 0.4141689373297002
+  },
+  {
+   "name": "idle",
+   "fps": 60,
+   "frames": 96,
+   "loop": true,
+   "file": "idle.bin",
+   "pose": "spread, drifting",
+   "drop_m": 0.076171875,
+   "siphon_squash": 0.4141689373297002,
+   "drift": {
+    "frames": 96,
+    "deg": [
+     7.0,
+     5.0
+    ],
+    "lower_lag": 0.25
+   }
+  }
+ ],
+ "per_world": 64,
+ "levels": 7,
+ "organism": "bellwing",
+ "palette": "cobalt-cyan (no pigment)"
+}

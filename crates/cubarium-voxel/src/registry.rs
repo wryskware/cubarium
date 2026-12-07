@@ -1755,7 +1755,8 @@ pub struct FineConfig {
     pub normal_px: f32,
     /// `fine` detail: the same, smaller.
     pub fine_px: f32,
-    /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
+    /// The folder of the fine plant model (`bloomcrown.fvx`), relative to the checkout's root:
+    /// a tracked game folder (`assets/fine-models`).
     pub models_dir: std::path::PathBuf,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
@@ -1796,7 +1797,7 @@ impl Default for FineConfig {
             detail: FineDetail::Normal,
             normal_px: 4.0,
             fine_px: 2.0,
-            models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            models_dir: "assets/fine-models".into(),
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -1823,7 +1824,8 @@ impl Default for FineConfig {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FineRig {
-    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root.
+    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root (the
+    /// shipped rigs are tracked game files under `assets/fine-rigs/`).
     pub dir: std::path::PathBuf,
     /// Fine voxels a world voxel along an edge at the finest level (a power of two).
     pub per_world: u32,
@@ -1881,6 +1883,42 @@ pub struct FineRig {
     /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
     /// body draws from `old_dir` (at the share it is old, a tick before young).
     pub old_at: f64,
+    /// VEILHOUND-CLIPS: the clip a still body showing aggression plays, looping, when it holds
+    /// one of `display_intents`. Empty: not used.
+    pub display_clip: String,
+    /// The held intents (names in the lineage's menu) that read as showing aggression for
+    /// `display_clip`. Empty: none (the clip never plays).
+    pub display_intents: Vec<String>,
+    /// VEILHOUND-CLIPS: the clip a still body plays when it calls one of `howl_calls`,
+    /// `howl_loops` loops of it a call, once it stands. Empty: not used.
+    pub howl_clip: String,
+    /// The call kinds (names in the lineage's list, `cubarium_voxel_fauna::calls::kinds_of`)
+    /// that read as calling its pack for `howl_clip`. Empty: none.
+    pub howl_calls: Vec<String>,
+    /// Loops of `howl_clip` a call plays (at least one).
+    pub howl_loops: u32,
+    /// VEILHOUND-CLIPS: the one-shot clips into and out of a state's clip ([`FineLead`]).
+    /// Empty: every state is entered and left by the cross-fade alone.
+    pub leads: Vec<FineLead>,
+}
+
+/// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
+/// leads]]`): entering the state plays `lead_in` (a one-shot clip from standing to `state`'s
+/// first pose) and then `state` from its start; leaving it plays `lead_out` (back to standing)
+/// and then the next clip. Two states with the same two leads are one posture: a change
+/// between them is a cross-fade.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FineLead {
+    pub state: String,
+    pub lead_in: String,
+    pub lead_out: String,
+}
+
+impl FineLead {
+    pub fn new(state: &str, lead_in: &str, lead_out: &str) -> FineLead {
+        FineLead { state: state.into(), lead_in: lead_in.into(), lead_out: lead_out.into() }
+    }
 }
 
 impl Default for FineRig {
@@ -1907,6 +1945,12 @@ impl Default for FineRig {
             upright_intents: Vec::new(),
             old_dir: std::path::PathBuf::new(),
             old_at: 0.6,
+            display_clip: String::new(),
+            display_intents: Vec::new(),
+            howl_clip: String::new(),
+            howl_calls: Vec::new(),
+            howl_loops: 1,
+            leads: Vec::new(),
         }
     }
 }
@@ -1914,7 +1958,7 @@ impl Default for FineRig {
 impl FineRig {
     /// The frondgrazer's entry (FINE-SKIN-APP's rig, as it drew before entries existed).
     pub fn frondgrazer() -> FineRig {
-        FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
+        FineRig { dir: "assets/fine-rigs/frondgrazer".into(), ..FineRig::default() }
     }
 
     /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
@@ -1936,7 +1980,7 @@ impl FineRig {
     ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
+            dir: "assets/fine-rigs/littershredder".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -1970,7 +2014,7 @@ impl FineRig {
     ///   the row of its own nectar pigment.
     pub fn bellwing() -> FineRig {
         FineRig {
-            dir: "art/gen/runs/bellwing-rig-2026-12-06-perch/rig".into(),
+            dir: "assets/fine-rigs/bellwing".into(),
             per_world: 64,
             scale: 1.0,
             levels: 7,
@@ -2006,6 +2050,14 @@ impl FineRig {
     ///   1.4 m/s, is the run's own pace).
     /// - **Old**: from 0.6 of its lifespan, a placeholder ("the mane gets more pronounced
     ///   throughout adulthood, but is maybe absent in adolescence and young adulthood").
+    /// - **Leads** (VEILHOUND-CLIPS, Wrysk 2026-12-07: "go ahead and wire stuff in"): it lies
+    ///   down into `asleep` and gets up out of it; it rises into `upright` (and `display`, the
+    ///   same reared posture) and settles out of it.
+    /// - **Howl**: a still hound that calls `regroup_howl` (the sim's call to its pack: at a
+    ///   meeting's display, giving a hunt up, at its den hungry, at a kill) howls one loop.
+    /// - **Display**: `display` is named but no held intent reads as aggression (the sim's
+    ///   own display, a meeting's `MeetPhase::Display`, is in the hound's tactical memory, which
+    ///   the presenter's bodies do not carry): it never plays until one does.
     pub fn veilhound() -> FineRig {
         FineRig {
             dir: "assets/fine-rigs/veilhound/young".into(),
@@ -2029,6 +2081,12 @@ impl FineRig {
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
             old_dir: "assets/fine-rigs/veilhound/old".into(),
             old_at: 0.6,
+            display_clip: "display".into(),
+            display_intents: Vec::new(),
+            howl_clip: "howl".into(),
+            howl_calls: vec!["regroup_howl".into()],
+            howl_loops: 1,
+            leads: vec![FineLead::new("asleep", "lie-down", "get-up"), FineLead::new("upright", "rise", "settle"), FineLead::new("display", "rise", "settle")],
         }
     }
 }
@@ -2088,6 +2146,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
         Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
@@ -2577,6 +2636,32 @@ mod shade_cap_tests {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod assets_home_tests {
+    use super::*;
+
+    /// ASSETS-HOME (Wrysk 2026-12-07: "make a rule that game is not allowed to import anything
+    /// from art/"): every folder the fine pass reads by default is a game folder under
+    /// `assets/`, never one with an `art` component. The full walk (every shipped config, the
+    /// folders loading) is `cubarium::voxel::assets_home_tests`.
+    #[test]
+    fn the_fine_defaults_read_from_assets_never_from_art() {
+        let c = FineConfig::default();
+        let mut paths = vec![("render.fine.models_dir".to_string(), c.models_dir.clone())];
+        for (name, r) in c.rig_entries() {
+            paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
+            if !r.old_dir.as_os_str().is_empty() {
+                paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            }
+        }
+        assert!(paths.len() >= 2, "the defaults name a model folder and at least one rig");
+        for (key, p) in paths {
+            assert!(!p.components().any(|c| c.as_os_str() == "art"), "{key} {} reads from art/", p.display());
+            assert!(p.starts_with("assets"), "{key} {} is not a game folder under assets/", p.display());
         }
     }
 }

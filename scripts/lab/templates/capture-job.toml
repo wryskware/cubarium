@@ -25,8 +25,7 @@ argv = ["bash", "/build/scratch/LABEL/capture.sh"]
 home = ["bash", "/build/scratch/LABEL/sheet.sh"]
 outputs = "/build/scratch/LABEL"
 files = ["/build/scratch/HORIZON/world5"]   # saves, configs and other inputs outside the tree
-# tree_files = [...]   # default: the voxel textures and the fine models (art/gen/runs), which the
-#                      # commit's source archive leaves out
+# tree_files = [...]   # default: the voxel textures, which the commit's source archive leaves out
 gpu = true             # any card
 vram_gb = 6            # the capture's peak (+ 3 GB reserve must fit the card: 6 rules out the 8 GB 3070)
 threads = 4

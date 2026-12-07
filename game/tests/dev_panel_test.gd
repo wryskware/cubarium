@@ -529,6 +529,8 @@ func run() -> void:
 		var reached: bool = not renderer.calls.is_empty()
 		if row["name"] == "Falling water":
 			reached = main.world_view.free_stream == next  # the view's, sent on when its free camera is on
+		if row["name"] == "Full weather":
+			reached = main.top_bar.full_weather == next  # TOP-BAR: the shell's top bar's, no renderer's
 		if row.has("key"):
 			reached = renderer.calls.size() == 1 and renderer.calls[0][0] == "set_render_option" \
 				and renderer.calls[0][1] == row["key"] and _same(renderer.calls[0][2], next)

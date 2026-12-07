@@ -2,7 +2,11 @@
 """BELLWING-LOOK (2026-12-06): the picked bellwing as the engine's FRIG1 rig, with its nectar
 pigment as palette rows. Plain Python and numpy; no Blender, no GPU, no window.
 
-    bellwing_rig.py [--out DIR]          (default: art/gen/runs/bellwing-rig-2026-12-06-perch/rig)
+    bellwing_rig.py [--out DIR]          (default: assets/fine-rigs/bellwing, the game's folder)
+
+The game loads nothing from art/ (AGENTS.md): by default this installs the rig into its tracked
+game folder, `assets/fine-rigs/bellwing` (`FineRig::bellwing()`); the commit that changes the rig
+carries it. `--out` elsewhere for a trial.
 
 The model is `bellwing/build_bellwing.py`'s hovering pose, voxel for voxel (1.953 mm, 64 a
 world voxel), in the owner's picked colours: `cobalt-cyan` with no pigment, the blush-lip scale
@@ -61,7 +65,7 @@ import recolour_bellwing as R  # noqa: E402
 import amber_bellwing as A  # noqa: E402
 import amber_pale_bellwing as AP  # noqa: E402
 
-OUT = REPO / "art/gen/runs/bellwing-rig-2026-12-06-perch/rig"
+OUT = REPO / "assets/fine-rigs/bellwing"
 FPS = O.FPS
 UNIT = B.VOXEL_MM / 1000.0     # metres a model voxel (1/64 of a world voxel)
 STEPS = 16                     # pigment steps per pigment: rows at 0, 1/16, ..., 1
