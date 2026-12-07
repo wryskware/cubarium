@@ -189,6 +189,14 @@ class Task:
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def asked_threads(task):
+    """The threads a task asked for, whatever labd booked it at: the scheduler books a task whose
+    measured use is far below its ask at that use (labkit/learn.py booked_threads; Task.threads is then
+    the booking) and keeps the ask in meta threads_asked. Learned keys and history rows use the ask."""
+    asked = task.meta.get("threads_asked") if isinstance(getattr(task, "meta", None), dict) else None
+    return asked if isinstance(asked, int) and not isinstance(asked, bool) and asked > 0 else task.threads
+
+
 @dataclass
 class Abort:
     reason: str

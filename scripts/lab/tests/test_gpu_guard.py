@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -264,16 +265,20 @@ class GuardCase(base.PreemptCase):
 
 
 class GuardTests(GuardCase):
-    def test_planned_gpu_tasks_are_flagged_and_run_one_at_a_time(self):
+    def test_planned_gpu_tasks_are_flagged_and_share_the_card(self):
+        # LAB-IDLE (2026-12-07): a flagged task asks for any card (gpu = true) and shares it under the
+        # default VRAM budget; before, it held the 5090 alone ("one at a time").
         argv = ["cargo", "nextest", "run", "-p", "cubarium-gpu", "-j", "2"]
         self.plan("g1", Task(name="t", argv=argv, threads=2, est_h=0.2))
         self.plan("g2", Task(name="t", argv=argv, threads=2, est_h=0.2))
         self.plan("cpu", Task(name="t", argv=["cargo", "nextest", "run", "-p", "cubarium-rules"], threads=2))
         self.assertTrue(json.loads(self.row("g1", "t")["spec"])["gpu"])
         self.assertFalse(json.loads(self.row("cpu", "t")["spec"])["gpu"])
-        self.d.schedule()
-        self.assertEqual(sorted(j for j, *_ in self.launched), ["cpu", "g1"])
-        self.assertIn("waiting for the GPU", self.row("g2", "t")["reason"])
+        free = subprocess.CompletedProcess([], 0, str(24 * 1024), "")
+        with patch("labkit.gpuguard.subprocess.run", return_value=free):
+            self.d.schedule()
+        self.assertEqual(sorted(j for j, *_ in self.launched), ["cpu", "g1", "g2"])
+        self.assertTrue(json.loads(self.row("g2", "t")["spec"])["gpu_share"])
 
     def test_an_explicit_opt_out_keeps_planned_tasks_unflagged(self):
         self.job("opt", gpu=False)

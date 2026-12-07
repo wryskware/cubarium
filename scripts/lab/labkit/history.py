@@ -39,7 +39,7 @@ import re
 import statistics
 
 from .census_resume import latest_checkpoint
-from .core import Task
+from .core import Task, asked_threads
 from .preempt import frozen_seconds, live_of, paused_seconds
 
 OUTCOMES = ("done", "failed", "cancelled", "stopped-early", "spot-loss", "host-reboot", "tail-move", "limit",
@@ -263,7 +263,7 @@ class History:
         fields = dict(source="live", job=job_id, task=task.name, job_name=name,
                       kind=task.meta.get("kind") or kind, host=host_name,
                       arch=host.arch if host else None, grp=json.dumps(group) if group is not None else None,
-                      attempt=attempt, threads=task.threads, instances=task.instances, mem_gb=task.mem_gb,
+                      attempt=attempt, threads=asked_threads(task), instances=task.instances, mem_gb=task.mem_gb,
                       est_h=task.est_h, timeout_h=task.timeout_h, quick=int(bool(task.quick)),
                       gpu=json.dumps(task.gpu) if task.gpu else None, spec_source="execution",
                       **workload(task, spec))
@@ -518,7 +518,7 @@ def replay_rows(records, boundary, tasks=None, jobs=None, arch_of=None):
                       started=record["t"], spec_source="current" if task else None)
         fields["kind"] = (task.meta.get("kind") if task else None) or kinds.get(record["job"]) or job_kind
         if task:
-            fields.update(threads=task.threads, instances=task.instances, mem_gb=task.mem_gb, est_h=task.est_h,
+            fields.update(threads=asked_threads(task), instances=task.instances, mem_gb=task.mem_gb, est_h=task.est_h,
                           timeout_h=task.timeout_h, quick=int(bool(task.quick)),
                           gpu=json.dumps(task.gpu) if task.gpu else None, **workload(task, {}))
         open_[key] = dict(fields=fields, spans=[], frozen_at=None, frozen_by=None, paused_at=None, frozen_total=0.0)

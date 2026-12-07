@@ -84,8 +84,9 @@ def submit_spec(spec, paths):
         print(f"lab: {note}", file=sys.stderr)
     for note in spec.get("portable_notes") or ():   # a tree job (kinds/command.py): what keeps it home
         print(f"lab: note: {note}", file=sys.stderr)
-    if "same_host" in spec and not isinstance(spec["same_host"], bool):
-        raise SpecError("same_host must be true or false")
+    for key in ("same_host", "threads_hard"):
+        if key in spec and not isinstance(spec[key], bool):
+            raise SpecError(f"{key} must be true or false")
     note = submit_pin_note(spec, kind, ctx)   # a note only: a pin is never refused
     if note:
         print(f"lab: note: {note}", file=sys.stderr)
@@ -255,6 +256,8 @@ def cmd_status(args, paths):
                 note += "  " + spec["meta"]["toolchain_note"]
             if spec.get("meta", {}).get("placement_note"):
                 note += "  " + spec["meta"]["placement_note"]
+            if spec.get("meta", {}).get("threads_learned"):
+                note += "  " + spec["meta"]["threads_learned"]
             print(f"  {row['job'][:30]}/{row['name'][:28]:28} {row['host']}:{group_label(row['grp'])}"
                   f"  up {fmt_h(elapsed)}  left {eta}{note}")
     waiting = store.q("SELECT job, name, reason FROM tasks WHERE state='pending' AND reason IS NOT NULL "
