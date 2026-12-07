@@ -79,9 +79,9 @@ fn flora() -> Flora {
 /// No larval death, no upkeep; at most `cohorts_max` cohorts per host; the bellwing's
 /// temperament knobs as given.
 fn config(cohorts_max: u32, nudge_sd: f64, fresh_share: f64, inherit: bool) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     let f = &mut c.founders[BW.index()];
-    let mut t = f.larva.expect("the bellwing has a larva table");
+    let mut t = crate::larva::insect_life(f);
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
     t.cohorts_max = cohorts_max;

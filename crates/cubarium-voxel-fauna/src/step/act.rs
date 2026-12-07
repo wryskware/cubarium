@@ -1703,6 +1703,14 @@ pub(super) fn sip_take(
         fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
         return false;
     };
+    // BELLWING-LIFE: a sip inside another's flower patch: passed up where it shuns the patch,
+    // broken where a resident senses it and chases it off ([`crate::nesting::intrusion`], a
+    // lookup in the claim map and the residents' rows by id).
+    if let Some(t) = phys.nest
+        && !territory_lets_sip(fauna, i, view, &t, p)
+    {
+        return false;
+    }
     forage::note_bite(fauna, i, phys, Food::Nectar, manifest.controller_period_s, effort, stock, None);
     if !(bite > 0.0) {
         return false;
@@ -1761,6 +1769,45 @@ pub(super) fn sip_take(
     }
     swallow(fauna, i, Food::Nectar, taken);
     true
+}
+
+/// **The territory at a sip** (BELLWING-LIFE): whether body `i` may sip at the mouth point `p`.
+/// A chase breaks the sip, books it, costs both bodies [`crate::nesting::Nesting::chase_s`] of
+/// their motor at cruise (respired), and sets the intruder's shun on the patch for
+/// [`crate::nesting::Nesting::shun_s`].
+fn territory_lets_sip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, t: &crate::nesting::Nesting, p: (f64, f64, f64)) -> bool {
+    let me = fauna.animals[i];
+    let tick = fauna.tick;
+    let ring = view.config.wrap_m();
+    let verdict = {
+        let animals = &fauna.animals;
+        let body_of = |id: u64| animals.binary_search_by_key(&id, |a| a.id).ok().map(|j| &animals[j]);
+        crate::nesting::intrusion(t, &fauna.claims, &me, p.0, p.2, tick, ring, body_of)
+    };
+    match verdict {
+        crate::nesting::Intrusion::Free => true,
+        crate::nesting::Intrusion::Shunned => {
+            fauna.ledger_mut().nesting.sips_shunned += 1;
+            false
+        }
+        crate::nesting::Intrusion::Chased(chaser) => {
+            let Some(d) = fauna.claims.at(p.0, p.2) else { return true };
+            let until = tick + cubarium_voxel::ticks_at_least_one(t.shun_s.max(DT));
+            fauna.animals[i].nesting.shun = Some((d.owner, until));
+            for id in [me.id, chaser] {
+                if let Ok(j) = fauna.animals.binary_search_by_key(&id, |a| a.id) {
+                    let a = fauna.animals[j];
+                    let Some(f) = a.founder else { continue };
+                    let want = t.chase_s * fauna.config.founder(f).motor_respiration_per_s * a.body;
+                    respire(fauna, j, want, Respiration::Motor);
+                }
+            }
+            let l = fauna.ledger_mut();
+            l.nesting.chases += 1;
+            l.nesting.sips_broken += 1;
+            false
+        }
+    }
 }
 
 /// The jaw's point: the body's nose, `jaw_forward_length_fraction` of its length ahead of
@@ -2470,6 +2517,9 @@ pub(super) fn kill(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize,
 pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
+    // BELLWING-LIFE: her nest fails to the litter at the nest, not into the carcass.
+    crate::nesting::book_death(fauna, j, cause);
+    crate::nesting::lose_nest(fauna, flora, j);
     if crate::pack::hound(&fauna.config, &fauna.animals[j]) && crate::social::dependent(&fauna.config, &fauna.animals[j]) {
         fauna.ledger_mut().pups_lost_other += 1;
     }

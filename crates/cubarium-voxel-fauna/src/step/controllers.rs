@@ -774,6 +774,18 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             src = crate::Steer::Nest;
         }
     }
+    // BELLWING-LIFE: a flyer driven off a flower patch flies out of it while it shuns it, so it
+    // looks for flowers elsewhere (a lookup in the claim map; the light below still turns it
+    // from a looming shadow).
+    if driven && !fled && flyer && fauna.config.founder(founder).nest.is_some() {
+        let ring = view.config.wrap_m();
+        if let Some(centre) = crate::nesting::shunned_here(&fauna.base.get().claims, &fauna.me, fauna.tick) {
+            actions = crate::nesting::fly_out(&fauna.me, centre, ring);
+            lift = 0.0;
+            lure = 0.0;
+            src = crate::Steer::Nest;
+        }
+    }
     // S3 LIGHT AND FLIGHT (`crate::light`): over a live lineage's heuristic with a light
     // sense — the bellwing's looming, light and nectar smell over its hover-sip (the fed
     // perching above stands but for a looming shadow), the capgnawer's cyan over its

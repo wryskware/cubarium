@@ -520,6 +520,30 @@ fn founder_rows() -> Vec<Row> {
         // Nectar pigment (`pigment::PigmentUptake`, BELLWING-PIGMENT).
         r("pigment.gain", "per adult body mass of nectar", nonneg, "BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9"),
         r("pigment.half_life_s", "s (<= 0: no fade)", Range::any(), "BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock)"),
+        // Nesting (`nesting::Nesting`, BELLWING-LIFE).
+        r("nest.patch_units", "flowering units", Range::positive(), "BELLWING-LIFE (parent's call 2026-12-07, the owner may veto): a female claims a patch when this many flowering units (nectar plants in flower, open vine blooms) lie within patch_radius_m of her that no other claim covers; the claim's radius is the distance to the this-th nearest; nectar cannot hold numbers (a patch makes ~1,700x its female's need), the claim does").optional(),
+        r("nest.patch_radius_m", "m", Range::positive(), "BELLWING-LIFE: the widest claim; a female claims only with patch_units units within this").optional(),
+        r("nest.keep_units", "flowering units", nonneg, "BELLWING-LIFE: a held patch whose units fall below this for patch_grace_s is lost").optional(),
+        r("nest.patch_grace_s", "s", nonneg, "BELLWING-LIFE: seconds a patch may stay under keep_units before it is lost (2 world days)").optional(),
+        r("nest.incubation_s", "s", Range::positive(), "BELLWING-LIFE: eggs incubate this long in the nest (1.75 world days: a hummingbird's ~16 days at 9 real days a world day)").optional(),
+        r("nest.nestling_s", "s", Range::positive(), "BELLWING-LIFE: nestlings grow from egg to fledging over this at full feeding (2.25 world days, ~20 days)").optional(),
+        r("nest.brood_well_fed", "eggs", nonneg, "BELLWING-LIFE: eggs when her reserve above the feeding floor pays for them").optional(),
+        r("nest.brood_lean", "eggs", nonneg, "BELLWING-LIFE: eggs she lays after lay_wait_s when she cannot pay a full brood").optional(),
+        r("nest.lay_wait_s", "s", nonneg, "BELLWING-LIFE: a ready holder waits this long to afford a full brood before laying a lean one").optional(),
+        r("nest.egg_fraction", "x body_max", Range::positive(), "BELLWING-LIFE: one egg's organic matter (a hummingbird egg is about a tenth of its mother)").optional(),
+        r("nest.fledge_fraction", "x body_max", Range::positive(), "BELLWING-LIFE: a young fledges when its share of the nest's matter reaches this").optional(),
+        r("nest.fledge_body_share", "fraction", fraction, "BELLWING-LIFE: the share of a fledgling's matter built as structure; the rest is its reserve").optional(),
+        r("nest.feed_floor", "x reserve cap", fraction, "BELLWING-LIFE: she lays and feeds the brood only from reserve above this share of her cap").optional(),
+        r("nest.feed_short_share", "fraction of want", fraction, "BELLWING-LIFE: a nesting step that pays less than this share of the brood's want runs its unfed clock").optional(),
+        r("nest.brood_starve_s", "s", nonneg, "BELLWING-LIFE: a brood unfed this long fails to the litter at the nest").optional(),
+        r("nest.brood_interval_s", "s", nonneg, "BELLWING-LIFE: no new brood sooner than this after the last began (half a biological year: two broods a year)").optional(),
+        r("nest.step_s", "s", Range::positive(), "BELLWING-LIFE: the nesting clock (claims, laying, feeding, fledging)").optional(),
+        r("nest.chase_sense_m", "m", nonneg, "BELLWING-LIFE (Wrysk 2026-12-07, 'the non-floaters should be territorial and fight them off'): a resident senses a sip at its patch's flowers by a body within this of itself").optional(),
+        r("nest.chase_s", "s of cruise motor", nonneg, "BELLWING-LIFE: a chase's flight, paid by the chaser and the chased; it breaks the sip").optional(),
+        r("nest.shun_s", "s", nonneg, "BELLWING-LIFE: a driven-off body shuns the patch this long and flies out of it").optional(),
+        r("nest.young_grace_s", "s", nonneg, "BELLWING-LIFE (parent's call): the residents tolerate their own fledged young this long after fledging").optional(),
+        r("nest.brood_needs_male", "switch", fraction, "BELLWING-LIFE (parent's call, the owner may veto): a female starts a brood only while her patch's male seat is taken (false: a lone holder breeds)").optional(),
+        r("nest.nest_predation", "switch", fraction, "BELLWING-LIFE: nests can be preyed on; off, and nothing reads it yet").optional(),
         // HUNKER (`Hunker`); `hunker.enabled` is a switch: no row.
         r("hunker.run_start_m", "m", nonneg, "HERD: run from a pressing hunter within this (herd_enabled)"),
         r("hunker.catch_m", "m", nonneg, "HERD: a moving faster hunter inside this catches it (0 off)"),
@@ -1387,7 +1411,10 @@ pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
     species_rules("fauna.frondgrazer", &c.frondgrazer, false)?;
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.
-        species_rules(&format!("fauna.founders.{}.core", f.name()), &c.founder(f).core, c.founder(f).larva.is_some())?;
+        // BELLWING-LIFE: a nesting lineage's animal rule lays nothing (its eggs are the nest's,
+        // grown by the mother's feeding, `nest.egg_fraction`).
+        let not_a_hatchling = c.founder(f).larva.is_some() || c.founder(f).nest.is_some();
+        species_rules(&format!("fauna.founders.{}.core", f.name()), &c.founder(f).core, not_a_hatchling)?;
     }
     knob_rules(c)
 }

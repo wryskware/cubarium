@@ -93,6 +93,16 @@ pub fn budget(
     let cycle = pregnancy + r.birth_interval_s + r.surplus_hold_s;
     let young = if r.breeds { pyramid::young_per_adult_year(year_s, r.litters_per_year, per_event, cycle, breeders) } else { 0.0 };
     let unit = if is_egg { r.egg_organic } else { sc.birth_cost };
+    // BELLWING-LIFE: a nesting lineage breeds through its nest: a brood of `brood_well_fed`
+    // every `brood_interval_s`, by a female (half the adults), each young fledged at
+    // `fledge_fraction` of an adult.
+    let (per_event, young, unit) = match phys.nest {
+        Some(t) => {
+            let broods = if t.brood_interval_s > 0.0 { year_s / t.brood_interval_s } else { 0.0 };
+            (f64::from(t.brood_well_fed), 0.5 * broods * f64::from(t.brood_well_fed), t.fledge_fraction * body)
+        }
+        None => (per_event, young, unit),
+    };
     Budget {
         spend: (upkeep + motor) * year_s,
         young,
@@ -402,7 +412,15 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         let phys = fauna.config().founder(f);
         let b = &budgets[f.index()];
         let bodies = roster.lineages[f.index()].group_bodies;
-        let read = if eats_plants(phys) {
+        let read = if let Some(t) = phys.nest {
+            // BELLWING-LIFE: a nesting lineage reads free flower patches, not nectar (nectar is
+            // over a thousand times what a patch's female drinks): ready when the flowers hold
+            // a patch for each female of its group (half its bodies); one patch carries two
+            // bodies, its female and its male (`supply` and `need` are patches here).
+            let held = cubarium_voxel_fauna::nesting::held_discs(fauna.view().animals.iter(), f);
+            let free = cubarium_voxel_fauna::nesting::free_patches(&world.view(), &flora.view(), &t, &held);
+            Readiness { supply: free as f64, need: (0.5 * bodies).ceil() }
+        } else if eats_plants(phys) {
             let leaf = if phys.diet.eats(Food::Foliage) || phys.diet.eats(Food::CapTissue) {
                 let shares = band_shares(&flora.view(), phys, voxel_m);
                 let fv = flora.view();

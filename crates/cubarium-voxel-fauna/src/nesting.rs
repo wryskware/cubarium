@@ -1,0 +1,926 @@
+//! **The bellwing's nesting life** (BELLWING-LIFE, Wrysk 2026-12-03 and 2026-12-07; the
+//! entries "Bellwings are few, like hummingbirds" and "Pest review" in `design/direction.md`):
+//! "a female holds a patch of flowering plants, builds one small nest and raises one or two
+//! young at a time; no crown larvae; numbers follow the count of flower patches". It replaces
+//! the bellwing's insect life (eggs on hosts, crown larvae): there is no other path.
+//!
+//! A lineage with a [`Nesting`] table ([`crate::FounderPhysiology::nest`]) breeds only here
+//! (its animal rule is off, `reproduction.breeds = false`):
+//!
+//! - **Sex** ([`is_female`]): a keyed draw on the body's id, half and half, born 1:1.
+//! - **The pair** (Wrysk 2026-12-07: "the male for that patch should also do chasing off"): a
+//!   patch has two seats, its female (the claimant) and one male. A male with no seat that is
+//!   inside a held patch whose male seat is free takes it at the next step (in id order); one
+//!   male a patch, one patch a male. A dead resident's seat is free again. With
+//!   [`Nesting::brood_needs_male`] a female starts a brood only while her patch has its male;
+//!   there is no mating event beyond that. The seats live on the claim itself ([`Patch::male`]
+//!   and [`NestState::seat`]), not in the Veilhound's bond tables: a bond there is a weighted,
+//!   decaying tie between pack members with its own sides and saves, and a two-seat claim
+//!   needs only two ids that the nesting step checks each time it runs.
+//! - **The patch** ([`Patch`]): a female with no patch claims the disc around where she is
+//!   when it holds [`Nesting::patch_units`] flowering units within [`Nesting::patch_radius_m`]
+//!   (a flowering unit: a nectar plant in flower, or an open latticevine bloom, [`units`]).
+//!   Her disc's radius is the distance to the `patch_units`-th nearest unit, so a dense stand
+//!   of flowers makes a small territory and a sparse one a wide one. Claims never overlap
+//!   (two discs' centres are at least their radii apart), so no flower is in two claims.
+//!   Claims are proposals read from the frozen claim map and resolved in id order, the first
+//!   that still fits winning ([`step`]). A patch whose units fall under
+//!   [`Nesting::keep_units`] for [`Nesting::patch_grace_s`] is lost.
+//! - **Why the patch holds the numbers**: nectar cannot. The world makes about 1,700 times
+//!   what a patch's female drinks (`/build/scratch/SPECIES/rimling-bird-bellwing-2026-12-03.md`
+//!   §7), so only the claim rule limits breeding: one female per patch, one brood at a time.
+//! - **The territory** ([`ClaimMap`], [`intrusion`]): either resident chases off another
+//!   bellwing that sips inside its patch (the sip is broken; both pay a chase's flight); the
+//!   residents never chase each other, nor their own fledged young inside
+//!   [`Nesting::young_grace_s`]. The driven-off
+//!   body shuns that patch for [`Nesting::shun_s`] and flies out of it. Where claims cover the
+//!   flowers, a floater goes hungry and dies of the starvation the layer already has; nothing
+//!   leaves the world (Wrysk 2026-12-07: "theres nowhere to leave to").
+//! - **The nest** ([`Nest`]): one at a time, on the flowering plant nearest her patch's centre
+//!   (the plant's support face), else on the face below her. She lays 2 eggs when her reserve
+//!   pays for them above her feeding floor, 1 once she has waited [`Nesting::lay_wait_s`] and
+//!   can pay one. Eggs incubate [`Nesting::incubation_s`], then the nestlings grow to
+//!   [`Nesting::fledge_fraction`] of an adult over [`Nesting::nestling_s`], fed from her
+//!   reserve above [`Nesting::feed_floor`] of its cap (she pays the mass: reserve to nest is a
+//!   move inside her stored totals, [`crate::Animal::stored_organic`]). Unfed for
+//!   [`Nesting::brood_starve_s`] the brood fails to the litter at the nest; so does a nest
+//!   whose mother dies ([`lose_nest`]). Grown, the young fledge as bodies at the nest. A new
+//!   brood only after the last ended, and no sooner than [`Nesting::brood_interval_s`] after
+//!   the last began.
+//!
+//! The nest and its young are not bodies and are not drawn (no art exists yet).
+
+use cubarium_voxel::{DT, VoxelView};
+use cubarium_voxel_flora::{CropPhase, DepositKind, Flora, FloraView, Site, SpurPhase, Taken};
+use serde::{Deserialize, Serialize};
+
+use crate::{Animal, Founder};
+
+/// **A lineage's nesting table** ([`crate::FounderPhysiology::nest`]): every number a knob with
+/// a registry row (`fauna.founders.<lineage>.nest.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Nesting {
+    /// Flowering units a female must find inside her claim (the parent's call, 2026-12-07;
+    /// the design note's budget: ~26 patches on the wide world, ~110 on the 512 world). 50.
+    pub patch_units: f64,
+    /// The widest claim, metres: a female claims only when `patch_units` units lie within
+    /// this of her. 6.
+    pub patch_radius_m: f64,
+    /// A held patch whose units fall below this is losing: after `patch_grace_s` under it, it
+    /// is lost. 25 (half the claim).
+    pub keep_units: f64,
+    /// Seconds a patch may stay under `keep_units` before it is lost. 2 world days.
+    pub patch_grace_s: f64,
+    /// Eggs incubate this long, seconds. 1.75 world days (a hummingbird's ~16 days on the
+    /// 40-day biological year's scale, 9 real days a world day).
+    pub incubation_s: f64,
+    /// Nestlings grow to fledging over this, seconds, at full feeding. 2.25 world days
+    /// (~20 days).
+    pub nestling_s: f64,
+    /// Eggs when her reserve pays for them. 2.
+    pub brood_well_fed: u32,
+    /// Eggs when it does not after `lay_wait_s`. 1.
+    pub brood_lean: u32,
+    /// Seconds a ready holder waits to afford a full brood before laying a lean one. 0.5 world day.
+    pub lay_wait_s: f64,
+    /// One egg's organic matter, × the adult `body_max`. 0.1 (a hummingbird egg is about a
+    /// tenth of its mother).
+    pub egg_fraction: f64,
+    /// A young fledges at this organic matter, × `body_max`. 0.6.
+    pub fledge_fraction: f64,
+    /// The share of a fledgling's matter that is structure; the rest is its reserve. 0.85.
+    pub fledge_body_share: f64,
+    /// She lays and feeds only from reserve above this share of her reserve cap, so a brood
+    /// never starves her. 0.25.
+    pub feed_floor: f64,
+    /// A step that pays less than this share of the brood's want runs its unfed clock. 0.25.
+    pub feed_short_share: f64,
+    /// A brood unfed this long fails, seconds. 1 world day.
+    pub brood_starve_s: f64,
+    /// No new brood sooner than this after the last began, seconds. Half a biological year:
+    /// two broods a year (the design note's recommendation, "two successive broods of two").
+    pub brood_interval_s: f64,
+    /// The life's clock, seconds: claims, the nest and its feeding run this often. 10.
+    pub step_s: f64,
+    /// A holder senses an intruder at her flowers within this of herself, metres. 8.
+    pub chase_sense_m: f64,
+    /// A chase's flight, seconds of the motor at cruise, paid by both. 3.
+    pub chase_s: f64,
+    /// A driven-off body shuns the patch this long, seconds. 1 world day.
+    pub shun_s: f64,
+    /// A holder tolerates her own fledged young this long after they fledge, seconds. 1 world day.
+    pub young_grace_s: f64,
+    /// A female starts a brood only while her patch has its male (the parent's call, the owner
+    /// may veto). Off: a lone holder breeds too.
+    pub brood_needs_male: bool,
+    /// Nests can be preyed on. Off; the knob is here, nothing reads it yet (brief call 5).
+    pub nest_predation: bool,
+}
+
+impl Default for Nesting {
+    fn default() -> Nesting {
+        Nesting::derived(cubarium_voxel::weather::EcologyClocks::DEFAULT)
+    }
+}
+
+impl Nesting {
+    /// The bellwing's table under `clocks` (day-stated defaults follow `clocks.day_s`).
+    pub fn derived(clocks: cubarium_voxel::weather::EcologyClocks) -> Nesting {
+        let day = clocks.day_s;
+        Nesting {
+            patch_units: 50.0,
+            patch_radius_m: 6.0,
+            keep_units: 25.0,
+            patch_grace_s: 2.0 * day,
+            incubation_s: 1.75 * day,
+            nestling_s: 2.25 * day,
+            brood_well_fed: 2,
+            brood_lean: 1,
+            lay_wait_s: 0.5 * day,
+            egg_fraction: 0.1,
+            fledge_fraction: 0.6,
+            fledge_body_share: 0.85,
+            feed_floor: 0.25,
+            feed_short_share: 0.25,
+            brood_starve_s: day,
+            brood_interval_s: 0.5 * clocks.bio_year_s,
+            step_s: 10.0,
+            chase_sense_m: 8.0,
+            chase_s: 3.0,
+            shun_s: day,
+            young_grace_s: day,
+            brood_needs_male: true,
+            nest_predation: false,
+        }
+    }
+
+    fn step_ticks(&self) -> u64 {
+        cubarium_voxel::ticks_at_least_one(self.step_s.max(DT))
+    }
+}
+
+/// The keyed draw's domain for a body's sex.
+const DOMAIN_SEX: u64 = 0xB311_5E70_0000_0001;
+
+/// **Female** (a keyed draw on `id`, half and half): what claims a patch and breeds.
+pub fn is_female(id: u64) -> bool {
+    let mut z = id ^ DOMAIN_SEX;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    z & 1 == 0
+}
+
+/// **A held patch**: the disc a female claimed, and how long it has stood under its keep line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Patch {
+    pub x_m: f64,
+    pub z_m: f64,
+    pub r_m: f64,
+    pub low_s: f64,
+    /// The patch's male (his id), while the seat is taken.
+    pub male: Option<u64>,
+}
+
+/// **A nest**: eggs (until `hatched`) or nestlings, `count` of them, holding the matter she paid.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Nest {
+    /// The support face it is on: where the young fledge and where a failed brood falls.
+    pub site: Site,
+    pub count: u32,
+    pub organic: f64,
+    pub mineral: f64,
+    pub energy: f64,
+    /// Seconds since laid.
+    pub age_s: f64,
+    pub hatched: bool,
+    /// Seconds the brood has gone short.
+    #[serde(default)]
+    pub unfed_s: f64,
+}
+
+/// **A body's nesting state** ([`crate::Animal::nesting`]), its own: default for a body of a
+/// lineage with no nesting table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NestState {
+    pub patch: Option<Patch>,
+    pub nest: Option<Nest>,
+    /// The tick her last brood began.
+    pub last_brood_tick: Option<u64>,
+    /// Seconds a ready holder has waited to afford a full brood.
+    pub wait_s: f64,
+    /// The patch (its holder's id) this body was driven from, and the tick the shun ends.
+    pub shun: Option<(u64, u64)>,
+    /// Its mother and the tick it fledged (a fledgling); `None` for a body founded or arrived.
+    pub fledged: Option<(u64, u64)>,
+    /// A male's seat: the holding female (her id) whose patch he is the male of.
+    pub seat: Option<u64>,
+}
+
+impl NestState {
+    /// The matter in its nest, if any.
+    pub fn nest_total(&self) -> Taken {
+        self.nest.map_or(Taken::default(), |n| Taken { organic: n.organic, mineral: n.mineral, energy: n.energy })
+    }
+}
+
+/// **The nesting books** ([`crate::FaunaLedger::nesting`]), cumulative counts and matter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NestBooks {
+    pub claims: u64,
+    pub patches_lost: u64,
+    /// Male seats taken.
+    pub seats_taken: u64,
+    pub broods: u64,
+    pub eggs: u64,
+    pub hatched: u64,
+    pub fledged: u64,
+    pub failed_unfed: u64,
+    pub failed_mother: u64,
+    /// Young lost in failed broods (eggs or nestlings).
+    pub young_lost: u64,
+    /// Organic matter paid into nests (eggs and feeding), and out as fledglings and failures.
+    pub paid_organic: f64,
+    pub fledged_organic: f64,
+    pub failed_organic: f64,
+    /// Territory: chases a holder made, sips they broke, sips a shunning body passed up.
+    pub chases: u64,
+    pub sips_broken: u64,
+    pub sips_shunned: u64,
+    /// Deaths of the nesting lineage by who died: floaters (a female with no patch, a male with
+    /// no seat) starved or otherwise, residents starved or otherwise.
+    pub floater_starved: u64,
+    pub floater_died_other: u64,
+    pub resident_starved: u64,
+    pub resident_died_other: u64,
+}
+
+/// One flowering unit: where it is, and a stand's support face (a nest site).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Unit {
+    pub(crate) x_m: f64,
+    pub(crate) z_m: f64,
+    pub(crate) stand: Option<Site>,
+}
+
+/// **The flowering units** and a grid of them for a radius query: every stand of a nectar
+/// species in its flowering phase or holding nectar, and every latticevine bloom with a face in
+/// flower (one unit per bloom, at its name face). In stand order, then bloom order.
+pub(crate) struct Units {
+    pub(crate) list: Vec<Unit>,
+    cell_m: f64,
+    nx: usize,
+    nz: usize,
+    cells: Vec<Vec<u32>>,
+    ring: cubarium_voxel::WrapM,
+    wraps_z: bool,
+}
+
+/// The flowering units of the plants as they stand.
+pub(crate) fn units(view: &VoxelView<'_>, fv: &FloraView<'_>, cell_m: f64) -> Units {
+    let v = view.config.voxel_m;
+    let mut list = Vec::new();
+    for s in fv.stands.iter() {
+        let sc = fv.config.species(s.species);
+        if !(sc.nectar_per_s > 0.0) {
+            continue;
+        }
+        if s.crop.phase == CropPhase::Flower || s.nectar > 0.0 {
+            list.push(Unit { x_m: (f64::from(s.site.x) + 0.5) * v, z_m: (f64::from(s.site.z) + 0.5) * v, stand: Some(s.site) });
+        }
+    }
+    if fv.cover.face_count() > 0 {
+        let blooms: std::collections::BTreeSet<cubarium_voxel_flora::Face> = fv
+            .cover
+            .flower_phase_in_slots()
+            .filter(|(_, c)| c.spur == SpurPhase::Flower)
+            .map(|(_, c)| fv.cover.bloom_of(c.face))
+            .collect();
+        for b in blooms {
+            list.push(Unit { x_m: (f64::from(b.x) + 0.5) * v, z_m: (f64::from(b.z) + 0.5) * v, stand: None });
+        }
+    }
+    Units::of(view, list, cell_m)
+}
+
+impl Units {
+    pub(crate) fn of(view: &VoxelView<'_>, list: Vec<Unit>, cell_m: f64) -> Units {
+        let c = view.config;
+        let (w_m, d_m) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
+        let cell_m = if cell_m.is_finite() && cell_m > 0.0 { cell_m } else { w_m.max(d_m).max(1.0) };
+        let nx = ((w_m / cell_m).ceil() as usize).max(1);
+        let nz = ((d_m / cell_m).ceil() as usize).max(1);
+        let mut cells = vec![Vec::new(); nx * nz];
+        for (k, u) in list.iter().enumerate() {
+            let cx = ((u.x_m.rem_euclid(w_m.max(1e-9)) / cell_m) as usize).min(nx - 1);
+            let cz = ((u.z_m.max(0.0) / cell_m) as usize).min(nz - 1);
+            cells[cz * nx + cx].push(k as u32);
+        }
+        Units { list, cell_m, nx, nz, cells, ring: c.wrap_m(), wraps_z: c.topology.wraps_z() }
+    }
+
+    /// The distances to every unit within `r` of `(x, z)`, `r` at most the cell size.
+    pub(crate) fn within(&self, x: f64, z: f64, r: f64, out: &mut Vec<f64>) {
+        out.clear();
+        let (nx, nz) = (self.nx as i64, self.nz as i64);
+        let w_m = nx as f64 * self.cell_m;
+        let cx = ((x.rem_euclid(w_m.max(1e-9))) / self.cell_m).floor() as i64;
+        let cz = (z / self.cell_m).floor() as i64;
+        let reach = (r / self.cell_m).ceil().max(1.0) as i64;
+        let mut seen: Vec<usize> = Vec::new();
+        for dz in -reach..=reach {
+            let mut zz = cz + dz;
+            if self.wraps_z {
+                zz = zz.rem_euclid(nz);
+            } else if zz < 0 || zz >= nz {
+                continue;
+            }
+            for dx in -reach..=reach {
+                let xx = (cx + dx).rem_euclid(nx);
+                let cell = (zz * nx + xx) as usize;
+                if seen.contains(&cell) {
+                    continue;
+                }
+                seen.push(cell);
+                for &k in &self.cells[cell] {
+                    let u = &self.list[k as usize];
+                    let d = self.ring.dist2((x, z), (u.x_m, u.z_m)).sqrt();
+                    if d <= r {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The radius of the smallest disc round `(x, z)` holding `k` units, if it is at most `r`.
+    pub(crate) fn kth_within(&self, x: f64, z: f64, k: usize, r: f64, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.within(x, z, r, scratch);
+        if k == 0 || scratch.len() < k {
+            return None;
+        }
+        let (_, d, _) = scratch.select_nth_unstable_by(k - 1, |a, b| a.total_cmp(b));
+        Some(*d)
+    }
+
+    /// Units within `r` of `(x, z)`.
+    pub(crate) fn count_within(&self, x: f64, z: f64, r: f64, scratch: &mut Vec<f64>) -> usize {
+        self.within(x, z, r, scratch);
+        scratch.len()
+    }
+
+    /// The stand unit nearest `(x, z)` within `r`.
+    pub(crate) fn nearest_stand(&self, x: f64, z: f64, r: f64) -> Option<Site> {
+        self.list
+            .iter()
+            .filter_map(|u| u.stand.map(|s| (self.ring.dist2((x, z), (u.x_m, u.z_m)), s)))
+            .filter(|(d2, _)| *d2 <= r * r)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, s)| s)
+    }
+}
+
+/// One claim in the map: its holder and disc.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Disc {
+    pub owner: u64,
+    /// The patch's male, if the seat is taken.
+    pub male: Option<u64>,
+    pub x_m: f64,
+    pub z_m: f64,
+    pub r_m: f64,
+}
+
+/// **The claim map** ([`crate::FaunaCore`]'s, not saved: rebuilt from the holders' own
+/// [`Patch`]es at each nesting step and after a load): the discs, and a grid of them so a sip's
+/// lookup ([`ClaimMap::at`]) reads a cell, never the bodies.
+#[derive(Clone, Debug, Default)]
+pub struct ClaimMap {
+    discs: Vec<Disc>,
+    cell_m: f64,
+    nx: usize,
+    nz: usize,
+    cells: Vec<Vec<u32>>,
+    ring: Option<cubarium_voxel::WrapM>,
+    /// The tick it was built at (a map never built reads empty).
+    pub built: Option<u64>,
+}
+
+impl ClaimMap {
+    /// The map of `discs` on `view`'s world.
+    pub fn of(view: &VoxelView<'_>, discs: Vec<Disc>, tick: u64) -> ClaimMap {
+        let c = view.config;
+        let (w_m, d_m) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
+        let cell_m = discs.iter().map(|d| d.r_m).fold(1.0f64, f64::max);
+        let nx = ((w_m / cell_m).ceil() as usize).max(1);
+        let nz = ((d_m / cell_m).ceil() as usize).max(1);
+        let mut cells = vec![Vec::new(); nx * nz];
+        let ring = c.wrap_m();
+        for (k, d) in discs.iter().enumerate() {
+            // Every cell the disc's box touches.
+            let reach = (d.r_m / cell_m).ceil() as i64;
+            let cx = (d.x_m.rem_euclid(w_m.max(1e-9)) / cell_m).floor() as i64;
+            let cz = (d.z_m / cell_m).floor() as i64;
+            for dz in -reach..=reach {
+                let mut zz = cz + dz;
+                if c.topology.wraps_z() {
+                    zz = zz.rem_euclid(nz as i64);
+                } else if zz < 0 || zz >= nz as i64 {
+                    continue;
+                }
+                for dx in -reach..=reach {
+                    let xx = (cx + dx).rem_euclid(nx as i64);
+                    let cell = &mut cells[zz as usize * nx + xx as usize];
+                    if cell.last() != Some(&(k as u32)) && !cell.contains(&(k as u32)) {
+                        cell.push(k as u32);
+                    }
+                }
+            }
+        }
+        ClaimMap { discs, cell_m, nx, nz, cells, ring: Some(ring), built: Some(tick) }
+    }
+
+    /// The claim covering `(x, z)`, if any (claims never overlap).
+    pub fn at(&self, x: f64, z: f64) -> Option<Disc> {
+        let ring = self.ring?;
+        let w_m = self.nx as f64 * self.cell_m;
+        let cx = ((x.rem_euclid(w_m.max(1e-9))) / self.cell_m).floor() as usize;
+        let cz = (z / self.cell_m).floor();
+        if cz < 0.0 {
+            return None;
+        }
+        let cell = self.cells.get((cz as usize).min(self.nz.saturating_sub(1)) * self.nx + cx.min(self.nx - 1))?;
+        cell.iter()
+            .map(|&k| self.discs[k as usize])
+            .find(|d| ring.dist2((x, z), (d.x_m, d.z_m)) <= d.r_m * d.r_m)
+    }
+
+    pub fn discs(&self) -> &[Disc] {
+        &self.discs
+    }
+}
+
+/// What a sip inside a claim meets ([`intrusion`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Intrusion {
+    /// Not in another's claim, or tolerated there: the sip goes on.
+    Free,
+    /// In a patch this body shuns: it does not sip.
+    Shunned,
+    /// The holder (its id) senses it and chases it off: the sip is broken.
+    Chased(u64),
+}
+
+/// **A sip at `(x, z)` by `me`** against the claim map: its own patch (as female or male), an
+/// unclaimed flower, the residents' own fledgling inside the grace time, a male at a patch whose
+/// male seat is free (he takes it at the next step), or residents asleep or out of sense are
+/// free; a patch it shuns is passed up; else the nearest resident that senses it chases it.
+/// `body_of` finds a body by id in the frozen or live roster.
+pub(crate) fn intrusion<'a>(
+    table: &Nesting,
+    claims: &ClaimMap,
+    me: &Animal,
+    x: f64,
+    z: f64,
+    tick: u64,
+    ring: cubarium_voxel::WrapM,
+    body_of: impl Fn(u64) -> Option<&'a Animal>,
+) -> Intrusion {
+    let Some(d) = claims.at(x, z) else { return Intrusion::Free };
+    if d.owner == me.id || d.male == Some(me.id) {
+        return Intrusion::Free;
+    }
+    if !is_female(me.id) && d.male.is_none() && me.nesting.seat.is_none() {
+        return Intrusion::Free;
+    }
+    if let Some((mother, at)) = me.nesting.fledged
+        && mother == d.owner
+        && (tick.saturating_sub(at) as f64) * DT < table.young_grace_s
+    {
+        return Intrusion::Free;
+    }
+    if me.nesting.shun.is_some_and(|(h, until)| h == d.owner && tick < until) {
+        return Intrusion::Shunned;
+    }
+    let sense2 = table.chase_sense_m * table.chase_sense_m;
+    let senses = |r: &Animal| r.state != crate::State::Asleep && ring.dist2((r.pose.x, r.pose.z), (me.pose.x, me.pose.z)) <= sense2;
+    let female = body_of(d.owner).filter(|h| h.nesting.patch.is_some());
+    let male = d.male.and_then(&body_of).filter(|m| m.nesting.seat == Some(d.owner));
+    let mut best: Option<(f64, u64)> = None;
+    for r in [female, male].into_iter().flatten() {
+        if senses(r) {
+            let d2 = ring.dist2((r.pose.x, r.pose.z), (me.pose.x, me.pose.z));
+            if best.is_none_or(|b| d2 < b.0) {
+                best = Some((d2, r.id));
+            }
+        }
+    }
+    match best {
+        Some((_, chaser)) => Intrusion::Chased(chaser),
+        None => Intrusion::Free,
+    }
+}
+
+/// A body inside a patch it shuns: the claim's centre, to fly away from.
+pub(crate) fn shunned_here(claims: &ClaimMap, me: &Animal, tick: u64) -> Option<(f64, f64)> {
+    let (h, until) = me.nesting.shun?;
+    if tick >= until {
+        return None;
+    }
+    let d = claims.at(me.pose.x, me.pose.z)?;
+    (d.owner == h).then_some((d.x_m, d.z_m))
+}
+
+/// The ledger side of a failed brood: its matter to the litter at the nest.
+fn fail(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, nest: Nest, mother: bool) {
+    let t = Taken { organic: nest.organic, mineral: nest.mineral, energy: nest.energy };
+    let l = fauna.ledger_mut();
+    l.book_deposit(flora, nest.site, DepositKind::Litter, t);
+    l.nesting.failed_organic += t.organic;
+    l.nesting.young_lost += u64::from(nest.count);
+    if mother {
+        l.nesting.failed_mother += 1;
+    } else {
+        l.nesting.failed_unfed += 1;
+    }
+}
+
+/// **A death's books** (the death paths call it with the cause): a floater's or a resident's.
+pub(crate) fn book_death(fauna: &mut crate::live::Cx<'_>, j: usize, cause: crate::Departure) {
+    let a = fauna.animals[j];
+    let Some(f) = a.founder else { return };
+    if fauna.config.founder(f).nest.is_none() || !cause.is_death() {
+        return;
+    }
+    let resident = a.nesting.patch.is_some() || a.nesting.seat.is_some();
+    let starved = cause == crate::Departure::Starved;
+    let l = &mut fauna.ledger_mut().nesting;
+    match (resident, starved) {
+        (false, true) => l.floater_starved += 1,
+        (false, false) => l.floater_died_other += 1,
+        (true, true) => l.resident_starved += 1,
+        (true, false) => l.resident_died_other += 1,
+    }
+}
+
+/// **A dying mother's nest fails** (the death paths call it before the corpse is weighed): its
+/// eggs or nestlings fall to the litter at the nest, not with her corpse.
+pub(crate) fn lose_nest(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize) {
+    if let Some(nest) = fauna.animals[j].nesting.nest.take() {
+        fail(fauna, flora, nest, true);
+    }
+}
+
+/// **The nesting step** (in the births' serial lane, every [`Nesting::step_s`]): the claim map
+/// rebuilt, each holder's patch kept or lost, each patchless female's claim proposed against the
+/// frozen map and resolved in id order, each holder's laying, each nest's incubation, feeding,
+/// failure and fledging. Fledglings go into `newborns`.
+pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
+    let tick = fauna.tick;
+    // One table per lineage that nests; the bellwing's in practice.
+    let lineages: Vec<(Founder, Nesting)> =
+        Founder::ALL.iter().filter_map(|&f| fauna.config.founder(f).nest.map(|t| (f, t))).collect();
+    if lineages.is_empty() {
+        return;
+    }
+    let ring = view.config.wrap_m();
+    let v = view.config.voxel_m;
+    for (lineage, t) in lineages {
+        let every = t.step_ticks();
+        if !cubarium_voxel::cadence::on_phase(tick, every, NEST_PHASE) {
+            continue;
+        }
+        let dt = every as f64 * DT;
+        let members: Vec<usize> = (0..fauna.animals.len()).filter(|&i| fauna.animals[i].founder == Some(lineage)).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let fv = flora.view();
+        let u = units(view, &fv, t.patch_radius_m);
+        let mut scratch = Vec::new();
+        let k = t.patch_units.ceil().max(1.0) as usize;
+        // The frozen claims at the step's start.
+        let mut discs: Vec<Disc> = members
+            .iter()
+            .filter_map(|&i| {
+                let a = &fauna.animals[i];
+                a.nesting.patch.map(|p| Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m })
+            })
+            .collect();
+        // 0. The seats: a resident whose partner is gone, or no longer names it, is alone.
+        let alive = |fauna: &crate::live::Cx<'_>, id: u64| members.iter().map(|&j| &fauna.animals[j]).find(|o| o.id == id).copied();
+        for &i in &members {
+            let me = fauna.animals[i];
+            if let Some(p) = me.nesting.patch
+                && let Some(m) = p.male
+                && alive(fauna, m).is_none_or(|o| o.nesting.seat != Some(me.id))
+            {
+                fauna.animals[i].nesting.patch = Some(Patch { male: None, ..p });
+            }
+            if let Some(f) = me.nesting.seat
+                && alive(fauna, f).is_none_or(|o| o.nesting.patch.is_none_or(|p| p.male != Some(me.id)))
+            {
+                fauna.animals[i].nesting.seat = None;
+            }
+        }
+        // 1. Holders keep or lose their patches.
+        for &i in &members {
+            let Some(mut p) = fauna.animals[i].nesting.patch else { continue };
+            let n = u.count_within(p.x_m, p.z_m, p.r_m, &mut scratch) as f64;
+            p.low_s = if n < t.keep_units { p.low_s + dt } else { 0.0 };
+            if p.low_s >= t.patch_grace_s {
+                let id = fauna.animals[i].id;
+                fauna.animals[i].nesting.patch = None;
+                if let Some(m) = p.male
+                    && let Some(&j) = members.iter().find(|&&j| fauna.animals[j].id == m)
+                {
+                    fauna.animals[j].nesting.seat = None;
+                }
+                discs.retain(|d| d.owner != id);
+                fauna.ledger_mut().nesting.patches_lost += 1;
+            } else {
+                fauna.animals[i].nesting.patch = Some(p);
+            }
+        }
+        // 2. Claims: each patchless female's proposal, read against the frozen discs, then
+        // resolved in id order against the discs accepted so far.
+        let proposals: Vec<(usize, Disc)> = members
+            .iter()
+            .filter_map(|&i| {
+                let a = &fauna.animals[i];
+                if a.nesting.patch.is_some() || !is_female(a.id) {
+                    return None;
+                }
+                let r = u.kth_within(a.pose.x, a.pose.z, k, t.patch_radius_m, &mut scratch)?;
+                let d = Disc { owner: a.id, male: None, x_m: a.pose.x, z_m: a.pose.z, r_m: r };
+                fits(&discs, &d, ring).then_some((i, d))
+            })
+            .collect();
+        for (i, d) in proposals {
+            if !fits(&discs, &d, ring) {
+                continue;
+            }
+            discs.push(d);
+            let a = &mut fauna.animals[i];
+            a.nesting.patch = Some(Patch { x_m: d.x_m, z_m: d.z_m, r_m: d.r_m, low_s: 0.0, male: None });
+            a.nesting.wait_s = 0.0;
+            fauna.ledger_mut().nesting.claims += 1;
+        }
+        // 2b. Males with no seat take the free male seat of the held patch they are in, in id
+        // order: one male a patch, one patch a male.
+        for &i in &members {
+            let me = fauna.animals[i];
+            if is_female(me.id) || me.nesting.seat.is_some() {
+                continue;
+            }
+            let Some(k) = discs.iter().position(|d| d.male.is_none() && ring.dist2((me.pose.x, me.pose.z), (d.x_m, d.z_m)) <= d.r_m * d.r_m) else {
+                continue;
+            };
+            let owner = discs[k].owner;
+            let Some(&j) = members.iter().find(|&&j| fauna.animals[j].id == owner) else { continue };
+            let Some(p) = fauna.animals[j].nesting.patch else { continue };
+            discs[k].male = Some(me.id);
+            fauna.animals[j].nesting.patch = Some(Patch { male: Some(me.id), ..p });
+            fauna.animals[i].nesting.seat = Some(owner);
+            fauna.animals[i].nesting.shun = None;
+            fauna.ledger_mut().nesting.seats_taken += 1;
+        }
+        fauna.claims = ClaimMap::of(view, discs, tick);
+        // 3. Laying, and 4. the nests.
+        let interval = cubarium_voxel::ticks_at_least_one(t.brood_interval_s.max(DT));
+        for &i in &members {
+            let sc = crate::body::effective_config(&fauna.config, &fauna.animals[i]);
+            let egg = t.egg_fraction * sc.body_max;
+            let floor = t.feed_floor * sc.reserve_of(fauna.animals[i].body);
+            if fauna.animals[i].nesting.nest.is_none()
+                && let Some(p) = fauna.animals[i].nesting.patch
+                && (!t.brood_needs_male || p.male.is_some())
+                && fauna.animals[i].nesting.last_brood_tick.is_none_or(|b| tick.saturating_sub(b) >= interval)
+                && egg > 0.0
+            {
+                let afford = ((fauna.animals[i].reserve - floor) / egg).floor().max(0.0) as u32;
+                let lay = if afford >= t.brood_well_fed {
+                    t.brood_well_fed
+                } else {
+                    fauna.animals[i].nesting.wait_s += dt;
+                    if fauna.animals[i].nesting.wait_s >= t.lay_wait_s && afford >= t.brood_lean.max(1) { t.brood_lean.max(1) } else { 0 }
+                };
+                if lay > 0 {
+                    let site = u.nearest_stand(p.x_m, p.z_m, p.r_m).unwrap_or(fauna.animals[i].site);
+                    let a = &mut fauna.animals[i];
+                    let paid = crate::step::take_from_reserve(a, f64::from(lay) * egg);
+                    a.reproduction.given += paid.organic;
+                    a.nesting.nest = Some(Nest {
+                        site,
+                        count: lay,
+                        organic: paid.organic,
+                        mineral: paid.mineral,
+                        energy: paid.energy,
+                        age_s: 0.0,
+                        hatched: false,
+                        unfed_s: 0.0,
+                    });
+                    a.nesting.last_brood_tick = Some(tick);
+                    a.nesting.wait_s = 0.0;
+                    let l = fauna.ledger_mut();
+                    l.nesting.broods += 1;
+                    l.nesting.eggs += u64::from(lay);
+                    l.nesting.paid_organic += paid.organic;
+                    continue;
+                }
+            }
+            let Some(mut nest) = fauna.animals[i].nesting.nest else { continue };
+            nest.age_s += dt;
+            if !nest.hatched {
+                if nest.age_s >= t.incubation_s {
+                    nest.hatched = true;
+                    fauna.ledger_mut().nesting.hatched += u64::from(nest.count);
+                }
+                fauna.animals[i].nesting.nest = Some(nest);
+                continue;
+            }
+            let n = f64::from(nest.count.max(1));
+            let target = n * t.fledge_fraction * sc.body_max;
+            let rate = n * ((t.fledge_fraction - t.egg_fraction).max(0.0) * sc.body_max) / t.nestling_s.max(DT);
+            let want = (rate * dt).min((target - nest.organic).max(0.0));
+            let can = (fauna.animals[i].reserve - floor).max(0.0);
+            let paid = crate::step::take_from_reserve(&mut fauna.animals[i], want.min(can));
+            nest.organic += paid.organic;
+            nest.mineral += paid.mineral;
+            nest.energy += paid.energy;
+            fauna.animals[i].reproduction.given += paid.organic;
+            fauna.ledger_mut().nesting.paid_organic += paid.organic;
+            if paid.organic >= want * (1.0 - 1e-9) {
+                nest.unfed_s = 0.0;
+            } else if paid.organic < t.feed_short_share * want {
+                nest.unfed_s += dt;
+            }
+            if nest.unfed_s >= t.brood_starve_s {
+                fauna.animals[i].nesting.nest = None;
+                fail(fauna, flora, nest, false);
+                continue;
+            }
+            if nest.organic >= target * (1.0 - 1e-9) {
+                fauna.animals[i].nesting.nest = None;
+                fledge(fauna, lineage, &t, i, nest, sc.body_min, v, newborns);
+                continue;
+            }
+            fauna.animals[i].nesting.nest = Some(nest);
+        }
+    }
+}
+
+/// The phase the nesting clock runs on (off the larva and colony phase, 0).
+const NEST_PHASE: u64 = 11;
+
+/// Whether disc `d` keeps clear of every disc in `discs`.
+fn fits(discs: &[Disc], d: &Disc, ring: cubarium_voxel::WrapM) -> bool {
+    discs.iter().all(|o| {
+        let gap = o.r_m + d.r_m;
+        ring.dist2((o.x_m, o.z_m), (d.x_m, d.z_m)) >= gap * gap
+    })
+}
+
+/// The young fledge at the nest: `count` bodies sharing its matter exactly.
+#[allow(clippy::too_many_arguments)]
+fn fledge(fauna: &mut crate::live::Cx<'_>, lineage: Founder, t: &Nesting, i: usize, nest: Nest, body_min: f64, v: f64, newborns: &mut Vec<Animal>) {
+    let mother = fauna.animals[i].id;
+    let dials = Some(fauna.animals[i].temperament);
+    let lifespan = fauna.config.founder(lineage).core.lifespan_median_s;
+    let n = nest.count.max(1);
+    let (mut lo, mut lm, mut le) = (nest.organic, nest.mineral, nest.energy);
+    for k in 0..n {
+        let last = k + 1 == n;
+        let share = 1.0 / f64::from(n);
+        let (o, m, e) = if last { (lo, lm, le) } else { (nest.organic * share, nest.mineral * share, nest.energy * share) };
+        lo -= o;
+        lm -= m;
+        le -= e;
+        let body = (t.fledge_body_share * o).max(body_min).min(o);
+        let pose = crate::Pose::at_site(nest.site, v);
+        let mut young = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (nest.site, pose), body, Taken { organic: o, mineral: m, energy: e }, lifespan, dials);
+        young.nesting.fledged = Some((mother, fauna.tick));
+        newborns.push(young);
+    }
+    let l = fauna.ledger_mut();
+    l.nesting.fledged += u64::from(n);
+    l.nesting.fledged_organic += nest.organic;
+}
+
+/// **Free patches**: how many more claims the flowers as they stand would hold, beside the
+/// claims in `held` (a greedy pass in unit order: a unit's disc of the `patch_units` nearest
+/// units, within `patch_radius_m` and clear of every claim so far). What the arrival check reads
+/// for a nesting lineage.
+pub fn free_patches(view: &VoxelView<'_>, fv: &FloraView<'_>, t: &Nesting, held: &[Disc]) -> usize {
+    let u = units(view, fv, t.patch_radius_m);
+    let ring = view.config.wrap_m();
+    let k = t.patch_units.ceil().max(1.0) as usize;
+    let mut discs: Vec<Disc> = held.to_vec();
+    let mut scratch = Vec::new();
+    let mut free = 0;
+    for unit in &u.list {
+        if discs.iter().any(|d| ring.dist2((unit.x_m, unit.z_m), (d.x_m, d.z_m)) <= d.r_m * d.r_m) {
+            continue;
+        }
+        let Some(r) = u.kth_within(unit.x_m, unit.z_m, k, t.patch_radius_m, &mut scratch) else { continue };
+        let d = Disc { owner: u64::MAX, male: None, x_m: unit.x_m, z_m: unit.z_m, r_m: r };
+        if fits(&discs, &d, ring) {
+            discs.push(d);
+            free += 1;
+        }
+    }
+    free
+}
+
+/// **The claim map from the bodies as they stand** (every tick, before the controllers read
+/// it: the map is never stale and a loaded world reads the map its run would have): every
+/// nesting lineage's held patches.
+pub(crate) fn claim_map<'a>(view: &VoxelView<'_>, config: &crate::FaunaConfig, animals: impl IntoIterator<Item = &'a Animal>, tick: u64) -> ClaimMap {
+    let discs: Vec<Disc> = animals
+        .into_iter()
+        .filter(|a| a.founder.is_some_and(|f| config.founder(f).nest.is_some()))
+        .filter_map(|a| a.nesting.patch.map(|p| Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m }))
+        .collect();
+    ClaimMap::of(view, discs, tick)
+}
+
+/// The claims the bodies of `lineage` hold now.
+pub fn held_discs<'a>(animals: impl IntoIterator<Item = &'a Animal>, lineage: Founder) -> Vec<Disc> {
+    animals
+        .into_iter()
+        .filter(|a| a.founder == Some(lineage))
+        .filter_map(|a| a.nesting.patch.map(|p| Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m }))
+        .collect()
+}
+
+/// **A census of the nesting life** (the run summary): pairs, lone females, seated males,
+/// floaters by sex, nests, eggs and nestlings, and the flowering units and the share of them under a claim.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct NestCensus {
+    /// Held patches with both seats taken, held patches with no male, seated males.
+    pub pairs: usize,
+    pub lone_females: usize,
+    pub males_seated: usize,
+    /// Females with no patch, males with no seat.
+    pub floaters_female: usize,
+    pub floaters_male: usize,
+    pub nests: usize,
+    pub eggs: u64,
+    pub nestlings: u64,
+    pub units: usize,
+    pub units_claimed: usize,
+}
+
+/// [`NestCensus`] of `lineage` in `animals` on the plants in `fv`.
+pub fn census<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, animals: impl IntoIterator<Item = &'a Animal> + Clone, lineage: Founder, t: &Nesting) -> NestCensus {
+    let mut c = NestCensus::default();
+    for a in animals.clone() {
+        if a.founder != Some(lineage) {
+            continue;
+        }
+        match (is_female(a.id), a.nesting.patch, a.nesting.seat) {
+            (true, Some(p), _) if p.male.is_some() => c.pairs += 1,
+            (true, Some(_), _) => c.lone_females += 1,
+            (true, None, _) => c.floaters_female += 1,
+            (false, _, Some(_)) => c.males_seated += 1,
+            (false, _, None) => c.floaters_male += 1,
+        }
+        if let Some(n) = a.nesting.nest {
+            c.nests += 1;
+            if n.hatched {
+                c.nestlings += u64::from(n.count);
+            } else {
+                c.eggs += u64::from(n.count);
+            }
+        }
+    }
+    let u = units(view, fv, t.patch_radius_m);
+    let ring = view.config.wrap_m();
+    let discs = held_discs(animals, lineage);
+    c.units = u.list.len();
+    c.units_claimed = u.list.iter().filter(|x| discs.iter().any(|d| ring.dist2((x.x_m, x.z_m), (d.x_m, d.z_m)) <= d.r_m * d.r_m)).count();
+    c
+}
+
+/// **Flying out of a shunned patch** (the controller's override for a driven-off body inside
+/// the patch it shuns): straight away from the claim's centre at full forward, turning first
+/// when it faces more than a right angle off, not feeding.
+pub(crate) fn fly_out(me: &Animal, centre: (f64, f64), ring: cubarium_voxel::WrapM) -> crate::controller::Actions {
+    let (dx, dz) = ring.delta(centre, (me.pose.x, me.pose.z));
+    let want = if dx == 0.0 && dz == 0.0 { me.pose.heading_rad } else { dx.atan2(dz) };
+    let tau = std::f64::consts::TAU;
+    let diff = (want - me.pose.heading_rad + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
+    crate::controller::Actions {
+        forward: if diff.abs() > std::f64::consts::FRAC_PI_2 { 0.0 } else { 1.0 },
+        turn: (diff / std::f64::consts::FRAC_PI_4).clamp(-1.0, 1.0),
+        feed: 0.0,
+    }
+}
+
+#[cfg(test)]
+#[path = "nesting_tests.rs"]
+mod tests;

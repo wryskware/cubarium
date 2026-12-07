@@ -393,7 +393,7 @@ fn the_bellwing_table_is_a_diurnal_nectar_flyer() {
     assert_eq!(bw.active, crate::Activity::Leaning);
     assert_eq!(bw.founding, Founding::Bodies);
     assert_eq!(
-        FaunaConfig::default().founder_counts()[BW.index()],
+        crate::larva::insect_config().founder_counts()[BW.index()],
         bw.founding_count
     );
     assert!(bw.hunter.is_none());
@@ -432,7 +432,7 @@ fn the_bellwing_table_is_a_diurnal_nectar_flyer() {
 fn a_bellwing_stays_aloft_paying_and_a_walker_there_is_refused() {
     let world = plain(16, 20, 8);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let y = SURFACE + 1.0;
     let id = aloft(&mut fauna, &world, x, z, y, EAST, StartingStores::FULL);
@@ -463,7 +463,7 @@ fn a_bellwing_stays_aloft_paying_and_a_walker_there_is_refused() {
     assert_eq!(fauna.view().ledger.births, births, "and nothing was placed");
 
     // Walkers stand on their face.
-    let mut walkers = Fauna::new(FaunaConfig::default());
+    let mut walkers = Fauna::new(crate::larva::insect_config());
     let s = on_ground(&mut walkers, &world, Founder::Blind, 4, 4, StartingStores::FULL);
     fly(&mut walkers, s, 1.0, 0.0, 0.0);
     for _ in 0..40 {
@@ -495,7 +495,7 @@ fn a_flyer_never_enters_rock_or_water_nor_climbs_past_its_ceiling() {
     let mut world = plain(24, 20, 8);
     rock(&mut world, 10..=11, 3..=15);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(4, 4);
     let y = SURFACE + 1.0;
     let id = aloft(&mut fauna, &world, x, z, y, EAST, StartingStores::FULL);
@@ -527,7 +527,7 @@ fn a_flyer_never_enters_rock_or_water_nor_climbs_past_its_ceiling() {
     }
     let water_top = SURFACE + world.view().standing_depth_m(8, 2, 4);
     assert!((water_top - (SURFACE + V)).abs() < 1e-9, "fixture: a cell of water");
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let id = aloft(&mut fauna, &world, x, z, SURFACE + 1.5, EAST, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, -1.0);
@@ -542,7 +542,7 @@ fn a_flyer_never_enters_rock_or_water_nor_climbs_past_its_ceiling() {
 
     // Ceiling.
     let world = plain(16, 24, 8);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let id = aloft(&mut fauna, &world, x, z, SURFACE + 1.5, EAST, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, 1.0);
     let band = bellwing_flight(&fauna).band_max_m;
@@ -573,7 +573,7 @@ fn hover_costs_more_than_cruise_than_perching_and_only_climbing_pays_lift_work()
     let (x, z) = centre(8, 4);
     let y = SURFACE + 1.25;
     let run = |forward: f64, lift: f64, flora: &mut Flora| -> (f64, f64, f64) {
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let id = aloft(&mut fauna, &world, x, z, y, EAST, StartingStores::FULL);
         fly(&mut fauna, id, forward, 0.0, lift);
         let body = animal(&fauna, id).body;
@@ -587,7 +587,7 @@ fn hover_costs_more_than_cruise_than_perching_and_only_climbing_pays_lift_work()
     let (up, rise, body) = run(0.0, 1.0, &mut flora);
     let (down, fall, _) = run(0.0, -1.0, &mut flora);
 
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let id = on_ground(&mut fauna, &world, BW, 8, 4, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, 0.0);
     assert_eq!(mode(&fauna, id), MobilityMode::Perched, "a flyer on a face is perched");
@@ -598,7 +598,7 @@ fn hover_costs_more_than_cruise_than_perching_and_only_climbing_pays_lift_work()
     assert!(cruise > perched, "cruise {cruise} over perched {perched}");
     assert!(cruise >= 3.5 * perched, "flight is several times basal: {cruise} vs {perched}");
 
-    let climb_work = FaunaConfig::default().founder(BW).flight.expect("flies").climb_work_per_m;
+    let climb_work = crate::larva::insect_config().founder(BW).flight.expect("flies").climb_work_per_m;
     assert!(rise > 0.0 && fall < 0.0, "it rose {rise} and fell {fall}");
     let lift_work = climb_work * body * rise;
     assert!(
@@ -639,7 +639,7 @@ fn it_lands_on_ground_crown_vine_and_under_a_frond_and_each_perch_is_free() {
     // A ground face.
     let world = plain(16, 20, 8);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let id = aloft(&mut fauna, &world, x, z, SURFACE + 1.0, EAST, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, -1.0);
@@ -654,7 +654,7 @@ fn it_lands_on_ground_crown_vine_and_under_a_frond_and_each_perch_is_free() {
     let site = full_stand(&mut flora, &world, Plant::Bloomcrown, 8, 4);
     let top = crown_top(&flora, site);
     assert!(top > SURFACE + 0.5, "fixture: a crown well off the ground at {top}");
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let id = aloft(&mut fauna, &world, x, z, top + 0.5, EAST, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, -1.0);
     let n = settle(&mut fauna, &world, &mut flora, id);
@@ -667,7 +667,7 @@ fn it_lands_on_ground_crown_vine_and_under_a_frond_and_each_perch_is_free() {
     // A latticevine face, and the same wall bare.
     for covered in [true, false] {
         let (world, mut flora, faces) = vine_wall(covered, FloraConfig::default());
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let r = bellwing_flight(&fauna).span_m / 2.0;
         let (_, z) = centre(0, WALL_Z);
         let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V, EAST, StartingStores::FULL);
@@ -698,7 +698,7 @@ fn it_lands_on_ground_crown_vine_and_under_a_frond_and_each_perch_is_free() {
         crate::layer_columns(&view, &stand, &lowest).contains(&(10, 4)),
         "fixture: the lowest slab covers column 10"
     );
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(10, 4);
     let id = aloft(&mut fauna, &world, x, z, SURFACE + 0.3, EAST, StartingStores::FULL);
     assert!(SURFACE + 0.3 < underside - 0.3, "fixture: it starts well under the slab");
@@ -770,7 +770,7 @@ fn a_lost_crown_perch_means_a_takeoff_or_a_drop() {
         let mut flora = Flora::new(config);
         let site = full_stand(&mut flora, &world, Plant::Bloomcrown, 8, 4);
         let top = crown_top(&flora, site);
-        let mut fconfig = FaunaConfig::default();
+        let mut fconfig = crate::larva::insect_config();
         if dear {
             let p = &mut fconfig.founders[Founder::Bellwing.index()];
             let flight = p.flight.as_mut().expect("a flyer");
@@ -899,7 +899,7 @@ fn a_sip_takes_vine_and_bloomcrown_nectar_the_books_close_and_an_empty_flower_gi
         let visits_before = flora.view().cover.face(face).expect("the face").visits;
         let flower_visits_before = flora.view().ledger.flower_visits[1];
 
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let r = bellwing_flight(&fauna).span_m / 2.0;
         let (_, z) = centre(0, WALL_Z);
         let y = f64::from(face.y) * V + 0.05;
@@ -946,7 +946,7 @@ fn a_sip_takes_vine_and_bloomcrown_nectar_the_books_close_and_an_empty_flower_gi
         let organic = flora.view().organic();
         let consumed = flora.view().ledger.consumed_organic_out;
 
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let (x, z) = centre(8, 4);
         let id = aloft(&mut fauna, &world, x, z, top + 0.3, EAST, StartingStores::HUNGRY);
         fly(&mut fauna, id, 0.0, 1.0, -1.0);
@@ -994,7 +994,7 @@ fn a_bellwing_sipping_lanternberry_flowers_books_its_visit_to_that_bush() {
     assert!(st.nectar > 0.0, "fixture: its flowers hold nectar");
     let top = crown_top(&flora, site);
     let organic = flora.view().organic();
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let id = aloft(&mut fauna, &world, x, z, top + 0.3, EAST, StartingStores::HUNGRY);
     fly(&mut fauna, id, 0.0, 1.0, -1.0);
@@ -1033,7 +1033,7 @@ fn a_downpour_grounds_a_flyer_and_keeps_a_perched_one_down() {
     let mut flora = Flora::new(FloraConfig::default());
     let wet = weather_plain(true);
     let (x, z) = centre(8, 4);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let id = aloft(&mut fauna, &wet, x, z, SURFACE + 1.5, EAST, StartingStores::FULL);
     fly(&mut fauna, id, 0.0, 0.0, 0.0);
     let n = until(&mut fauna, &wet, &mut flora, 200, |f| mode(f, id) == MobilityMode::Perched);
@@ -1042,7 +1042,7 @@ fn a_downpour_grounds_a_flyer_and_keeps_a_perched_one_down() {
     assert!(a.pose.y_m < SURFACE + 1.5, "lower than it was: {}", a.pose.y_m);
 
     for (world, grounded) in [(weather_plain(true), true), (weather_plain(false), false)] {
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let id = on_ground(&mut fauna, &world, BW, 8, 4, StartingStores::FULL);
         assert_eq!(mode(&fauna, id), MobilityMode::Perched, "a flyer on a face is perched");
         fly(&mut fauna, id, 0.0, 0.0, 1.0);
@@ -1078,7 +1078,7 @@ fn inside_foliage_layers_the_speed_cap_halves() {
     let y = slab.cell as f64 * V + 0.05;
     let (cx, z) = centre(8, 4);
     let distance = |x0: f64, flora: &mut Flora| -> f64 {
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let id = aloft(&mut fauna, &world, x0, z, y, EAST, StartingStores::FULL);
         fly(&mut fauna, id, 1.0, 0.0, 0.0);
         steps(&mut fauna, &world, flora, 4);
@@ -1143,7 +1143,7 @@ fn the_fan_sees_a_flower_below_ahead_and_altitude_and_ceiling_read_true() {
         assert!((x / V).floor() as u32 == 8, "fixture: over the ledge's last column");
         assert!(y - ledge <= 2.5, "fixture: within its band over the ledge: {}", y - ledge);
 
-        let mut fauna = Fauna::new(FaunaConfig::default());
+        let mut fauna = Fauna::new(crate::larva::insect_config());
         let id = aloft(&mut fauna, &world, x, z, y, EAST, StartingStores::FULL);
         let (view, fv) = (world.view(), flora.view());
         let census = crate::flyer_fan_census(&view, &fv, &fauna.view(), &animal(&fauna, id), &[])
@@ -1174,7 +1174,7 @@ fn the_fan_sees_a_flower_below_ahead_and_altitude_and_ceiling_read_true() {
     let mut world = plain(20, 20, 8);
     rock(&mut world, 3..=7, 10..=11);
     let flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let y = SURFACE + 1.0;
     let (ux, z) = centre(5, 4);
     let under = aloft(&mut fauna, &world, ux, z, y, EAST, StartingStores::FULL);
@@ -1210,7 +1210,7 @@ fn the_fan_sees_a_flower_below_ahead_and_altitude_and_ceiling_read_true() {
 fn a_snapshot_round_trip_keeps_a_flying_and_a_perched_bellwing() {
     let world = plain(16, 20, 8);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(4, 4);
     let flying = aloft(&mut fauna, &world, x, z, SURFACE + 1.2, EAST, StartingStores::FULL);
     let perched = on_ground(&mut fauna, &world, BW, 10, 4, StartingStores::FULL);
@@ -1239,7 +1239,7 @@ fn a_bloomcrown_sip_lands_in_the_stomach_whole() {
     let mut flora = Flora::new(nectar_flora());
     let site = blooming(&mut flora, &mut world, 8, 4, 60);
     let top = crown_top(&flora, site);
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     c.founders[BW.index()].gut.s0 = 0.0;
     let mut fauna = Fauna::new(c);
     let (x, z) = centre(8, 4);
@@ -1288,7 +1288,7 @@ fn a_vine_sip_carries_mineral_and_digests() {
         t += 1;
     }
     let face = flowering(&flora).expect("fixture: a face flowers");
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     c.founders[BW.index()].gut.s0 = 0.0;
     c.founders[BW.index()].core.maintenance_per_s = 0.0;
     let mut fauna = Fauna::new(c);
@@ -1326,7 +1326,7 @@ fn the_hover_sip_teacher_climbs_over_a_step_inside_its_band() {
     let mut world = plain(48, 24, 6);
     rock(&mut world, 24..=47, 3..=8);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 3);
     // A full reserve (it can pay its takeoffs) and an empty stomach (its eating latch on).
     let id = aloft(&mut fauna, &world, x, z, SURFACE + 1.0, EAST, StartingStores::FULL);
@@ -1367,7 +1367,7 @@ fn a_hatchling_under_low_cover_rises_off_the_floor_and_leaves_its_hollow() {
         }
     }
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(9, 4);
     // A hatchling's stores: body_min (a quarter of body_max) and its egg's remainder.
     let id = aloft(&mut fauna, &world, x, z, SURFACE, EAST, StartingStores { body: 0.25, reserve: 0.5 });
@@ -1417,7 +1417,7 @@ fn a_bellwing_never_lays_under_a_low_perch_or_in_closed_air() {
             cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Litter, organic: 0.2, mineral: 0.004, energy: 0.4 }
         ));
     }
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     {
         let core = &mut config.founders[BW.index()].core;
         core.reserve_cap = 1.0;
@@ -1465,7 +1465,7 @@ fn a_bellwing_never_lays_under_a_low_perch_or_in_closed_air() {
 #[test]
 fn a_grounded_bellwing_picks_up_burrs_and_one_in_flight_does_not() {
     let world = plain(8, 12, 3);
-    let mut fconfig = FaunaConfig::default();
+    let mut fconfig = crate::larva::insect_config();
     fconfig.founders[BW.index()].burr_coat = 1.0;
     let mut fauna = Fauna::new(fconfig);
     let (x, z) = centre(2, 1);
@@ -1515,7 +1515,7 @@ fn a_clutch_from_surplus_lays_more_eggs_the_more_surplus_up_to_clutch_max() {
                 cubarium_voxel_flora::Deposit { kind: cubarium_voxel_flora::DepositKind::Litter, organic: 0.2, mineral: 0.004, energy: 0.4 }
             ));
         }
-        let mut config = FaunaConfig::default();
+        let mut config = crate::larva::insect_config();
         let (egg, floor, cap) = {
             let core = &mut config.founders[BW.index()].core;
             core.reserve_cap = 4.0;
@@ -1564,7 +1564,7 @@ fn a_clutch_from_surplus_lays_more_eggs_the_more_surplus_up_to_clutch_max() {
 #[test]
 fn a_mature_vaulttrees_lower_foliage_is_browsed_while_its_upper_foliage_stays() {
     let world = plain(40, 64, 16);
-    let mut cfg = FaunaConfig::default();
+    let mut cfg = crate::larva::insect_config();
     cfg.founders[Founder::Loftstrider.index()]
         .core
         .bite_half_stock = 0.0;
@@ -1644,7 +1644,7 @@ fn a_bellwing_approaches_a_flowering_vine_and_books_a_visit() {
         }
     }
     let face = face.expect("fixture: a face flowers after rain");
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (_, z) = centre(0, WALL_Z);
     let y = (f64::from(face.y) + 0.5) * V;
     let r = bellwing_flight(&fauna).span_m / 2.0;
@@ -1790,7 +1790,7 @@ fn one_visit_pollinates_the_open_vine_flowers_within_its_span_and_none_beyond() 
     for &f in &faces {
         assert!(flora.set_spur(f, SpurPhase::Flower, 1.0e-3), "fixture: a flower on {f:?}");
     }
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let r = bellwing_flight(&fauna).span_m / 2.0;
     let (_, z) = centre(0, WALL_Z);
     let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V + 0.05, EAST, StartingStores::HUNGRY);
@@ -1855,7 +1855,7 @@ fn a_sip_draws_on_the_whole_bloom_and_visits_every_face_of_it() {
         assert!(flora.set_spur(f, SpurPhase::Flower, full), "fixture: a flower on {f:?}");
     }
     let before: f64 = faces.len() as f64 * full;
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let r = bellwing_flight(&fauna).span_m / 2.0;
     let (_, z) = centre(0, WALL_Z);
     let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V + 0.05, EAST, StartingStores::HUNGRY);
@@ -1938,7 +1938,7 @@ fn a_vine_bloom_is_one_beacon_holding_its_faces_nectar() {
 /// A bellwing config ready to lay at once: a one-tick hold, no clutch wait, no nest brake,
 /// incubation `incubation_ticks`.
 fn nesting(incubation_ticks: f64) -> FaunaConfig {
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     let core = &mut config.founders[BW.index()].core;
     core.reproduction = crate::Reproduction {
         surplus_hold_s: DT,
@@ -2000,7 +2000,10 @@ fn a_bellwing_flying_to_a_vine_nest_records_the_nest() {
 fn a_ready_bellwing_lays_on_the_vine_into_the_larva_field() {
     let (world, mut flora, faces) = vine_wall(true, FloraConfig::default());
     let organic = flora.view().organic();
-    let mut fauna = Fauna::new(nesting(40.0));
+    // BELLWING-LIFE: the retired insect life, installed to exercise the larva field's laying.
+    let mut cfg = nesting(40.0);
+    crate::larva::insect_life(&mut cfg.founders[BW.index()]);
+    let mut fauna = Fauna::new(cfg);
     let r = bellwing_flight(&fauna).span_m / 2.0;
     let (_, z) = centre(0, WALL_Z);
     let id = aloft(&mut fauna, &world, WALL_FACE_M - r - 0.005, z, 6.0 * V + 0.05, EAST, StartingStores::FULL);
@@ -2114,7 +2117,7 @@ fn a_bellwing_brushing_along_flowers_visits_none_unless_its_lineage_has_the_swit
         for &f in &faces {
             assert!(flora.set_spur(f, SpurPhase::Flower, 1.0e-3), "fixture: a flower on {f:?}");
         }
-        let mut config = FaunaConfig::default();
+        let mut config = crate::larva::insect_config();
         assert!(!config.founder(BW).pollen_by_contact, "the bellwing pollinates by its sips");
         config.founders[BW.index()].pollen_by_contact = on;
         let mut fauna = Fauna::new(config);
@@ -2169,7 +2172,7 @@ fn a_drop_onto_deep_water_ends_and_the_flyer_climbs_off_it() {
     let mut flora = Flora::new(config);
     let site = full_stand(&mut flora, &world, Plant::Bloomcrown, 8, 4);
     let top = crown_top(&flora, site);
-    let mut fconfig = FaunaConfig::default();
+    let mut fconfig = crate::larva::insect_config();
     {
         let p = &mut fconfig.founders[Founder::Bellwing.index()];
         let flight = p.flight.as_mut().expect("a flyer");
@@ -2228,7 +2231,7 @@ fn a_flyer_on_rising_water_rides_it_and_still_flies_on() {
     let mut world = plain(16, 20, 8);
     pond(&mut world, 0.5);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let y0 = SURFACE + 1.5;
     let id = aloft(&mut fauna, &world, x, z, y0, EAST, StartingStores::FULL);
@@ -2284,7 +2287,7 @@ fn a_flyer_on_rising_water_rides_it_and_still_flies_on() {
 fn a_flyer_in_the_rock_is_put_clear_and_flies() {
     let mut world = plain(16, 20, 8);
     let mut flora = Flora::new(FloraConfig::default());
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(8, 4);
     let row = 5u32;
     let y = f64::from(row) * V + 0.03;
@@ -2324,7 +2327,7 @@ fn a_flyer_in_the_rock_is_put_clear_and_flies() {
 #[test]
 fn a_clear_flyer_is_left_alone_and_one_with_no_clear_pose_near_stays() {
     let mut world = plain(16, 20, 8);
-    let fauna = Fauna::new(FaunaConfig::default());
+    let fauna = Fauna::new(crate::larva::insect_config());
     let phys = *fauna.config().founder(BW);
     let flight = bellwing_flight(&fauna);
     let body = phys.core.body_max;
@@ -2376,7 +2379,7 @@ fn a_bellwing_at_an_understorey_bloomcrown_drinks_its_nectar() {
         let head = v.profile_layers(under).into_iter().filter(|l| l.kind.bears_foliage()).map(|l| l.cell).max().expect("a flower head");
         (under.nectar, (head + 1) as f64 * V)
     };
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     c.founders[BW.index()].gut.s0 = 0.0;
     let mut fauna = Fauna::new(c);
     let (x, z) = centre(8, 4);

@@ -279,7 +279,13 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 //     pack's key where it named its marker, and a cell's ground reads own or foreign. A
 //     schema-101 world's hounds carry no odour and its marks name bodies, so it is refused (no
 //     conversion: fauna schema 102 refuses 101 saves).
-pub const SCHEMA: u32 = 102;
+// 103: BELLWING-LIFE — the bellwing's hummingbird life replaces its insect life (Wrysk
+//     2026-12-03, 2026-12-07): each body carries its nesting state (`Animal::nesting`: a
+//     female's held flower patch and its male seat, a male's seat, a nest with its eggs or
+//     nestlings, a shun, its fledging) and the ledger the nesting books; the bellwing has no
+//     larvae on hosts. A schema-102 world's bellwings breed as insects with larvae in the field,
+//     so it is refused (no conversion: fauna schema 103 refuses 102 saves).
+pub const SCHEMA: u32 = 103;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -980,6 +986,7 @@ mod tests {
             anchor: None,
             colony: crate::colony::ColonyStores::default(),
             pigment: Default::default(),
+            nesting: Default::default(),
         }
     }
 

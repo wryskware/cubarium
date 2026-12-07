@@ -705,9 +705,15 @@ pub struct FounderPhysiology {
     /// `Some` for a lineage whose young are **larvae on a host's leaves** (LARVA,
     /// `design/larva-nuts-plan-2026-10-12.md` §3): its clutches go into the larva field
     /// ([`crate::larva::LarvaField`]) on a latticevine or a crowned vaulttree, and its
-    /// adults emerge from there. `None` for every other lineage (the bellwing's only).
+    /// adults emerge from there. `None` for every lineage today (BELLWING-LIFE retired the bellwing's larvae, 2026-12-07).
     #[serde(default)]
     pub larva: Option<crate::larva::Larva>,
+    /// `Some` for a lineage that **nests on a held flower patch** (BELLWING-LIFE,
+    /// [`crate::nesting`]): its females claim patches, nest and raise one or two young at a
+    /// time; its animal rule does not breed. `None` for every other lineage (the bellwing's
+    /// only).
+    #[serde(default)]
+    pub nest: Option<crate::nesting::Nesting>,
     /// Larvae's bite half-stock, raw org-units of visible larvae at the mouth (LARVA §4,
     /// the seedporter's `larva_bite_half_stock`). `None` uses `core.bite_half_stock`.
     #[serde(default)]
@@ -2449,6 +2455,7 @@ impl FounderPhysiology {
                 },
                 fruit_bite_half_stock: None,
                 larva: None,
+                nest: None,
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
@@ -2577,6 +2584,7 @@ impl FounderPhysiology {
                 FounderPhysiology {
                 fruit_bite_half_stock: None,
                 larva: None,
+                nest: None,
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
@@ -2709,6 +2717,7 @@ impl FounderPhysiology {
                 FounderPhysiology {
                 fruit_bite_half_stock: None,
                 larva: None,
+                nest: None,
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
@@ -3043,13 +3052,17 @@ impl FounderPhysiology {
                 core.reproduction.birth_interval_s = 0.04 * clocks.bio_year_s;
                 core.reproduction.clutch_hold_max_s = 0.25 * clocks.day_s;
                 core.reproduction.surplus_hold_s = 0.015 * clocks.bio_year_s;
+                // BELLWING-LIFE: it breeds only through its nest ([`crate::nesting`]).
+                core.reproduction.breeds = false;
                 FounderPhysiology {
                     core,
-                    // VINE-C (Wrysk 2026-10-09): it nests in the vines, never on a bloomcrown
-                    // (it was the shredder's litter). LARVA: its eggs go into the larva
-                    // field on a latticevine or a crowned vaulttree ([`crate::larva`]).
+                    // BELLWING-LIFE (Wrysk 2026-12-03, 2026-12-07): a hummingbird's life on a
+                    // held flower patch ([`crate::nesting`]), not an insect's: no eggs on
+                    // hosts, no crown larvae. Its animal rule does not breed (`breeds` off
+                    // below); the nesting step lays, feeds and fledges.
                     egg_site: EggSite::Vine,
-                    larva: Some(crate::larva::Larva::bellwing_derived(clocks)),
+                    larva: None,
+                    nest: Some(crate::nesting::Nesting::derived(clocks)),
                     // Cruise 8 BL/s, 1 m/s at 0.125 m (§3.3).
                     cruise_body_lengths_per_s: 8.0,
                     adult_length_m: 0.125,
@@ -3358,6 +3371,7 @@ impl FounderPhysiology {
                     founding_count: 0,
                     hunter: None,
                     larva: None,
+                    nest: None,
                     // TEMPERAMENT: a colony's dials are off (it is a nest, not a body with a
                     // character); its bodies carry `Temperament::NEUTRAL`.
                     temperament: crate::TemperamentTable::inert(),

@@ -252,6 +252,7 @@ mod sp_shredder_tests;
 mod roost_rain_tests;
 mod flight;
 pub mod larva;
+pub mod nesting;
 #[cfg(test)]
 mod larva_tests;
 #[cfg(test)]
@@ -1496,6 +1497,12 @@ pub struct Animal {
     /// each tick. All 0 for every other body. Saved as a map by the pigment's name.
     #[serde(default, with = "cubarium_voxel_flora::keys::by_pigment")]
     pub pigment: pigment::Pigments,
+    /// **Its nesting life** (BELLWING-LIFE, [`nesting`]): its patch (a holding female's), its
+    /// seat (a patch's male), its nest with the eggs or nestlings it holds (counted in the
+    /// stored totals, failed to the litter at the nest when she dies), its shun and its
+    /// fledging. Default for every body of a lineage with no nesting table.
+    #[serde(default)]
+    pub nesting: nesting::NestState,
 }
 
 /// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
@@ -1799,6 +1806,7 @@ impl Animal {
             + self.gut_seeds.total().organic
             + self.stomach.organic()
             + self.colony.total().organic
+            + self.nesting.nest_total().organic
     }
 
     /// Mineral in this body, its gut and the escrowed offspring's included.
@@ -1811,6 +1819,7 @@ impl Animal {
             + self.gut_seeds.total().mineral
             + self.stomach.total().mineral
             + self.colony.total().mineral
+            + self.nesting.nest_total().mineral
     }
 
     /// Energy in this body, its gut and the escrowed offspring's included.
@@ -1823,6 +1832,7 @@ impl Animal {
             + self.gut_seeds.total().energy
             + self.stomach.total().energy
             + self.colony.total().energy
+            + self.nesting.nest_total().energy
     }
 }
 
@@ -3740,6 +3750,9 @@ pub struct FaunaLedger {
     /// Their matter is counted in `deposited_*_out`, never `removed_*_out` or deaths.
     #[serde(default, with = "crate::keys::by_founder")]
     pub dispersed_by_founder: [u64; Founder::COUNT],
+    /// BELLWING-LIFE: the nesting life's books ([`nesting::NestBooks`]).
+    #[serde(default)]
+    pub nesting: nesting::NestBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
@@ -5751,6 +5764,10 @@ pub struct FaunaCore {
     /// saved: the first stage after a load or a copy reads the layer whole.
     #[serde(skip)]
     pub(crate) blooms: flight::BloomCache,
+    /// BELLWING-LIFE: the flower patches held now ([`nesting::ClaimMap`]): rebuilt from the
+    /// holders' own patches at each nesting step and after a load; not saved.
+    #[serde(skip)]
+    pub(crate) claims: nesting::ClaimMap,
     /// The terrain sky visibility of the faces dark-active bodies stand on
     /// ([`Activity::DarkActive`]), keyed by face, and the `terrain_version` it was read
     /// against: pure terrain geometry, so derived and not saved.
@@ -7535,6 +7552,7 @@ impl FaunaCore {
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
+            claims: nesting::ClaimMap::default(),
             arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
@@ -8388,6 +8406,7 @@ impl Fauna {
             anchor: Some(Anchor { host }),
             colony: colony::ColonyStores { pool, ..colony::ColonyStores::default() },
             pigment: Default::default(),
+            nesting: Default::default(),
             // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
             temperament: crate::Temperament::NEUTRAL,
         };
@@ -9356,6 +9375,7 @@ impl live::Apply<'_> {
             anchor: None,
             colony: colony::ColonyStores::default(),
             pigment: Default::default(),
+            nesting: Default::default(),
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own

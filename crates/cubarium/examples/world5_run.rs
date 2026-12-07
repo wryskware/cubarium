@@ -241,6 +241,23 @@ fn eco(sim: &Sim) -> Value {
         "colony": { "alive": count(Founder::Colony), "ate": eaten(Founder::Colony), "larvae_eaten": l.larva.eaten_colony,
             "larvae_standing": av.larvae.count_of(bw), "deaths": deaths(Founder::Colony) },
         "body_tick_share": share,
+        "nesting": nesting(sim),
+    })
+}
+
+/// BELLWING-LIFE's own block: the pairs, lone females and seats, floaters by sex, nests, eggs and
+/// nestlings, the flowering units and the share under a claim, and the nesting books.
+fn nesting(sim: &Sim) -> Value {
+    let (world, flora, fauna) = sim.layers();
+    let bw = Founder::Bellwing;
+    let Some(t) = fauna.config().founder(bw).nest else { return Value::Null };
+    let av = fauna.view();
+    let c = cubarium_voxel_fauna::nesting::census(&world.view(), &flora.view(), av.animals.iter(), bw, &t);
+    let lone_seats = c.lone_females;
+    json!({
+        "census": c, "lone_male_seats_free": lone_seats,
+        "claimed_share": if c.units > 0 { c.units_claimed as f64 / c.units as f64 } else { 0.0 },
+        "books": av.ledger.nesting,
     })
 }
 

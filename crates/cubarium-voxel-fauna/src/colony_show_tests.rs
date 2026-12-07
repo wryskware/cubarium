@@ -80,14 +80,14 @@ fn vaulttree(flora: &mut Flora, world: &World, x: i64, z: u32) -> (Site, u64) {
 }
 
 fn with_colony(f: impl Fn(&mut ColonyTable)) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     f(&mut c.colony);
     c
 }
 
 /// **fixture:** the bellwing's larvae neither die, crowd, nor emerge.
 fn frozen_larvae(c: &mut FaunaConfig) {
-    let mut t = c.founders[BW.index()].larva.expect("the bellwing has a larva table");
+    let mut t = crate::larva::insect_life(&mut c.founders[BW.index()]);
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
     t.period_s = 1.0e9;
@@ -318,7 +318,7 @@ fn bite_world(deter: f64, defend: f64, intent: &str) -> (World, Flora, Fauna, u6
     let wood = flora.config().species(Plant::Vaulttree).wood_max;
     assert!(flora.apply(&world, FloraCommand::Seed { x: 20, z: 8, species: Plant::Vaulttree, wood }));
     let host = LarvaHost::Stand(flora.view().stands[0].id);
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     config.colony.attack_m2_per_h = 0.0;
     config.colony.worker_death_per_s = 0.0;
     config.colony.sap_workers_per_m2 = 0.0;
@@ -620,7 +620,7 @@ fn colony_events_are_never_saved_and_change_no_sim_number() {
 /// without bound, keeps the oldest, or drops the newest.
 #[test]
 fn colony_events_keep_the_newest_cap_oldest_first() {
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let ev = |k: u64| ColonyEvent::Deterred { tick: k / 3, colony: 1, biter: k, factor: 0.5 };
     for k in 0..5 {
         fauna.note_colony_event(ev(k));
