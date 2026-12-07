@@ -23,7 +23,7 @@ from .top import cmd_top
 from .ec2 import fill_label
 from .gpuguard import FAULT_NOTE_H, FAULTS_KEY, HOLD_KEY, IN_USE_KEY, WATCH_KEY, apply_spec, idle_exclusive_reason, moved_note
 from .hosts import RELEASE_FILE, Inventory, charges, group_label, lane, pin_note, read_released, released_indices
-from .preempt import frozen_info, frozen_seconds, operator_end, paused_info
+from .preempt import frozen_info, frozen_seconds, live_of, operator_end, paused_info
 from .store import TERMINAL, Paths, Store, new_id, read_events, spool
 from .stops import rule_labels, validate_rules
 
@@ -161,13 +161,16 @@ def submit_gate(spec, tasks, hosts, cfg):
     - Sizing traps, every job: an l3 task wider than its hosts' groups leave for outside load, a quick
       task beyond the quick lane (labkit/spread.py sizing_refusals).
     - Quick jobs (a caller's own tree by design: `lab quick`, cargo-slot.sh) are otherwise accepted.
+    - A check holding a card for hours (labkit/spread.py card_check_refusals): a whole workspace test suite
+      asking for a card; a cargo-test asking for a card with est_h over [lab] gpu_check_max_h, unless
+      confine = "allow" with a why, or a timing.
     - A task, not of a timing job (`timing`, `same_host`), that only one owned host can run because of
       its spec (`local_only`, a literal cwd or local paths, `hosts`, a named card, a memory or thread
       ask, a hidden window) is refused with the reason and the fix, unless the spec says
       confine = "allow" and why = "<reason>" (then it is accepted and noted).
     - Judged against the host table as labd last saw it, a task only a missing tool keeps on one host
       (`lab bootstrap HOST`) is accepted with a warning."""
-    from .spread import confined, fixes, sizing_refusals
+    from .spread import card_check_refusals, confined, fixes, sizing_refusals
     confine = spec.get("confine")
     if confine is not None and confine not in CONFINE:
         raise SpecError('confine must be "allow" (with why) or "refuse" (the default)')
@@ -182,6 +185,9 @@ def submit_gate(spec, tasks, hosts, cfg):
         raise SpecError("refused: " + "; ".join(refusals))
     if spec.get("quick"):
         return []
+    refusals = card_check_refusals(spec, tasks, cfg)   # a check holding a card for hours (LAB-OVERRUN)
+    if refusals:
+        raise SpecError("refused: " + "; ".join(refusals))
     hard = confined(spec, tasks, hosts, assume=True)   # what the spec itself confines
     if hard:
         text = "; ".join(note for _, _, note in hard)
@@ -403,6 +409,8 @@ def cmd_status(args, paths):
                 by = frozen.get("by") or ["?", "?"]
                 note += f"  FROZEN {fmt_h((now - frozen['at']) / 3600)} by {by[0]}/{by[1]}"
             note += released_note(running_task(store, row, local))
+            marks = live_of(row)
+            note += run_note(run_marks(row, marks if isinstance(marks, dict) else {}, now))
             if spec.get("meta", {}).get("idle_overcommit"):
                 note += "  " + spec["meta"]["idle_overcommit"]
             if spec.get("meta", {}).get("toolchain_note"):
@@ -463,10 +471,10 @@ def cmd_status(args, paths):
 
 def task_rows(store, job, now):
     """A job's tasks for `lab status` (the common interface): {name, state, host, reason, waiting_since,
-    waited_s, stuck_level, confined}, full ids. `waiting_since` and `stuck_level` come from the task row's
+    waited_s, stuck_level, confined, ran_s, overrun_level, idle_s, idle_what, test_failed}, full ids. `waiting_since` and `stuck_level` come from the task row's
     `live` JSON (labd writes them; None until it has). A pending task never has a blank reason: its
     unfinished dependencies, else "no reason recorded"."""
-    rows = store.q("SELECT name, state, host, reason, spec, live FROM tasks WHERE job=? ORDER BY seq", job["id"])
+    rows = store.q("SELECT name, state, host, reason, spec, live, started FROM tasks WHERE job=? ORDER BY seq", job["id"])
     states = {r["name"]: r["state"] for r in rows}
     try:
         note = json.loads(job["spec"] or "{}").get("_confined") or ""
@@ -494,8 +502,38 @@ def task_rows(store, job, now):
                         waiting_since=since,
                         waited_s=round(now - since, 1) if since is not None and row["state"] == "pending" else None,
                         stuck_level=live.get("stuck_level") if isinstance(live.get("stuck_level"), int) else None,
-                        confined=confined))
+                        confined=confined, **run_marks(row, live, now)))
     return out
+
+
+def run_marks(row, live, now):
+    """A running task's run watch (labkit/runwatch.py): ran_s (frozen time left out), overrun_level,
+    idle_s and idle_what (the longest idle streak past a threshold), test_failed; None when not set."""
+    running = row["state"] == "running"
+    started = row["started"] if "started" in row.keys() else None
+    ran = None
+    if running and isinstance(started, (int, float)):
+        ran = round(max(0.0, now - started - frozen_seconds(row, now)), 1)
+    level = live.get("overrun_level")
+    idle, what = None, None
+    for name, entry in sorted((live.get("idle") or {}).items()) if running and isinstance(live.get("idle"), dict) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("since"), (int, float)) and entry.get("level"):
+            if idle is None or now - entry["since"] > idle:
+                idle, what = round(now - entry["since"], 1), name
+    return dict(ran_s=ran, overrun_level=level if running and isinstance(level, int) and level else None,
+                idle_s=idle, idle_what=what, test_failed=live.get("test_failed") or None)
+
+
+def run_note(item):
+    """The `lab status` note for a running task's run watch marks (run_marks), or ''."""
+    note = ""
+    if item["overrun_level"]:
+        note += f"  overrun level {item['overrun_level']}"
+    if item["idle_s"] is not None:
+        note += f"  idle {item['idle_s'] / 60:.0f} min ({item['idle_what']})"
+    if item["test_failed"]:
+        note += f"  test failed: {item['test_failed'][:80]}"
+    return note
 
 
 def status_learner(store, paths):
@@ -953,6 +991,7 @@ def job_final(paths, job_id):
     return dict(row) if row and row["state"] in TERMINAL else None
 
 
+ALARMS = ("stuck", "overrun", "idle", "test-failed")   # `lab wait --job` returns on these (labkit/stuck.py, runwatch.py)
 WAIT_STUCK = 3   # `lab wait --job` exit code for a `stuck` event (0 done, 2 failed/aborted/cancelled, 124 timeout)
 
 
@@ -1002,8 +1041,9 @@ class QuickJobs:
 
 
 def cmd_wait(args, paths):
-    """The one agent waiter: blocks (sleep loop, no busy CPU) until the job ends or gets a `stuck`
-    event (exit 3, unless --ignore-stuck), or until any job ends / needs approval (--any-new)."""
+    """The one agent waiter: blocks (sleep loop, no busy CPU) until the job ends or gets an alarm (ALARMS:
+    `stuck`, `overrun`, `idle`, `test-failed`; exit 3, unless --ignore-stuck), or until any job ends / needs
+    approval (--any-new)."""
     if not args.job and not args.any_new:
         raise SpecError("wait needs --job ID or --any-new")
     job = None
@@ -1027,8 +1067,8 @@ def cmd_wait(args, paths):
                 if record["event"] in TERMINAL:
                     print(json.dumps(record))
                     return 0 if record["event"] == "done" else 2
-                # Only a stuck event written while this waiter runs: a re-run waiter waits for the next level.
-                if record["event"] == "stuck" and not args.ignore_stuck and float(record.get("t") or 0) >= started:
+                # Only an alarm written while this waiter runs: a re-run waiter waits for the next level.
+                if record["event"] in ALARMS and not args.ignore_stuck and float(record.get("t") or 0) >= started:
                     print(json.dumps(record))
                     return WAIT_STUCK
             if args.any_new and not job and record["event"] in WAKE:
@@ -1404,7 +1444,7 @@ def main(argv=None):
     p.add_argument("--job", help="a job id or a unique prefix of one (an unknown id fails at once)")
     p.add_argument("--any-new", action="store_true")
     p.add_argument("--no-quick", action="store_true", help="--any-new: skip quick jobs' events (lab quick, cargo-slot.sh)")
-    p.add_argument("--ignore-stuck", action="store_true", help="--job: wait on through stuck events")
+    p.add_argument("--ignore-stuck", action="store_true", help="--job: wait on through alarms (stuck, overrun, idle, test-failed)")
     p.add_argument("--interval", type=float, default=20)
     p.add_argument("--timeout", type=float)
     p = sub.add_parser("events")

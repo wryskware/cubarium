@@ -785,6 +785,7 @@ IN_USE_SM = 40          # [lab] gpu_in_use_sm: % SM of outside processes on one 
 IN_USE_HOLD_S = 120     # [lab] gpu_in_use_hold_s
 IN_USE_LOCAL_S = 5      # sampling period on a local host
 IN_USE_REMOTE_S = 20    # ... on an ssh host (one ssh call)
+UTIL_IDLE_PCT = 5       # a card's whole utilisation under this is idle (labkit/runwatch.py `idle` events)
 OWNER = "Wrysk"
 
 IN_USE_PROBE = r'''
@@ -849,7 +850,7 @@ def lane_use(sample, host):
             continue
         lane = buses.get(bus_key(cols[1])) or (lanes[0] if len(lanes) == 1 else None)
         if lane:
-            util = float(cols[2]) if cols[2].replace(".", "", 1).isdigit() else 0.0
+            util = float(cols[2]) if cols[2].replace(".", "", 1).isdigit() else None   # "[N/A]": unknown
             by_index[cols[0]] = lane
             by_index.setdefault(("util", lane), util)
     header, use = None, {}
@@ -868,7 +869,7 @@ def lane_use(sample, host):
         lane = by_index.get(cols[0])
         if lane is None or int(cols[1]) in ours:
             continue
-        entry = use.setdefault(lane, dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane), 0.0)))
+        entry = use.setdefault(lane, dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane))))
         number = lambda key: float(row[key]) if row.get(key, "-").replace(".", "", 1).isdigit() else 0.0  # noqa: E731
         sm, mb = number("sm"), number("fb")
         name = " ".join(cols[len(header) - 1:]) or "?"
@@ -877,7 +878,7 @@ def lane_use(sample, host):
         entry["names"][name] = entry["names"].get(name, 0.0) + sm + mb / 1e6
     for lane in set(by_index.values()) - set(use):
         if isinstance(lane, str):
-            use[lane] = dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane), 0.0))
+            use[lane] = dict(sm=0.0, mb=0.0, names={}, util=by_index.get(("util", lane)))
     for entry in use.values():
         entry["sm"] = min(100.0, entry["sm"])
         entry["names"] = [n for n, _ in sorted(entry["names"].items(), key=lambda item: -item[1])][:3]
@@ -1075,13 +1076,22 @@ class GpuGuard:
             old = self.use.get(key, {})
             entry = lanes.get(lane)
             if entry is None:
-                self.use[key] = dict(old, at=at, error=sample.get("error") or "no reading for this card")
+                self.use[key] = dict(old, at=at, error=sample.get("error") or "no reading for this card",
+                                     util_since=None)
                 continue
             busy = entry["sm"] >= threshold
+            # The whole card's utilisation as a streak of readings (labkit/runwatch.py, a running
+            # exclusive holder's idle card): known since `util_since`, last at or over
+            # UTIL_IDLE_PCT at `util_high_at`. An unreadable value ends the streak (unknown is not idle).
+            util = entry.get("util")
+            known = util is not None and old.get("util_since") is not None and not old.get("error")
             self.use[key] = dict(entry, at=at, error=None,
                                  busy_at=at if busy else old.get("busy_at"),
                                  busy=dict(sm=entry["sm"], mb=entry["mb"], names=entry["names"])
-                                 if busy else old.get("busy"))
+                                 if busy else old.get("busy"),
+                                 util_since=(old["util_since"] if known else at) if util is not None else None,
+                                 util_high_at=at if util is not None and util >= UTIL_IDLE_PCT
+                                 else old.get("util_high_at"))
 
     def in_use(self, host_name, lane):
         """Why the card `lane` on `host_name` is in use outside labd now, or None: an outside program

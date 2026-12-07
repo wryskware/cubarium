@@ -346,8 +346,9 @@ class StatusTests(GateCase):
         row = json.loads(out)[0]
         self.assertEqual(row["id"], self.LONG)
         task = row["tasks"][0]
+        # LAB-OVERRUN added a running task's run watch marks (labkit/runwatch.py).
         self.assertEqual(set(task), {"name", "state", "host", "reason", "waiting_since", "waited_s", "stuck_level",
-                                     "confined"})
+                                     "confined", "ran_s", "overrun_level", "idle_s", "idle_what", "test_failed"})
         self.assertEqual((task["name"], task["reason"], task["waiting_since"], task["stuck_level"]),
                          ("run", "host full", since, 0))
         self.assertGreaterEqual(task["waited_s"], 119)

@@ -253,8 +253,26 @@ quick jobs' events (cargo-slot.sh calls were nine in ten of a parent's wake-ups,
 prints whole job ids (never cut), and under `waiting tasks:` every pending task of an unfinished job with
 the time it has waited (`waited 42m`, from labd's wait clock, `live.waiting_since`) and its reason, never
 blank: its unfinished dependencies, else `no reason recorded`. `lab status --json` gives each job a
-`tasks` list: `{name, state, host, reason, waiting_since, waited_s, stuck_level, confined}`
-(`waiting_since` and `stuck_level` are null until labd writes them).
+`tasks` list: `{name, state, host, reason, waiting_since, waited_s, stuck_level, confined, ran_s,
+overrun_level, idle_s, idle_what, test_failed}` (`waiting_since` and `stuck_level` are null until labd
+writes them; the last five belong to a running task).
+
+**A running task gone wrong (LAB-OVERRUN, 2026-12-07).** The owner: "jobs breaking and the agents dont
+bother to check ... its just sitting there broken and consuming slots" (a whole-workspace nextest run held
+the 5090 alone for 1.6 h at 0 %, a test already failed). After each pass labd checks every running task
+(`labkit/runwatch.py`) and writes, once per level and never again after a restart: `overrun` past each of
+`[lab] overrun_factors` (default 2, 5) times its expected time (the learned high bound `lab status` prints,
+else `est_h`), never before `overrun_min_min` (20) minutes; `idle` after each of `idle_after_min` (15, 60)
+minutes of a local task's unit using under `idle_cpu_fraction` (0.05) of one core (`what` "cpu"), or of an
+exclusive holder's card reading under 5 % in every in-use probe reading (`what` "gpu"; no event where labd
+has no figure); `test-failed` the first time a running cargo-test's log shows a failed test. `lab status`
+shows `overrun level N`, `idle N min (gpu)` and `test failed: ...` on the task's line, and `lab wait --job`
+returns exit 3 on each, as on `stuck` (`--ignore-stuck` waits on). An exclusive holder whose card sits idle
+is still joined by shared work (LAB-IDLE, below). `lab submit` refuses a cargo-test or command job that
+runs a whole workspace test suite (`--workspace`/`--all`, or no `-p`) while asking for a card, and a
+cargo-test asking for a card with `est_h` above `[lab] gpu_check_max_h` (1) unless it says
+`confine = "allow"` with a `why` (or is a timing): run the device tests as their own job limited with `-p`
+and `--lib --tests` (scripts/merge-checks/submit.py splits them so) and the rest with no card.
 
 **Idle overcommit (LAB-IDLE, 2026-12-07).** A host with `idle_overcommit = true` lends its measured idle
 threads (cpus less measured busy cores, less tasks launched since the sample, less
