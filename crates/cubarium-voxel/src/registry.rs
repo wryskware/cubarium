@@ -1565,11 +1565,11 @@ pub struct CloudsConfig {
     pub clouds_view: CloudView,
     /// `clear-view`: the clear cone's radius, a share of the picture's half-height.
     pub clouds_clear_share: f32,
-    /// Past the reach the field goes on as a far deck in the sky (flat land ends only: under
-    /// the curve the clouds sink to the horizon); off leaves clear sky past the last volume.
+    /// Past the clouds' reach (the land's full haze distance, `light.horizon_distance_m`: the
+    /// clouds keep no distance of their own) the field goes on as a far deck in the sky (flat
+    /// land ends only: under the curve the clouds sink to the horizon); off leaves clear sky
+    /// past the last volume.
     pub clouds_far: bool,
-    /// How far from the eye the clouds are drawn over the sky, map widths (the larger side).
-    pub clouds_reach: f32,
     pub clouds_weather: CloudWeather,
 }
 
@@ -1589,7 +1589,6 @@ impl Default for CloudsConfig {
             clouds_view: CloudView::default(),
             clouds_clear_share: 0.6,
             clouds_far: true,
-            clouds_reach: 1.5,
             clouds_weather: CloudWeather::default(),
         }
     }
@@ -1625,8 +1624,6 @@ pub fn clouds() -> &'static Registry {
             "clear-view: the clear cone's radius, a share of the picture's half-height"),
         Row::new("render.clouds_far", "bool", Range::fraction(),
             "past the reach the field goes on as a far deck in the sky (flat land ends)"),
-        Row::new("render.clouds_reach", "larger world-widths", Range::nonneg(),
-            "how far from the eye clouds are drawn over the sky"),
         Row::new("render.clouds_weather", "mode (live, clear, patchy, overcast, storm)", Range::any(),
             "live follows the world; the others hold the clouds and sky at a preset (rain stays live)"),
     ], Vec::new(), Vec::new()))

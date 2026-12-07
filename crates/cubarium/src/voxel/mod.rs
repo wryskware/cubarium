@@ -623,10 +623,9 @@ pub struct RenderConfig {
     pub clouds_view: cubarium_voxel::registry::CloudView,
     /// CLOUDS `clear-view`: the clear cone's radius, a share of the picture's half-height.
     pub clouds_clear_share: f32,
-    /// CLOUDS: the field goes on past the reach as a far deck (flat land ends).
+    /// CLOUDS: the field goes on past the reach (the land's full haze distance) as a far deck
+    /// (flat land ends).
     pub clouds_far: bool,
-    /// CLOUDS-R2: how far from the eye clouds are drawn over the sky, map widths.
-    pub clouds_reach: f32,
     /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
     pub clouds_weather: cubarium_voxel::registry::CloudWeather,
     /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
@@ -696,7 +695,6 @@ impl RenderConfig {
             clouds_view: self.clouds_view,
             clouds_clear_share: self.clouds_clear_share,
             clouds_far: self.clouds_far,
-            clouds_reach: self.clouds_reach,
             clouds_weather: self.clouds_weather,
         }
     }
@@ -724,7 +722,6 @@ impl Default for RenderConfig {
             clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
             clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
             clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
-            clouds_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_reach,
             clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
             rock_look: Default::default(),
             rock_strata: Default::default(),

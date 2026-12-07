@@ -7615,6 +7615,5 @@ pub fn clouds_of(render: &crate::voxel::RenderConfig) -> cubarium_gpu::wgpu_back
         },
         clear_share: render.clouds_clear_share,
         far: render.clouds_far,
-        reach: render.clouds_reach,
     }
 }

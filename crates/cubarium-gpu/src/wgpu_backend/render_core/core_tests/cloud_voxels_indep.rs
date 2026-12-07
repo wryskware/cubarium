@@ -254,7 +254,7 @@ mod frames {
     use super::super::*;
     use crate::wgpu_backend::render_core::cloud_cells::CloudGrid;
     use crate::wgpu_backend::render_core::clouds::{CloudLook, CloudView, Clouds, ShadowFrom};
-    use crate::wgpu_backend::render_core::horizon::Horizon;
+    use crate::wgpu_backend::render_core::horizon::{Horizon, LandEnd};
     use crate::wgpu_backend::render_core::Primary;
     use crate::weather::{Look, Weather, WeatherEase};
 
@@ -308,9 +308,15 @@ mod frames {
     }
 
     fn shot(rig: &mut Rig, core: &mut RenderCore, cam: &CoreCamera, look: Look, clouds: Clouds) -> Vec<u8> {
+        shot_under(rig, core, cam, look, clouds, Horizon::TODAY)
+    }
+
+    /// [`shot`] with the land ending as `horizon` says (VIEW-DISTANCE: the clouds' reach is its
+    /// full haze distance).
+    fn shot_under(rig: &mut Rig, core: &mut RenderCore, cam: &CoreCamera, look: Look, clouds: Clouds, horizon: Horizon) -> Vec<u8> {
         rig.r.force_look_for_test(look);
         rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
-        let core_look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, horizon: Horizon::TODAY, ..CoreLook::default() };
+        let core_look = CoreLook { primary: Primary::Ray, aa: Antialias::None, life: false, water: false, clouds, horizon, ..CoreLook::default() };
         core.render(&rig.gpu, &rig.r, &cam.view(SIZE), core_look, SIZE).expect("core frame").0
     }
 
@@ -372,7 +378,7 @@ mod frames {
         let p = rig.r.params();
         let look = noon(&p, 0.6);
         let clouds = Clouds { look: CloudLook::Blocky, base: 8.0, thickness: 24.0, size: 32.0, cell: 8.0, opacity: 0.5, glow: 0.0,
-            shadow: 0.0, view: CloudView::Solid, far: false, reach: 10.0, ..Clouds::SKY };
+            shadow: 0.0, view: CloudView::Solid, far: false, ..Clouds::SKY };
         let still = shot(&mut rig, &mut core, &down(32.0), look, clouds);
         let first = core.cloud_layer.stats;
         assert!(first.faces > 0 && first.laps > 0, "the cells are drawn: {first:?}");
@@ -422,7 +428,7 @@ mod frames {
         // Six layers of 4-voxel cells; each face covers at least 1 - 0.4^0.5 = 0.37 of what
         // is behind it at this opacity, so six cells (seven faces) let through under 0.04.
         let clouds = Clouds { look: CloudLook::Blocky, base: 8.0, thickness: 24.0, size: 32.0, cell: 4.0, opacity: 0.6, glow: 0.0,
-            shadow: 0.0, view: CloudView::Solid, far: false, reach: 10.0, ..Clouds::SKY };
+            shadow: 0.0, view: CloudView::Solid, far: false, ..Clouds::SKY };
         // Storm runs pooled over three covers, per (density class, count): a column's share
         // seen through depends on its density and count only (the opacity is fixed).
         let mut pooled: std::collections::BTreeMap<(u8, usize), (f32, u32)> = Default::default();
@@ -521,7 +527,7 @@ mod frames {
         let cam = down(32.0);
         let px = ground(&cam);
         let clouds = Clouds { look: CloudLook::Blocky, base: 8.0, thickness: 8.0, size: 32.0, cell: 4.0, opacity: 0.5, glow: 0.0,
-            shadow: 0.8, view: CloudView::Off, far: false, reach: 10.0, ..Clouds::SKY };
+            shadow: 0.8, view: CloudView::Off, far: false, ..Clouds::SKY };
         let lit = shot(&mut rig, &mut core, &cam, look, Clouds { shadow: 0.0, ..clouds });
         let mut found = Vec::new();
         for from in [ShadowFrom::Cells, ShadowFrom::Smooth] {
@@ -590,14 +596,17 @@ mod frames {
         let (dusk, dawn) = (at(0.72), at(0.28));
         let cam = CoreCamera { pitch_deg: -10.0, ..CoreCamera::perspective([32.0, 6.0, 32.0], 20.0, 10.0, 35.0, 10.0) };
         let clouds = Clouds { look: CloudLook::Blocky, base: 8.0, thickness: 48.0, size: 32.0, cell: 8.0, opacity: 0.5,
-            shadow: 0.0, view: CloudView::Solid, far: false, reach: 5.0, ..Clouds::SKY };
+            shadow: 0.0, view: CloudView::Solid, far: false, ..Clouds::SKY };
+        // The clouds out to five map widths, as this test was written for (VIEW-DISTANCE: the
+        // reach is the land's full haze distance).
+        let land = Horizon { end: LandEnd::Haze, distance_vox: 5.0 * WORLD.0 as f32, band_vox: 16.0, ..Horizon::TODAY };
         for (name, look) in [("dusk", dusk), ("dawn", dawn)] {
-            let near = shot(&mut rig, &mut core, &cam, look, Clouds { glow: 0.0, glow_reach: 0.5, ..clouds });
-            let far = shot(&mut rig, &mut core, &cam, look, Clouds { glow: 0.0, glow_reach: 31.0, ..clouds });
+            let near = shot_under(&mut rig, &mut core, &cam, look, Clouds { glow: 0.0, glow_reach: 0.5, ..clouds }, land);
+            let far = shot_under(&mut rig, &mut core, &cam, look, Clouds { glow: 0.0, glow_reach: 31.0, ..clouds }, land);
             assert_eq!(differ(&near, &far), 0, "{name}: with no glow the reach changed the picture");
         }
-        let one = shot(&mut rig, &mut core, &cam, dusk, Clouds { glow: 1.0, glow_reach: 1.0, ..clouds });
-        let all = shot(&mut rig, &mut core, &cam, dusk, Clouds { glow: 1.0, glow_reach: 31.0, ..clouds });
+        let one = shot_under(&mut rig, &mut core, &cam, dusk, Clouds { glow: 1.0, glow_reach: 1.0, ..clouds }, land);
+        let all = shot_under(&mut rig, &mut core, &cam, dusk, Clouds { glow: 1.0, glow_reach: 31.0, ..clouds }, land);
         let warm = |p: &[u8]| i32::from(p[0]) - i32::from(p[2]);
         let warmer = one.chunks_exact(4).zip(all.chunks_exact(4)).filter(|(a, b)| warm(b) > warm(a) + 4).count();
         let cooler = one.chunks_exact(4).zip(all.chunks_exact(4)).filter(|(a, b)| warm(b) + 4 < warm(a)).count();

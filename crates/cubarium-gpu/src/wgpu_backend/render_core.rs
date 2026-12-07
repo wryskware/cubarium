@@ -2384,6 +2384,16 @@ impl RenderCore {
         self.torus_depths(look.horizon).1
     }
 
+    /// VIEW-DISTANCE: how far from the eye the clouds are drawn over the sky, ground voxels:
+    /// the land's full haze distance under `look.horizon` (`light.horizon_distance_m`; under
+    /// `today` that mode's torus haze), the same on any map. No margin past it: the layer's
+    /// points are faded by their own ground distance as the land is (the far half of it), so
+    /// cloud and land are gone at the same distance (on World 5 this is 768 voxels, main's 1.5
+    /// map widths, which Wrysk set on 2026-12-07). 0 (no limit) on a ring or with no haze.
+    pub fn cloud_reach(&self, look: &CoreLook) -> f32 {
+        self.haze_full(look)
+    }
+
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
     pub fn haze_lap_counts(&self, view: &CoreView, look: CoreLook, _size: (u32, u32)) -> (usize, usize) {
         let (w, h, d) = self.world_size;
@@ -3930,10 +3940,12 @@ impl RenderCore {
             // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
             let weather = renderer.look();
             let (colour, surface) = atmos_in.unwrap_or(core_views);
-            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds,
+            // VIEW-DISTANCE: the clouds end where the land's haze is full, as everything does.
+            let cloud_reach = self.cloud_reach(&look);
+            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds, cloud_reach,
                 [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
                 self.wrap_z, colour, surface, &self.sky.sky_buffer);
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_inputs, core_views, &params,
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach, cloud_inputs, core_views, &params,
                 look.water, jitter, atmos_in);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.

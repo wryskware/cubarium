@@ -58,3 +58,22 @@ fn cloud_thickness_round_trips_and_every_out_of_range_cell_setting_is_refused_by
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// VIEW-DISTANCE (Wrysk, 2026-12-07: you see a fixed distance before the haze is full, the
+/// clouds included): the clouds keep no reach of their own. A config still naming the old
+/// `clouds_reach` (map widths) is refused, and the error names it; nothing reads it as
+/// something else.
+#[test]
+fn the_old_clouds_reach_setting_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("cloud-reach-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("clouds.toml");
+    for value in ["1.5", "0.0", "2.5"] {
+        std::fs::write(&file, format!("[render]\nclouds = \"blocky\"\nclouds_reach = {value}\n")).unwrap();
+        let err = format!("{:#}", crate::voxel::load_config(&file).expect_err("clouds_reach is no setting"));
+        assert!(err.contains("clouds_reach"), "the error does not name clouds_reach: {err}");
+    }
+    std::fs::write(&file, "[render]\nclouds = \"blocky\"\n").unwrap();
+    crate::voxel::load_config(&file).expect("the same config without it loads");
+    let _ = std::fs::remove_dir_all(&dir);
+}

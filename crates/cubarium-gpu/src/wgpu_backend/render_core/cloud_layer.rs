@@ -387,8 +387,9 @@ impl CloudLayer {
 
     /// Draw the cells' faces through `view` at `size` into this pass's images (cleared first),
     /// for the atmosphere pass that follows; `colour` and `surface` are the atmosphere's own
-    /// inputs, `sky` its block (written this frame). Returns the atmosphere's cloud inputs, or
-    /// `None` when clouds are not drawn as volumes.
+    /// inputs, `sky` its block (written this frame). `reach` is how far from the eye faces are
+    /// drawn, ground voxels (the land's full haze distance; 0 none). Returns the atmosphere's
+    /// cloud inputs, or `None` when clouds are not drawn as volumes.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &mut self,
@@ -399,6 +400,7 @@ impl CloudLayer {
         size: (u32, u32),
         jitter: [f32; 2],
         clouds: &Clouds,
+        reach: f32,
         weather: [f32; 3],
         sun: [f32; 3],
         map: [u32; 3],
@@ -436,7 +438,7 @@ impl CloudLayer {
         // that straddle it).
         let eye = view_eye(view, size);
         let (w, d) = (map[0].max(1) as f32, map[2].max(1) as f32);
-        let reach = clouds.reach.max(0.0) * w.max(d);
+        let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
         let laps_x = (reach / w).ceil() + 1.0;
         let laps_z = if wrap_z { (reach / d).ceil() + 1.0 } else { 0.0 };
         let perspective = view.rays.dir_x.iter().any(|&x| x != 0.0);
