@@ -232,6 +232,12 @@ impl RenderCore {
         self.mesh.as_ref().map_or_else(Default::default, |m| m.vine_meter())
     }
 
+    /// VINE-PREP: a picture that set no vine copies: the meter's last set counts cleared
+    /// (they were the last set's, shown again on every kept picture).
+    pub fn idle_vine_meter(&mut self) {
+        if let Some(m) = &mut self.mesh { m.idle_vine_meter(); }
+    }
+
     /// VINE-VRAM: the set of vine allocations the core holds (`None`: no meshes yet). It
     /// changes whenever they are gone: a new core, new meshes, or [`Self::forget_vines`].
     pub fn vine_epoch(&self) -> Option<u64> {

@@ -1196,6 +1196,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // PRESENTER-LEAN: a settled choice asked again for the same inputs (a still camera on
         // the same world version) keeps the core's vine draws as they are: no scan, no table.
         if self.vine_presenter.keep(self.packer.vine_source.as_ref(), &view, size, lod, limits) {
+            // VINE-PREP: the meter's set counts are this picture's: none.
+            core.idle_vine_meter();
             return None;
         }
         let scope = self.gpu.fault_scope();

@@ -3009,7 +3009,7 @@ impl Shared {
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
-                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
                     "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {

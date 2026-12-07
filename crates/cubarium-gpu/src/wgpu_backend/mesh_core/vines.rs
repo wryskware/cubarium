@@ -940,6 +940,11 @@ impl MeshCore {
         (self.vines.calls(), self.vines.buffers, self.vines.last)
     }
 
+    /// VINE-PREP: no set this picture ([`RenderCore::idle_vine_meter`]).
+    pub(crate) fn idle_vine_meter(&mut self) {
+        self.vines.last = SetCounts::default();
+    }
+
     /// VINE-VRAM: the set of vine allocations this core holds (changes when they are forgotten).
     pub(crate) fn vine_epoch(&self) -> u64 {
         self.vines.epoch

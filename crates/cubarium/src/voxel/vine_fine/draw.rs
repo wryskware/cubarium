@@ -80,6 +80,10 @@ pub struct Counts {
     /// projection; 4: the world version's changes unknown; 5: a cap cut a copy).
     pub admitted: u32,
     pub full: u32,
+    /// VINE-PREP: bakes that arrived this frame, and of them those whose quads are the same
+    /// as the brick-level's mesh they replace (a revision that changed nothing it draws).
+    pub baked: u32,
+    pub same_bakes: u32,
 }
 
 /// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
@@ -319,6 +323,8 @@ pub struct Presenter {
     /// VINE-PREP: where each side's quads start in a key's mesh (meshes grouped by side).
     bounds: FxHashMap<Key, [u32; 7]>,
     ready: FxHashMap<Key, Faces>,
+    /// VINE-PREP: each brick-level's newest bake (its key).
+    latest: FxHashMap<(Cell, u8), Key>,
     /// Packed GPU allocations (some of the mesh sent), and those sent whole.
     allocated: FxHashSet<Key>,
     resident: FxHashSet<Key>,
@@ -456,6 +462,7 @@ impl Presenter {
             self.frames += 1;
             let c = &mut self.counts;
             c.scanned = 0;
+            (c.baked, c.same_bakes) = (0, 0);
             c.admitted = 0;
             c.full = 0;
             c.upload_writes = 0;
@@ -539,6 +546,11 @@ impl Presenter {
             for (k, faces, runs, generation) in w.done.try_iter() {
                 self.received.push(k);
                 if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
+                    self.counts.baked += 1;
+                    if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| *p != k)
+                        && self.ready.get(&prev).is_some_and(|f| **f == *faces) {
+                        self.counts.same_bakes += 1;
+                    }
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
                     if let Some(b) = side_bounds(&faces) { self.bounds.insert(k, b); }
@@ -1228,6 +1240,7 @@ impl Presenter {
         for k in std::mem::take(&mut self.loose) {
             if !self.kept_by.contains_key(&k) {
                 let faces = self.ready.remove(&k);
+                if self.latest.get(&(k.0, k.2)) == Some(&k) { self.latest.remove(&(k.0, k.2)); }
                 self.owners.remove(&k);
                 self.survivors.remove(&k);
                 self.resident.remove(&k);
