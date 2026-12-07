@@ -170,7 +170,7 @@ fn cloud_settings_round_trip_through_the_config_and_bad_values_are_refused() {
     };
     let text = "[render]\nclouds = \"decks\"\nclouds_view = \"clear-view\"\nclouds_shadow_from = \"cells\"\n\
         clouds_weather = \"storm\"\nclouds_base = 12.5\nclouds_thickness = 30.0\nclouds_size = 96.0\nclouds_cell = 6.0\n\
-        clouds_shadow = 0.25\nclouds_clear_share = 0.4\nclouds_far = false\nclouds_reach = 1.5\nclouds_opacity = 0.45\n";
+        clouds_shadow = 0.25\nclouds_clear_share = 0.4\nclouds_far = false\nclouds_reach = 1.5\nclouds_opacity = 0.45\nclouds_glow = 0.6\nclouds_glow_reach = 2.0\n";
     let cfg = load(text).expect("the cloud settings load");
     let r = &cfg.render;
     assert_eq!((r.clouds, r.clouds_view, r.clouds_shadow_from, r.clouds_weather),
@@ -180,7 +180,7 @@ fn cloud_settings_round_trip_through_the_config_and_bad_values_are_refused() {
     // As the renderer gets them.
     let drawn = crate::sink::gpu::voxel::clouds_of(r);
     assert_eq!(drawn, core::Clouds {
-        look: core::CloudLook::Decks, base: 12.5, thickness: 30.0, size: 96.0, cell: 6.0, opacity: 0.45, glow: 0.8, glow_reach: 3.0, shadow: 0.25,
+        look: core::CloudLook::Decks, base: 12.5, thickness: 30.0, size: 96.0, cell: 6.0, opacity: 0.45, glow: 0.6, glow_reach: 2.0, shadow: 0.25,
         shadow_from: core::ShadowFrom::Cells, view: core::CloudView::ClearView, clear_share: 0.4, far: false, reach: 1.5,
     });
     // Written out and read back: the same settings.
