@@ -29,6 +29,16 @@
 //! - `models OUT`: no GPU; every baked model built once as the app builds it: count, bytes and
 //!   build ms by species (`models.txt`).
 //! - `smoke OUT`: `films` for the glowcap and `cost` at 320 x 180, a few frames.
+//! - `fruit OUT`: FINE-PLANTS-4: the bloomcrown's fruit up close through the film's script from
+//!   its flower on, coarse | fine side by side at the same film time, a still at each stage
+//!   (`fruit-NN-<stage>.png`), each side run in real time at 60 fps.
+//! - `handover OUT`: FINE-PLANTS-4: a real-time film at the game's 45-degree camera, 40 world
+//!   voxels across a long patch of the four species (1920 x 1080): it holds, pans along the
+//!   patch (the plants coming into view hand over from their coarse cells, those leaving hand
+//!   back), pulls back to 480 voxels across (every plant hands back) and pushes in again
+//!   (`handover-at-play-distance.mp4`).
+//! - `candle OUT`: FINE-PLANTS-4: a ripe glowcap (its lip lit) up close, fine, two stills at the
+//!   candle's brightest and dimmest of a few seconds (`glowcap-candle-bright.png`, `-dim.png`).
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
@@ -834,10 +844,272 @@ fn stills(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
+// --- FINE-PLANTS-4: the fruit's stages, the hand-over at play distance, the candle ------------
+
+/// Two stills side by side under a header band each (its label, and `stage` under it).
+fn side_by_side(out: &Path, sides: &[(PathBuf, String)], stage: &str, dir: &Path) -> Result<()> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error"]);
+    for (p, _) in sides {
+        cmd.arg("-i").arg(p);
+    }
+    let stage_file = dir.join("stage.txt");
+    std::fs::write(&stage_file, stage)?;
+    let mut graph = String::new();
+    for (i, (_, label)) in sides.iter().enumerate() {
+        let file = dir.join(format!("label-{i}.txt"));
+        std::fs::write(&file, label)?;
+        graph.push_str(&format!(
+            "[{i}:v]pad=iw:ih+{BAND}:0:{BAND}:color=0x0c0a1c,drawtext=fontfile={FONT}:textfile={}:fontcolor=white:fontsize=30:x=20:y=6,drawtext=fontfile={FONT}:textfile={}:fontcolor=0xb8b0ff:fontsize=24:x=20:y=42[c{i}];",
+            file.display(),
+            stage_file.display()
+        ));
+    }
+    graph.push_str(&(0..sides.len()).map(|i| format!("[c{i}]")).collect::<String>());
+    graph.push_str(&format!("hstack=inputs={}[v]", sides.len()));
+    let ok = cmd.args(["-filter_complex", &graph, "-map", "[v]", "-frames:v", "1"]).arg(out).status()?.success();
+    ensure!(ok, "ffmpeg side by side failed");
+    Ok(())
+}
+
+/// The bloomcrown's fruit through the film's script from just before its flower, coarse and
+/// fine, each run in real time; a still of each side at each stage's moments, put side by side.
+fn fruit(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let species = Species::Bloomcrown;
+    let fc = FloraConfig::default();
+    let sc = fc.species(species);
+    let vm = cfg.sim.world.voxel_m;
+    let steps = steps_of(&cfg.render.fine.plants_dir, species)?;
+    let lib = cubarium::voxel::load_models(cfg).context("the plant models")?;
+    let model = lib.plant(species).context("the species' coarse model")?;
+    let script = Script::new(species, steps, &fc, |w| model.pick_sized(sc.crown_height_m_at(w), sc.crown_radius_m_at(w), 0).map_or(0, |p| p.0));
+    let h = (sc.crown_height_m_at(sc.wood_max) / vm) as f32;
+    let side = 48u32;
+    let height = (h.ceil() as u32 + 12).max(24);
+    let s = scene(cfg, (side, height, side), &[(i64::from(side / 2), side / 2, species, sc.wood_max)])?;
+    let base = *s.flora.view().stands.first().context("the seeded stand")?;
+    let ground = base.site.y as f32 + 1.0;
+    // The fruit stands at about four fifths of the plant's height.
+    let focus = [side as f32 / 2.0 + 0.5, ground + 0.8 * h.max(1.0), side as f32 / 2.0 + 0.5];
+    let size = (960u32, 960u32);
+    let view = camera(focus, 6.0, size);
+    // Each stage from the flower on: two moments (part way, and just before it ends).
+    let first = script.stages.iter().position(|st| st.2 == "flower").context("a flower stage")?;
+    let mut shots: Vec<(f64, String)> = Vec::new();
+    for st in &script.stages[first..] {
+        for (k, u) in [0.5f64, 0.95].into_iter().enumerate() {
+            shots.push((st.0 + u * (st.1 - st.0), format!("{} ({})", st.2, if k == 0 { "half way" } else { "at its end" })));
+        }
+    }
+    let t_start = script.stages[first].0 - 1.0;
+    let t_end = shots.last().map_or(t_start, |x| x.0);
+    run.note(format!("fruit: {} stills from {t_start:.1} s to {t_end:.1} s, {size:?} a side, 6 voxels across", shots.len()));
+    let dir = run.out.join("parts-fruit");
+    std::fs::create_dir_all(&dir)?;
+    for fine in [false, true] {
+        let at = |t: f64| vec![scripted(base, &fc, script.at(t))];
+        let k0 = (t_start * HZ).floor() as u64;
+        let mut d = open(&s, &at(t_start), fine)?;
+        d.stage(&s, &at(t_start), k0)?;
+        for i in 0..2000 {
+            d.frame(t_start, &view, size, i == 0)?;
+            if i >= 8 && !d.building() {
+                break;
+            }
+        }
+        d.film0 = Instant::now() - Duration::from_secs_f64(t_start);
+        let mut last_tick = k0;
+        let mut next = 0usize;
+        let mut f = (t_start * f64::from(FPS)).ceil() as usize;
+        while next < shots.len() {
+            let t = f as f64 / f64::from(FPS);
+            let k = (t * HZ).floor() as u64;
+            let mut upload = false;
+            if k != last_tick {
+                d.stage(&s, &at(k as f64 / HZ), k)?;
+                last_tick = k;
+                upload = true;
+            }
+            let mut frame = d.frame(t, &view, size, upload)?;
+            if fine && d.building() {
+                let since = Instant::now();
+                while d.building() && since.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    frame = d.frame(t, &view, size, false)?;
+                }
+                d.film0 += since.elapsed();
+            }
+            while next < shots.len() && t + 0.5 / f64::from(FPS) >= shots[next].0 {
+                png(&dir.join(format!("{}-{next:02}.png", if fine { "fine" } else { "coarse" })), size, &frame.rgba)?;
+                next += 1;
+            }
+            f += 1;
+        }
+        run.note(format!("  {}: done", if fine { "fine" } else { "coarse" }));
+    }
+    for (i, (t, name)) in shots.iter().enumerate() {
+        let slug: String = name.split(' ').next().unwrap_or("stage").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let out = run.out.join(format!("fruit-{i:02}-{slug}-{}.png", if name.contains("half") { "half-way" } else { "end" }));
+        side_by_side(
+            &out,
+            &[(dir.join(format!("coarse-{i:02}.png")), "bloomcrown coarse".into()), (dir.join(format!("fine-{i:02}.png")), "bloomcrown fine".into())],
+            &format!("{name}, film time {t:.2} s"),
+            &dir,
+        )?;
+        run.note(format!("  -> {}", out.display()));
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// A long patch of the four species, sizes spread, every `gap` voxels over `w` x `d` voxels
+/// from (`x0`, `z0`).
+fn patch(fc: &FloraConfig, x0: u32, z0: u32, w: u32, d: u32, gap: usize) -> Vec<(i64, u32, Species, f64)> {
+    let kinds = [Species::Bloomcrown, Species::Umbrellafrond, Species::Siphonreed, Species::Glowcap];
+    let mut seeds = Vec::new();
+    let mut n = 0usize;
+    for z in (z0..z0 + d).step_by(gap) {
+        for x in (x0..x0 + w).step_by(gap) {
+            let sp = kinds[n % kinds.len()];
+            let sc = fc.species(sp);
+            let u = ((n * 7919) % 97) as f64 / 96.0;
+            seeds.push((i64::from(x), z, sp, sc.alive_min * 1.05 * (sc.wood_max / (sc.alive_min * 1.05)).powf(0.5 + 0.5 * u)));
+            n += 1;
+        }
+    }
+    seeds
+}
+
+/// The hand-over at play distance: a real-time film over a long patch at 40 voxels across
+/// (holding, panning along it, pulling back to 480 across and pushing in again).
+fn handover(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let fc = FloraConfig::default();
+    let size = (1920u32, 1080u32);
+    let seeds = patch(&fc, 8, 8, 120, 30, 3);
+    let s = scene(cfg, (256, 32, 256), &seeds)?;
+    let stands: Vec<Stand> = s.flora.view().stands.to_vec();
+    let mut d = open(&s, &stands, true)?;
+    let smooth = |x: f64| x * x * (3.0 - 2.0 * x);
+    // (seconds, focus x, across): a hold, a pan of 60 voxels, a hold, a pull back, a hold, a
+    // push in, a hold.
+    let keys: [(f64, f32, f32); 8] = [(0.0, 30.0, 40.0), (2.0, 30.0, 40.0), (8.0, 90.0, 40.0), (9.0, 90.0, 40.0), (12.0, 90.0, 480.0), (13.5, 90.0, 480.0), (16.5, 70.0, 40.0), (19.0, 70.0, 40.0)];
+    let at = |t: f64| -> (f32, f32) {
+        let i = keys.windows(2).position(|w| t < w[1].0).unwrap_or(keys.len() - 2);
+        let (a, b) = (keys[i], keys[i + 1]);
+        let u = smooth(((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)) as f32;
+        // The zoom eases in log space (a steady feel of pulling back).
+        (a.1 + (b.1 - a.1) * u, (a.2.ln() + (b.2.ln() - a.2.ln()) * u).exp())
+    };
+    let view_at = |t: f64| {
+        let (x, across) = at(t);
+        camera([x + 8.0, 3.0, 23.0], across, size)
+    };
+    let warm = Instant::now();
+    for i in 0..2000 {
+        d.frame(0.0, &view_at(0.0), size, i == 0)?;
+        if i >= 30 && !d.building() {
+            break;
+        }
+    }
+    run.note(format!("handover: {} plants, warm {:.1} s", stands.len(), warm.elapsed().as_secs_f64()));
+    d.film0 = Instant::now();
+    let len = keys[keys.len() - 1].0;
+    let frames = (len * f64::from(FPS)).round() as usize;
+    let dir = run.out.join("parts-handover");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("fine.mkv");
+    let mut pipe = Pipe::new(&path, size)?;
+    let (mut most_fine, mut least_fine, mut waiting_max) = (0usize, usize::MAX, 0usize);
+    for f in 0..frames {
+        let t = f as f64 / f64::from(FPS);
+        let frame = d.frame(t, &view_at(t), size, false)?;
+        if let Some(p) = d.sink.fine_plant_stats() {
+            most_fine = most_fine.max(p.drawn);
+            least_fine = least_fine.min(p.drawn);
+            waiting_max = waiting_max.max(p.waiting);
+        }
+        pipe.put(&frame.rgba)?;
+    }
+    pipe.finish()?;
+    run.note(format!("  drawn fine: {least_fine} to {most_fine} stands; at most {waiting_max} waiting for a model"));
+    let stages: Vec<(f64, f64, String)> = vec![
+        (0.0, 2.0, "holding, 40 voxels across".into()),
+        (2.0, 8.0, "panning 60 voxels along the patch".into()),
+        (8.0, 9.0, "holding".into()),
+        (9.0, 12.0, "pulling back to 480 voxels across (the plants hand back to coarse)".into()),
+        (12.0, 13.5, "holding, 480 across".into()),
+        (13.5, 16.5, "pushing in to 40 across (the plants hand over to fine)".into()),
+        (16.5, 19.0, "holding".into()),
+    ];
+    let out = run.out.join("handover-at-play-distance.mp4");
+    compose(&out, &[(path, "fine plants at play distance, the game's 45-degree camera".into())], &stages, &dir)?;
+    std::fs::remove_dir_all(&dir)?;
+    run.note(format!("  -> {}", out.display()));
+    Ok(())
+}
+
+/// A ripe glowcap (its lip lit) up close, drawn fine: the frames of a few seconds, and the two
+/// whose lit pixels are brightest and dimmest (the candle) kept.
+fn candle(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+    let species = Species::Glowcap;
+    let fc = FloraConfig::default();
+    let sc = fc.species(species);
+    let vm = cfg.sim.world.voxel_m;
+    let h = (sc.crown_height_m_at(sc.wood_max) / vm) as f32;
+    let side = 32u32;
+    let s = scene(cfg, (side, 24, side), &[(i64::from(side / 2), side / 2, species, sc.wood_max)])?;
+    let base = *s.flora.view().stands.first().context("the seeded stand")?;
+    let ripe = scripted(base, &fc, Moment { wood: sc.wood_max, foliage: 1.0, moisture: 1.0, fruit: 1, fill: 1.0 });
+    let ground = base.site.y as f32 + 1.0;
+    let size = (1280u32, 1080u32);
+    let view = camera([side as f32 / 2.0 + 0.5, ground + 0.6 * h.max(1.0), side as f32 / 2.0 + 0.5], 5.0, size);
+    let mut d = open(&s, &[ripe], true)?;
+    for i in 0..2000 {
+        d.frame(0.0, &view, size, i == 0)?;
+        if i >= 30 && !d.building() {
+            break;
+        }
+    }
+    d.film0 = Instant::now();
+    // The lit pixels: those whose brightest channel is past 200 in the first settled frame.
+    let luma = |p: &[u8]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+    let mut lit: Vec<usize> = Vec::new();
+    let (mut best, mut worst): (Option<(f64, f64, Vec<u8>)>, Option<(f64, f64, Vec<u8>)>) = (None, None);
+    let frames = 4 * FPS as usize;
+    for f in 0..frames {
+        let t = 1.0 + f as f64 / f64::from(FPS);
+        let frame = d.frame(t, &view, size, f == 0)?;
+        if f == 0 {
+            lit = frame.rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[0].max(p[1]).max(p[2]) > 200).map(|(i, _)| i).collect();
+            if lit.is_empty() {
+                // Nothing that bright: the brightest half percent of the frame instead.
+                let mut by: Vec<(f64, usize)> = frame.rgba.chunks_exact(4).enumerate().map(|(i, p)| (luma(p), i)).collect();
+                by.sort_by(|a, b| b.0.total_cmp(&a.0));
+                lit = by.iter().take(by.len() / 200).map(|x| x.1).collect();
+                run.note("  candle: no pixel past 200: the brightest half percent taken as the lit ones");
+            }
+        }
+        let mean = lit.iter().map(|&i| luma(&frame.rgba[4 * i..4 * i + 4])).sum::<f64>() / lit.len() as f64;
+        if best.as_ref().is_none_or(|b| mean > b.0) {
+            best = Some((mean, t, frame.rgba.clone()));
+        }
+        if worst.as_ref().is_none_or(|w| mean < w.0) {
+            worst = Some((mean, t, frame.rgba.clone()));
+        }
+    }
+    let (best, worst) = (best.context("frames")?, worst.context("frames")?);
+    for (name, (mean, t, rgba)) in [("bright", &best), ("dim", &worst)] {
+        let path = run.out.join(format!("glowcap-candle-{name}.png"));
+        png(&path, size, rgba)?;
+        run.note(format!("  candle {name}: the lit pixels' mean luma {mean:.1} at {t:.2} s ({} lit pixels) -> {}", lit.len(), path.display()));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
+    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke|fruit|handover|candle OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -888,6 +1160,9 @@ fn main() -> Result<()> {
         "models" => models(&cfg, &mut run)?,
         "quads" => quads(&cfg, &mut run)?,
         "stills" => stills(&cfg, &mut run)?,
+        "fruit" => fruit(&cfg, &mut run)?,
+        "handover" => handover(&cfg, &mut run)?,
+        "candle" => candle(&cfg, &mut run)?,
         "smoke" => {
             film(&cfg, &mut run, Species::Glowcap, (320, 270), true, None)?;
             cost(&cfg, &mut run, (320, 180), true)?;
