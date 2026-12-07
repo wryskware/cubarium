@@ -567,6 +567,7 @@ fn lanternjaw_carrion_throughput_uses_the_configured_fraction_until_breeding_siz
     ph.core.body_max = 4.0;
     ph.gut.mass_exponent = 1.0;
     ph.gut.digestion_s[food.index()] = 10.0;
+    cfg.hatchling_ramp_end_fraction = 1.0; // the ramp runs to breeding size (C's shape)
     for (at_hatch, halfway) in [(0.0, 0.5), (0.4, 0.7)] {
         cfg.hatchling_carrion_throughput_fraction = at_hatch;
         let ph = cfg.founder(f);

@@ -34,7 +34,7 @@ import traceback
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
 from .core import gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, cpu_host_order, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, timing_host_ok,
                     toolchain_note, unprobed_benefit)
 from . import hostos
@@ -44,6 +44,7 @@ from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works,
 from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
+from .kinds.command import FILES_DIR
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
 from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
@@ -247,6 +248,15 @@ class Daemon:
         # Only a Darwin launcher keeps its host awake (hosts.toml caffeinate; Inventory checks the pair).
         extra = dict(caffeinate=host.caffeinate) if choice == "darwin" else {}
         self.launchers[host.name] = LAUNCHERS[choice](transport, python, **extra)
+
+    def remote_poll_interval(self, rows):
+        """How often a remote host's running tasks are polled: [lab] remote_poll_s, or the shorter
+        quick_remote_poll_s while any of them is a quick task (LAB-SLOT, 2026-12-07: a cargo-slot run on
+        eidolon finished in 0.2 s and its caller waited ~25 s more for the 30 s poll)."""
+        interval = float(self.inv.get("remote_poll_s", 30))
+        if any(json.loads(r["spec"] or "{}").get("quick") for r in rows):
+            interval = min(interval, float(self.inv.get("quick_remote_poll_s", 3)))
+        return interval
 
     def _due(self, name, interval):
         now = self.clock()
@@ -1015,7 +1025,7 @@ class Daemon:
             host = self.host(name)
             if host is None or not host.up:
                 continue
-            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.inv.get("remote_poll_s", 30))):
+            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.remote_poll_interval(items))):
                 continue
             launcher = self.launchers[name]
             try:
@@ -1793,11 +1803,14 @@ class Daemon:
                 elif task.meta.get("prebuild"):
                     self.store.update("tasks", key, reason=f"prebuild phase: waiting for {task.meta['prebuild']}")
                 continue
-            # Most free threads first; quick tasks and tasks with local inputs try local hosts first.
-            local_first = prefers_local(task)
-            candidates = sorted(self.hosts(), key=lambda h: (
-                local_first and h.kind != "local",
-                -(h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))))
+            # Tasks with local inputs try local hosts first; CPU-only work tries eidolon first and the
+            # desktop last (labkit/hosts.py cpu_host_order); otherwise most free threads first.
+            free_now = lambda h: (  # noqa: E731
+                h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))
+            candidates = cpu_host_order(task, self.hosts(), free_now, usage)
+            # The order before the policy, for the reserve's "sent to" note: it names a move only
+            # where most-free order would have put the reserve host first.
+            most_free = [h.name for h in sorted(self.hosts(), key=lambda h: -free_now(h))]
             if task.meta.get("prebuild_for"):
                 target = self.store.one("SELECT spec FROM tasks WHERE job=? AND name=?",
                                         row["job"], task.meta["prebuild_for"])
@@ -1883,7 +1896,7 @@ class Daemon:
                                               reserve.running_gpu(h, usage[h.name]),
                                               any(o in l3_waiters for o in waiters[h.name]))
                     if why:
-                        away = (h, why, [c.name for c in candidates])
+                        away = (h, why, most_free if not task.gpu else [c.name for c in candidates])
                         candidates = [c for c in candidates if c.name != h.name] + [h]
             held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name in mobile}
             for host in candidates:
@@ -2613,6 +2626,18 @@ class Daemon:
                 else:
                     transport.put(source, remote)
         port = task.meta.get("portable")
+        if port and host.kind == "local":
+            # LAB_FILES here too (kinds/command.py FILES_DIR): each file of the list form of `files`,
+            # used in place, is linked under the job's folder by its name, where a run elsewhere has it.
+            for source, destination in task.files.items():
+                if not destination.startswith(FILES_DIR + "/"):
+                    continue
+                place = Path(subst(destination))
+                if place.is_symlink() and os.readlink(place) != str(source):
+                    place.unlink()
+                if not place.is_symlink() and not place.exists():
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.symlink_to(source)
         if port and host.kind != "local":
             # A tree job elsewhere (kinds/command.py, labkit/portrun.py): its outputs folder is the
             # remote out, and portrun gets every local path it must rewrite in the job's scripts.

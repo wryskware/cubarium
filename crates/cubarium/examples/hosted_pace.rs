@@ -12,8 +12,8 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4]
-//!     [--mem-csv OUT.csv] [--churn SECONDS]
+//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
+//!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
 //! ```
 //!
 //! VRAM-GROW: `--mem-csv` writes one row a second from the start (the allocator's live bytes,
@@ -60,6 +60,14 @@ struct Args {
     across: f32,
     #[arg(long, default_value_t = 45.0)]
     pitch: f32,
+    /// POSE-FAR: `orbit` (the probe's: `--across` voxels across at `--pitch`) or `game` (the
+    /// app's own opening view: the free camera as the hosted renderer frames a fresh world,
+    /// which the shell's `reset_framing` asks for; `--across` and `--pitch` unused).
+    #[arg(long, default_value = "orbit")]
+    view: String,
+    /// POSE-FAR: then zoom by this factor toward the focus (under 1 moves in), as the wheel.
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f32,
     #[arg(long)]
     vine_fine: Option<String>,
     #[arg(long)]
@@ -85,6 +93,11 @@ struct Args {
     /// a world reload) after the warm-up; 0 = none.
     #[arg(long, default_value_t = 0.0)]
     churn: f64,
+    /// Seconds to wait for the loaded world's first free frame before giving up. Generous: a
+    /// cold shader cache compiles the render core and the hardware sun's pipelines first
+    /// (92 s on the laptop; 110 s of hardware sun compiles alone on a loaded desktop).
+    #[arg(long, default_value_t = 900.0)]
+    first_frame_s: f64,
 }
 
 /// VRAM-GROW: this process's GPU memory as `nvidia-smi` reports it (MiB), sampled once a
@@ -255,6 +268,31 @@ fn sched_delta(a: &std::collections::BTreeMap<String, (f64, f64, usize)>, b: &st
     serde_json::Value::Object(m)
 }
 
+/// PIC-COST: with `CUBARIUM_PACE_PERF=OUT.data`, `perf record` (DWARF call stacks) of the
+/// presenter thread over the measured seconds, so its record and submit can be broken down.
+fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
+    let out = std::env::var_os("CUBARIUM_PACE_PERF")?;
+    let tid = std::fs::read_dir("/proc/self/task").ok()?.flatten().find_map(|t| {
+        let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
+        (name.trim() == "cubarium-hosted").then(|| t.file_name().to_string_lossy().into_owned())
+            .filter(|_| std::fs::read_to_string(t.path().join("status")).unwrap_or_default().lines()
+                .find_map(|l| l.strip_prefix("Cpus_allowed_list:")).is_some_and(|c| c.trim().len() < 12))
+    })?;
+    eprintln!("hosted_pace: perf record of the presenter thread {tid} for {seconds:.0} s");
+    std::process::Command::new("perf")
+        .arg("record")
+        // POSE-PAR: `CUBARIUM_PACE_PERF_ARGS` replaces the sampling flags (`-F 999 -b`: branch
+        // stacks, where DWARF unwinding fails on this binary).
+        .args(std::env::var("CUBARIUM_PACE_PERF_ARGS").map_or_else(
+            |_| vec!["-F".to_owned(), "499".to_owned(), "--call-graph".to_owned(), "dwarf,16384".to_owned()],
+            |a| a.split_whitespace().map(str::to_owned).collect()))
+        .args(["-q", "-t", &tid, "-o"])
+        .arg(out)
+        .args(["--", "sleep", &format!("{seconds:.0}")])
+        .spawn()
+        .ok()
+}
+
 fn load_avg() -> String {
     std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split_whitespace().take(3).collect::<Vec<_>>().join(" ")
 }
@@ -298,25 +336,46 @@ fn main() -> Result<()> {
         while let Some(f) = host.take_frame() {
             frames += u64::from(f.free && !f.rgba.is_empty());
         }
-        ensure!(started.elapsed() < Duration::from_secs(150), "no free frame in 150 s");
+        ensure!(started.elapsed().as_secs_f64() < args.first_frame_s,
+            "no free frame in {} s (--first-frame-s): a cold shader cache's compiles (the render core, the hardware sun) \
+             come first; see the log's \"compiled in\" lines for how far they got", args.first_frame_s);
         std::thread::sleep(Duration::from_millis(8));
     }
     eprintln!("hosted_pace: first free frame at {:.1} s", started.elapsed().as_secs_f64());
     // The 45-degree view, perspective, over the world's middle.
     host.free_set_locked(false);
     host.free_set_perspective(true);
-    if let Some(cur) = host.free_camera() {
+    ensure!(matches!(args.view.as_str(), "orbit" | "game"), "--view: orbit or game");
+    if let Some(cur) = host.free_camera().filter(|_| args.view == "orbit") {
         let want = CoreCamera::framing(cur.focus, cur.yaw_deg, args.pitch, 35.0, args.across, size);
         host.free_orbit(0.0, want.pitch_deg - cur.pitch_deg);
         host.free_zoom(want.zoom / cur.zoom);
+    }
+    if args.zoom != 1.0 {
+        host.free_zoom(args.zoom);
+    }
+    if let Some(c) = host.free_camera() {
+        eprintln!("hosted_pace: camera ({}) focus {:?} yaw {:.1} pitch {:.1} zoom {:.1} {:?}", args.view, c.focus, c.yaw_deg, c.pitch_deg, c.zoom, c.projection);
     }
     host.free_set_pointer(Some((size.0 / 2, size.1 / 2)), 6.0);
     session.console(&format!("speed {}", args.speed));
     if !args.paused {
         session.console("p off");
     }
+    // POSE-DIFF: the warm-up starts once the hardware sun asked for is drawn. The app marches
+    // the sun until its pipelines are compiled (a cold driver cache: 24-50 s each on a loaded
+    // desktop), so without this a cold start's still was the march's picture (and its timing
+    // the compiles') and a warm start's the traced one: 865 pixels of the game view apart.
+    while host.hardware_sun_pending() {
+        check(&host)?;
+        while host.take_frame().is_some() {}
+        ensure!(started.elapsed().as_secs_f64() < args.first_frame_s,
+            "the hardware sun not drawn in {} s (--first-frame-s): see the log's \"compiled in\" lines", args.first_frame_s);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    eprintln!("hosted_pace: the sun as asked from {:.1} s", started.elapsed().as_secs_f64());
     let mut last = Instant::now();
-    let tick_of = |s: &Session| s.status().tick as f64;
+    let tick_of =|s: &Session| s.status().tick as f64;
     let run_until = Instant::now() + Duration::from_secs_f64(args.warm + args.seconds);
     let measure_from = Instant::now() + Duration::from_secs_f64(args.warm);
     let mut lines = Vec::new();
@@ -333,6 +392,7 @@ fn main() -> Result<()> {
     let mut churn_next = measure_from;
     let mut churn_i = 0usize;
     let mut event = String::new();
+    let mut perf: Option<std::process::Child> = None;
     while Instant::now() < run_until {
         check(&host)?;
         let now = Instant::now();
@@ -403,6 +463,7 @@ fn main() -> Result<()> {
                     first = Some((now, stats, tick));
                     threads = sched();
                     threads0 = threads.clone();
+                    perf = perf_presenter(args.seconds);
                 }
                 Some((at, s0, t0)) if (now - *at).as_secs_f64() >= 1.0 => {
                     let mut w = window(s0, &stats, (now - *at).as_secs_f64(), tick - t0);
@@ -417,6 +478,9 @@ fn main() -> Result<()> {
             }
         }
         std::thread::sleep(Duration::from_millis(8));
+    }
+    if let Some(mut p) = perf {
+        let _ = p.wait();
     }
     let (at, s0, t0) = first.expect("measured");
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);

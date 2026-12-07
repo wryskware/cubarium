@@ -333,6 +333,7 @@ fn perception_boundary_and_gut_flow_converge_at_breeding_size() {
     c.hunt.carcass_scan_m = 4.0;
     c.hatchling_carcass_range_fraction = 0.25;
     c.hatchling_carrion_throughput_fraction = 0.5;
+    c.hatchling_ramp_end_fraction = 1.0; // the ramp runs to breeding size (C's shape)
     let meat = Food::Carrion.index();
     let p = &mut c.founders[LJ.index()];
     p.core.body_max = 2.1;

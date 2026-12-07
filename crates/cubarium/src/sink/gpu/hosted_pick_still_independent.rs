@@ -246,3 +246,7 @@ mod vanish;
 // EDITOR-VANISH-TESTS: paused edits against fresh installs; a fade under way at the pause.
 #[path = "hosted_vanish_independent.rs"]
 mod vanish_independent;
+
+// PICK-GROUND: a pick on ground cover (a fine model that follows no figure) is the soil under it.
+#[path = "hosted_pick_ground_tests.rs"]
+mod pick_ground;

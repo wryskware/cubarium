@@ -880,6 +880,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   such a click should answer, since today it answers "sky" for every detailed-pass pixel that belongs
   to no figure, with the options the ground under it / its position only / the cover plant itself):
   "1" (the ground under it). Naming the cover plant itself may follow later as separate work.
+- **The lanternjaw keeps main's laying gap; only its young's growth changes** (2026-12-07). After a
+  25-day World 5 run in which no lanternjaw reached breeding size until day 24, asked whether to bring
+  the unmerged growth branch onto main: "yah merge lanternjaws". The branch's laying gap ("yah 2 days is
+  fine", 12-02) was said when a world day was two hours and the life 12 days; since the ecology series
+  the life is 80 world days and the gap 14, a ratio of 0.175 against the 0.167 chosen then. Offered
+  (1) keep main's 14 days, (2) two of today's days with the 80-day life (about 35 clutches a life),
+  (3) two days and a 12-day life (first breeding takes 8 to 16 days, longer than that life), with (1)
+  recommended: "sure". So the gap and the life stay as main derives them, and the change is that a
+  young lanternjaw's reduced carrion finding and digestion end when it is shed, not at breeding size.
+  A leaning for the lanternjaw's numbers.
 - **Veilhound breeding follows the dry season** (2026-12-02, a leaning, asked while reviewing neon's clock
   package `eco-c2-clocks`, which moved the breeding window onto a fixed 8-hour year unrelated to the Core's dry
   season): "probably after dry season. its roughly the same timeframe?" It is not the same timeframe in that
@@ -1112,6 +1122,16 @@ ambient piece stays a mode.
   everything together to keep a consistent design language."
 - **Plan view layout** (2026-11-23, round 5's first pick): the cyber-native frames, not a side panel or a bottom
   bar. "yeah i really like the cyber-frames". Spec in `design/ui/design-language.md`, Layout notes.
+- **A top bar is always shown with a world; the dev panel shows the tick; a dev switch shows full weather**
+  (2026-12-07, after opening a new world and finding no panels: the colony HUD, which holds the clock,
+  shows only with colonists): "we should at least show like the top right bar with sim speed controls
+  and time of day and other info like seasons etc (to the extent that we have the information). also
+  the dev panel is missign sim tick speed + ms. and we probably want a dev setting to show full
+  season/weather info as opposed to the limited colony \"sensed\" information". A leaning; wording,
+  icons and which facts sit in the bar are still theirs to pick.
+  The game had no speed controls before; offered (1) 1x, 2x, 3x, (2) 1x, 2x, 4x, (3) pause and 1x
+  only, with (1) recommended: "1". No sensed weather exists yet, so by the 12-01 line on seasons the
+  player's bar shows day, time and speed, and season and weather sit behind the dev switch.
 - **Colony HUD** (2026-11-23, a leaning, not a pick): of round 5's edge strips (A), bottom dock (B) and instrument
   corners (C), "i like both B and C and im leaning towards the cyber look but like its definitely a little too
   busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C

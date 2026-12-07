@@ -220,10 +220,44 @@ def lane(task):
 
 
 def prefers_local(task):
-    """Try local hosts first: quick tasks, and tasks whose kind marked local inputs
-    (meta.local_inputs: the command kind sets it when argv names files in the local checkout or
-    home, or the spec gives a literal cwd). Everything else keeps the most-free-threads order."""
-    return bool(task.quick or task.meta.get("local_inputs"))
+    """Try local hosts first: tasks whose kind marked local inputs (meta.local_inputs: the command
+    kind sets it when argv names files in the local checkout or home, or the spec gives a literal cwd),
+    and quick GPU tasks. A quick CPU-only task that may run anywhere follows cpu_host_order (eidolon
+    first; LAB-PORTABLE 2026-12-07)."""
+    return bool(task.meta.get("local_inputs") or task.local_only or (task.quick and task.gpu))
+
+
+def timing_task(task):
+    """A task of a timing job (both phases of a `timing` spec, a timing kind): it measures, so CPU
+    filler keeps off its host where it can (cpu_host_order)."""
+    meta = getattr(task, "meta", None) or {}
+    return bool(meta.get("timing") or meta.get("timing_for") or "timing" in str(meta.get("kind") or ""))
+
+
+def card_rank(host):
+    """0: an owned host with no card for labd's GPU work (eidolon: its 5600 XT is for basic renders
+    only); 1: another host with a card (vesper, wardian) or EC2; 2: a local host (the desktop's cards)."""
+    from .core import basic_lane
+    if host.kind == "local":
+        return 2
+    if host.kind == "ec2" or [lane for lane in host.gpu_names if not basic_lane(lane)]:
+        return 1   # EC2 (only when a spec names it) by free threads beside vesper and wardian
+    return 0
+
+
+def cpu_host_order(task, hosts, free, usage):
+    """The order a task tries hosts in (Daemon.schedule). Wrysk, 2026-12-07: "we really need to
+    prioritize eidolon for any compute that doesnt require gpu so that the desktop gpus stay available
+    with cpu cores". A CPU-only task that may run anywhere tries the hosts without a card first
+    (eidolon), then the other hosts with a card, then the desktop; a host running a timing task comes
+    last of all, so filler never lands beside a measurement while another host has room. Within a
+    rank, most free threads first. A task with local inputs (or a quick GPU task) tries local hosts
+    first, and a GPU task keeps the most-free-threads order (its card decides; labkit/gpuguard.py)."""
+    if prefers_local(task):
+        return sorted(hosts, key=lambda h: (h.kind != "local", -free(h)))
+    if task.gpu:
+        return sorted(hosts, key=lambda h: -free(h))
+    return sorted(hosts, key=lambda h: (usage[h.name].timing > 0, card_rank(h), -free(h)))
 
 
 def quick_timeout_h(task, limit_min):
@@ -242,9 +276,12 @@ class Usage:
     quick: float = 0                 # threads of running quick-lane tasks
     gpu: int = 0                     # GPU slots held (running, frozen or paused GPU tasks)
     gpu_tasks: list = field(default_factory=list)   # [(task, group)] holding them (the GPU lane check)
+    timing: int = 0                  # running tasks of timing jobs (cpu_host_order keeps filler off)
 
     def add(self, task, group, mem=True):
         self._threads(task, group, 1)
+        if mem and timing_task(task):
+            self.timing += 1
         if mem:
             self.mem += task.mem_gb
             if getattr(task, "gpu", False):
@@ -259,6 +296,8 @@ class Usage:
         """Undo `add` for a task projected to have ended: its threads, memory and GPU slot are free."""
         self._threads(task, group, -1)
         self.mem -= task.mem_gb
+        if timing_task(task):
+            self.timing = max(0, self.timing - 1)
         if getattr(task, "gpu", False):
             for index, (held, held_group) in enumerate(self.gpu_tasks):
                 if held == task and held_group == group:
@@ -432,12 +471,21 @@ def local_tools():
     found = []
     if shutil.which("cargo-nextest") or Path("~/.cargo/bin/cargo-nextest").expanduser().exists():
         found.append("nextest")
+    if shutil.which("godot") or shutil.which("godot4"):
+        found.append(toolchain.GODOT_TOOL)
     return tuple(found)
+
+
+# Tools a local host always reports from what it has, even when hosts.toml lists its `tools`: Godot
+# (LAB-PORTABLE 2026-12-07), which the remote probe reports the same way (toolchain.probe_lines).
+DETECTED_TOOLS = frozenset({toolchain.GODOT_TOOL})
 
 
 def host_tools(host):
     if host.tools is not None:
         tools = set(host.tools)
+        if host.kind == "local":
+            tools |= set(local_tools()) & DETECTED_TOOLS
     else:
         tools = set(local_tools()) if host.kind == "local" else set()
     return tools | set(host.probed_tools or ())

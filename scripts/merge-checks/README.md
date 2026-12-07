@@ -11,20 +11,23 @@ another commit than `<sha>^1` when deciding them. Specs and the Godot job's outp
 `runs/merge-checks/<label>/` of the main checkout (label `mc-<sha8>`, or `--name`).
 
 The GPU jobs ask labd for any card (`--gpu auto`, the default; LAB-ANY-GPU 2026-12-06): labd gives each
-the first card that can run it when it starts (`scripts/lab/README.md` "Any card"; the Godot job, which
-builds in a desktop tree, only the desktop's cards). The card that looks open at submit is printed for
+the first card that can run it when it starts (`scripts/lab/README.md` "Any card"). The Godot job is a labd
+tree job (LAB-PORTABLE 2026-12-07): on the desktop it runs in the `--godot-tree` worktree as before, on
+any other host with a card and Godot in labd's unpacked tree of the commit, with the fonts and fine models
+linked in and its outputs mirrored home. Every job is submitted with `confine = "refuse"`: `lab submit`
+refuses one that only one host could run and names why (`scripts/lab/README.md`, One host only). The card that looks open at submit is printed for
 information. `--gpu 5090|5080|3080ti|3070` names a card, which is kept. A render job a VRAM watchdog stopped resumes with `lab revive <id>`: only
 the tests that had not passed run again, on whichever card is open.
 
 | job | what it covers | where it runs | expected |
 |---|---|---|---|
-| `-suite` | every workspace crate's lib, bin and integration tests (`--workspace`, so a new crate is in without an edit) except `cubarium-gpu`, `cubarium-water-gpu` and `cubarium-godot`, and except the device-opening tests (the `gpu` group's filter in `.config/nextest.toml`, negated) | CPU; desktop or eidolon (labd places it) | ~10-20 min |
+| `-suite` | every workspace crate's lib, bin and integration tests (`--workspace`, so a new crate is in without an edit) except `cubarium-gpu`, `cubarium-water-gpu` and `cubarium-godot`, and except the device-opening tests (the `gpu` group's filter in `.config/nextest.toml`, negated) | CPU; eidolon first, then vesper or wardian, the desktop last (labd places it) | ~10-20 min |
 | `-ws` | `cargo check --workspace --all-targets` (examples, benches and tests type-check) | CPU; either host | ~5 min |
 | `-rtx` | `cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets` | CPU; either host | ~5 min |
 | `-release` | `cargo check --workspace --release --lib --bins --examples`: type-checks with `debug_assertions` off, so a `#[cfg(debug_assertions)]` item that release code still names (inside `debug_assert!`) fails, as do release-only warnings | CPU; either host | ~10 min cold |
-| `-godot` | the app's extension built at the commit in a dedicated worktree (CPU prebuild), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | desktop, RTX 5090 lane, shared (4 GB) | ~15-25 min |
-| `-render` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit | desktop, RTX 5090 lane, shared (4 GB); only when a renderer path changed | ~20-30 min |
-| `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | desktop, RTX 5090 lane, shared (4 GB); only when a water path changed | ~5-10 min |
+| `-godot` | the app's extension built at the commit (the desktop's dedicated worktree, or labd's tree of the commit elsewhere), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | any card on a host with Godot, shared (4 GB VRAM, 10 GB) | ~15-25 min |
+| `-render` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit | any card, shared (4 GB VRAM, 10 GB); only when a renderer path changed | ~20-30 min |
+| `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | any card, shared (4 GB VRAM, 6 GB); only when a water path changed | ~5-10 min |
 
 The renderer paths are the app and renderer crates, `cubarium-session`, `cubarium-water-gpu`,
 `cubarium-voxel` (the world they draw from), `.config/nextest.toml` and the Cargo files; the

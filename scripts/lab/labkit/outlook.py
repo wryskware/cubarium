@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import math
 
 from .core import gpu_lane
-from .hosts import Usage, could_ever_fit, decode_group, fits, prefers_local
+from .hosts import Usage, could_ever_fit, cpu_host_order, decode_group, fits
 
 
 def hours_label(hours):
@@ -179,8 +179,8 @@ def project(work, hosts, completed=(), holds=()):
                 continue
             prior = task.meta.get('timing_for') or task.meta.get('prebuild')
             pinned = locations.get((item.key[0], prior)) if prior else None
-            candidates = sorted(hosts.values(), key=lambda h: (
-                prefers_local(task) and h.kind != 'local', -(h.usable - usage[h.name].threads), h.name))
+            candidates = cpu_host_order(task, sorted(hosts.values(), key=lambda h: h.name),
+                                        lambda h: h.usable - usage[h.name].threads, usage)
             for host in candidates:
                 if prior and host.name != pinned:
                     continue

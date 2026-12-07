@@ -2101,7 +2101,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (6765 rows)
+**`fauna.*`** (6766 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8866,6 +8866,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.parasite_tissue_yield` | 0.6 | fraction retained | [0, 1] |  | - | placeholder | host meal incorporated by the rider; the remainder is egested |
 | `fauna.hatchling_carcass_range_fraction` | 0.15 | fraction of scan radius | [0, 1] |  | - | placeholder | lanternjaw carcass detection at hatch, rising with structure to adult range |
 | `fauna.hatchling_carrion_throughput_fraction` | 0.25 | fraction of gut throughput | [0, 1] |  | - | placeholder | lanternjaw meat digestion at hatch, rising with structure to ordinary size-adjusted throughput |
+| `fauna.hatchling_ramp_end_fraction` | 0.09 | fraction of lineage body_max | [0, 1] | 0.05–0.35 | N | placeholder | ECO-LJ-GROW: lanternjaw structure at which the two hatchling fractions reach the adult's, clamped to breeding size (1: C's ramp to breeding size) |
 | `fauna.hatch_quest` | true | switch | [0, 1] |  | N | decision | LJ-QUEST: an egg that hatches with no host in contact hatches anyway and looks for one by LJ-HOSTSWITCH's rule, then lives free (false: it stays in the bank) |
 | `fauna.lineage_body_ceiling` | 2500 | bodies | [0, inf) |  | N | decision | COMPUTE GUARD, not ecology: living bodies a lineage may hold before breeding is refused and logged (0 off) |
 | `fauna.route_clearance_m` | 0.0 | m | [0, inf) |  | N | placeholder | ROUTE-WALK: slack added to the adult footprint radius where the live route graph judges a body stands and steps (0: the bare disc the motor walks with) |

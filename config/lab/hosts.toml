@@ -9,6 +9,7 @@ tick_s = 2            # daemon loop period
 progress_s = 60       # kind progress cadence and liveness checks
 probe_s = 300         # remote host probes (reachability, load, L3 groups, linger)
 remote_poll_s = 30    # remote task polls
+quick_remote_poll_s = 3 # ... while a host runs a quick task (cargo-slot.sh runs elsewhere; LAB-SLOT)
 quick_timeout_min = 15 # quick tasks (quick = true, `lab quick`) are killed past this; a larger timeout_h is capped
 # Preemption (design/lab-daemon.md, Preemption): a job with preempt = true freezes running tasks of
 # strictly lower priority while its short tasks run.
@@ -134,7 +135,7 @@ reserve_cpus = 0
 idle = true
 external_load = true        # other eidolon jobs are respected via its busy CPU (probe sample)
 launcher = "auto"
-root = "~/cubarium-train/lab"   # labd writes only here
+root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 12-07)
 python = "python3"
 speed = 1.0
 enabled = true
@@ -198,7 +199,7 @@ reserve_cpus = 0
 idle = true
 external_load = true
 launcher = "auto"           # setsid until linger is enabled there
-root = "~/cubarium-train/lab"   # labd writes only here
+root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 12-07)
 python = "python3"
 speed = 1.0
 enabled = true
