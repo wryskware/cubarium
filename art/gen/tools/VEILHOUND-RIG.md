@@ -4,8 +4,8 @@ From the worktree root, give the tool the model directory and a run directory.
 Set TMPDIR to an existing scratch directory. The model input stays read-only.
 
 ```sh
-export TMPDIR=/build/scratch/VEILHOUND-RIG
-MODEL=/build/scratch/VEILHOUND-MODEL/round-3
+export TMPDIR=/build/scratch/veilhound-rig   # make it first
+MODEL=/home/wrysk/wryskware/cubarium/art/gen/runs/veilhound-model-2026-12-07/round-5
 RUN=/home/wrysk/wryskware/cubarium/art/gen/runs/veilhound-rig-2026-12-06
 tool=art/gen/tools/veilhound_rig.py
 timeout 270 uv run "$tool" "$MODEL" "$RUN"
