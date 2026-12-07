@@ -1313,8 +1313,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.fine_plant_model = None;
             self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
-            // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
-            // they were, said once, rather than failing the frame.
+            // lacks (tracked game files under assets/, so only a broken checkout) leave the
+            // animals as they were, said once, rather than failing the frame.
             let mut models = match crate::voxel::fine::load_plant(&self.fine_config, self.fine_emission, self.fine_voxel_m)
                 .and_then(|m| m.context("fine models"))
             {

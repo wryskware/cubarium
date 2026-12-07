@@ -742,8 +742,8 @@ mod tests {
         assert_eq!([0, 1, 2].map(|a| hi[a] - lo[a]), sim, "{name}: the world-voxel level is the sim's body");
     }
 
-    /// SIZE-TRUE on the littershredder's own rig (not in git: run with the rig at
-    /// `<root>/art/gen/runs/shredder-rig-2026-11-27/rig`, `<root>` the checkout or
+    /// SIZE-TRUE on the littershredder's own rig (tracked at
+    /// `<root>/assets/fine-rigs/littershredder`, `<root>` the checkout or
     /// `CUBARIUM_RIG_ROOT`): its fine body is the sim adult's 0.375 m, 3 world voxels long, at
     /// every level, the world-voxel level 3 x 1 x 1 (before: 4 long there), centred on its
     /// coarse model (cells x -1.5..1.5 round the anchor); every claw at rest meets the ground
@@ -752,7 +752,6 @@ mod tests {
     /// (up 0.016 world voxels, the entry before SHREDDER-SIZE) is not that height: it lets the
     /// walk's planted claw sink 1.2 to 2.2 mm, printed here, not held.
     #[test]
-    #[ignore = "needs the littershredder's rig folder (art/gen/runs, not in git)"]
     fn the_littershredders_fine_body_is_the_sims_size_at_every_level_and_stands_on_its_claws() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::littershredder());
@@ -796,23 +795,21 @@ mod tests {
         }
     }
 
-    /// SIZE-TRUE on the frondgrazer's own rig (not in git, as above, at
-    /// `art/gen/runs/frondgrazer-rig-2026-10-24/rig`): the sim adult's 0.75 m, 6 world voxels
+    /// SIZE-TRUE on the frondgrazer's own rig (tracked, as above, at
+    /// `assets/fine-rigs/frondgrazer`): the sim adult's 0.75 m, 6 world voxels
     /// long, at every level, the world-voxel level 6 x 3 x 3 (before: 6 x 5 x 4).
     #[test]
-    #[ignore = "needs the frondgrazer's rig folder (art/gen/runs, not in git)"]
     fn the_frondgrazers_fine_body_is_the_sims_size_at_every_level() {
         assert_true_size("frondgrazer", real_rig(super::super::FineRig::frondgrazer()), [6.0, 3.0, 3.0]);
     }
 
-    /// BELLWING-LOOK on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`
-    /// writes it to `<root>/art/gen/runs/bellwing-rig-2026-12-06/rig`): with no pigment its lip
+    /// BELLWING-LOOK on the bellwing's own rig (made by `art/gen/tools/bellwing_rig.py`,
+    /// installed at `<root>/assets/fine-rigs/bellwing`): with no pigment its lip
     /// is the picked cyan (#40F6FF, cobalt-cyan), full bloomcrown pigment draws it magenta
     /// (#FF19CE, mix-cobalt-magenta-lip) and full lanternberry pigment amber (#FFB341, "amber
     /// 2a"); the bell's crown and middle (#2C2693, #2F34B7, #2A4BD1) are the same at every
     /// pigment; both clips and seven levels load.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwings_lip_follows_its_pigment_and_its_bell_stays_cobalt() {
         let entry = real_rig(super::super::FineRig::bellwing());
         let l = super::load_rig("bellwing", &entry, 0.125).expect("the rig loads");
@@ -878,7 +875,7 @@ mod tests {
         a.iter().zip(b).flat_map(|(x, y)| (0..3).flat_map(move |r| (0..4).map(move |c| (x[r][c] - y[r][c]).abs()))).fold(0.0, f32::max)
     }
 
-    /// BELLWING-PERCH on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`):
+    /// BELLWING-PERCH on the bellwing's own rig (`assets/fine-rigs/bellwing`):
     /// - `hover` landed is the hovering pose, still, the bell standing well clear of what it
     ///   is perched on (on its siphon);
     /// - `folded` and `idle` landed set the bell's lip on it (within a fine voxel, nothing
@@ -892,7 +889,6 @@ mod tests {
     ///   the same;
     /// - a flying bellwing's rows are the same, frame for frame, under all three.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwings_landed_looks_settle_fold_and_drift_and_leave_flight_alone() {
         use super::super::BellwingPerch as P;
         let fine = 1.0 / 64.0;
@@ -951,7 +947,6 @@ mod tests {
     /// times even; the short fades between the beat and the fold's ends add the rest), and
     /// that is a small part of the way.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwing_lands_and_takes_off_without_a_jump() {
         use super::super::BellwingPerch as P;
         for perch in [P::Folded, P::Idle] {
@@ -1129,7 +1124,6 @@ mod tests {
     /// counts for the record (per level voxels, faces and device bytes; the skin's bytes; bone
     /// rows a frame a hound), beside the littershredder's.
     #[test]
-    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
     fn the_veilhounds_rigs_load_and_their_counts() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());
@@ -1192,7 +1186,7 @@ mod tests {
     /// printed; at the finest level a planted clip's lowest point is within a fine voxel of the
     /// ground in every frame.
     #[test]
-    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    #[ignore = "slow (about 19 s): every frame of every planted clip; run with --run-ignored all"]
     fn the_veilhounds_feet_against_the_ground() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());

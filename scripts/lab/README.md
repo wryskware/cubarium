@@ -457,7 +457,8 @@ another host's card; the template is `templates/capture-job.toml` (tests + captu
   uploaded with it.
 - `files`: what it reads outside the tree (saves, configs), staged to the host.
 - `tree_files`: what the tree needs that the source archive and git leave out; by default the voxel
-  textures and the fine models under `art/gen/runs` (`PORTABLE_TREE_FILES`, `[lab] tree_files`).
+  textures (`PORTABLE_TREE_FILES`, `[lab] tree_files`). The fine models, rigs and building models are
+  tracked under `assets/`, so the commit carries them.
 - `home` (optional): a CPU-only step on the desktop after the run's outputs are home, for sheets and
   films (PIL is not on the other hosts). It takes the job's `done_marker`.
 On the desktop the run is the spec as written, in `tree`. Elsewhere labd ships the commit's source

@@ -30,7 +30,7 @@ cards too!!! stop depending on local files! we can copy them!"): a job that name
     outputs = "/build/scratch/CLOUDS"           # where it writes; a run elsewhere comes home here
     files = ["/build/scratch/HORIZON/world5"]   # what it reads outside the tree (saves, configs)
     tree_files = [...]   # ignored or archive-excluded files the tree needs (default: the voxel
-                         # textures and the fine models, PORTABLE_TREE_FILES)
+                         # textures, PORTABLE_TREE_FILES)
     home = ["bash", "/build/scratch/CLOUDS/sheet.sh"]   # optional: CPU-only, on the desktop, after
                          # the run's outputs are home (sheets, films: tools every host need not have)
     gpu = true           vram_gb = 6
@@ -64,12 +64,10 @@ FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only",
           "needs", "gpu_fallback", "outputs")
 WINDOWED = ("window",)
 # What a capture needs in its tree that the source archive (kinds/build.py SOURCE_EXCLUDES) or git
-# leaves out: the voxel textures (crates/cubarium/src/voxel/mod.rs textures_dir) and the fine models in
-# the main checkout's ignored art/gen/runs (crates/cubarium-voxel/src/registry.rs models_dir and the
-# rigs' dir, crates/cubarium/src/voxel/buildings.rs). [lab] tree_files overrides; a job's own too.
-PORTABLE_TREE_FILES = ("assets/voxel-textures", "art/gen/runs/fine-voxel-2026-10-23/models",
-                       "art/gen/runs/frondgrazer-rig-2026-10-24/rig", "art/gen/runs/shredder-rig-2026-11-27/rig",
-                       "art/gen/runs/building-models/models")
+# leaves out: the voxel textures (crates/cubarium/src/voxel/mod.rs textures_dir). The fine models, the
+# rigs and the building models are tracked game files under assets/ (ASSETS-HOME, 2026-12-07), so the
+# commit carries them. [lab] tree_files overrides; a job's own too.
+PORTABLE_TREE_FILES = ("assets/voxel-textures",)
 SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".toml")
 LOCAL_PATH = re.compile(r"(?<![\w.~-])(/(?:build|home)/[^\s'\"`;|&<>()$,\]]+)")
 SYSTEM_ROOTS = ("/usr", "/bin", "/etc", "/dev", "/proc", "/opt", "/lib")
