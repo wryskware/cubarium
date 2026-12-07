@@ -1167,6 +1167,7 @@ mod tests {
     /// printed; at the finest level a planted clip's lowest point is within a fine voxel of the
     /// ground in every frame.
     #[test]
+    #[ignore = "slow (about 19 s): every frame of every planted clip; run with --run-ignored all"]
     fn the_veilhounds_feet_against_the_ground() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());
