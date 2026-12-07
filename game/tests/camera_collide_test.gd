@@ -125,7 +125,11 @@ func run() -> void:
 	view._gui_input(press)
 	await until(func(): return settled(r), 15.0)
 	var c: Dictionary = r.free_camera()
-	check(is_equal_approx(float(c.pitch), 5.0), "the drag asked the lowest tilt (%.2f)" % float(c.pitch))
+	# HORIZON (c06616992): the lowest tilt is `[light] camera_pitch_min_deg` (5 before), read
+	# from the renderer rather than pinned.
+	var lowest = r.render_option("light.camera_pitch_min_deg")
+	check(lowest != null and is_equal_approx(float(c.pitch), float(lowest)),
+		"the drag asked the lowest tilt (%.2f; [light] camera_pitch_min_deg %s)" % [float(c.pitch), str(lowest)])
 	check(absf(float(c.drawn_pitch) - float(c.pitch)) < 0.01, "the drawn camera keeps the asked tilt")
 	eye = drawn_eye(c)
 	# The low eye stands back from the column by its distance; the ground it must clear is only

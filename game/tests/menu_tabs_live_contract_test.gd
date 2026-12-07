@@ -163,12 +163,9 @@ func filled_bars(chart: NeonBarChart) -> int:
 
 func test_hud_opens_and_follows_the_requested_colonist() -> void:
 	var before := failures
-	var animals = session.query("animals", null)
-	var landing: Dictionary = {}
-	for body in animals:
-		if body["species"] == "frondgrazer":
-			landing = body
-			break
+	# Animals arrive by capacity (09076d528), so none may be founded yet: the fixture introduces
+	# its own frondgrazer through the console's `g X Z` and lands the colonists where it stands.
+	var landing: Dictionary = await introduce_grazer()
 	if landing.is_empty():
 		check(false, "fixture has a grazer to identify a landable surface")
 		verdict(before, "HUD opens on the requested colonist and Follow tracks that colonist")
@@ -197,6 +194,22 @@ func test_hud_opens_and_follows_the_requested_colonist() -> void:
 			and col._follow.disabled and "no colonist picked" in col._doing.text.to_lower(),
 			"HUD can open Colonists with no worker selected")
 	verdict(before, "HUD opens on the requested colonist and Follow tracks that colonist")
+
+
+## A frondgrazer the fixture introduced with the console's `g X Z` (the first of a few columns
+## across the terrarium that takes one), as its `animals` row; {} when none took.
+func introduce_grazer() -> Dictionary:
+	var known := {}
+	for body in session.query("animals", null):
+		known[int(body["id"])] = true
+	for column in [[128, 24], [64, 24], [192, 24], [32, 12], [224, 36]]:
+		session.command("g %d %d" % column)
+		for i in 30:
+			await create_timer(0.1).timeout
+			for body in session.query("animals", null):
+				if body["species"] == "frondgrazer" and not known.has(int(body["id"])):
+					return body
+	return {}
 
 
 func finish(setup_error := "") -> void:
