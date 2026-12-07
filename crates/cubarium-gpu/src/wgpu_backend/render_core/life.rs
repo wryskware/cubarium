@@ -1405,9 +1405,12 @@ impl Life {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let fine_none = [0u32, 1, 2].map(|_| gpu.buffer(&wgpu::BufferDescriptor {
+        // The plant pass's fine bindings (40 faces, 41 entries, 42 palette) when no fine pass
+        // draws: each one element of its shader type, sized from the fine pass's own entry so a
+        // grown entry never outgrows it (FINE-PLANTS-5: 256 bytes broke at the 320-byte entry).
+        let fine_none = [8, super::fine::ENTRY_BYTES, 32].map(|size| gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core plant fine (none)"),
-            size: 256,
+            size,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         }));

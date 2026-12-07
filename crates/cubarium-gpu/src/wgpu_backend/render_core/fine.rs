@@ -279,7 +279,7 @@ pub struct FinePick {
     pub ndc: [f32; 2],
 }
 
-const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
+pub(super) const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;

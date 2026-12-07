@@ -1112,3 +1112,14 @@ fn a_swaying_crown_reveals_clean_sky_between_its_extrema_on_a_stopped_camera() {
     assert!(worst <= 1, "sway left {worst} colour levels on newly exposed sky");
     audit.rig.no_errors();
 }
+
+/// FINE-PLANTS-5: with no fine pass the plant pass binds its stand-in fine buffers, and they
+/// must hold one whole entry of the shader's type, however large a grown entry grows.
+#[test]
+fn a_plant_frame_with_no_fine_instances_draws_cleanly() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 8, 10]), 0.0)]);
+    let picture = audit.frame(&perspective([20.5, 8.5, 10.5], 40.0, -31.0, 5.0));
+    audit.rig.no_errors();
+    assert!(picture.picked(0), "the coarse plant draws");
+}
