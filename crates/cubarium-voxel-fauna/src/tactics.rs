@@ -379,6 +379,12 @@ pub struct Tactics {
     /// it holds back, under `border_cross_reserve` of its cap) ends it early. 0: it may come
     /// straight back. A placeholder. Seconds.
     pub yield_keep_off_s: f64,
+    /// **VH-POINTS, a hound keeps off more than one rival** (the parent's rule on Wrysk's
+    /// standing go, 2026-12-07): the most yield records it holds at once ([`Meeting::kept`]),
+    /// each kept off as [`Tactics::yield_keep_off_s`] says and ending by its own clock; a new
+    /// yield with this many held drops the oldest. Read as at least 1 and at most
+    /// [`KEEP_OFF_CAP`] (1: the latest yield only, as before). A placeholder. Records.
+    pub keep_off_max: u32,
     /// **BONDS-CARRIER, packmates feed a carrier** (Wrysk 2026-12-04: "packmates should feed
     /// the carrier"; [`crate::pack::provision`]): a grown packmate carrying a litter at the den
     /// that is hungry ([`crate::pack::hungry`]) takes from a giver home there by the paths,
@@ -399,7 +405,8 @@ pub struct Tactics {
     /// another pack marked fresh ([`crate::pack::foreign_to`]) turns back and patrols elsewhere
     /// while its reserve, less what it holds back ([`crate::step::hunger`]), is at or above this
     /// share of its cap; under it, it crosses. 0: it never crosses; 1: it crosses unless its
-    /// reserve is full. Fraction.
+    /// reserve is full. VH-POINTS: a walk to its pack's howl or cue keeps off the same way
+    /// ([`call_walk_keeps_off`]), except toward its own den or dependent young. Fraction.
     pub border_cross_reserve: f64,
     /// **BONDS-ODOUR, lean parents cut grown young off kills** (Wrysk 2026-12-06, decided:
     /// "in lean times parents cut their grown young off kills"; [`lean_warning`]): a parent at
@@ -580,6 +587,9 @@ impl Tactics {
         // BONDS-RIVAL-MEAT3 (a placeholder): a minute, long enough that the winner of a carcass
         // gets a real feed before a hungry loser tries again, not so long that it gives the meat up.
         yield_keep_off_s: 60.0,
+        // VH-POINTS (a placeholder): a hound seldom loses to more than a few hounds inside one
+        // keep-off minute; four covers a neighbouring pack's grown members.
+        keep_off_max: 4,
         // BONDS-CARRIER: packmates feed a hungry carrier at the den.
         feed_carrier: true,
         // BONDS-GORGE (placeholder): a day's awake basal upkeep is about 1.4 of a grown
@@ -769,13 +779,86 @@ pub struct Meeting {
     /// with it again. Kept when the meeting ends; cleared once that record is gone. By name; a
     /// save without it reads none.
     pub ran_off: Option<u64>,
+    /// **VH-POINTS, its earlier yield records** (the parent's rule on Wrysk's standing go,
+    /// 2026-12-07: a hound keeps off more than one rival): the ones it yielded to before the
+    /// latest ([`Meeting::keep_off`], [`Meeting::keep_off_seen`]), newest first, each kept off as
+    /// the latest is and ending by its own `yield_keep_off_s`; all end at its real need. With
+    /// [`Tactics::keep_off_max`] records held, a new yield drops the oldest. Kept when the
+    /// meeting ends. By name; a save without it reads none (the latest record is the field it
+    /// always was).
+    pub keep_off_earlier: [Option<KeepOff>; KEEP_OFF_CAP - 1],
+    /// **VH-POINTS, a chase it won** (the parent's rule on Wrysk's standing go, 2026-12-07: a
+    /// catch inside a chase does not re-open the assessment): it has chased the other in this
+    /// meeting and the other yielded to it in it ([`yielded_in`]). From then on it does not yield
+    /// in this meeting: a catch goes to the fight, and the chase ends where it ends. By name; a
+    /// save without it reads false.
+    pub chase_won: bool,
+}
+
+/// **VH-POINTS, the most yield records a hound holds** ([`Tactics::keep_off_max`] is read up
+/// to this): the latest in [`Meeting::keep_off`], the rest in [`Meeting::keep_off_earlier`].
+pub const KEEP_OFF_CAP: usize = 8;
+
+/// **VH-POINTS, one yield record** ([`Meeting::keep_off_earlier`]): the one it yielded to, the
+/// tick it yielded, and where it last sensed that one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeepOff {
+    pub rival: u64,
+    pub at: u64,
+    pub seen: [f64; 2],
 }
 
 impl Meeting {
-    /// The meeting over: no rival, no phase; what it keeps of the yield ([`Meeting::keep_off`])
-    /// carried.
+    /// The meeting over: no rival, no phase; what it keeps of its yields ([`Meeting::keep_off`],
+    /// [`Meeting::keep_off_earlier`]) carried.
     pub fn over(self) -> Meeting {
-        Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, ran_off: self.ran_off, ..Meeting::default() }
+        Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, keep_off_earlier: self.keep_off_earlier, ran_off: self.ran_off, ..Meeting::default() }
+    }
+
+    /// **VH-POINTS:** its yield records, newest first (the latest, then the earlier ones), packed
+    /// to the front.
+    pub fn kept(&self) -> [Option<KeepOff>; KEEP_OFF_CAP] {
+        let latest = self.keep_off.map(|(rival, at)| KeepOff { rival, at, seen: self.keep_off_seen });
+        let mut out = [None; KEEP_OFF_CAP];
+        for (slot, k) in out.iter_mut().zip(latest.into_iter().chain(self.keep_off_earlier.iter().flatten().copied())) {
+            *slot = Some(k);
+        }
+        out
+    }
+
+    /// **VH-POINTS:** the yield records `recs`, newest first, as its own (past [`KEEP_OFF_CAP`]
+    /// dropped): the first in [`Meeting::keep_off`], the rest in [`Meeting::keep_off_earlier`].
+    pub fn set_kept(&mut self, recs: impl IntoIterator<Item = KeepOff>) {
+        let mut all = [None; KEEP_OFF_CAP];
+        for (slot, k) in all.iter_mut().zip(recs) {
+            *slot = Some(k);
+        }
+        self.keep_off = all[0].map(|k| (k.rival, k.at));
+        self.keep_off_seen = all[0].map_or([0.0; 2], |k| k.seen);
+        self.keep_off_earlier.copy_from_slice(&all[1..]);
+    }
+
+    /// **VH-POINTS:** a yield to `k.rival` recorded, newest: a record it held of that one
+    /// goes; with `max` records (at least 1, at most [`KEEP_OFF_CAP`]) the oldest goes.
+    pub fn record_yield(&mut self, k: KeepOff, max: u32) {
+        let max = (max as usize).clamp(1, KEEP_OFF_CAP);
+        let old = self.kept();
+        self.set_kept(std::iter::once(k).chain(old.into_iter().flatten().filter(|o| o.rival != k.rival)).take(max));
+    }
+
+    /// **VH-POINTS:** its yield record of body `other`, if it holds one.
+    pub fn kept_record(&self, other: u64) -> Option<KeepOff> {
+        self.kept().into_iter().flatten().find(|k| k.rival == other)
+    }
+
+    /// **VH-POINTS:** body `other`, a record of which it holds, sensed at `at`.
+    fn saw_kept(&mut self, other: u64, at: [f64; 2]) {
+        let mut recs = self.kept();
+        if let Some(k) = recs.iter_mut().flatten().find(|k| k.rival == other) {
+            k.seen = at;
+            self.set_kept(recs.into_iter().flatten());
+        }
     }
 
     /// Whether this hound is in a contest with body `other`: every meeting is one (it
@@ -2638,7 +2721,9 @@ pub(crate) fn tactic(
             // BONDS-BATCH2: no carcass in reach that it knows, a regroup howl of its own pack
             // (a packmate's feast call, [`remember_howl`]) heard within `howl_keep_s` from inside
             // the ring, farther than `follow_m`: it walks there, where its scan finds the meal.
-            if sites.is_empty() && tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && in_ring(mem.howl[0], mem.howl[1]) && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+            if sites.is_empty() && tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && in_ring(mem.howl[0], mem.howl[1]) && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m
+                // VH-POINTS: the walk keeps off foreign ground ([`call_walk_keeps_off`]).
+                && !call_walk_keeps_off(fauna, view, &a, &tac, &pk, den, (mem.howl[0], mem.howl[1])) {
                 label(fauna, id, "feed", Subject::None);
                 return Some(walk_to(fauna, view, founder, &a, &geometry, &h, &pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0));
             }
@@ -3049,8 +3134,9 @@ fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: 
 ///   ([`yield_home`]) at its
 ///   sprint while it senses the other; with the other out of its senses (turned away), on at
 ///   a walk until `meet_m` from where it last sensed it. Not while it stood in the chase at its
-///   last step (BONDS-RIVAL-MEAT3: the other has broken off; it assesses again when the chase
-///   ends, or at a catch).
+///   last step (BONDS-RIVAL-MEAT3: the other has broken off), and never again in a meeting it
+///   won by a chase (VH-POINTS, [`Meeting::chase_won`]: it chased the other and the other
+///   yielded to it in this meeting; a catch goes to the fight, not to a new assessment).
 /// - **A draw** (BONDS-RIVAL-MEAT3): the second of the two to yield in one meeting (the other's
 ///   yield record names it, [`Meeting::keep_off`]) writes no loss and turns both rival slots
 ///   neutral, never absent ([`crate::bonds::on_draw`]).
@@ -3061,11 +3147,12 @@ fn warned_off(fauna: &mut crate::live::Cx<'_>, i: usize, tac: &Tactics, lost_s: 
 ///   it ([`Meeting::keep_off_seen`], BONDS-RIVAL-LAND); its real need (`border_cross_reserve`)
 ///   ends it. Within the body length beyond `meet_m` it stands facing the other only when it is
 ///   not already leaving (BONDS-RIVAL-END: turning to face a chaser there, it had to turn
-///   straight back when the chaser crossed `meet_m`). It is from that one only (BONDS-THIRD):
-///   it steers the hound only when no meeting has a claim. A meeting it holds with another
-///   hound, or one it would open with another hound within `meet_m`, comes first; the opener
-///   never picks the one its record names, and a meeting step does not walk it toward that one
-///   within a body length beyond `meet_m` of it ([`step_off_kept`]).
+///   straight back when the chaser crossed `meet_m`). It is from the ones it yielded to only
+///   (BONDS-THIRD), up to `keep_off_max` of them, each by its own clock (VH-POINTS,
+///   [`Meeting::kept`]): it steers the hound only when no meeting has a claim. A meeting it
+///   holds with another hound, or one it would open with another hound within `meet_m`, comes
+///   first; the opener never picks one its records name, and a meeting step does not walk it
+///   toward one within a body length beyond `meet_m` of it ([`step_off_kept`]).
 /// - **Run off** (BONDS-RIVAL-END): a hound that has chased and whose chase is over, with the
 ///   other seen turned away or keeping off it by its own yield record, ends its meeting (a
 ///   rival it beat when seen turned away), and opens none with that one again while it keeps
@@ -3163,11 +3250,25 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // `yield_keep_off_s` of the yield, its real need not on it), and the one it names when sensed
     // within a body length beyond `meet_m` of it and not the hound the step is about
     // ([`step_off_kept`]: a meeting with another hound may not walk it in toward that one).
+    // VH-POINTS (the parent's rule on Wrysk's standing go, 2026-12-07: a hound keeps off more
+    // than one rival): each yield record it holds ([`Meeting::kept`]) binds by its own clock, all
+    // of them until its real need; per record the same as the one record before.
     let stocked = 1.0 - crate::step::hunger(&a, &fauna.config.founder(founder).core);
-    let keep_live = mem.meet.keep_off.filter(|&(_, at)| (now.saturating_sub(at) as f64 * DT) < tac.yield_keep_off_s && stocked >= tac.border_cross_reserve);
-    let near_kept = |other: u64| keep_live.filter(|&(k, _)| k != other).and_then(|(k, _)| opp.iter().find(|(d, t, ..)| t.id == k && *d <= tac.meet_m + len)).map(|&(_, t, ..)| t);
-    if let Some((_, t, ..)) = keep_live.and_then(|(k, _)| opp.iter().find(|(_, t, ..)| t.id == k)) {
-        mem.meet.keep_off_seen = [t.x, t.z];
+    let mut keep_live = [None; KEEP_OFF_CAP];
+    for (slot, k) in keep_live.iter_mut().zip(mem.meet.kept().into_iter().flatten().filter(|k| (now.saturating_sub(k.at) as f64 * DT) < tac.yield_keep_off_s && stocked >= tac.border_cross_reserve)) {
+        *slot = Some(k);
+    }
+    let near_kept = |other: u64| {
+        let mut near = [None; KEEP_OFF_CAP];
+        for (slot, t) in near.iter_mut().zip(keep_live.iter().flatten().filter(|k| k.rival != other).filter_map(|k| opp.iter().find(|(d, t, ..)| t.id == k.rival && *d <= tac.meet_m + len)).map(|&(_, t, ..)| t)) {
+            *slot = Some(t);
+        }
+        near
+    };
+    for k in keep_live.iter().flatten() {
+        if let Some((_, t, ..)) = opp.iter().find(|(_, t, ..)| t.id == k.rival) {
+            mem.meet.saw_kept(t.id, [t.x, t.z]);
+        }
     }
     // The meeting it holds goes on while the other is within `meet_m`, or it chases it.
     let from_chase = gap(a.pose.x, a.pose.z, mem.meet.chase_from[0], mem.meet.chase_from[1], ring).2;
@@ -3181,11 +3282,11 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv))
             && gap(a.pose.x, a.pose.z, mem.meet.seen[0], mem.meet.seen[1], ring).2 <= tac.meet_m =>
         {
-            let kept = mem.meet.rival.and_then(near_kept);
+            let kept = mem.meet.rival.map_or([None; KEEP_OFF_CAP], near_kept);
             fauna.side.hounds.insert(id, mem);
             drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
             let act = yield_home(fauna, i, view, pk, h, geometry, den, mem.meet.seen, 1.0);
-            return Some(step_off_kept(&a, act, kept, ring));
+            return Some(step_off_kept(&a, act, &kept, ring));
         }
         // BONDS-RIVAL (Wrysk 2026-12-06: "the meeting goes on until one side yields"): not
         // yielded, the other out of its senses (not sensed at all; one sensed beyond `meet_m`
@@ -3232,20 +3333,32 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             // steps keep it from walking in toward that one ([`step_off_kept`]). Before it, a hound in
             // the band beyond its winner's `meet_m` stood facing it and never met a third hound
             // 3 m off.
-            let mut keep_step: Option<Option<Track>> = None;
+            // VH-POINTS: per record as above; the records that no longer bind go (each by its own
+            // clock, all at its real need). Of several that steer it, one sensed within the body
+            // length beyond `meet_m` comes first (the nearest), else one out of its senses still
+            // within `meet_m` of where it last sensed it (the nearest such point).
+            let mut keep_step: Option<Result<Track, [f64; 2]>> = None;
             if mem.meet.keep_off.is_some() {
-                if keep_live.is_none() {
-                    mem.meet.keep_off = None;
-                    mem.meet.keep_off_seen = [0.0; 2];
-                } else {
-                    let rv = mem.meet.keep_off.map(|(k, _)| k);
-                    let sensed = opp.iter().find(|(_, t, ..)| Some(t.id) == rv).copied();
-                    if let Some((_, t, ..)) = sensed.filter(|(d, ..)| *d <= tac.meet_m + len) {
-                        keep_step = Some(Some(t));
-                    } else if sensed.is_none() && gap(a.pose.x, a.pose.z, mem.meet.keep_off_seen[0], mem.meet.keep_off_seen[1], ring).2 <= tac.meet_m {
-                        keep_step = Some(None);
+                // Its records as they stand now (the seen points updated above), live ones only.
+                let now_kept = mem.meet.kept();
+                mem.meet.set_kept(now_kept.into_iter().flatten().filter(|k| keep_live.iter().flatten().any(|l| l.rival == k.rival)));
+                let (mut band, mut lost): (Option<(f64, Track)>, Option<(f64, [f64; 2])>) = (None, None);
+                for k in mem.meet.kept().into_iter().flatten() {
+                    match opp.iter().find(|(_, t, ..)| t.id == k.rival) {
+                        Some(&(d, t, ..)) => {
+                            if d <= tac.meet_m + len && band.is_none_or(|(b, _)| d < b) {
+                                band = Some((d, t));
+                            }
+                        }
+                        None => {
+                            let g = gap(a.pose.x, a.pose.z, k.seen[0], k.seen[1], ring).2;
+                            if g <= tac.meet_m && lost.is_none_or(|(b, _)| g < b) {
+                                lost = Some((g, k.seen));
+                            }
+                        }
                     }
                 }
+                keep_step = band.map(|(_, t)| Ok(t)).or(lost.map(|(_, p)| Err(p)));
             }
             // BONDS-RIVAL-END: not again with the one its last meeting ended on while that one
             // keeps off it by its own yield record ([`Meeting::ran_off`]): it has yielded and been
@@ -3261,11 +3374,11 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             // tie), not the one its last meeting ran off, not the one its own yield record keeps
             // it off.
             let settled = mem.meet.ran_off;
-            let kept = mem.meet.keep_off.map(|(k, _)| k);
-            let Some(&(d, t, ..)) = opp.iter().find(|(d, t, ..)| *d <= tac.meet_m && settled != Some(t.id) && kept != Some(t.id)) else {
+            let kept = mem.meet.kept();
+            let Some(&(d, t, ..)) = opp.iter().find(|(d, t, ..)| *d <= tac.meet_m && settled != Some(t.id) && !kept.iter().flatten().any(|k| k.rival == t.id)) else {
                 match keep_step {
-                    // Within a body length beyond `meet_m` of the one it keeps off.
-                    Some(Some(t)) => {
+                    // Within a body length beyond `meet_m` of one it keeps off.
+                    Some(Ok(t)) => {
                         fauna.side.hounds.insert(id, mem);
                         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
                         // BONDS-RIVAL-END (the hesitation): within the body length beyond
@@ -3284,10 +3397,10 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                         return Some(face_point(&a, t.x, t.z, ring, 0.0));
                     }
                     // Out of its senses, still within `meet_m` of where it last sensed it.
-                    Some(None) => {
+                    Some(Err(seen)) => {
                         fauna.side.hounds.insert(id, mem);
                         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
-                        return Some(yield_home(fauna, i, view, pk, h, geometry, None, mem.meet.keep_off_seen, 1.0));
+                        return Some(yield_home(fauna, i, view, pk, h, geometry, None, seen, 1.0));
                     }
                     None => {}
                 }
@@ -3303,9 +3416,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     };
     mem.meet.seen = [t.x, t.z];
     mem.meet.seen_tick = t.tick;
-    if mem.meet.keep_off.is_some_and(|(k, _)| k == t.id) {
-        mem.meet.keep_off_seen = [t.x, t.z];
-    }
+    mem.meet.saw_kept(t.id, [t.x, t.z]);
     {
         let (dx, dz, dd) = gap(a.pose.x, a.pose.z, t.x, t.z, ring);
         mem.meet.away = t.modes & SIGHT != 0 && dd > 1e-9 && angle_between(t.heading, dx.atan2(dz)) < tac.flee_deg.to_radians();
@@ -3345,13 +3456,23 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
     // back and forth with it).
     // BONDS-RIVAL-MEAT3 (the parent's rule on Wrysk's standing go, 2026-12-06): a hound that
     // stood in the chase at its last step does not yield: the other has broken off, and its
-    // assessment waits until the chase ends (a catch, the fight inside the chase, assesses).
+    // assessment waits until the chase ends (VH-POINTS: in a meeting it won by a chase, not
+    // even then, nor at a catch).
     let chasing_now = mem.meet.phase == MeetPhase::Chase;
-    if mem.meet.phase == MeetPhase::Yield || (!chasing_now && resolve < tac.yield_ratio * other) {
+    // VH-POINTS (the parent's rule on Wrysk's standing go, 2026-12-07: a catch inside a chase
+    // does not re-open the assessment): one that has chased the other in this meeting, the other
+    // having yielded to it in it ([`yielded_in`]), has won it ([`Meeting::chase_won`]): it does
+    // not assess again until the meeting is over. A catch goes to the fight below, and the chase
+    // ends where it ends (the run-off, or the other past `meet_m` out of the chase). Before it,
+    // the chaser's fight at a catch put it back to the resolve sum, and a chase could end with
+    // the winner yielding to the one it ran down.
+    if mem.meet.chased && !mem.meet.chase_won && yielded_in(&memory(fauna, t.id).meet, id, mem.meet.since) {
+        mem.meet.chase_won = true;
+    }
+    if mem.meet.phase == MeetPhase::Yield || (!chasing_now && !mem.meet.chase_won && resolve < tac.yield_ratio * other) {
         if mem.meet.phase != MeetPhase::Yield {
             mem.meet.phase = MeetPhase::Yield;
-            mem.meet.keep_off = Some((t.id, now));
-            mem.meet.keep_off_seen = [t.x, t.z];
+            mem.meet.record_yield(KeepOff { rival: t.id, at: now, seen: [t.x, t.z] }, tac.keep_off_max);
             // BONDS-RIVAL-MEAT3, a draw (the parent's rule on Wrysk's standing go,
             // 2026-12-06: when both sides of one meeting yield, neither holds the other as a
             // rival it lost to or beat from it): the other has yielded to it in this meeting
@@ -3363,8 +3484,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
             // neutral, a fresh neutral one where it has none ([`crate::bonds::on_draw`]).
             // Otherwise it writes the other as a rival it lost to (the other's win is written
             // when this yielded meeting ends one-sided: [`yielded_meeting_over`]).
-            let om = memory(fauna, t.id).meet;
-            let drew = om.keep_off.is_some_and(|(o, at)| o == id && (at >= mem.meet.since || (om.rival == Some(id) && om.phase == MeetPhase::Yield)));
+            let drew = yielded_in(&memory(fauna, t.id).meet, id, mem.meet.since);
             if drew {
                 crate::bonds::on_draw(&mut fauna.side.bonds, &r, now, id, t.id);
                 fauna.ledger_mut().meeting_draws += 1;
@@ -3381,7 +3501,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         // slower (`wound_slow`) and may be.
         let top = crate::gait::sprint_forward(&fauna.config, founder);
         let act = yield_home(fauna, i, view, pk, h, geometry, den, [t.x, t.z], top);
-        return Some(step_off_kept(&a, act, kept, ring));
+        return Some(step_off_kept(&a, act, &kept, ring));
     }
     let shown = now.saturating_sub(mem.meet.since) as f64 * DT >= tac.display_s;
     // The chase (BONDS-RESOLVE-FINISH: "the winner chases anywhere up to `chase_max_m` and
@@ -3425,7 +3545,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         fauna.side.hounds.insert(id, mem);
         drop_hunt(fauna, i, crate::ChaseEnd::Trespass);
         let act = close_in(fauna, view, founder, &a, &t, geometry, h, pk, ring).unwrap_or_else(|| go_to(&a, t.x, t.z, ring, 0.0, 0.0));
-        return Some(step_off_kept(&a, act, kept, ring));
+        return Some(step_off_kept(&a, act, &kept, ring));
     }
     // Chase, out of touch, while it lasts: through a catch it goes on; once it stood again
     // (the limit reached) it is over for this meeting.
@@ -3444,7 +3564,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
                 Actions { forward: act.forward * top, ..act }
             }
         };
-        return Some(step_off_kept(&a, act, kept, ring));
+        return Some(step_off_kept(&a, act, &kept, ring));
     }
     // Display: stand facing it; a regroup howl as it starts.
     mem.meet.phase = MeetPhase::Display;
@@ -3476,22 +3596,34 @@ fn yielded_meeting_over(fauna: &mut crate::live::Cx<'_>, id: u64, m: &Meeting, r
     }
 }
 
-/// **A meeting step kept clear of the one its yield record names** (BONDS-THIRD): body `a`, in
-/// a meeting with another hound, sensing `kept` (the one it yielded to) within a body length
-/// beyond `meet_m` of it, does not step toward it (its heading with a component toward it): it
-/// stands there and turns as the step turns. Any other step goes on as it is.
-fn step_off_kept(a: &Animal, act: Actions, kept: Option<Track>, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Actions {
-    let Some(k) = kept else { return act };
-    let (dx, dz, dd) = gap(a.pose.x, a.pose.z, k.x, k.z, ring);
-    if act.forward > 0.0 && dd > 1e-9 && angle_between(a.pose.heading_rad, dx.atan2(dz)) < FRAC_PI_2 { Actions { forward: 0.0, ..act } } else { act }
+/// **A meeting step kept clear of the ones its yield records name** (BONDS-THIRD; VH-POINTS:
+/// each record as the one before): body `a`, in a meeting with another hound, sensing any of
+/// `kept` (ones it yielded to) within a body length beyond `meet_m` of it, does not step toward
+/// it (its heading with a component toward it): it stands there and turns as the step turns. Any
+/// other step goes on as it is.
+fn step_off_kept(a: &Animal, act: Actions, kept: &[Option<Track>], ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Actions {
+    let ring = ring.into();
+    let toward = |k: &Track| {
+        let (dx, dz, dd) = gap(a.pose.x, a.pose.z, k.x, k.z, ring);
+        dd > 1e-9 && angle_between(a.pose.heading_rad, dx.atan2(dz)) < FRAC_PI_2
+    };
+    if act.forward > 0.0 && kept.iter().flatten().any(toward) { Actions { forward: 0.0, ..act } } else { act }
 }
 
-/// **Whether body `other` keeps off body `id`** (BONDS-RIVAL-END; [`Meeting::keep_off`]): its
-/// own yield record names `id` and is within `yield_keep_off_s` of the yield (its need clears
-/// the record early, on its own step). Read off the other's tactical memory on the serial lane,
-/// as the draw reads it ([`meeting`]).
+/// **Whether body `other` keeps off body `id`** (BONDS-RIVAL-END; [`Meeting::kept`]): one of
+/// its own yield records names `id` and is within `yield_keep_off_s` of that yield (its need
+/// clears the records early, on its own step). Read off the other's tactical memory on the
+/// serial lane, as the draw reads it ([`meeting`]).
 fn keeps_off_from(fauna: &(impl crate::live::AsSee + ?Sized), other: u64, id: u64, now: u64, tac: &Tactics) -> bool {
-    memory(fauna, other).meet.keep_off.is_some_and(|(k, at)| k == id && (now.saturating_sub(at) as f64 * DT) < tac.yield_keep_off_s)
+    memory(fauna, other).meet.kept_record(id).is_some_and(|k| (now.saturating_sub(k.at) as f64 * DT) < tac.yield_keep_off_s)
+}
+
+/// **Whether meeting `om` (another hound's) has yielded to body `id` in the meeting `id` holds
+/// since tick `since`** (BONDS-RIVAL-MEAT3, the draw's reading; VH-POINTS, [`Meeting::chase_won`]):
+/// a yield record of `om`'s names `id`, made at or after `since`, or while `om` still stands at
+/// its yield against `id` (its meeting may have begun a tick before this one's).
+fn yielded_in(om: &Meeting, id: u64, since: u64) -> bool {
+    om.kept_record(id).is_some_and(|k| k.at >= since || (om.rival == Some(id) && om.phase == MeetPhase::Yield))
 }
 
 /// **Whether grown hound `b` is old** (BONDS-RESOLVE, [`Tactics::old_age`]): its age at or
@@ -3819,7 +3951,8 @@ fn lie_up(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac: 
     let ring = view.config.wrap_m();
     let mem = memory(fauna, a.id);
     if let Some(founder) = a.founder.filter(|_| a.eating && tac.heed_howl && mem.howl_tick > 0) {
-        if now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+        // VH-POINTS: the walk keeps off foreign ground ([`call_walk_keeps_off`]).
+        if now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m && !call_walk_keeps_off(fauna, view, &a, tac, pk, den, (mem.howl[0], mem.howl[1])) {
             label(fauna, a.id, "search", Subject::None);
             return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
         }
@@ -4206,19 +4339,21 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
             teach(fauna, a.id, "search", "search", Subject::None, call);
         }
     }
+    // VH-POINTS (the parent's rule on Wrysk's standing go, 2026-12-07): a walk to its pack's cue
+    // or howl keeps off foreign ground as its patrol does ([`call_walk_keeps_off`]); kept off, it
+    // goes on below (on foreign ground, home). Before it, these calls took it across.
     if tac.heed_cue {
         if let Some(r) = cue_heard(fauna, a.id, phys.calls.keep_s) {
-            if gap(a.pose.x, a.pose.z, r.x, r.z, ring).2 > tac.follow_m {
+            if gap(a.pose.x, a.pose.z, r.x, r.z, ring).2 > tac.follow_m && !call_walk_keeps_off(fauna, view, &a, tac, pk, den, (r.x, r.z)) {
                 return walk_to(fauna, view, founder, &a, geometry, h, pk, (r.x, r.z), a.site.y, 1.0, tac.follow_m, 0.0);
             }
         }
     }
-    if tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m {
+    if tac.heed_howl && mem.howl_tick > 0 && now.saturating_sub(mem.howl_tick) as f64 * DT <= tac.howl_keep_s && gap(a.pose.x, a.pose.z, mem.howl[0], mem.howl[1], ring).2 > tac.follow_m && !call_walk_keeps_off(fauna, view, &a, tac, pk, den, (mem.howl[0], mem.howl[1])) {
         return walk_to(fauna, view, founder, &a, geometry, h, pk, (mem.howl[0], mem.howl[1]), a.site.y, 1.0, tac.follow_m, 0.0);
     }
     // BONDS-BATCH2 (Wrysk 2026-12-05, "1, keep off unless in real need like wolves do"): on
     // foreign ground, not in real need, it turns back home and patrols elsewhere ([`keeps_off`]).
-    // Its pack's calls above still take it across.
     if keeps_off(fauna, view, &a, tac, den) {
         let until = now + cubarium_voxel::ticks_at_least_one(fauna.config.hunt.fruitless_memory_s);
         let m = &mut fauna.animals[i].hunt;
@@ -4292,6 +4427,41 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
 pub(crate) fn keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, den: Site) -> bool {
     let see = fauna.see();
     minds_borders(&see, view, a, tac, den) && crate::pack::foreign_to(&see, a, a.site, view)
+}
+
+/// **VH-POINTS, whether hound `a` keeps off a walk to a pack call heard at `to`** (a regroup
+/// howl or a hunt cue; the parent's rule on Wrysk's standing go, 2026-12-07: walks to a howl or
+/// cue respect foreign ground, as its other walks do). The patrol's keep-off, read for this
+/// walk: a hound that minds borders ([`minds_borders`]: not in real need, its den's face not
+/// foreign) keeps off when the ground it stands on is foreign ([`keeps_off`]) or the place it
+/// would walk to is ([`crate::pack::foreign_at`], as the patrol's choice of place reads it,
+/// `crate::hunt::choose_patch`). Never toward its own den (`to` within `den_radius_m` of the
+/// centre of `den`) or its own dependent young (one it senses within `follow_m` of `to`).
+/// Read off the frozen layer and its own body, bonds and percept.
+#[allow(clippy::too_many_arguments)]
+fn call_walk_keeps_off(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, tac: &Tactics, pk: &Pack, den: Site, to: (f64, f64)) -> bool {
+    let see = fauna.see();
+    let ring = view.config.wrap_m();
+    let (dcx, dcz) = centre(den, view.config.voxel_m);
+    if gap(to.0, to.1, dcx, dcz, ring).2 <= pk.den_radius_m {
+        return false;
+    }
+    if !minds_borders(&see, view, a, tac, den) {
+        return false;
+    }
+    let young_there = a.founder.zip(crate::bonds::Rules::of_body(&see.config, a)).is_some_and(|(f, r)| {
+        let lost = see.config.founder(f).intent.subject_lost_s;
+        let bonds = see.side.bonds().get(&a.id);
+        see.percept(a.id).is_some_and(|p| {
+            p.tracks().iter().any(|t| {
+                t.known
+                    && age_s(t, see.tick) <= lost
+                    && gap(t.x, t.z, to.0, to.1, ring).2 <= tac.follow_m
+                    && bonds.and_then(|b| b.get(t.id, see.tick, &r)).is_some_and(|b| b.kind == crate::bonds::BondKind::Young && b.dependent_care(see.tick))
+            })
+        })
+    });
+    !young_there && (crate::pack::foreign_to(&see, a, a.site, view) || crate::pack::foreign_at(&see, a, to, view))
 }
 
 /// **Whether searching hound `a` minds other packs' ground** ([`keeps_off`] but for where it
