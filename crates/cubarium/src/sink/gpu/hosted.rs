@@ -4598,6 +4598,11 @@ impl Hosted {
     /// driver cache takes tens of seconds), or its structures not yet made. The app draws the
     /// march meanwhile (a first-frame fallback); a capture waits this out, or its still is
     /// the march's picture on a cold start and the traced one on a warm start.
+    #[cfg(not(feature = "rtx"))]
+    pub fn hardware_sun_pending(&self) -> bool { false }
+
+    /// See the build without the hardware sun above: nothing is ever pending there.
+    #[cfg(feature = "rtx")]
     pub fn hardware_sun_pending(&self) -> bool {
         let look = self.shared.controls.lock().ok().and_then(|c| c.free.as_ref().map(|f| f.look));
         let Some(look) = look.map(super::sun_allowed) else { return false };
