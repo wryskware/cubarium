@@ -1420,3 +1420,9 @@ mod indep_tests;
 #[cfg(test)]
 #[path = "fine_pose_lead_tests.rs"]
 mod lead_tests;
+
+/// TESTS-CLIPS: the independent pass's tests of the leads, the howl and the shared landing
+/// (public interface only).
+#[cfg(test)]
+#[path = "fine_pose_clips_indep_tests.rs"]
+mod clips_indep_tests;
