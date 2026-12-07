@@ -98,6 +98,11 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// VEILHOUND-CLIPS: the call and the held intent reaching the howl and the display.
+#[cfg(test)]
+#[path = "veilhound_clips_tests.rs"]
+mod veilhound_clips_tests;
+
 /// PIC-TESTS: the keep's body sizes through a real free-camera view (independent pass).
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
