@@ -992,6 +992,9 @@ pub struct RenderCore {
     /// so a mesh core made later counts too.
     counting: bool,
     drew_water: bool,
+    /// PICK-GROUND2: the last recorded frame's world is the renderer's now, so
+    /// [`Self::record_pick`] may walk it (false from [`Self::rebind`] to the next frame).
+    pick_walks: bool,
     water_none: bool,
     water_weather: screen_water::weather::WeatherState,
     water_weather_wind: Option<f32>,
@@ -1978,6 +1981,7 @@ impl RenderCore {
             water_far: 7,
             counting: false,
             drew_water: false,
+            pick_walks: false,
             water_none: false,
             water_weather: Default::default(),
             water_weather_wind: None,
@@ -3832,6 +3836,7 @@ impl RenderCore {
         }
         stamp(encoder, 7);
         self.drew_water = look.water;
+        self.pick_walks = true;
         self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter);
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
@@ -4077,16 +4082,23 @@ impl RenderCore {
     /// PICK-GROUND (the owner, 2026-12-07: a click on grass, moss or a building picks the
     /// ground under it): record into `encoder` the texel a pick at picture pixel `pixel` of
     /// the last recorded frame answers, and name it for a copy after it (`None` off the
-    /// picture, before a frame, or without the world's inputs). It is the surface output's
+    /// picture or before a frame). It is the surface output's
     /// own texel ([`Self::surface_texel`]) except where a fine model that follows no figure
     /// drew the pixel (ground cover, a building, a fine plant; the composite writes kind 3
     /// with a figure word of all ones there, which names nothing): there it is what the
     /// pixel's centre ray meets under the model, cell, face, kind, material and view depth as
     /// the primary writes bare ground (`shaders/rcore.wgsl`'s `pickGround`). One thread; the
     /// picture's targets are only read, so the picture is the same.
+    ///
+    /// PICK-GROUND2: the walk needs the world the shown frame was drawn from. Between a new
+    /// renderer taking the core ([`Self::rebind`]: a world loaded, its old volume destroyed)
+    /// and the core's next frame, or while the renderer has finished no frame, it is not
+    /// there: the pick is then the surface texel itself, recorded nothing, as before
+    /// PICK-GROUND (a plain pixel picks as it always did; a fine model that follows no
+    /// figure picks nothing until the next frame).
     pub fn record_pick(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, renderer: &VoxelRenderer, pixel: (u32, u32)) -> Option<(&wgpu::Texture, (u32, u32))> {
-        let at = self.surface_texel(pixel)?.1;
-        let (_, world) = renderer.world_inputs()?;
+        let (surface, at) = self.surface_texel(pixel)?;
+        let Some((_, world)) = renderer.world_inputs().filter(|_| self.pick_walks) else { return Some((surface, at)) };
         let t = self.targets.as_ref()?;
         let pick = &self.pick;
         let mut groups = pick.groups.lock().unwrap_or_else(|e| e.into_inner());
@@ -4293,6 +4305,9 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        // PICK-GROUND2: the shown frame's world is gone; picks read the surface alone until
+        // the next frame.
+        self.pick_walks = false;
         self.temporal = None;
         self.shadow_cache = None;
         self.raster_cull = None;

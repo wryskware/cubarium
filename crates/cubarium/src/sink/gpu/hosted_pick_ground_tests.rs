@@ -20,12 +20,31 @@ use super::*;
 /// pick is sky), a pick of the moss's own depth, and one of a cell elsewhere.
 #[test]
 fn pick_ground_a_moss_pixel_picks_the_soil_under_it_on_the_soils_top() {
+    moss_picks_the_soil(None);
+}
+
+/// PICK-GROUND2: **the same at a render scale under 100 %** (smooth antialiasing, render
+/// ratio 1.5: the surface output is two thirds of the picture each way, read through the
+/// jittered sample and walked again on the output grid's centred ray). The pick on the moss
+/// is still the soil's top under the patch, on y 2, behind the moss. Rejects a pick that
+/// maps the picture pixel onto the scaled surface wrongly (a cell off the patch or a point
+/// off the soil's top) and one that answers sky there.
+#[test]
+fn pick_ground_a_moss_pixel_picks_the_soil_under_it_at_a_render_scale_under_full() {
+    moss_picks_the_soil(Some(1.5));
+}
+
+fn moss_picks_the_soil(ratio: Option<f32>) {
     use cubarium_voxel_flora::{PlantStage, Site, Species};
     let _queues = preview_queues();
     // FIX4: the renderers, then the shared device, are let go before the process ends.
     let _device = crate::sink::gpu::GpuShutdownGuard;
-    let Some((host, mut s)) = live_scene("pick-ground-moss") else { return };
+    let Some((host, mut s)) = live_scene(if ratio.is_some() { "pick-ground-moss-scaled" } else { "pick-ground-moss" }) else { return };
     host.set_fine_enabled(true);
+    if let Some(ratio) = ratio {
+        host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
+        host.set_render_ratio(ratio);
+    }
     let (xs, zs) = (18u32..30, 3u32..14);
     for x in xs.clone() {
         for z in zs.clone() {
