@@ -4,6 +4,7 @@ mod app_shares_indep;
 mod arrival_adults_indep;
 mod arrival_capacity_indep;
 mod arrival_fill_indep;
+mod arrival_pair_indep;
 mod arrival_prey_indep;
 mod bonds_arrival_indep;
 mod arena_band;

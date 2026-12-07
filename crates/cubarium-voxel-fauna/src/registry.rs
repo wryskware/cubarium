@@ -270,7 +270,7 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units, never scaled by land (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
         r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
             .prov("measured"),
@@ -622,6 +622,7 @@ fn founder_rows() -> Vec<Row> {
         // The pack table (`Pack`, roster R3): the chorister's only, optional on the others.
         r("pack.pack_radius_m", "m", nonneg, "the size window sums the bodies of packmates within this").optional().prov("decision"),
         r("pack.pack_size", "adults", nonneg, "adults per bonded group at founding (the first two a mated pair, the rest their grown young)").optional().prov("decision"),
+        r("pack.arrival_size", "adults", nonneg, "VH-PAIR: adults in a group arriving by capacity (the first two a mated pair, the rest their grown young); readiness tests this many bodies' need (0: pack_size; the Veilhound's 2, a dispersing pair)").optional().prov("decision"),
         r("pack.den_cover_m", "m", nonneg, "a den has solid within this over its face").optional().prov("decision"),
         r("pack.den_radius_m", "m", nonneg, "nursery/provisioning radius; resting adults use rest_radius_m").optional().prov("decision"),
         r("pack.pup_feast_m", "m", nonneg, "a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there").optional(),
