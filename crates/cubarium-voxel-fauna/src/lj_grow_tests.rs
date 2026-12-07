@@ -99,17 +99,22 @@ fn the_ramp_never_falls_and_stays_between_the_hatch_fraction_and_one() {
 
 /// The shipped lanternjaw on a [`PACE`]d clock.
 fn paced(end_fraction: f64) -> FaunaConfig {
+    paced_by(end_fraction, PACE)
+}
+
+/// The shipped lanternjaw with every rate `pace` times faster.
+fn paced_by(end_fraction: f64, pace: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
     c.hatchling_ramp_end_fraction = end_fraction;
-    c.life.ecological_day_s /= PACE;
+    c.life.ecological_day_s /= pace;
     let p = &mut c.founders[LJ.index()];
-    p.core.maintenance_per_s *= PACE;
-    p.core.growth_max_per_s *= PACE;
-    p.core.lifespan_median_s /= PACE;
-    p.motor_respiration_per_s *= PACE;
-    p.gut.bite_per_body_s *= PACE;
+    p.core.maintenance_per_s *= pace;
+    p.core.growth_max_per_s *= pace;
+    p.core.lifespan_median_s /= pace;
+    p.motor_respiration_per_s *= pace;
+    p.gut.bite_per_body_s *= pace;
     for t in p.gut.digestion_s.iter_mut() {
-        *t /= PACE;
+        *t /= pace;
     }
     c
 }
@@ -142,11 +147,16 @@ fn tick(f: &mut Fauna) {
 
 #[test]
 fn a_fed_young_grows_at_the_hand_budget_at_every_size() {
-    let mut c = paced(FaunaConfig::default().hatchling_ramp_end_fraction);
+    // A tenth of [`PACE`]: on the 12-minute day the shipped young's carrion turnover is about
+    // ten times the old 2-hour day's, and at the full pace a tick digests ~5 % of the stomach,
+    // a step coarse enough to move the result by more than the tolerance.
+    let mut c = paced_by(FaunaConfig::default().hatchling_ramp_end_fraction, PACE / 10.0);
     // A growth ceiling far above any income, so growth takes all but a sliver over the floor:
     // at the shipped ceiling the reserve rides ~1 % of its cap above the floor, a margin that
-    // rises with income and would hide ~2 % of a window's growth inside the steep ramp.
-    c.founders[LJ.index()].core.growth_max_per_s *= 50.0;
+    // rises with income and would hide ~2 % of a window's growth inside the steep ramp. On
+    // main's numbers x50 still left about 0.3 % of it in (income ~0.117/s of body in the ramp
+    // against a x50 ceiling of ~0.28 kg/s at the full pace), so the ceiling is raised 500-fold.
+    c.founders[LJ.index()].core.growth_max_per_s *= 500.0;
     let ph = *c.founder(LJ);
     let sc = ph.core;
     let end = c.hatchling_ramp_end_fraction;
