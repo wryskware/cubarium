@@ -5468,6 +5468,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
             crate::voxel::DaySky::Lilac => cubarium_gpu::weather::DaySky::Lilac,
         },
         star_bloom: cfg.light.star_bloom.max(0.0),
+        sun_disc: cfg.light.sun_disc.max(0.0),
         day_sky_brightness: cfg.light.day_sky_brightness.clamp(0.0, 2.0),
         night: night_light(&cfg.light),
         fog_motion: cubarium_gpu::weather::FogMotion {

@@ -192,6 +192,14 @@ pub struct Sky {
     pub hour: f32,
     pub daylight: f32,
     pub sun_elevation: f32,
+    /// YEAR-SUN: the drawn day's noon height (radians), the sun's apparent size and its
+    /// light (1: today's, the year's mean).
+    #[serde(default)]
+    pub noon_elevation: f32,
+    #[serde(default)]
+    pub sun_size: f32,
+    #[serde(default)]
+    pub sun_brightness: f32,
     pub cloud_cover: f32,
     pub fog: f32,
     /// `clear`, `drizzle`, `shower` or `downpour`, and the rate falling, m/s.
@@ -354,6 +362,9 @@ fn sky_of(world: &World) -> Sky {
         hour: clock.hour as f32,
         daylight: w.daylight,
         sun_elevation: w.sun_elevation,
+        noon_elevation: w.noon_elevation,
+        sun_size: w.sun_size,
+        sun_brightness: w.sun_brightness,
         cloud_cover: w.cloud_cover,
         fog: w.fog,
         rain: query::rain_name(w.mode).to_string(),

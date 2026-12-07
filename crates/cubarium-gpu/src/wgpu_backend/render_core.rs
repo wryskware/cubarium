@@ -221,6 +221,8 @@ pub struct CoreLook {
     pub shadow_drift_texels: f32,
     /// A frozen-world headless capture can replay the configured day separately.
     pub capture_day: Option<[f32; 3]>,
+    /// YEAR-SUN: and the season with it (noon height in radians, the sun's size, its light).
+    pub capture_year: Option<[f32; 3]>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
     /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
@@ -389,6 +391,7 @@ impl CoreLook {
             shadow_tiles_per_frame: 8,
             shadow_drift_texels: 4.,
             capture_day: None,
+            capture_year: None,
             shadow_ground_mask: 20,
             temporal: None,
             image_aa: image_aa::ImageAa::Off,

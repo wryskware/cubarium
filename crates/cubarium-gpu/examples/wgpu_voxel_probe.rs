@@ -279,6 +279,7 @@ fn params() -> VoxelParams {
         effects: cubarium_gpu::sunvis::Effects::default(),
         day_sky: cubarium_gpu::weather::DaySky::Warm,
         star_bloom: 0.0,
+        sun_disc: 0.0,
         day_sky_brightness: 1.0,
         night: cubarium_gpu::weather::NightLight::default(),
         fog_motion: cubarium_gpu::weather::FogMotion::default(),

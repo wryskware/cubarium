@@ -889,6 +889,7 @@ pub enum CordShapeConfig {
 /// volumetric_rebake_s = 60.0 # the sun-visibility volume's rebake, at most once this often
 /// day_sky = "warm"     # the lit sky by day: "warm", "mint" or "lilac" (interim variants)
 /// star_bloom = 0.15    # the brightest stars' share into the bloom (0: none)
+/// sun_disc = 1.0       # YEAR-SUN: the red sun's disc in the sky, its light (0: none, the sky as before)
 /// day_sky_brightness = 1.0  # the day sky and its clouds, times this (dimmer below 1)
 /// # NIGHT-LIGHT (2026-12-05): the night's light from the sky, today's night by default
 /// night_direct = 0.3   # the night's directional light (today's moon), a share of the sun's (0: none)
@@ -1111,6 +1112,9 @@ pub struct LightConfig {
     pub day_sky: DaySky,
     /// How much of the brightest stars' light feeds the bloom, very subtly; `0` skips it.
     pub star_bloom: f32,
+    /// YEAR-SUN: the red sun's disc in the sky, its light's gain: it swells and brightens
+    /// with the distance season. `0` draws none (the sky as it was before the year).
+    pub sun_disc: f32,
     /// The day sky's brightness: its gradient and its clouds by day, times this, hues kept
     /// (Wrysk, 2026-09-25: the red-dwarf day is too bright on some screens). `1` is the
     /// look as chosen; the terrain's light is not touched.
@@ -1390,6 +1394,7 @@ impl Default for LightConfig {
             volumetric_rebake_s: 60.0,
             day_sky: DaySky::Warm,
             star_bloom: cubarium_gpu::weather::STAR_BLOOM_DEFAULT,
+            sun_disc: 1.0,
             day_sky_brightness: 1.0,
             night_direct: cubarium_gpu::weather::MOON,
             night_direct_colour: None,

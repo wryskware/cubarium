@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (798 rows)
+**`world.*`** (805 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -73,6 +73,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.day.temperature_peak_fraction` | 0.6666666666666666 | fraction of the daylight from sunrise | (0, 1] | 0.5–0.8 | - | physical | where in the daylight the temperature and the afternoon convection peak |
 | `world.day.civil_daylight` | 0.5 | fraction of the day | [0.05, 0.95] | 0.4–0.6 | - | decision | the civil clock's daylight (local without a place; a clock that is off), centred on noon |
 | `world.day.plant_night_factor` | 0.11 | fraction of the daytime rate | [0, 1] | yes | - | decision | plant maintenance and senescence in the dark (1: no night rule) |
+| `world.year.tilt_strength` | 1.0 | x the swings | [0, 2] | 0–1.5 | - | decision | the tilt season's strength: day length and noon height swing over the year (0: none) |
+| `world.year.tilt_daylight_swing` | 0.12 | fraction of the day | [0, 0.45] | 0–0.2 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at tilt strength 1, the share of a day the daylight gains at tilt midsummer and loses at midwinter |
+| `world.year.tilt_noon_swing_deg` | 20.0 | deg | [0, 60] | 0–30 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at tilt strength 1, how much higher the noon sun stands at tilt midsummer and lower at midwinter |
+| `world.year.distance_strength` | 1.0 | x the eccentricity | [0, 2] | 0–1.5 | - | decision | the distance season's strength: the red sun swells and brightens, then shrinks and dims (0: none) |
+| `world.year.eccentricity` | 0.2 | - | [0, 0.45] | 0–0.3 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at distance strength 1, the orbit's eccentricity: nearest at 1 - e of the mean distance, farthest at 1 + e |
+| `world.year.precession` | 0.2 | fraction of a year per year | [0, 0.5] | 0–0.5 | - | decision (a fast precession; the amount a placeholder) | how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this |
+| `world.year.life_effect` | 0.0 | fraction | [0, 1] |  | - | decision (effect on life starts at zero) | how much of the season's change the sim's readers of the sun see (0: today's sun exactly; 1: the season's); the drawn sun always follows the season |
 | `world.climate.weather_speed` | "auto" | x nature | (0, inf) | 1–12 log | C | decision | how much faster than nature the weather runs, when fixed ("auto" otherwise) |
 | `world.climate.temperature_c` | 26.0 | degC | [0, inf] |  | A | preset | mean air temperature |
 | `world.climate.diurnal_c` | 3.0 | degC | [0, inf] | 2–5 | A | preset | diurnal swing, +/- |

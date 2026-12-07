@@ -165,6 +165,9 @@ pub struct Config {
     /// (`crate::weather::Climate`). Under the closed budget it decides when and how it
     /// rains; under the open budget it still sets the temperature.
     pub climate: crate::weather::Climate,
+    /// The year as the planetoid's orbit: `[world.year]` (`crate::year::YearSky`), the
+    /// sun's tilt and distance seasons and how much of them life sees.
+    pub year: crate::year::YearSky,
     /// **Ecological clock/production scaling** (`[world.ecology]`): animal metabolic clock ratio
     /// (`k_metab_over_day`) and world primary-production multiplier (`p_world`), combined with
     /// [`Config::day`] and [`Config::climate`] into [`crate::weather::EcologyClocks`].
@@ -558,6 +561,7 @@ impl Default for Config {
             initial_atmosphere_m3: 0.0,
             day: crate::weather::DayClock::default(),
             climate: crate::weather::Climate::tropical_jungle(),
+            year: crate::year::YearSky::default(),
             ecology: crate::weather::EcologyScale::default(),
             reentry_m3_per_s: 0.0,
             reentry_from_aquifer: false,

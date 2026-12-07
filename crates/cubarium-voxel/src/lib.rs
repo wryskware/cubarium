@@ -141,6 +141,7 @@ pub mod walk;
 pub mod water;
 pub mod water_journal;
 pub mod weather;
+pub mod year;
 pub mod world;
 pub mod world_table;
 pub use world_table::{expand_landform_preset, world_config_from_file, world_config_from_table};

@@ -1167,6 +1167,9 @@ pub struct VoxelParams {
     /// How much of the brightest stars' light feeds the bloom (`[light] star_bloom`; 0
     /// skips it).
     pub star_bloom: f32,
+    /// YEAR-SUN: the sun's disc in the sky, its light's gain (`[light] sun_disc`; 0 draws
+    /// none, today's sky).
+    pub sun_disc: f32,
     /// The day sky and its clouds by day, times this (`[light] day_sky_brightness`).
     pub day_sky_brightness: f32,
     /// The night's light from the sky (`[light] night_direct`, `night_direct_colour`,
@@ -1511,7 +1514,7 @@ impl VoxelParams {
                 look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 look.band,
             ],
-            day_l: [look.unlit, look.sun_strength, 0.0, 0.0],
+            day_l: [look.unlit, look.sun_strength, look.sun_disc_light, 0.0],
             sun_lean: [
                 look.sun_lean[0],
                 look.sun_lean[1],
@@ -1598,6 +1601,7 @@ impl VoxelParams {
             camera: [0, self.raster_h as i32, 0, 0],
             water_f: self.film.uniform(),
             built: self.built.rows(),
+            sun_disc: look.sun_disc,
         }
     }
 }
@@ -1757,6 +1761,9 @@ pub(crate) struct VoxelUniforms {
     /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`, `timberC`, `earthC`,
     /// `pileC`.
     pub(crate) built: [[f32; 4]; 5],
+    /// YEAR-SUN: the sun's disc (`sunDisc`, [`crate::weather::Look::sun_disc`]); its light
+    /// rides in `day_l[2]`.
+    pub(crate) sun_disc: [f32; 4],
 }
 
 /// The most cells a highlight names one by one; a larger body is highlighted by its box.
@@ -2789,6 +2796,7 @@ pub(crate) mod tests {
             effects: crate::sunvis::Effects::default(),
             day_sky: crate::weather::DaySky::Warm,
             star_bloom: 0.0,
+            sun_disc: 0.0,
             day_sky_brightness: 1.0,
             night: crate::weather::NightLight::default(),
             fog_motion: crate::weather::FogMotion::default(),

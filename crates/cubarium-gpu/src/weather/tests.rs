@@ -354,3 +354,65 @@ fn the_rain_haze_gathers_and_thins_slower_than_the_streaks() {
         last = s.haze[0];
     }
 }
+
+/// YEAR-SUN: `e` at `phase` under a season of noon height `noon_deg` (the day clock's own is
+/// 70°), sun size `size` and light `brightness`; the elevation scaled from today's day to the
+/// season's noon as the simulation's sine does.
+fn season(phase: f32, noon_deg: f32, size: f32, brightness: f32) -> Eased {
+    let e = at(phase, 0.0);
+    Eased {
+        sun_elevation: e.sun_elevation * noon_deg / NOON_ELEVATION_DEG,
+        noon_elevation: noon_deg.to_radians(),
+        sun_size: size,
+        sun_brightness: brightness,
+        ..e
+    }
+}
+
+#[test]
+fn todays_season_draws_todays_sun_and_no_disc_without_its_gain() {
+    let p = params();
+    let today = look(&at(0.4, 0.0), &p);
+    let same = look(&season(0.4, NOON_ELEVATION_DEG, 1.0, 1.0), &p);
+    assert_eq!(today, same);
+    assert_eq!((same.sun_disc, same.sun_disc_light), ([0.0; 4], 0.0));
+    // A clear noon keeps the configured sun itself.
+    assert_eq!(look(&season(0.5, NOON_ELEVATION_DEG, 1.0, 1.0), &p).sun, p.sun);
+}
+
+#[test]
+fn the_tilt_season_raises_and_lowers_the_drawn_noon_sun() {
+    let p = params();
+    let height = |noon: f32| look(&season(0.5, noon, 1.0, 1.0), &p).sun[1];
+    let today = height(NOON_ELEVATION_DEG);
+    assert!(height(85.0) > today + 0.05, "summer {} today {today}", height(85.0));
+    assert!(height(50.0) < today - 0.05, "winter {} today {today}", height(50.0));
+    // Never past straight up.
+    assert!(height(90.0) <= SUN_TOP_DEG.to_radians().sin() + 1e-5);
+}
+
+#[test]
+fn the_distance_season_sizes_the_disc_and_scales_the_light() {
+    let p = VoxelParams { sun_disc: 1.0, ..params() };
+    let (mid, near, far) = (look(&season(0.4, 70.0, 1.0, 1.0), &p), look(&season(0.4, 70.0, 1.2, 1.4), &p),
+        look(&season(0.4, 70.0, 0.8, 0.6), &p));
+    assert!((near.sun_disc[3] / mid.sun_disc[3] - 1.2).abs() < 1e-5 && (far.sun_disc[3] / mid.sun_disc[3] - 0.8).abs() < 1e-5);
+    assert!((near.sun_strength / mid.sun_strength - 1.4).abs() < 1e-5 && (far.sun_strength / mid.sun_strength - 0.6).abs() < 1e-5);
+    assert!((near.sun_disc_light / mid.sun_disc_light - 1.4).abs() < 1e-5);
+    // The disc points where the light comes from while the sun is above the shadow floor.
+    let d = mid.sun_disc;
+    let dot = d[0] * mid.sun[0] + d[1] * mid.sun[1] + d[2] * mid.sun[2];
+    assert!(dot > 0.999, "{dot}");
+    // It sets on the horizon: still drawn while its centre is under the horizon but its top edge
+    // is not, none once wholly below it, and none at night. By hand: at phase 0.837 the clock's
+    // sun is 70° x sin(pi x 0.002 / 0.33) = 1.33° under, drawn at 1.33° x 54.7/70 = 1.04° under,
+    // inside the 2° radius; at 0.84 it is 3.33° under, drawn 2.60° under: wholly below.
+    let setting = look(&season(0.837, 70.0, 1.0, 1.0), &p).sun_disc;
+    assert!(setting[3] > 0.0 && setting[1] < 0.0 && setting[1] > -setting[3].sin(), "{setting:?}");
+    assert_eq!(look(&season(0.84, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
+    assert_eq!(look(&season(0.0, 70.0, 1.0, 1.0), &p).sun_disc, [0.0; 4]);
+}
+
+/// The independent test pass (YEAR-SUN-TESTS).
+#[path = "year_indep_tests.rs"]
+mod year_indep;

@@ -75,6 +75,13 @@ pub struct WeatherView {
     pub daylight: f32,
     /// The sun's elevation above the horizon, radians; negative below it.
     pub sun_elevation: f32,
+    /// YEAR-SUN: the drawn day's noon height, radians (the day clock's own without a
+    /// season), so the drawn path can follow the tilt season.
+    pub noon_elevation: f32,
+    /// YEAR-SUN: the sun's apparent diameter and its light, 1 = today's (the year's mean):
+    /// the distance season ([`crate::year::Season`]).
+    pub sun_size: f32,
+    pub sun_brightness: f32,
     /// The most recent lightning strike, if the world has had one.
     pub last_strike: Option<Strike>,
 }
@@ -92,6 +99,9 @@ impl WeatherView {
         daylight: 1.0,
         // The model's noon peak, 70° (`DayClock::noon_elevation_deg`).
         sun_elevation: 1.221_730_5,
+        noon_elevation: 1.221_730_5,
+        sun_size: 1.0,
+        sun_brightness: 1.0,
         last_strike: None,
     };
 }
@@ -1607,13 +1617,17 @@ pub struct Weather {
     /// A wall time injected in place of the machine's clock, for a `local` day clock.
     #[serde(skip)]
     pub(crate) wall_clock_s: Option<f64>,
+    /// YEAR-SUN's capture switch ([`World::hold_year`]): the moment of the year the season
+    /// is held at while the day runs on. Not saved.
+    #[serde(skip)]
+    pub(crate) year_hold: Option<Year>,
 }
 
 impl Weather {
     /// A world's weather at `tick` before anything has happened: the sun where the
     /// clock puts it, the air at its mean plus the diurnal term, no event, no gap.
     pub(crate) fn fresh(config: &crate::Config, tick: u64, wall_clock_s: Option<f64>) -> Weather {
-        let sun = config.day.sun(tick, wall_clock_s);
+        let sun = crate::year::suns(config, tick, wall_clock_s, None).life;
         let smooth = diurnal_c(config, &sun);
         Weather {
             sun,
@@ -1643,6 +1657,7 @@ impl Weather {
             cloud_rain_m_s: 0.0,
             counts: WeatherCounts::default(),
             wall_clock_s,
+            year_hold: None,
         }
     }
 
@@ -1749,8 +1764,8 @@ pub(crate) fn step(w: &mut World, threads: usize) {
     let day_s = clock.day_s();
     let off = clock.mode == DayMode::Off;
 
-    // The clock.
-    let sun = clock.sun(tick, w.weather.wall_clock_s);
+    // The clock: the sun life lives by (YEAR-SUN: today's at a life effect of 0).
+    let sun = crate::year::suns(&w.config, tick, w.weather.wall_clock_s, w.weather.year_hold).life;
     w.weather.sun = sun;
 
     // The slow terms, once a minute: the drift's step and whether a front arrives.
@@ -2168,11 +2183,15 @@ pub(crate) fn view(w: &World) -> WeatherView {
         _ => w.config.rain_m_per_s,
     };
     let (civil_rise, civil_set) = w.config.day.civil_rise_set();
+    // YEAR-SUN: the drawn sun always follows the season, whatever life sees of it.
+    let suns = crate::year::suns(&w.config, w.tick, wx.wall_clock_s, wx.year_hold);
     let sun = match (w.config.day.mode, w.config.day.look) {
         (DayMode::Off, Look::Day) => Sun::at(&w.config.day, 0.5, civil_rise, civil_set),
         (DayMode::Off, Look::Night) => Sun::at(&w.config.day, 0.0, civil_rise, civil_set),
+        _ if suns.season.is_some() => suns.drawn,
         _ => wx.sun,
     };
+    let season = suns.season.unwrap_or(crate::year::Season::today(&w.config.day, 0.0));
     // Rain falls from cloud: while it rains the cover has a floor by mode, so an
     // afternoon shower (when RH reads low) does not fall from a clear sky.
     // Under the cloud stage the cover is the cloud store's thickness (CORE-SEASON).
@@ -2194,6 +2213,9 @@ pub(crate) fn view(w: &World) -> WeatherView {
         day_phase: sun.phase as f32,
         daylight: sun.daylight as f32,
         sun_elevation: sun.elevation as f32,
+        noon_elevation: season.noon_elevation_deg.to_radians() as f32,
+        sun_size: season.size as f32,
+        sun_brightness: season.brightness as f32,
         last_strike: wx.last_strike,
     }
 }
@@ -2207,6 +2229,26 @@ impl World {
     /// The Cubarium year now ([`Climate::year`]).
     pub fn year(&self) -> Option<Year> {
         self.config.climate.year(&self.config.day, self.tick)
+    }
+
+    /// YEAR-SUN: the season the sun is drawn in now ([`crate::year::YearSky`]); `None` with
+    /// no season (a clock that is not cyclic, or no year).
+    pub fn season(&self) -> Option<crate::year::Season> {
+        crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).season
+    }
+
+    /// YEAR-SUN: what the simulation's readers see of the season now
+    /// ([`crate::year::YearSky::life_effect`]): today's sun at a life effect of 0.
+    pub fn life_season(&self) -> Option<crate::year::Season> {
+        crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).life_season
+    }
+
+    /// YEAR-SUN's capture switch: hold the season at a moment of the year (`None` lets it
+    /// follow the clock again) while the day goes on. Not saved. The life sun moves with it
+    /// as the life effect says.
+    pub fn hold_year(&mut self, at: Option<Year>) {
+        self.weather.year_hold = at;
+        self.weather.sun = crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, at).life;
     }
 
     /// Whether the climate's dry season holds now ([`Climate::in_dry_season`]).
@@ -2359,7 +2401,7 @@ impl World {
     /// (`None` to go back to it). Not saved.
     pub fn set_wall_clock(&mut self, unix_s: Option<f64>) {
         self.weather.wall_clock_s = unix_s;
-        self.weather.sun = self.config.day.sun(self.tick, unix_s);
+        self.weather.sun = crate::year::suns(&self.config, self.tick, unix_s, self.weather.year_hold).life;
     }
 
     /// Start an event of `mode` now, whatever is falling and whatever the gap: the

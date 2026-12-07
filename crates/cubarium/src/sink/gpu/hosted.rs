@@ -2469,6 +2469,7 @@ impl Shared {
             let figures = st.sink.figures_on();
             let (highlight, motion) = self.apply_figure_controls(st);
             st.sink.renderer.capture_day = None;
+            st.sink.renderer.capture_year = None;
             let t = self.draw_clocks(st);
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
@@ -2858,6 +2859,7 @@ impl Shared {
         // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
         let figure_controls = self.apply_figure_controls(st);
         st.sink.renderer.capture_day = fs.look.capture_day;
+        st.sink.renderer.capture_year = fs.look.capture_year;
         st.sink.renderer.capture_clouds = fs.look.capture_clouds;
         let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());

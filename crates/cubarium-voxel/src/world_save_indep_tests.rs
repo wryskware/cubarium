@@ -174,6 +174,7 @@ fn busy_weather() -> Weather {
             max_rh: 0.97,
         },
         wall_clock_s: None,
+        year_hold: None,
     }
 }
 
