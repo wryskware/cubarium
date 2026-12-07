@@ -245,6 +245,8 @@ mod flight_tests;
 #[cfg(test)]
 mod seedporter_tests;
 #[cfg(test)]
+mod vine_bunch_indep_tests;
+#[cfg(test)]
 mod maps_catch_independent_tests;
 #[cfg(test)]
 mod sp_shredder_tests;
