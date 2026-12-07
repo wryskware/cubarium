@@ -107,7 +107,7 @@ fn probe_source() -> String {
         (world, vec!["wrapMod", "cellHash"]),
         (voxel, vec!["wrapI", "hash01", "vnoise", "vnoiseZ"]),
         (rcore, vec!["rcBendDrop"]),
-        (clouds, vec!["clLook", "clH", "clNoise", "clField", "clFloor", "clRoof", "clCellSize", "clCellAt", "clShadowAt"]),
+        (clouds, vec!["clLook", "clH", "clNoise", "clField", "clFloor", "clRoof", "clCellSize", "clCellIn", "clCellAt", "clShadowAt"]),
     ] {
         for name in names {
             s.push_str(&function(text, name));
