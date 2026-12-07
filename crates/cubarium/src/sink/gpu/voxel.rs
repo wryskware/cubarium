@@ -332,8 +332,13 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
     /// frondgrazer or a rigged species), once loaded.
     fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
-    /// The fine bloomcrown's model in the fine scene, when the static models loaded.
+    /// FINE-PLANTS: the first of the fine scene's plant slots, once the models loaded.
     fine_plant_model: Option<usize>,
+    /// FINE-PLANTS: the plants' models and changes ([`crate::voxel::fine_plants`]), their
+    /// species with models on disk, and how a change plays.
+    fine_plants: Option<crate::voxel::fine_plants::FinePlants>,
+    fine_plant_species: Vec<cubarium_voxel_flora::Species>,
+    fine_plant_timing: crate::voxel::fine_plants::Timing,
     /// FINE-SKIN-APP, SHREDDER-APP: each rigged species' pose driver.
     fine_rigged: Vec<FineRigged>,
     /// FINE-RIG Arm LIVE's source: the frondgrazer's rig, for drawing its model by its mesh.
@@ -533,6 +538,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_laps: FineLaps::default(),
             fine_species: Vec::new(),
             fine_plant_model: None,
+            fine_plants: None,
+            fine_plant_species: Vec::new(),
+            fine_plant_timing: {
+                let t = encode::life_timing(cfg);
+                crate::voxel::fine_plants::Timing {
+                    fade_s: t.fade_s,
+                    grow_s: t.grow_s,
+                    jitter: t.jitter,
+                    colour_fade_s: t.colour_fade_s,
+                    centre_out: cfg.plants.order == crate::voxel::plant_motion::GrowOrder::CentreOut,
+                }
+            },
             fine_rigged: Vec::new(),
             fine_live: None,
             fine_live_arm: None,
@@ -1093,6 +1110,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_species.clear();
         self.fine_rigged.clear();
         self.fine_plant_model = None;
+        self.fine_plants = None;
         self.fine_live = None;
         if let Some((core, _)) = &mut self.core {
             if core.fine_stats().is_some() {
@@ -1270,22 +1288,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.fine_species.clear();
             self.fine_rigged.clear();
             self.fine_plant_model = None;
+            self.fine_plants = None;
             self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
             // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
             // they were, said once, rather than failing the frame.
-            let mut models = match crate::voxel::fine::load_plant(&self.fine_config, self.fine_emission, self.fine_voxel_m)
-                .and_then(|m| m.context("fine models"))
-            {
-                Ok(plant) => {
-                    self.fine_plant_model = Some(0);
-                    vec![plant]
-                }
-                Err(e) => {
-                    eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
-                    Vec::new()
-                }
-            };
+            let mut models: Vec<cubarium_gpu::fine::Model> = Vec::new();
             // A species without a loaded fine rig keeps its true-size baked coarse figure.
             let p = self.renderer.params();
             let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
@@ -1317,6 +1325,26 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
                 self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents });
+            }
+            // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
+            // model is built and put in one; a species with no models on disk keeps its coarse
+            // models, said once.
+            let source = Arc::new(crate::voxel::fine_plants::Source::new(&self.fine_config.plants_dir, self.fine_voxel_m, self.fine_emission));
+            self.fine_plant_species = crate::voxel::fine_plants::species_of(&self.fine_config).into_iter().filter(|&s| {
+                let has = source.has(s);
+                if !has {
+                    eprintln!("cubarium: the {}'s fine models are not in {}, drawing it coarse", s.name(), self.fine_config.plants_dir.display());
+                }
+                has
+            }).collect();
+            if !self.fine_plant_species.is_empty() {
+                let c = &self.fine_config;
+                let slots = c.plant_slots.max(1) as usize;
+                self.fine_plant_model = Some(models.len());
+                models.extend((0..slots).map(|k| cubarium_gpu::fine::Model {
+                    name: format!("plant slot {k}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0,
+                }));
+                self.fine_plants = Some(crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing));
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -1361,6 +1389,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.cover_scene.paint_owed = false;
         }
         tick(&mut laps.ground_ms);
+        // FINE-PLANTS: whether the pass's whole list went up this frame (its plant slots then
+        // hold nothing until their models are put again, below).
+        let whole_set = fresh_pass || cover_whole || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count;
         if fresh_pass {
             // With the cover on, the list goes up once, with the room its bricks' puts use.
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
@@ -1464,10 +1495,33 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 })
                 .collect(),
         };
-        let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
+        // FINE-PLANTS: the plants step and their models go up before their instances. Where
+        // the fine pass draws no plants this view (the plant pass draws every cell), the
+        // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
+        let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
+        let mut grown = Vec::new();
+        if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
+            && plants_on
+        {
+            let species = &self.fine_plant_species;
+            let list: Vec<PlantSlot> = plants.iter().map(|(s, _)| *s).filter(|s| s.fine.is_some_and(|d| species.contains(&d.shape.species))).collect();
+            fp.set_timing(self.fine_plant_timing);
+            fp.step(&list, now);
+            if let Some((core, _)) = &mut self.core {
+                core.set_fine_plant_timing(self.fine_plant_timing.pass());
+                for (slot, model) in fp.puts(whole_set) {
+                    if !core.put_fine_model(&self.gpu, first + slot, model)? {
+                        eprintln!("cubarium: a fine plant model found no room on the device");
+                    }
+                }
+            }
+            grown = fp.instances(first, self.fine_exponent, self.fine_turn, now);
+        }
+        tick(&mut laps.plants_ms);
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
-        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_plant_model, self.fine_exponent);
+        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
+        instances.extend(grown);
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
         if let Some(lib) = self.buildings.lib.clone() {
@@ -2465,6 +2519,8 @@ pub struct FineLaps {
     pub live_ms: f64,
     pub animals_ms: f64,
     pub instances_ms: f64,
+    /// FINE-PLANTS: the plants' step, their models' puts and their instances.
+    pub plants_ms: f64,
     pub cover_instances_ms: f64,
     pub set_ms: f64,
 }
@@ -3252,14 +3308,14 @@ const GLYPHS_KEY: u64 = 0;
 /// style it draws with, if any.
 type Composed = (VoxelTexel, Option<StyleKey>);
 
-/// FINE-VOXEL trial: the bloomcrowns drawn fine (ripe, at full fruit), into `out`.
+/// FINE-PLANTS: the stands of the species the fine pass draws by default
+/// (`render.fine.plants`), into `out`: the encoder's list for a default config. Only a fed
+/// world's plants carry what their fine models draw (`PlantSlot::fine`); the stamped path's
+/// keep their coarse models.
 pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
-    use cubarium_voxel_flora::{CropStage, Species};
+    let species = crate::voxel::fine_plants::species_of(&crate::voxel::FineConfig::default());
     out.clear();
-    out.extend(flora.stands.iter().filter(|s| {
-        s.species == Species::Bloomcrown
-            && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species)) == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
-    }).map(|s| s.id));
+    out.extend(flora.stands.iter().filter(|s| species.contains(&s.species)).map(|s| s.id));
 }
 
 /// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it

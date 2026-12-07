@@ -1754,6 +1754,18 @@ pub struct FineConfig {
     pub fine_px: f32,
     /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
     pub models_dir: std::path::PathBuf,
+    /// FINE-PLANTS: the plants drawn on the fine pass, by species name, at every size step,
+    /// variant and foliage state (`scripts/blender/bake_fine_models.py --plants`).
+    pub plants: Vec<String>,
+    /// FINE-PLANTS: the directory of their models (`<species>/s<step>-v<variant>-k<state>.fvx`).
+    pub plants_dir: std::path::PathBuf,
+    /// FINE-PLANTS: model slots the fine pass keeps for plants (each model a plant shows, or a
+    /// change it plays, takes one while in use; past them a plant keeps its coarse model).
+    pub plant_slots: u32,
+    /// FINE-PLANTS: megabytes of built plant models kept in memory for reuse.
+    pub plant_cache_mb: u32,
+    /// FINE-PLANTS: threads that build plant models off the frame.
+    pub plant_build_threads: u32,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
     /// load) keeps its static fine model when it has one, else its coarse figure.
@@ -1794,6 +1806,11 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
+            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
+            plants_dir: "art/gen/runs/fine-plants-2026-12-07/models".into(),
+            plant_slots: 768,
+            plant_cache_mb: 768,
+            plant_build_threads: 2,
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -2073,6 +2090,9 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.detail", "mode (normal, fine)", Range::any(), "which on-screen fine voxel size: normal_px or fine_px"),
         Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.plant_slots", "models", Range::at_least(1.0), "fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model)"),
+        Row::new("render.fine.plant_cache_mb", "MB", Range::nonneg(), "fine plants: built plant models kept in memory for reuse"),
+        Row::new("render.fine.plant_build_threads", "threads", Range::at_least(1.0), "fine plants: threads building plant models off the frame"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
         Row::new("render.fine.rigs.*.scale", "x rig size", Range::positive(), "a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model"),

@@ -69,6 +69,10 @@ impl FvxCell {
     pub fn material(&self) -> u8 {
         self.material
     }
+    /// Its tag byte (`model::Tag::to_byte`'s).
+    pub fn tag(&self) -> u8 {
+        self.tag
+    }
 }
 
 impl Fvx {
@@ -172,7 +176,7 @@ fn levels_of(per_world: u16) -> usize {
 }
 
 /// The material names a file's cells index, as today's palette numbers them.
-fn remap(materials: &[String]) -> Result<Vec<u8>> {
+pub(crate) fn remap(materials: &[String]) -> Result<Vec<u8>> {
     materials.iter().map(|m| model::palette_index(m).with_context(|| format!("material {m:?}"))).collect()
 }
 
@@ -583,7 +587,7 @@ mod tests {
 
     #[test]
     fn the_fine_pass_off_draws_nothing_and_on_follows_each_figure_with_its_pose() {
-        let slot = crate::sink::gpu::voxel::PlantSlot { stand: 9, species: cubarium_voxel_flora::Species::Bloomcrown, plant: 3, root: [4, 5, 6], top: 7 };
+        let slot = crate::sink::gpu::voxel::PlantSlot { stand: 9, species: cubarium_voxel_flora::Species::Bloomcrown, plant: 3, root: [4, 5, 6], top: 7, fine: None };
         let animals = [(11, 0, Some((0, 31)), 0), (12, 2, None, 40)];
         let mut config = super::super::FineConfig { enabled: false, ..Default::default() };
         assert!(super::instances(&config, &animals, &[(slot, 1)], Some(1), 1.5).is_empty());

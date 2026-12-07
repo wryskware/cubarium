@@ -41,7 +41,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{CropStage, Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Stand, VineId};
+use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Stand, VineId};
 
 use super::super::feed::Lane;
 use super::super::snapshot::flora_changes::StandChanges;
@@ -131,11 +131,10 @@ fn on_site(stands: &[Stand], site: Site) -> Range<usize> {
     a..b
 }
 
-/// FINE-VOXEL: whether the fine pass draws `s` (a ripe bloomcrown at full fruit; the rule of
-/// `voxel::fine_bloomcrowns`).
-pub(super) fn fine_bloomcrown(s: &Stand, flora: FloraView<'_>) -> bool {
-    s.species == Species::Bloomcrown
-        && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species)) == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
+/// FINE-PLANTS: whether the fine pass draws `s`: a stand of one of `species`
+/// (`render.fine.plants`; the rule of `voxel::fine_bloomcrowns`).
+pub(super) fn fine_bloomcrown(s: &Stand, species: &[Species]) -> bool {
+    species.contains(&s.species)
 }
 
 fn bump(map: &mut FxHashMap<Site, u32>, site: Site, up: bool) {
@@ -175,7 +174,7 @@ fn count(watch: &mut FxHashMap<Site, u32>, glow: &mut FxHashMap<Site, u32>, p: &
 
 impl Track {
     /// Afresh from `flora`'s stand list (after a full walk).
-    fn rebuild(&mut self, flora: FloraView<'_>, w: u32, d: u32) {
+    fn rebuild(&mut self, flora: FloraView<'_>, w: u32, d: u32, species: &[Species]) {
         self.placed.clear();
         self.placed.extend(flora.stands.iter().map(Placed::of));
         self.watch.clear();
@@ -185,7 +184,7 @@ impl Track {
             count(watch, glow, p, w, d, true);
         }
         self.fine.clear();
-        self.fine.extend(flora.stands.iter().enumerate().filter(|(_, s)| fine_bloomcrown(s, flora)).map(|(i, _)| i as u32));
+        self.fine.extend(flora.stands.iter().enumerate().filter(|(_, s)| fine_bloomcrown(s, species)).map(|(i, _)| i as u32));
         self.fine_ids.clear();
         self.fine_ids.extend(self.fine.iter().map(|&i| flora.stands[i as usize].id));
         self.valid = true;
@@ -354,7 +353,7 @@ impl Encoder {
             let fine = &mut self.track.fine;
             for &i in &visit {
                 let at = fine.binary_search(&i);
-                match (fine_bloomcrown(&stands[i as usize], flora), at) {
+                match (fine_bloomcrown(&stands[i as usize], &self.fine_species), at) {
                     (true, Err(k)) => fine.insert(k, i),
                     (false, Ok(k)) => {
                         fine.remove(k);
@@ -388,7 +387,7 @@ impl Encoder {
     /// begins); the ones the walk saw end leave it here.
     pub(super) fn track_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) {
         let c = view.config;
-        self.track.rebuild(flora, c.width, c.depth);
+        self.track.rebuild(flora, c.width, c.depth, &self.fine_species);
         while self.track.due.peek().is_some_and(|d| now >= d.0.end) {
             self.track.due.pop();
         }
