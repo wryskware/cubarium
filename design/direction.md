@@ -1205,6 +1205,11 @@ ambient piece stays a mode.
     add stuff from under an ignored folder! i assumed the final rigs live in some actual folder for game
     files.." The final rigs are game files in `assets/fine-rigs/veilhound/` (young, old), tracked; nothing
     the game loads lives under an ignored folder. The clips' poses are accepted for the game as they are.
+  - As webpage material (2026-12-07, said in passing while the transitions were being wired; a leaning,
+    nothing made or chosen): "btw, some of this veilhound clip stuff might be good marketing content for
+    the webpage". Candidates on disk: the transitions, walk and upright films under
+    `art/gen/runs/veilhound-fine-2026-12-06/` and the rig's clip previews under
+    `art/gen/runs/veilhound-rig-2026-12-06/`.
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
