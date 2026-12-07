@@ -1586,7 +1586,7 @@ impl Default for CloudsConfig {
             clouds_view: CloudView::default(),
             clouds_clear_share: 0.6,
             clouds_far: true,
-            clouds_reach: 2.5,
+            clouds_reach: 1.5,
             clouds_weather: CloudWeather::default(),
         }
     }
