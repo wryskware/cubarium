@@ -784,6 +784,8 @@ pub(super) struct FinePass {
     palette_slots: Slots,
     /// PIC-FINE: how often the arenas grew (diagnostics and tests).
     pub(super) arena_grows: u32,
+    /// FINE-PLANTS-3: how often they shrank.
+    pub(super) arena_shrinks: u32,
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
     poses: Vec<[[f32; 4]; 3]>,
@@ -1053,6 +1055,13 @@ fn sun_pipeline(gpu: &Gpu, data_layout: &wgpu::BindGroupLayout, module: &wgpu::S
     })
 }
 
+/// FINE-PLANTS-3: a model buffer shrinks when its models take less than this share of it...
+const SHRINK_BELOW: f64 = 0.5;
+/// ...and it holds more than this many bytes (a small buffer is left as it is)...
+const SHRINK_FROM: u64 = 16 << 20;
+/// ...to this many times its models' bytes.
+const SHRINK_TO: f64 = 1.25;
+
 fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -1213,6 +1222,7 @@ impl FinePass {
             face_slots,
             palette_slots,
             arena_grows: 0,
+            arena_shrinks: 0,
             scene,
             poses: Vec::new(),
             poses_moved: false,
@@ -1333,10 +1343,66 @@ impl FinePass {
             self.models[index] = entry;
             self.scene.models[index] = model;
         }
+        self.shrink(gpu);
         let taken = |s: &Slots| u64::from(s.cap()) - s.free();
         self.stats.model_bytes = taken(&self.face_slots) * 8 + taken(&self.palette_slots) * 32;
         self.stats.arena_bytes = self.faces.size() + self.palette.size();
         Ok(true)
+    }
+
+    /// **FINE-PLANTS-3: the model buffers give room back.** A buffer whose models take less
+    /// than [`SHRINK_BELOW`] of it (and that is past [`SHRINK_FROM`] bytes) is made again
+    /// [`SHRINK_TO`] times as large as its models, each model's range copied on the device to
+    /// its place packed from the start, in the models' order; the models' tables move with
+    /// them. Growing is half as large again, so a buffer just shrunk is far from both edges.
+    /// Ordering as [`grow_arena`]'s: the writes staged before are on the device ahead of the
+    /// copy, and draws name the new buffer from the next prepare on.
+    fn shrink(&mut self, gpu: &Gpu) {
+        let shrinks = |s: &Slots, unit: u64| {
+            let used = u64::from(s.cap()) - s.free();
+            u64::from(s.cap()) * unit > SHRINK_FROM && (used as f64) < SHRINK_BELOW * f64::from(s.cap())
+        };
+        if shrinks(&self.face_slots, 8) {
+            let used: u64 = self.models.iter().map(|m| u64::from(m.face_room)).sum();
+            let cap = ((used as f64 * SHRINK_TO) as u64).max(16);
+            let fresh = storage(gpu, "core fine faces", cap * 8);
+            let mut encoder = gpu.encoder("core fine faces shrink");
+            let mut at = 0u32;
+            for m in &mut self.models {
+                if m.face_room > 0 {
+                    encoder.copy_buffer_to_buffer(&self.faces, u64::from(m.face_at) * 8, &fresh, u64::from(at) * 8, u64::from(m.face_room) * 8);
+                }
+                let shift = i64::from(at) - i64::from(m.face_at);
+                for l in &mut m.levels {
+                    l.0 = (i64::from(l.0) + shift).max(0) as u32;
+                }
+                m.face_at = at;
+                at += m.face_room;
+            }
+            gpu.queue.submit([encoder.finish()]);
+            self.faces = fresh;
+            self.face_slots = Slots::new(at, cap as u32);
+            self.meadow_grid = None;
+            self.arena_shrinks += 1;
+        }
+        if shrinks(&self.palette_slots, 32) {
+            let used: u64 = self.models.iter().map(|m| u64::from(m.palette_room)).sum();
+            let cap = ((used as f64 * SHRINK_TO) as u64).max(16);
+            let fresh = storage(gpu, "core fine palette", cap * 32);
+            let mut encoder = gpu.encoder("core fine palette shrink");
+            let mut at = 0u32;
+            for m in &mut self.models {
+                if m.palette_room > 0 {
+                    encoder.copy_buffer_to_buffer(&self.palette, u64::from(m.palette) * 32, &fresh, u64::from(at) * 32, u64::from(m.palette_room) * 32);
+                }
+                m.palette = at;
+                at += m.palette_room;
+            }
+            gpu.queue.submit([encoder.finish()]);
+            self.palette = fresh;
+            self.palette_slots = Slots::new(at, cap as u32);
+            self.arena_shrinks += 1;
+        }
     }
 
     /// The models drawn.

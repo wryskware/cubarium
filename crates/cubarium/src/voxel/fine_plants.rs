@@ -784,6 +784,9 @@ pub struct FinePlants {
     models: FxHashMap<Key, Entry>,
     slots: Vec<Option<Key>>,
     owed: Vec<usize>,
+    /// FINE-PLANTS-3: slots let go since the last [`Self::puts`] (their room given back on the
+    /// device by putting nothing there).
+    emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
     known: FxHashSet<u64>,
     first: bool,
@@ -826,6 +829,7 @@ impl FinePlants {
             models: FxHashMap::default(),
             slots: vec![None; slots],
             owed: Vec::new(),
+            emptied: Vec::new(),
             stands: FxHashMap::default(),
             known: FxHashSet::default(),
             first: true,
@@ -1115,6 +1119,7 @@ impl FinePlants {
             }
             self.stands.insert(id, t);
         }
+        self.let_go();
         self.trim();
         let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
         self.stats = Stats {
@@ -1148,6 +1153,26 @@ impl FinePlants {
         true
     }
 
+    /// FINE-PLANTS-3: every slot whose model no stand drew this frame is let go, so the
+    /// device's model buffers hold only what is drawn (the model stays built in the cache, and
+    /// is slotted and put again if a stand asks for it).
+    fn let_go(&mut self) {
+        // A changing stand's own model is kept for when its change lands.
+        let landing: FxHashSet<Key> = self.stands.values().filter_map(|t| t.change?.to).map(|d| Key::One(d.req)).collect();
+        for i in 0..self.slots.len() {
+            let Some(key) = self.slots[i] else { continue };
+            let idle = !landing.contains(&key) && self.models.get(&key).is_none_or(|e| e.used < self.frame);
+            if idle {
+                self.slots[i] = None;
+                if let Some(e) = self.models.get_mut(&key) {
+                    e.slot = None;
+                }
+                self.owed.retain(|&o| o != i);
+                self.emptied.push(i);
+            }
+        }
+    }
+
     /// Past the cache's bytes, the built models in no slot are let go, the longest unused first.
     fn trim(&mut self) {
         let bytes = |e: &Entry| if let State::Ready(b) = &e.state { b.bytes() } else { 0 };
@@ -1168,23 +1193,32 @@ impl FinePlants {
 
     /// The models owed to the pass's plant slots (by slot, from the first plant slot): those
     /// slotted since the last call, or every slotted one (`all`: the pass's list was set again).
+    /// FINE-PLANTS-3: a slot let go is owed an empty model (its room given back).
     pub fn puts(&mut self, all: bool) -> Vec<(usize, Model)> {
+        let emptied = std::mem::take(&mut self.emptied);
         let slots: Vec<usize> = if all {
             self.owed.clear();
             (0..self.slots.len()).filter(|&i| self.slots[i].is_some()).collect()
         } else {
             std::mem::take(&mut self.owed)
         };
-        slots
-            .into_iter()
-            .filter_map(|i| {
-                let key = self.slots[i]?;
-                match &self.models.get(&key)?.state {
-                    State::Ready(b) => Some((i, b.model.clone())),
-                    _ => None,
-                }
-            })
-            .collect()
+        // A slot let go and taken again this frame is owed its new model only.
+        let mut out: Vec<(usize, Model)> = if all {
+            Vec::new()
+        } else {
+            let mut e: Vec<usize> = emptied.into_iter().filter(|&i| self.slots[i].is_none()).collect();
+            e.sort_unstable();
+            e.dedup();
+            e.into_iter().map(|i| (i, empty_model(i))).collect()
+        };
+        out.extend(slots.into_iter().filter_map(|i| {
+            let key = self.slots[i]?;
+            match &self.models.get(&key)?.state {
+                State::Ready(b) => Some((i, b.model.clone())),
+                _ => None,
+            }
+        }));
+        out
     }
 
     /// The fine pass's instances this frame: each stand at its slot's model (`first`: the first
@@ -1237,6 +1271,11 @@ impl FinePlants {
         out.sort_by_key(|i| i.key);
         out
     }
+}
+
+/// FINE-PLANTS-3: what an idle plant slot holds (nothing: its room given back).
+pub fn empty_model(slot: usize) -> Model {
+    Model { name: format!("plant slot {slot}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
 }
 
 #[cfg(test)]
@@ -1363,6 +1402,23 @@ mod tests {
         assert_eq!(changing, 2, "stand 2 still growing in, stand 1 changing");
         p.step(&[slot(1, draw(1)), slot(2, draw(0))], 4.5, &|_, _| true);
         assert_eq!(p.stats.changing, 0, "both landed");
+    }
+
+    /// FINE-PLANTS-3: a slot no stand draws gives its room back (an empty model is put there).
+    #[test]
+    fn a_slot_no_stand_draws_is_emptied_on_the_device() {
+        let mut p = plants(8);
+        p.step(&[slot(1, draw(0)), slot(2, draw(1))], 0.0, &|_, _| true);
+        let first = p.puts(false);
+        assert_eq!(first.len(), 2, "both models put");
+        assert!(first.iter().all(|(_, m)| !m.levels.is_empty()));
+        p.step(&[slot(1, draw(0))], 1.0, &|_, _| true);
+        p.step(&[slot(1, draw(0))], 3.5, &|_, _| true);
+        p.step(&[slot(1, draw(0))], 3.6, &|_, _| true);
+        assert_eq!(p.stats.slots, 1, "the gone stand's models hold no slot");
+        let puts = p.puts(false);
+        assert!(!puts.is_empty() && puts.iter().all(|(_, m)| m.levels.is_empty()), "only empties owed: {:?}", puts.iter().map(|x| x.0).collect::<Vec<_>>());
+        assert!(p.puts(false).is_empty(), "owed once");
     }
 
     #[test]
