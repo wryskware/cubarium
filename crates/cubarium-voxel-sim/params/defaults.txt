@@ -8178,6 +8178,7 @@ render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
 render.fine.normal_px	4.0
+render.fine.rigs.bellwing.howl_loops	1
 render.fine.rigs.bellwing.levels	7
 render.fine.rigs.bellwing.offset.0	0.0
 render.fine.rigs.bellwing.offset.1	0.0
@@ -8190,6 +8191,7 @@ render.fine.rigs.bellwing.scale	1.0
 render.fine.rigs.bellwing.walk_rate	1.0
 render.fine.rigs.bellwing.walk_rate_max	1.0
 render.fine.rigs.bellwing.walk_rate_min	1.0
+render.fine.rigs.chorister.howl_loops	1
 render.fine.rigs.chorister.levels	5
 render.fine.rigs.chorister.offset.0	0.0
 render.fine.rigs.chorister.offset.1	0.0
@@ -8202,6 +8204,7 @@ render.fine.rigs.chorister.scale	1.0
 render.fine.rigs.chorister.walk_rate	1.0
 render.fine.rigs.chorister.walk_rate_max	1000.0
 render.fine.rigs.chorister.walk_rate_min	0.0
+render.fine.rigs.frondgrazer.howl_loops	1
 render.fine.rigs.frondgrazer.levels	6
 render.fine.rigs.frondgrazer.offset.0	0.0
 render.fine.rigs.frondgrazer.offset.1	0.0
@@ -8214,6 +8217,7 @@ render.fine.rigs.frondgrazer.scale	1.0
 render.fine.rigs.frondgrazer.walk_rate	1.0
 render.fine.rigs.frondgrazer.walk_rate_max	1000.0
 render.fine.rigs.frondgrazer.walk_rate_min	0.0
+render.fine.rigs.littershredder.howl_loops	1
 render.fine.rigs.littershredder.levels	7
 render.fine.rigs.littershredder.offset.0	0.0
 render.fine.rigs.littershredder.offset.1	0.01600000075995922

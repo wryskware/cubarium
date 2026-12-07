@@ -2,7 +2,7 @@
 //! (never a window). Built with `--features rtx`.
 //!
 //! ```text
-//! veilhound_fine_capture stills|film|smoke OUT --config TOML --arm new|today [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]
+//! veilhound_fine_capture stills|film|smoke OUT --config TOML --arm new|today [--root DIR] [--size WxHxD] [--film walk|upright|transitions] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]
 //! ```
 //!
 //! The fixture: the config's world founded small (160 x 160 unless `--size`, seed 53, 11:00),
@@ -10,7 +10,9 @@
 //! stepped. Each picture stages that world with the hound alone given a state by hand (the
 //! renderer reads the sim's bodies; nothing is simulated): resting, walking (0.5 m/s), running
 //! (1.4 m/s, the sim's cruise), eating (`Cropping`), asleep (`Asleep`) and upright (holding the
-//! hunt's `stalk`), young (no age) or old (0.9 of its lifespan). Moving, it goes along its
+//! hunt's `stalk`), VEILHOUND-CLIPS: calling its pack (still, its intent record holding a
+//! `regroup_howl` for its first quarter second, a decision sample's length), young (no age)
+//! or old (0.9 of its lifespan). Moving, it goes along its
 //! heading over the ground. The camera is the app's free camera (perspective, 35 degrees of
 //! view) at the game's 45-degree pitch following the hound, in the app's default look
 //! ([`free_cam::app_look`]).
@@ -21,7 +23,10 @@
 //!   of the state and a play-distance one (64 across) half a second on: `OUT/stills/*.png` and
 //!   `OUT/panels.txt` for `art/gen/tools/veilhound_fine_sheet.py`.
 //! - `film OUT --film walk`: 10 s real time (`OUT/<arm>-walk.mkv`, lossless): rest 2 s, walk 3 s,
-//!   run 3 s, rest 2 s. `--film upright`: rest 2 s, upright 4 s, rest 2 s.
+//!   run 3 s, rest 2 s. `--film upright`: rest 2 s, upright 4 s, rest 2 s. VEILHOUND-CLIPS'
+//!   `--film transitions`: rest 2 s, asleep 4 s, rest 3 s, upright 4 s, rest 2.5 s, calling
+//!   3.5 s, rest 1.5 s (the leads, the settle and the howl play from those changes); with
+//!   `--keys T,T,..` the new arm also writes a still at each film second T (`OUT/keys/`).
 //! - `all OUT`: both arms' stills and both films, in one process.
 //! - `smoke OUT`: one still and a second of film at 320 x 180.
 #![forbid(unsafe_code)]
@@ -56,6 +61,8 @@ struct Cam {
     lift: f32,
 }
 static STATES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// VEILHOUND-CLIPS: `--keys T,T,..`, the film seconds the new arm writes stills at.
+static KEYS: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
 static CAM: std::sync::OnceLock<Cam> = std::sync::OnceLock::new();
 fn cam() -> &'static Cam {
     CAM.get_or_init(|| Cam { pitch: 45.0, yaw: 25.0, close: 32.0, lift: 3.5 })
@@ -144,6 +151,8 @@ enum Doing {
     Eat,
     Asleep,
     Upright,
+    /// VEILHOUND-CLIPS: still, calling its pack at the stretch's start.
+    Howl,
 }
 
 impl Doing {
@@ -155,6 +164,7 @@ impl Doing {
             Doing::Eat => "eating",
             Doing::Asleep => "asleep",
             Doing::Upright => "upright",
+            Doing::Howl => "calling",
         }
     }
     fn speed(self) -> f64 {
@@ -181,14 +191,22 @@ fn ticks(f: &Fixture, segments: &[(Doing, f64)], old: bool) -> Vec<Vec<Animal>> 
     let total: f64 = segments.iter().map(|s| s.1).sum();
     let n = (total * HZ).ceil() as usize + 2;
     let mut dist = 0.0;
+    // VEILHOUND-CLIPS: where each stretch begins (seconds), for a call at a stretch's start.
+    let begins: Vec<f64> = segments.iter().scan(0.0, |acc, s| {
+        let at = *acc;
+        *acc += s.1;
+        Some(at)
+    }).collect();
+    let regroup = cubarium_voxel_fauna::calls::kinds_of(Founder::Chorister).iter().position(|k| *k == "regroup_howl").map_or(0, |k| k as u8 + 1);
     (0..n)
         .map(|k| {
             let t = k as f64 / HZ;
             let mut acc = 0.0;
-            let doing = segments.iter().find(|s| {
+            let at = segments.iter().position(|s| {
                 acc += s.1;
                 t < acc
-            }).map_or(segments.last().unwrap().0, |s| s.0);
+            }).unwrap_or(segments.len() - 1);
+            let doing = segments[at].0;
             if k > 0 {
                 dist += doing.speed() / HZ;
             }
@@ -207,12 +225,15 @@ fn ticks(f: &Fixture, segments: &[(Doing, f64)], old: bool) -> Vec<Vec<Animal>> 
                 Doing::Walk | Doing::Run => State::Walking,
                 Doing::Eat => State::Cropping,
                 Doing::Asleep => State::Asleep,
-                Doing::Rest | Doing::Upright => State::Resting,
+                Doing::Rest | Doing::Upright | Doing::Howl => State::Resting,
             };
             if doing == Doing::Asleep {
                 a.rest = Some(cubarium_voxel_fauna::Rest::Sleep);
             }
             a.intent.held = if doing == Doing::Upright { stalk } else { 0 };
+            // The call: its record's executed call for a decision sample's length (the sim's
+            // 0.25 s controller period); `stage` dates the sample at the tick it stages.
+            a.intent.executed.call = if doing == Doing::Howl && t - begins[at] < 0.25 { regroup } else { 0 };
             (a.age_ticks, a.lifespan_ticks) = if old { (900_000, 1_000_000) } else { (0, 1_000_000) };
             animals
         })
@@ -238,6 +259,20 @@ fn stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, animals: &[Anim
     let mut wv = f.sim.world().view();
     wv.tick = tick;
     let fv: FloraView<'_> = f.sim.flora().view();
+    // VEILHOUND-CLIPS: a body's call is of the sample at the tick staged.
+    let dated: Vec<Animal>;
+    let animals = if animals.iter().any(|a| a.intent.executed.call != 0) {
+        dated = animals.iter().map(|a| {
+            let mut a = *a;
+            if a.intent.executed.call != 0 {
+                a.intent.sample_tick = tick;
+            }
+            a
+        }).collect();
+        &dated[..]
+    } else {
+        animals
+    };
     let av = FaunaView { animals, ..f.sim.fauna().view() };
     let started = Instant::now();
     loop {
@@ -411,7 +446,8 @@ fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, wh
     let segments: Vec<(Doing, f64)> = match which {
         "walk" => vec![(Doing::Rest, 2.0), (Doing::Walk, 3.0), (Doing::Run, 3.0), (Doing::Rest, 2.0)],
         "upright" => vec![(Doing::Rest, 2.0), (Doing::Upright, 4.0), (Doing::Rest, 2.0)],
-        _ => anyhow::bail!("--film walk|upright"),
+        "transitions" => vec![(Doing::Rest, 2.0), (Doing::Asleep, 4.0), (Doing::Rest, 3.0), (Doing::Upright, 4.0), (Doing::Rest, 2.5), (Doing::Howl, 3.5), (Doing::Rest, 1.5)],
+        _ => anyhow::bail!("--film walk|upright|transitions"),
     };
     let seconds: f64 = if smoke { 1.0 } else { segments.iter().map(|s| s.1).sum() };
     let ticks = ticks(f, &segments, false);
@@ -423,7 +459,16 @@ fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, wh
     play(sink, f, &ticks, 0.0, 1.0, cam().close, size, Instant::now(), &mut clock, |_| Ok(()))?;
     clock.1 += ticks.len() as u64 + 10;
     let film0 = Instant::now();
+    // VEILHOUND-CLIPS: the key frames (film seconds) the new arm writes as stills.
+    let keys: Vec<usize> = if arm == "new" { KEYS.get().map_or(Vec::new(), |k| k.iter().map(|t| (t * f64::from(FPS)).round() as usize).collect()) } else { Vec::new() };
+    let key_dir = run.out.join("keys");
+    if !keys.is_empty() {
+        std::fs::create_dir_all(&key_dir)?;
+    }
     play(sink, f, &ticks, 0.0, seconds, cam().close, size, film0, &mut clock, |fr| {
+        if keys.contains(&n) {
+            cubarium_gpu::target::write_png(&key_dir.join(format!("{which}-{:05.2}.png", n as f64 / f64::from(FPS))), size.0, size.1, &fr.rgba)?;
+        }
         n += 1;
         pipe.put(&fr.rgba)
     })?;
@@ -437,7 +482,7 @@ fn film_on<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, arm: &str, wh
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "veilhound_fine_capture stills|film|all|smoke OUT --config TOML [--arm new|today] [--root DIR] [--size WxHxD] [--film walk|upright] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]";
+    let usage = "veilhound_fine_capture stills|film|all|smoke OUT --config TOML [--arm new|today] [--root DIR] [--size WxHxD] [--film walk|upright|transitions] [--keys T,T] [--heading RAD] [--pitch DEG] [--yaw DEG] [--across N] [--lift N] [--states a,b]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -462,7 +507,10 @@ fn main() -> Result<()> {
     if let Some(s) = flag("--states") {
         let _ = STATES.set(s.split(',').map(str::to_owned).collect());
     }
-    // The rig folders' relative paths are the main checkout's (`art/gen/runs/` is not in git):
+    if let Some(s) = flag("--keys") {
+        let _ = KEYS.set(s.split(',').map(str::parse).collect::<Result<_, _>>()?);
+    }
+    // The rig folders' paths are relative to a checkout (the tracked `assets/` folders):
     // `--root` (default the main checkout) roots them, as the other capture examples do.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
     let rooted = |p: &Path| if p.is_relative() { root.join(p) } else { p.to_path_buf() };

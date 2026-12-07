@@ -432,6 +432,8 @@ struct Shared {
     saving: AtomicBool,
     step_ns: AtomicU64,
     steps: AtomicU64,
+    /// TOP-BAR: the slowest tick since [`Session::take_step_peak_ms`] last took it, ns.
+    step_peak_ns: AtomicU64,
     feed_ns: AtomicU64,
     feed_updates: AtomicU64,
     /// View subscribers ([`Session::subscribe_view`]): the loop builds the feed while this
@@ -693,6 +695,7 @@ impl Session {
             load: LoadMeter::default(),
             saving: AtomicBool::new(false),
             step_ns: AtomicU64::new(0),
+            step_peak_ns: AtomicU64::new(0),
             steps: AtomicU64::new(0),
             feed_ns: AtomicU64::new(0),
             feed_updates: AtomicU64::new(0),
@@ -1367,6 +1370,13 @@ impl Session {
     /// Whether [`Session::set_view_hold`] holds the world now.
     pub fn view_held(&self) -> bool {
         self.shared.view_hold.load(Ordering::SeqCst)
+    }
+
+    /// TOP-BAR: the slowest tick the loop stepped since the last call, milliseconds (0 when
+    /// none was stepped), and starts the next span. One reader (the dev panel's readout):
+    /// a second reader would split the spans between them.
+    pub fn take_step_peak_ms(&self) -> f64 {
+        self.shared.step_peak_ns.swap(0, Ordering::Relaxed) as f64 / 1e6
     }
 
     /// **The loop's time by stage** (WRAP-APP-4), over the session, read without waiting on
@@ -2079,6 +2089,7 @@ impl Loop {
             slow("a tick", at, Some(r.sim.world().tick()));
             let ns = at.elapsed().as_nanos() as u64;
             self.shared.stages[LoopStage::Step as usize].fetch_add(ns, Ordering::Relaxed);
+            self.shared.step_peak_ns.fetch_max(ns, Ordering::Relaxed);
             r.step_ns += ns;
             r.steps += 1;
             let at = Instant::now();

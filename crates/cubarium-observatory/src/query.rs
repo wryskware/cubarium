@@ -154,6 +154,53 @@ pub struct WorldClock {
     pub night: bool,
     pub year: Option<YearInfo>,
     pub dry_season: bool,
+    /// TOP-BAR: world days in one biological year (0 with no year), so a reader can tell the
+    /// day of the year from `year.phase`.
+    #[serde(default)]
+    pub year_days: f64,
+    /// TOP-BAR: the Core's wet/dry cycle now; `None` with dry seasons off.
+    #[serde(default)]
+    pub season: Option<SeasonInfo>,
+}
+
+/// **Where the Core's wet/dry cycle stands** ([`WorldClock::season`]), for readouts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeasonInfo {
+    /// `before_first` (the wet window before the first dry season), `dry` or `wet`.
+    pub state: String,
+    /// Zero-based cycle (one dry spell and the wet spell after it); 0 before the first.
+    pub cycle: u64,
+    /// World days into the current spell, and that spell's whole length (before the first
+    /// dry season: the days since tick 0 and the days until it).
+    pub days_in: f64,
+    pub days_long: f64,
+}
+
+/// [`WorldClock::season`] of `world`.
+fn season(world: &World) -> Option<SeasonInfo> {
+    use cubarium_voxel::weather::DrySeasonClock;
+    let day_s = world.config().day.day_s();
+    Some(match world.dry_season_clock() {
+        DrySeasonClock::Off => return None,
+        DrySeasonClock::BeforeFirst => SeasonInfo {
+            state: "before_first".into(),
+            cycle: 0,
+            days_in: world.tick() as f64 * DT / day_s.max(f64::MIN_POSITIVE),
+            days_long: world.config().climate.dry_season_phase_days,
+        },
+        DrySeasonClock::Cycle(c) if c.in_dry => SeasonInfo {
+            state: "dry".into(),
+            cycle: c.cycle,
+            days_in: c.offset_days,
+            days_long: c.dry_days,
+        },
+        DrySeasonClock::Cycle(c) => SeasonInfo {
+            state: "wet".into(),
+            cycle: c.cycle,
+            days_in: c.offset_days - c.dry_days,
+            days_long: c.wet_days,
+        },
+    })
 }
 
 /// [`WorldClock`] of `world`.
@@ -192,6 +239,8 @@ pub fn clock(world: &World) -> WorldClock {
         night: world.life_to_dawn_s().is_some(),
         year: world.year().map(|y| YearInfo { number: y.number, phase: y.phase }),
         dry_season: world.in_dry_season(),
+        year_days: if world.year().is_some() { c.climate.bio_year_days } else { 0.0 },
+        season: season(world),
     }
 }
 

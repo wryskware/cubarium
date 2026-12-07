@@ -202,7 +202,9 @@ func toggle(row: BaseButton) -> void:
 
 
 func shows_hud_frames(f: Fixture, expected: bool) -> void:
-	for name in ["Tools", "Clock", "Rail", "LogLine"]:
+	# TOP-BAR: the clock frame is the shell's top bar now (main.gd hides it in the plan view;
+	# top_bar_test.gd checks that).
+	for name in ["Tools", "Rail", "LogLine"]:
 		check(f.hud.get_node(name).is_visible_in_tree() == expected,
 			"HUD %s visibility should be %s" % [name, expected])
 
