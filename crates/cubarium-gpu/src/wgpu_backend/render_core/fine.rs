@@ -206,7 +206,7 @@ const ENTRY_BYTES: u64 = 8 * 16;
 const QUAD_CHUNK: u32 = 1 << 16;
 /// The entries (instance x lap x level) one frame draws by default; past them the nearest are
 /// kept and the farthest left out ([`Cands::order`]).
-pub(super) const DEFAULT_MAX_ENTRIES: usize = 16384;
+pub(super) const DEFAULT_MAX_ENTRIES: usize = 65536;
 /// FINE-CAP: the most entries the cap may be raised to (64 MiB of entries).
 const MAX_ENTRIES_LIMIT: usize = 1 << 19;
 
