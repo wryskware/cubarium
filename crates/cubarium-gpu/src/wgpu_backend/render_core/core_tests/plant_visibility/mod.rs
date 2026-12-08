@@ -69,6 +69,8 @@ mod nearest_copy_indep;
 mod fine_dirs_plants_indep;
 // QUAD-MERGE: a grown plant from merged quads draws the same samples as its faces alone.
 mod quad_merge_plants;
+// QUAD-MERGE-TESTS: the independent pass: quads tile faces; turns, dither, change, arena moves.
+mod quad_merge_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
