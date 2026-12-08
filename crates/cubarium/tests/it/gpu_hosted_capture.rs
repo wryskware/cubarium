@@ -80,7 +80,11 @@ fn the_capture_tools_settled_frame_is_the_apps_picture_at_the_camera_asked() {
     let (w, f, a) = world();
     let mut live = Live::open(&config, &root, SIZE, w, f, a, false).expect("the app's renderer and a session");
     let tick = live.pause_at(None, Duration::from_secs(60)).expect("paused at the installed tick");
-    live.first_frame(Duration::from_secs(120)).expect("a free frame of the installed world");
+    // The first free frame waits for the render core's pipelines. RENDER-FAST: on a cold driver
+    // cache that build took 135 s on wardian's 3070 beside the render check's other tests
+    // (RENDER-PAR-b), past the 120 s this waited, so the test failed with nothing wrong; the
+    // capture tool itself waits 600 s (`hosted_capture` main).
+    live.first_frame(Duration::from_secs(600)).expect("a free frame of the installed world");
     live.run_for(1.0).expect("frames");
     let settle = |l: &mut Live| l.settled(Duration::from_millis(400), Duration::from_millis(400), Duration::from_secs(30));
     let framed = settle(&mut live).expect("the framed view");
