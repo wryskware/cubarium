@@ -26,6 +26,14 @@ task list.
 - [Ecology balance](ecology-balance.md) — how the living world is balanced:
   principles, the clocks, populations and carrying capacity, meals and reserves,
   per-species calls, failure scenarios as design targets.
+- [Fauna](fauna.md) — the animals: motion, senses, rhythms, defence and hunts,
+  young, thirst, rules and temperament, bonded groups and territory, dead
+  bodies, and the bellwing, the rimling and the skewgaze.
+- [Flora](flora.md) — the plants: succession, springturf, fungi, latticevine,
+  flowers and fruit, glassfilm, the ground cover looks and grass wind.
+- [Renderer look](renderer-look.md) — how the world is drawn: architecture
+  (D-0005), frame-rate targets, antialiasing, shadows, relaxed exactness, the
+  low-graphics mode, the camera's look and effects.
 - [UI design language](ui/design-language.md) — the interface look (D-0006) and
   the layout picks for every screen; [the interface in play](ui/in-play.md) —
   the top bar, weather readout, picking and the camera.
