@@ -133,6 +133,12 @@ mod veilhound_display_indep_tests;
 #[path = "figure_sight_indep_tests.rs"]
 mod figure_sight_indep_tests;
 
+/// BELLWING-WALL-TESTS: a bellwing on a vine wall turned onto the face, from the sim's perch
+/// record to the drawn voxels (independent pass).
+#[cfg(test)]
+#[path = "bellwing_wall_indep_tests.rs"]
+mod bellwing_wall_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
