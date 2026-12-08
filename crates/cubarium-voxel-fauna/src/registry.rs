@@ -1436,8 +1436,11 @@ pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.
         // BELLWING-LIFE: a nesting lineage's animal rule lays nothing (its eggs are the nest's,
-        // grown by the mother's feeding, `nest.egg_fraction`).
-        let not_a_hatchling = c.founder(f).larva.is_some() || c.founder(f).nest.is_some();
+        // grown by the mother's feeding, `nest.egg_fraction`). RS-SEAMS: nor does a lineage
+        // that does not breed by the animal rule (the rimling's eggs are the soil bank's, the
+        // skewgaze's the nest's).
+        let p = c.founder(f);
+        let not_a_hatchling = p.larva.is_some() || p.nest.is_some() || !p.core.reproduction.breeds;
         species_rules(&format!("fauna.founders.{}.core", f.name()), &c.founder(f).core, not_a_hatchling)?;
     }
     knob_rules(c)
