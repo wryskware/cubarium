@@ -9,8 +9,11 @@ Wrysk's stated direction for what the game and the ambient piece should be, coll
 conversations and dated, with Wrysk's words quoted where they carry the point. This is a
 **leaning**, not canon: only items citing an accepted ledger entry (D-NNNN in
 [0_Canon/DECISIONS.md](0_Canon/DECISIONS.md)) bind. Where two items disagree, the newer dated one
-supersedes the older. Items marked *idea* are not decided at all. New direction Wrysk states goes
-here, dated, quoted and at the modality Wrysk used; how agents work does not belong here.
+supersedes the older. Items marked *idea* are not decided at all.
+
+**This file is frozen: add nothing to it.** A new design decision goes into the design document for
+its topic, as the decision in a few plain lines ([WORKING_POLICY.md](../WORKING_POLICY.md), "Notes").
+This log is to be split into those topic documents.
 
 ## Principles
 
