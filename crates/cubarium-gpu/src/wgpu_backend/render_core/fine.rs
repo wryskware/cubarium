@@ -3539,6 +3539,10 @@ mod order_indep;
 #[path = "fine_move_indep.rs"]
 mod move_indep;
 
+/// DIRS-TESTS: an independent pass over the cull by direction (no device).
+#[cfg(test)]
+mod dirs_indep;
+
 #[cfg(test)]
 mod tests {
     use super::super::camera::CoreCamera;
