@@ -41,6 +41,10 @@ each call. A new design decision goes into the document for its topic.
   meetings between packs, pups and arrival.
 - [Flora](flora.md) — the plants: succession, springturf, fungi, latticevine,
   flowers and fruit, glassfilm, the ground cover looks and grass wind.
+- [Standing picks](art-direction/standing-picks.md) — Wrysk's picks for species
+  looks, models and fine models: the Veilhound, bellwing, skewgaze, frondgrazer,
+  littershredder, plants on fine models, colonists and dead bodies, with every
+  picture path.
 - [Renderer look](renderer-look.md) — how the world is drawn: architecture
   (D-0005), frame-rate targets, antialiasing, shadows, relaxed exactness, the
   low-graphics mode, the camera's look and effects.
