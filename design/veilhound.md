@@ -1,0 +1,184 @@
+---
+design_status: leaning
+last_reviewed: 2026-12-08
+decision_refs: []
+---
+
+# The Veilhound
+
+The Veilhound is the world's pack hunter. This page is Wrysk's direction for how it lives: its pack, kin, dens,
+litters, hunting and meetings with other packs. It was moved from `design/direction.md`; a leaning, like the rest
+of this page. Nothing here is decided by the ledger. Rules marked "the agent's call" were made by an agent on
+Wrysk's standing go ("just do your recommendation", 2026-12-06) and reported to Wrysk at the time; none was asked
+as a question.
+
+## Follow the wolves
+
+"for every decision, you should think about how wolves do this in the wild." The wolf reference behind the rules
+below: `design/7_Research/veilhound-wolf-reference-2026-12-05.md`. Wolves have excellent memory, and they still
+drive their young out: that is tough parenting, not forgetting.
+
+## The pack and its odour
+
+- **Scent first, memory on top.** A hound knows its pack by a pack odour it carries, knows its kin for life from
+  the family tree, and remembers its dealings with others on top of that. Wrysk's leaning for the bond model as
+  a whole: extend or adapt it where it falls short rather than make exceptions or workarounds. The design is
+  option A of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`.
+- **A pack is every hound that shares the pack's odour**, however many breeding pairs it holds: helpers who pair
+  while still sharing the parents' den and hunts stay in the pack.
+- **Every hound has an odour.** A hound placed alone gets one of its own (the agent's call).
+- **Odour changes only by sleeping beside others.** A hound's odour moves toward that of the hounds it sleeps
+  beside, over a set number of days (a knob); it moves only while the hound rests lightly beside a sleeping hound
+  (the agent's call on the detail). A hound that leaves keeps its odour, so a relative who comes home alone still
+  smells of home.
+- **A howl is read by the caller's odour.** A howl counts as "ours" if the caller carries our odour: a
+  simplification, a voice heard treated as a smell known.
+- **Scent marks carry the pack's odour.** Any packmate reads a mark as "ours" and can refresh it, and a mark
+  outlives the hound that left it. A mark carries its maker's full odour and is read by the same match rule as a
+  hound (the agent's call on the detail).
+- **Only the breeding pair marks**, as in wolves, where subordinates mostly do not (wolf reference, section 7).
+  Only a hound whose own mate is alive marks, so a pack with no pair holds no marked ground until a pair forms;
+  packmates still read the pack's marks as their own (the agent's call, on Wrysk's go).
+- **The pack read-out groups hounds by shared odour**, so the census and the tools count the groups the hounds act
+  on. Breeding pairs still come from the mate memory.
+- Open look call for Wrysk: the inspector shows a hound's odour on the Group line.
+
+## Kin, grown young and pairing
+
+- **Kin is known for life from the family tree.** Ties to kin never fade to stranger. The tree also "knows" a
+  sibling born after the hound left home; that is accepted.
+- **Littermates keep their memory of each other** (the agent's call).
+- **A relative who comes back can be taken back into its family.** Once it belongs to another pack, meetings
+  between the two packs run the full ladder of display, chase and fight, as related wolf packs still fight.
+- **Parents turn intolerant in lean times.** When food is short, parents stop sharing kills with their grown young
+  and warn them off, so the young leave.
+- **Siblings and parent and young never pair**: no pairing at relatedness 0.5 or more, ever. Lesser kin
+  (relatedness 0.25: half-siblings, aunts, uncles, grandparents) pair only after the kin waiting time.
+
+## Dens and litters
+
+- **One active den per litter**, as in wolves. A pack with two carrying pairs can have two dens; otherwise the
+  pack converges on one.
+- **A hound moves to its mate's den.** When mates hold two dens, a mate with a den stays against one with none, a
+  den with a litter stays, and otherwise the older den wins (as built).
+- **A helper pair ready to breed leaves to found its own den**, rather than waiting until the parents' litter is
+  grown. It should not have another litter unless there is really an abundance of food.
+- **Abundance for a second litter is the pair's own sustained condition** (as built): both mates at a high reserve
+  and not hungry over the last days (knobs). A well-fed first pair counts too.
+- **A carrying hound holds the den for the last third of term, then while nursing**, as wolves do; the share is a
+  knob. Early in pregnancy she hunts with the pack. While she holds the den she stays and is fed by packmates, and
+  leaves only in a real emergency.
+- **A den-holding mother may go to a meal she knows of within the 10 m her young pups can reach**, and they come
+  with her.
+
+## Breeding and the dry season
+
+- **Breeding follows the dry season** (a leaning): a litter is conceived after a dry season ends, and a pack has
+  one litter a year at most. It is not after every dry season: a dry-season cycle is shorter than the year.
+- A second litter in one pack, from a helper pair, needs real abundance ("Dens and litters" above).
+
+## Hunting and feeding
+
+- **Hunger, not the reserve, says a hound wants food; the reserve says whether it is worth getting up for.** Gorge
+  then rest, as wolves do: a hound with a well-stocked reserve rests even on an empty stomach, and goes looking
+  for prey when its reserve has dropped by some share (a knob). Hounds make big kills on hunger (or predicted
+  hunger); "one big meal every 1-2 days" is only roughly what to expect of their metabolism.
+- **A resting hound still takes prey that comes to it** (as built): with an empty stomach and a reserve above the
+  search line it does not patrol, but it still starts a hunt on prey it senses and joins a packmate's hunt.
+- **Hounds eat at the kill and carry food home in the stomach**, as wolves do. They do not drag whole carcasses;
+  pups and the carrier are fed by regurgitation.
+- **The spent-trail rule stays as built**: a hound that gives up on a carrion scent takes no trail again until it
+  has stopped smelling carrion once.
+- **Feeding at the den.** A fed hound feeds the pups first, then the carrying or nursing mother, then the wounded.
+  A packmate feeds a carrier only when the carrier is leaner than itself.
+- **The pack feeds a wounded hound.** A wounded hound lies up at the den and packmates feed it as they feed pups.
+  If it is still starving (alone, or the pack lean), hunger gets it up to hunt despite the wound.
+- **Only a meal that builds reserve resets a wounded hound's hunger clock**, so a wounded hound at zero reserve,
+  fed scraps that its upkeep burns at once, still gets up to hunt. Wrysk took this with doubts about the
+  metabolism and reserve model behind it (see the pointers at the end).
+
+## Meetings between packs and the chase
+
+- **Meetings are decided the wolf way.** Resolve comes from numbers and from old, experienced hounds. Own ground
+  does not count. The den and young nearby add resolve, and so does a hound's mouth on the meat (a knob), so that
+  whichever hound gets back to a carcass first holds it and the other yields at the display.
+- **Size counts on both sides**: each hound on either side is weighed by its size.
+- **Only the rival's own pack counts on the other side**, not every strange hound in sight (the agent's call).
+- **No stake is needed to fight.** Packs that meet can escalate anywhere; the den and young nearby make a side
+  fight harder.
+- **A hunt in hand is never interrupted by a meeting**, anywhere.
+- **At a carcass the meeting goes on until one side yields**; the loser leaves and the winner eats. A hound keeps
+  track of a rival it has just fought even when it loses sight of it for a moment. A hound displaying or fighting
+  takes no mouthful until the meeting is settled (the agent's call).
+- **A hound that yielded keeps away from that rival** beyond meeting range for a set time
+  (`pack.tactics.yield_keep_off_s`, 60 s); real starvation ends it early. A hound keeps off up to
+  `pack.tactics.keep_off_max` rivals (4), each on its own clock, and real need ends all of them. While keeping off
+  one rival it can still meet any other hound. (The agent's calls, added because the mouth-on-the-meat bonus
+  alone left the loser coming back every few seconds; the keep-off was an option Wrysk had not picked, and was
+  reported as such.)
+- **A draw**, where both sides yield, leaves no winner or loser; each remembers the other as an acquaintance (the
+  agent's call).
+- **The chase.** The winner chases anywhere, up to the distance limit, and strikes a hound it catches, as wolves
+  do. The chase starts the moment the loser breaks off, at a speed set by a knob that starts at walking pace: it
+  starts harmless and can make the chase dangerous later. The agent's calls on the details: a hound chasing a
+  rival off does not yield mid-chase; a winner that runs the loser down bites it, without assessing again, and
+  cannot yield to the hound it beat (a chase begun on a yield from before this meeting still assesses); a winner
+  whose chase is over ends its meeting once the loser is turned away or keeping off.
+- **Hounds should keep off other packs' ground unless the risk is worth it**, as wolves do.
+  - A patrol turns back at fresh foreign marks and crosses only in real need, when its reserve is low (a knob).
+  - A walk to a howl or a cue keeps off other packs' marked ground, where the hound stands or where the call came
+    from, except near its own den or when its own dependent young are sensed at the call's place (the agent's
+    call). Pups' walks to a howl are left as they were, as is a sleeper woken by a howl it will not walk to.
+  - The wolf reference is silent on catches in a chase and on travelling across neighbours' ground; those rules
+    rest on the agent's recommendation.
+
+## Pups
+
+- **A pup never runs from its own pack**: every hound that carries the pack's odour is safe to it, met or not.
+- **Pups come out of the den to eat at the kill**; they are not confined to the den. Wrysk: it would be
+  interesting to watch.
+- **How pups find a kill.** An older pup follows a grown packmate out to a known kill, finds one by seeing a
+  packmate feed, and hears the pack's howl too. Young pups below the travel age come with their mother to a meal
+  within 10 m of the den ("Dens and litters").
+- **Pup travel numbers stay placeholders for now**: the travel age (half the age of independence) and the travel
+  distance (30 m from the den), to be tuned after watching a litter and tuned to the 512-square map, which is
+  64 m across.
+- **Pups run home when strangers show up at a kill**, and another pack's hounds never strike them.
+
+## Arrival
+
+- **Veilhounds arrive as one pair** on the 512 map, as new ground is settled by a dispersing pair rather than a
+  whole pack (the wolf case as remembered, not checked against the reference). Later packs come from their grown
+  young leaving. Two packs arriving at once grew fast and ate out the herd (`/build/scratch/ECO-READ/report.md`).
+- **Founders arrive as young adults** just past the age of independence, like a dispersing pair.
+- **Founders ageing out together is accepted**: a pack that raises no young in about 90 world days should end.
+- **A hunter's arrival counts only prey at breeding size** (the agent's call, fixing a rule that counted every
+  living body, so a hatch of young prey brought the hounds in far too early).
+
+## Ideas
+
+- **Show an animal's size in the game, some day** (a note, not scheduled): size is shown nowhere today; model
+  variants could correspond to physical size or to the amount of reserves.
+
+## Pointers to direction that lives elsewhere
+
+- The Veilhound's numbers (the solver's meat and Veilhound defaults; young and room for packs on larger maps):
+  `design/direction.md`, "The solver's meat and Veilhound numbers are the defaults" and "Veilhound young and room
+  for packs" (to move to `design/ecology-balance.md`).
+- The doubt about the metabolism and reserve model: `design/direction.md`, "The metabolism and reserve model feels
+  off" (to move to `design/ecology-balance.md`).
+- How the roster arrives, and that numbers track the world with no hard caps: `design/direction.md`, "Arrival by
+  capacity is how the roster is set" and "Numbers track the world, no hard caps" (to move to
+  `design/ecology-balance.md`). The later one-pair arrival above replaces the latter's "512 might only want to
+  start with 2 packs".
+- The bonded-groups calls the pack rests on (loners stay and found new packs; fights wound through the normal wound
+  system; pups are not attacked and orphans can be taken in; any two adults may pair, the better-fed one carrying,
+  with no sexes for now; a widowed breeder has no new litter until it pairs again; one litter per den; no limit on
+  pack size; hounds do not eat hounds; a population that cannot breed may die out, a leaning):
+  `design/direction.md`, "Bonded groups review, decision 1: marks and calls carry identity" (to move to
+  `design/fauna.md`). For the Veilhound, that entry's marks carrying the individual are replaced by "Scent marks
+  carry the pack's odour" above, and its "relatedness is a preference" for close kin by "Siblings and parent and
+  young never pair".
+- The Veilhound's look and model, and the howl that opens a display at a meeting (howl first, then the display):
+  `design/direction.md`, "Veilhound: a little design rework before the high-detail rigged model" (to move to
+  `design/art-direction/standing-picks.md`). The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.
