@@ -128,6 +128,7 @@ Water and weather, Principles). All are working choices for the demo.
 | 24 | The other three test scenarios: felling too many trees, killing off the Veilhounds, hunting out the grazers | Direction, 12-02 | **Part.** The mechanisms are in the sim. Not run on the 12-minute day |
 | 25 | Farming. "agriculture needs to be super important for the colony"; "whether or not we use it for this pass" | Direction, 12-02 and 12-07 | **Not decided** for the demo. Wrysk 12-07: it "might make it in the demo, and would have the pest/pesticide poison effect as well if so". Not built; neither are the pests |
 | 26 | Progress by study | Roadmap §8 Q5; P1 leaves research out | **Out of the demo** (Wrysk 12-07, "A is fine"): every demo building is buildable from the start. Not built; not counted below |
+| 33 | The lake falls in the first dry season and comes back after, with a reed that lives through it | Direction, 12-08 (via the lake planning thread, cubarium-ec): "we arent in a rush for the demo. looking good is important for the marketing goal" | **Not built.** Decided 12-08: the lake falls about 0.6 m in the first dry season (58 % of its area left, the shore 3 to 12 m further from camp) and comes back in about two game days; the siphonreed gets a rootstock that lives through it. No builder yet. Detail: design/lake-drawdown-plan-2026-12-08.md; design/water.md "The water cycle". Feeds row 23 (everything comes to the water: a longer walk to a smaller lake) |
 
 ## F. Playing it
 
