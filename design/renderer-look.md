@@ -164,5 +164,6 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
 - Sun shadows not capped past the map, and shadows at sunset (no floor on the shadow sun's height; terrain
   shades at long range at a low sun): `design/weather-and-year.md`, "The horizon and how far the world is drawn".
 - The horizon (the land curves away, with haze) and how far the camera tilts up: `design/weather-and-year.md`, "The horizon and how far the world is drawn".
-- Clouds, the sky and how the year shows: `design/weather-and-year.md`, "Clouds" and "The year".
+- Clouds, the sky and how the year shows: `design/weather-and-year.md`, "Clouds" and "The year"; sunlight as
+  real light by default, the near-white noon sun and HDR output: the same, "How the season shows by day".
 

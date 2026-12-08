@@ -89,8 +89,8 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 
 ### What drives the year
 
-- **The year shows in the sun and in other bodies in the sky** (the forms of both were left open, and are
-  settled below), drawing on the Setting, an asteroid belt of micro
+- **The year shows in the sun and in other bodies in the sky** (their forms were left open; most are taken up
+  below), drawing on the Setting, an asteroid belt of micro
   worlds round a red dwarf (see the pointers below).
 - **The sun changes two ways over the orbit, each with its own strength setting**: by tilt (day length and noon
   height) and by distance (the red sun swells and brightens, then shrinks and dims). Both, even at the risk of
