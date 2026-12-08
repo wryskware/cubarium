@@ -988,6 +988,10 @@ pub(super) struct PrepCtx {
     pub(super) sunvis_wants_world: bool,
     /// RB-UNTANGLE-2: how many times the presenter has asked for whole meshes.
     pub(super) whole_asked: u64,
+    /// FINE-PLANTS-9: the world those asks are of (the presenter's sink's generation). A pack
+    /// side answers only its own world's asks: a count left from the world before (or a new
+    /// world's asks read while the old side is still in) is never taken as its own.
+    pub(super) generation: u64,
 }
 
 /// The outcome of one preparation.
@@ -1059,7 +1063,7 @@ impl PackSide {
     /// since they were last made (`ctx`), as of the last packet prepared; made here, on the
     /// pack thread, with or without a snapshot to prepare.
     pub(super) fn whole_if_asked(&mut self, ctx: &PrepCtx) -> Option<Box<WholeMeshes>> {
-        if ctx.whole_asked <= self.whole_done {
+        if ctx.generation != self.generation || ctx.whole_asked <= self.whole_done {
             return None;
         }
         let mesh = self.mesh.as_ref()?;
@@ -1138,7 +1142,8 @@ impl PackSide {
             None => self.mesh = Some(enc.mesh_prep(&view, self.params.wrap_z)),
             Some(m) => p.meshes = enc.update_mesh(m, &view, lists),
         }
-        if ctx.whole_asked > self.whole_done
+        if ctx.generation == self.generation
+            && ctx.whole_asked > self.whole_done
             && let Some(m) = &self.mesh
         {
             self.whole_done = ctx.whole_asked;
@@ -1373,6 +1378,7 @@ impl PackSide {
         // chunk meshes.
         let mut whole = None;
         if !fed
+            && ctx.generation == self.generation
             && ctx.whole_asked > self.whole_done
             && let Some(mesh) = &self.mesh
         {
