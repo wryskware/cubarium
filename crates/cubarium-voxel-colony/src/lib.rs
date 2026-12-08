@@ -26,7 +26,8 @@
 //! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
-//! - [`boundary`]: the colony boundary, one point of every driver's tick.
+//! - [`boundary`]: the colony boundary, one point of every driver's tick;
+//! - [`goals`]: the demo's staged goals (GOAL-LINE), advanced between ticks.
 //!
 //! **The tick** (§2.1): the boundary (after the animals' reads, before their act) assigns,
 //! plans and applies; every write beyond claims, carries and held actions is a request,
@@ -46,6 +47,7 @@ pub mod buildings;
 pub mod codec;
 pub mod commit;
 pub mod designate;
+pub mod goals;
 pub mod jobs;
 pub mod ledger;
 pub mod marks;
@@ -121,6 +123,8 @@ pub const SAVE_NAME: &str = "colony";
 /// none), and the plan building a new building kind: not a bump.
 /// CISTERN (on 7): the cistern a new building kind (its store a store record like any), the fetch
 /// a new job kind and the draw a new request, each by name: not a bump.
+/// GOAL-LINE (on 7): the staged goals a `#[serde(default)]` field (goal 1, nothing seen, checked
+/// again at once): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -334,12 +338,16 @@ pub struct ColonyState {
     /// **DIRT-PILE: the covered dirt piles** (`crate::pile`), by id.
     #[serde(default)]
     pub piles: pile::Piles,
+    /// **GOAL-LINE: the demo's staged goals** (`crate::goals`).
+    #[serde(default)]
+    pub goals: goals::Goals,
 }
 
 impl ColonyState {
-    /// Whether it holds nothing at all (a world with no colony).
+    /// Whether it holds nothing at all (a world with no colony). The staged goals alone are no
+    /// colony (GOAL-LINE: a world whose colonists left with nothing else kept saves none).
     pub fn is_empty(&self) -> bool {
-        *self == ColonyState::default()
+        *self == ColonyState { goals: self.goals, ..ColonyState::default() }
     }
 
     /// Lay `held` loose at `at`.

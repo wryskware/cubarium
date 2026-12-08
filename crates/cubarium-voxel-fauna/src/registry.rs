@@ -1041,6 +1041,8 @@ fn knob_rows() -> Vec<Row> {
         s("thirst.weak_days", "days of need", nonneg, "CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock)"),
         s("thirst.lethal_days", "days of need", pos, "CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock)"),
         s("thirst.weak_slow", "fraction", fraction, "CISTERN-2: a colonist at the lethal point moves at 1 - this of its speed, rising from weak_days (a wound's wound_slow)"),
+        s("goals.spears_per_colonist", "spears per colonist", nonneg, "GOAL-LINE: spears the demo's third goal (make spears) asks for, per colonist at landing, rounded up"),
+        s("goals.dry_share", "fraction", nonneg, "GOAL-LINE: the demo's fourth goal fills the store and the cistern with the landing party's food and water for this share of the first dry season's days (Wrysk: about half)"),
         s("stations.rack_cells", "cells", nonneg, "STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once)"),
         s("landing.ready.reach_m", "m", nonneg, "SUMMON-READY: food within this horizontal distance of a landing site counts as in reach"),
         s("landing.ready.days", "world days", nonneg, "SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock"),

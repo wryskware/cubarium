@@ -108,6 +108,30 @@ pub struct SettlementConfig {
     pub cistern: CisternKnobs,
     /// CISTERN-2: a colonist's thirst, when it drinks, weakens and dies of it ([`ThirstKnobs`]).
     pub thirst: ThirstKnobs,
+    /// GOAL-LINE: the demo's staged goals, the spears and the stock they ask for ([`GoalKnobs`]).
+    pub goals: GoalKnobs,
+}
+
+/// **The demo's staged goals** (GOAL-LINE; Wrysk, 2026-12-07/08, `design/demo-loop-checklist-2026-12-07.md`
+/// rows 3 and 22): five goals shown one at a time before the first dry season
+/// (`cubarium_voxel_colony::goals`). Two of them ask for an amount, set here.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoalKnobs {
+    /// **Spears the third goal asks for, per colonist at landing** (rounded up). 1.0: a spear
+    /// each, 3 for the demo's party of three.
+    pub spears_per_colonist: f64,
+    /// **The share of the first dry season the fourth goal stocks for**: the store's food and the
+    /// cistern's water each cover the landing party for this share of the season's days. 0.5
+    /// (Wrysk, 2026-12-07: about half the dry season's needs, so the colony still forages and
+    /// hunts during it).
+    pub dry_share: f64,
+}
+
+impl Default for GoalKnobs {
+    fn default() -> GoalKnobs {
+        GoalKnobs { spears_per_colonist: 1.0, dry_share: 0.5 }
+    }
 }
 
 /// **The cistern** (CISTERN; Wrysk, 2026-12-07: the water store is "its own thing. a big
@@ -536,6 +560,7 @@ impl Default for SettlementConfig {
             latrine: LatrineKnobs::default(),
             cistern: CisternKnobs::default(),
             thirst: ThirstKnobs::default(),
+            goals: GoalKnobs::default(),
         }
     }
 }
