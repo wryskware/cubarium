@@ -226,3 +226,27 @@ fn bodies_the_near_pool_cannot_take_are_placed_elsewhere_and_counted() {
     let mut fl = flora.clone();
     assert_eq!(crate::habitat::arrive_near(&world, &mut fl, &mut other, Founder::Browser, 2, &[]), (2, 0));
 }
+
+/// A colony that reads apart comes back: its stores kept, each colonist on a new body near its
+/// saved place (new ids, old → new reported), every one bound; no landing party.
+#[test]
+#[ignore = "needs READ-APART's detach and attach (swap the refound::colony_reader stub)"]
+fn a_readable_colony_comes_back_on_new_bodies() {
+    let (world, mut flora, mut old) = seeded();
+    crate::saved::install_layers(&mut old).unwrap();
+    old.ecs_mut().insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
+    let at = bodies(&old, Founder::Browser)[0];
+    let (_, landed) = crate::land_layers(&world, &mut flora, &mut old, at, None, cubarium_voxel_fauna::ArrivalAge::Young).unwrap();
+    assert!(landed > 0);
+    let before = cubarium_voxel_colony::state(&old);
+    let olds: Vec<u64> = cubarium_voxel_colony::colonists(&old).iter().map(|c| c.0).collect();
+    let plan = Refounding::read(&from_a_later_build(&old), Some(AnimalSummary::of(&old)), None, 0);
+    assert!(matches!(plan.colony, ColonyPart::Kept(_)));
+    let mut fresh = Fauna::new(config(ArrivalMode::ByCapacity));
+    let report = refound(&world, &mut flora, &mut fresh, plan);
+    assert!(report.colony_lost.is_none() && report.landed == 0, "{report:?}");
+    assert_eq!(report.colonists.iter().map(|c| c.0).collect::<Vec<_>>(), olds);
+    let news: Vec<u64> = report.colonists.iter().map(|c| c.1.expect("a body for each")).collect();
+    assert_eq!(cubarium_voxel_colony::colonists(&fresh).iter().map(|c| c.0).collect::<Vec<_>>(), news);
+    assert_eq!(cubarium_voxel_colony::state(&fresh).stores, before.stores, "the stores and their fill");
+}
