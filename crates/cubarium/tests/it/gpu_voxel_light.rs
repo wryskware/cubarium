@@ -12,7 +12,7 @@
 use cubarium::sink::GpuTargetKind;
 use cubarium::sink::gpu::voxel::{VoxelGpuSink, VoxelGpuSinkOptions};
 use cubarium::voxel::project::Projection;
-use cubarium::voxel::{LightConfig, Lighting, VoxelConfig};
+use cubarium::voxel::{LightConfig, LightModelConfig, Lighting, VoxelConfig};
 use cubarium_voxel::{Command, Config, Material, World};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig};
 use cubarium_voxel_flora::{Flora, FloraConfig};
@@ -131,6 +131,8 @@ fn voxel_ao_is_a_crease_band_along_occluded_edges() {
             // No sun: every texel is its ambient rung alone.
             sun: [0.0; 3],
             sun_tint: 0.0,
+            // The lean light's ladder these rungs are worked in (real light is the default).
+            model: LightModelConfig::Lean,
             ..LightConfig::default()
         },
         ..VoxelConfig::default()
@@ -278,6 +280,8 @@ fn pillar_shadow(levels: u32, light_of: impl Fn(f32, f32) -> f32) {
             ambient_tint: 0.0,
             sun,
             sun_tint: 0.0,
+            // The lean light's ladder these rungs are worked in (real light is the default).
+            model: LightModelConfig::Lean,
             ..LightConfig::default()
         },
         ..VoxelConfig::default()

@@ -227,6 +227,9 @@ pub struct CoreLook {
     pub capture_day: Option<[f32; 3]>,
     /// YEAR-SUN: and the season with it (noon height in radians, the sun's size, its light).
     pub capture_year: Option<[f32; 3]>,
+    /// REAL-LIGHT: and the light model with it (`None`: `[light] model`), for the lean and
+    /// real pictures side by side.
+    pub capture_light: Option<crate::weather::LightModel>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
     /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
@@ -396,6 +399,7 @@ impl CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             capture_year: None,
+            capture_light: None,
             shadow_ground_mask: 20,
             temporal: None,
             image_aa: image_aa::ImageAa::Off,
@@ -901,6 +905,9 @@ pub struct RenderCore {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT: the resolve's tone step's uniform (`rcore_post.wgsl`'s `tone`, group 1).
+    tone_buffer: wgpu::Buffer,
+    tone_group: wgpu::BindGroup,
     cam_buffer: wgpu::Buffer,
     post_buffer: wgpu::Buffer,
     region_buffer: wgpu::Buffer,
@@ -1310,6 +1317,8 @@ pub struct CorePipelines {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT: the resolve's tone step (`rcore_post.wgsl`'s `tone`, group 1).
+    tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
@@ -1468,7 +1477,7 @@ impl CorePipelines {
         });
         let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
         let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
-        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
+        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, tone_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
             device: gpu.id(),
@@ -1487,6 +1496,7 @@ impl CorePipelines {
             refine_layout,
             flag_layout,
             resolve_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1563,6 +1573,8 @@ struct Shared {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT: the resolve's tone step (`rcore_post.wgsl`'s `tone`, group 1).
+    tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
@@ -1628,6 +1640,7 @@ impl Shared {
             entry(4, float2d(), CS),
         ]);
         let resolve_layout = layout(gpu, "core resolve", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
+        let tone_layout = layout(gpu, "core tone", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
         let build1_layout = layout(gpu, "core bricks 1", &[
             entry(0, uint3d(), CS),
             entry(1, storage(F::R32Uint, V::D3), CS),
@@ -1655,6 +1668,7 @@ impl Shared {
             refine_layout,
             flag_layout,
             resolve_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1720,7 +1734,7 @@ impl Shared {
         });
         let resolve_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("core resolve"),
-            bind_group_layouts: &[Some(&self.resolve_layout)],
+            bind_group_layouts: &[Some(&self.resolve_layout), Some(&self.tone_layout)],
             immediate_size: 0,
         });
         let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
@@ -1753,6 +1767,13 @@ impl Shared {
         let image_aa = image_aa::Pipelines::build(gpu);
         Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
+}
+
+/// REAL-LIGHT: the resolve's tone uniform (`rcore_post.wgsl`'s `tone`): on (1) with the real
+/// light, the curve's start and its desaturation.
+pub fn tone_row(model: crate::weather::LightModel, real: &crate::weather::RealLight) -> [f32; 4] {
+    let on = model == crate::weather::LightModel::Real;
+    [if on { 1.0 } else { 0.0 }, real.tone_start, real.tone_desaturate, 0.0]
 }
 
 /// CORE-3070: naga's SPIR-V for each of the core module's entry points (`primary`, `refine`,
@@ -1843,6 +1864,7 @@ impl RenderCore {
             refine_layout,
             flag_layout,
             resolve_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1884,6 +1906,13 @@ impl RenderCore {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let tone_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core tone"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tone_group = group(gpu, "core tone", &tone_layout, &[(0, tone_buffer.as_entire_binding())]);
         let region_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core brick regions"),
             size: REGION_STRIDE * 2 * MAX_REGIONS as u64,
@@ -1932,6 +1961,8 @@ impl RenderCore {
             resolve_layout,
             cam_buffer,
             post_buffer,
+            tone_buffer,
+            tone_group,
             region_buffer,
             region_group,
             cam_group,
@@ -3639,6 +3670,10 @@ impl RenderCore {
         // samples write their own).
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
+        // REAL-LIGHT: the resolve's tone step, on with the real light (today's light keeps the
+        // plain clip to the display's range).
+        let tone = tone_row(renderer.look().light_model, &renderer.params().real);
+        gpu.queue.write_buffer(&self.tone_buffer, 0, bytemuck::cast_slice(&tone));
         if normal_sky {
             let t = self.targets.as_ref().unwrap();
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
@@ -4078,6 +4113,7 @@ impl RenderCore {
             });
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, resolve_group, &[]);
+            pass.set_bind_group(1, &self.tone_group, &[]);
             pass.draw(0..3, 0..1);
         }
         if let Some(mut f) = filter {

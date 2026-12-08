@@ -63,6 +63,7 @@ mod year;
 mod clouds_cost;
 mod view_cost;
 mod cloud_sheet;
+mod light;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -278,6 +279,22 @@ struct Args {
     /// times (0: none).
     #[arg(long, default_value_t = 4.0)]
     dusk_wide: f32,
+    /// REAL-LIGHT: today's lean light and the real light side by side at midsummer and
+    /// midwinter noon, dusk and night ([`light::sheet`]; needs `--start`).
+    #[arg(long)]
+    light_sheet: bool,
+    /// REAL-LIGHT: each `--light-sheet` still again zoomed out this many times (0: none).
+    #[arg(long, default_value_t = 3.0)]
+    light_wide: f32,
+    /// REAL-LIGHT: the close-up's zoom, times the opening camera's (under 1: closer).
+    #[arg(long, default_value_t = 0.35)]
+    light_close: f32,
+    /// REAL-LIGHT: the dusk still's drawn sun height, degrees.
+    #[arg(long, default_value_t = 5.0)]
+    light_dusk_deg: f32,
+    /// REAL-LIGHT: lean, real and lean again timed at the first `--cost-sizes` ([`light::cost`]).
+    #[arg(long)]
+    light_cost: bool,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -1278,6 +1295,12 @@ fn main() -> Result<()> {
     }
     if args.dusk {
         year::dusk(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.light_sheet {
+        light::sheet(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.light_cost {
+        light::cost(&args, &mut live, out, opening, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;

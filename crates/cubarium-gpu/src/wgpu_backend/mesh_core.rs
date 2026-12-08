@@ -1506,6 +1506,9 @@ pub struct MeshPipelines {
     motion: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     resolve_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT: the shared resolve's tone step (`rcore_post.wgsl`'s `tone`), held off here:
+    /// this resolve draws today's light.
+    tone_group: wgpu::BindGroup,
     rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     vine_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
     glyph_rasters: HashMap<(u32, bool, bool), wgpu::RenderPipeline>,
@@ -1652,6 +1655,14 @@ impl MeshPipelines {
             texture(wgpu::TextureSampleType::Float { filterable: false }, false, wgpu::TextureViewDimension::D2),
             St::FRAGMENT,
         )]);
+        let tone_layout = layout(gpu, "mesh tone", &[entry(0, uniform(false), St::FRAGMENT)]);
+        let tone_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh tone (off)"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let tone_group = group(gpu, "mesh tone", &tone_layout, &[(0, tone_buffer.as_entire_binding())]);
         let post = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh resolve"),
             source: wgpu::ShaderSource::Wgsl(POST.into()),
@@ -1662,7 +1673,7 @@ impl MeshPipelines {
         });
         let resolve_pl = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh resolve"),
-            bind_group_layouts: &[Some(&resolve_layout)],
+            bind_group_layouts: &[Some(&resolve_layout), Some(&tone_layout)],
             immediate_size: 0,
         });
         let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
@@ -1711,6 +1722,7 @@ impl MeshPipelines {
             motion,
             resolve,
             resolve_layout,
+            tone_group,
             rasters: HashMap::new(),
             glyph_rasters: HashMap::new(),
             vine_rasters: HashMap::new(),
@@ -3630,6 +3642,7 @@ impl MeshCore {
             });
             pass.set_pipeline(&self.pipes.resolve);
             pass.set_bind_group(0, &t.resolve_group, &[]);
+            pass.set_bind_group(1, &self.pipes.tone_group, &[]);
             pass.draw(0..3, 0..1);
         }
         stamp(encoder, 4);

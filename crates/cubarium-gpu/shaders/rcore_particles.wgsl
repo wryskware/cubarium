@@ -159,7 +159,7 @@ fn rpFrag(v: PVary) -> POut {
         let tb = min(strip.y, z / max(dot(d, cam.fwd.xyz), 1e-4));
         if (tb > strip.x) {
             let tr = exp(-skFogDepth(o, d, strip.x, tb));
-            let fl = u.fogC.rgb + u.rainC.w * u.dayL.y * u.sunLean.rgb;
+            let fl = u.fogC.rgb + u.rainC.w * sunInAirC();
             rgb = rgb * tr + fl * ((1.0 - tr) * a);
             bloom *= tr;
         }
