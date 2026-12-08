@@ -20,6 +20,8 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
   `design/wrap-both-ways-plan-2026-10-23.md`.
 - **The strip keeps its ring and back wall**: it wraps in x only. For the strip's fixed view (a 30° tilt) the
   terrain tries not to occlude anything: the height peaks or plateaus at the far edge.
+- **Ring maps are most likely not going to be a thing any more** (Wrysk, 2026-12-07). It is not an order to
+  remove them; no work is spent on faults only ring maps have.
 - Which camera a world opens with (the orbit camera always; the fixed camera is a setting):
   `design/ui/in-play.md`, "The camera".
 
@@ -29,8 +31,8 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
   (`art/gen/runs/terrain-concepts-2026-10-23/flux3/overview.png`), and all six are wanted. The build order: stacked
   masses round a lake, karst, caldera, mesas, fjords, valley lakes. Research:
   `design/7_Research/terrain-creative-{opus,astra}-2026-10-23.md`.
-- **The terrarium generator is the bar**: a designed home terrarium rather than natural relief, with Kowloon and
-  Hong Kong massing. Mostly open levels plus some chambers. Terraces are not flat, and levels are not all one
+- **The terrarium generator is the bar**: the designed-terrarium look of the concept art (see the handoff), with
+  Kowloon and Hong Kong massing. Mostly open levels plus some chambers. Terraces are not flat, and levels are not all one
   storey high; plants top out like earth trees. The cat tree inspires terraces and spaciousness only. Background:
   `design/handoffs/landscape-generation-rethink-2026-09-22.md`.
 - **The rolled scarp is for tests only.** Ridge, massif and crater are rejected: everything in them was flat and
@@ -48,7 +50,7 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
     if it can be made to happen. The water cost is to be worried about later.
   - A flat shore bench just above the lake, inside the rim, and the outer cliff kept, so the top stays a safe
     habitat that needs stairs: once the colony's tech can build stairs up to it, there is room there for homes
-    and workshops. The outer slope is not softened.
+    and workshops. Softening the outer slope was not chosen.
 
 ## How terrain is made
 
@@ -70,7 +72,7 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
 
 - **The terrain gets exposed rock**, which it barely had: the generator exposed rock only as pool beds and their
   rims. The first need is the stonecushion, a succulent that lives on dry rock (`design/flora.md`, "Stonecushion's
-  ground"). Where, how much and how it looks are Wrysk's to pick.
+  ground"). Where and how much rock goes by default is still Wrysk's to pick; the trial and the look are below.
 - **Four kinds sit behind new-world settings**: bare crests, cliff-top ledges, scree at cliff feet, and outcrops
   (`/build/scratch/ROCK-TERRAIN/rock-terrain-sheet.png`). Crests plus ledges, at the middle amount, are a trial
   with the stonecushion, not a default; the trial runs on the terrarium map, which works as a test though Wrysk
