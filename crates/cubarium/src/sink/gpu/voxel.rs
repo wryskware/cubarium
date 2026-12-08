@@ -1312,6 +1312,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.pod_book().pods().len()
     }
 
+    /// The device allocator's live and reserved bytes (captures sizing their lab jobs; `None`
+    /// where the backend keeps no report).
+    pub fn device_bytes(&self) -> Option<(u64, u64)> {
+        self.gpu.memory_report().map(|r| (r.allocated, r.reserved))
+    }
+
     /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
     pub fn fine_buffer_bytes(&self) -> Option<u64> {
         self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())

@@ -210,7 +210,8 @@ fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
             let path = dir.join(format!("{name}.png"));
             still(&mut sink, &sim, &mut clock, &camera(focus, across, size), size, look, &path)?;
             let parts = sink.particle_stats().map(|p| p.pods);
-            run.note(format!("{name}: tick {tick} ({:.0} s), {what}, at {focus:?}; pods held {}, dots {parts:?}; fine {:?}", k as f64 / HZ, sink.pods_held(), sink.fine_stats()));
+            let mb = sink.device_bytes().map(|(a, r)| (a >> 20, r >> 20));
+            run.note(format!("{name}: tick {tick} ({:.0} s), {what}, at {focus:?}; pods held {}, dots {parts:?}; device MiB (allocated, reserved) {mb:?}; fine {:?}", k as f64 / HZ, sink.pods_held(), sink.fine_stats()));
         }
     }
     for name in todo {
