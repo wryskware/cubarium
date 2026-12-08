@@ -505,7 +505,7 @@ fn grooming_reaches_life_csv_and_both_founder_vitals() {
     p.active = cubarium_voxel_fauna::Activity::Always;
     p.grooming = cubarium_voxel_fauna::Grooming { groom_radius_m:0.4,groom_s:0.1,groom_seek_m:1.0 };
     p.vigilance = cubarium_voxel_fauna::Vigilance::default();
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     fauna.set_births_enabled(false);
     for x in [3,4] {
         fauna.place_body(&world,&flora,Founder::Seedporter,Spot::Face(Site {x,y:2,z:3}),

@@ -339,7 +339,7 @@ fn a_config_without_the_key_loads_the_default_and_nothing_else_changes() {
 
     let toml_doc = "hatchling_carcass_range_fraction = 0.3\n";
     let from_toml: FaunaConfig = toml::from_str(toml_doc).expect("a TOML config without the key loads");
-    let mut want = default;
+    let mut want = default.clone();
     want.hatchling_carcass_range_fraction = 0.3;
     assert_eq!(from_toml, want, "TOML: default end, the one authored knob, nothing else changed");
 

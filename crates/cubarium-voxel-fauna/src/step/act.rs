@@ -173,6 +173,8 @@ pub(super) fn act(
                 continue;
             };
             act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted, &mut fresh);
+            // RS-SEAMS: its catch claims on pods, at its turn in id order.
+            resolve_pod_catches(fauna, view, flora, id);
             if let Some(&prey) = intents.get(&id)
                 && let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id)
             {
@@ -181,10 +183,39 @@ pub(super) fn act(
                 colony_strike(fauna, i, view, prey);
             }
         }
+        // RS-SEAMS: a claim whose hunter did not act this tick (gone from the roster) is stale.
+        fauna.pod_catches.clear();
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);
     });
+}
+
+/// **Hunter `id`'s catch claims on pods** (RS-SEAMS, [`crate::pods::PodCatch`]), in the order
+/// they were claimed, at its turn of the act's serial pass: each takes one head out of its pod
+/// ([`crate::pods::PodField::take_one`]; a pod emptied or deleted before this turn gives
+/// nothing), books it and hands the parcel to [`crate::skewgaze::deliver_catch`]. A hunter no
+/// longer in the lane takes nothing.
+fn resolve_pod_catches(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, id: u64) {
+    if fauna.pod_catches.is_empty() {
+        return;
+    }
+    let mut mine = Vec::new();
+    fauna.pod_catches.retain(|c| {
+        let it = c.hunter == id;
+        if it {
+            mine.push(*c);
+        }
+        !it
+    });
+    for c in mine {
+        let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else { return };
+        let Some(parcel) = fauna.pods.take_one(c.pod) else { continue };
+        let books = &mut fauna.ledger_mut().rimling;
+        books.caught += 1;
+        books.caught_organic += parcel.organic;
+        crate::skewgaze::deliver_catch(fauna, view, flora, i, parcel, c.for_nest);
+    }
 }
 
 /// One body's motion (pass 1), on its own body and the layer as the act began.
@@ -1782,10 +1813,12 @@ fn territory_lets_sip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelVie
     let me = fauna.animals[i];
     let tick = fauna.tick;
     let ring = view.config.wrap_m();
+    // RS-SEAMS: only its own lineage's claims (another lineage's ground never closes a flower).
+    let Some(lineage) = me.founder else { return true };
     let verdict = {
         let animals = &fauna.animals;
         let body_of = |id: u64| animals.binary_search_by_key(&id, |a| a.id).ok().map(|j| &animals[j]);
-        crate::nesting::intrusion(t, &fauna.claims, &me, p.0, p.2, tick, ring, body_of)
+        crate::nesting::intrusion(t, fauna.claims.of(lineage), &me, p.0, p.2, tick, ring, body_of)
     };
     match verdict {
         crate::nesting::Intrusion::Free => true,
@@ -1794,7 +1827,7 @@ fn territory_lets_sip(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelVie
             false
         }
         crate::nesting::Intrusion::Chased(chaser) => {
-            let Some(d) = fauna.claims.at(p.0, p.2) else { return true };
+            let Some(d) = fauna.claims.of(lineage).at(p.0, p.2) else { return true };
             let until = tick + cubarium_voxel::ticks_at_least_one(t.shun_s.max(DT));
             fauna.animals[i].nesting.shun = Some((d.owner, until));
             if let Ok(j) = fauna.animals.binary_search_by_key(&chaser, |a| a.id) {

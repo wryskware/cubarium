@@ -125,7 +125,9 @@ fn reach_m(founder: Founder) -> f64 {
         | Founder::Seedporter
         | Founder::Chorister
         | Founder::Colony
-        | Founder::Colonist => BROWSER_REACH_M,
+        | Founder::Colonist
+        | Founder::Rimling
+        | Founder::Skewgaze => BROWSER_REACH_M,
     }
 }
 
@@ -223,7 +225,7 @@ fn main() {
     );
 
     let cfg = VoxelConfig::default();
-    let counts = if half_founders { [4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0] } else { [8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    let counts = if half_founders { [4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } else { [8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
     let (world, flora, mut fauna, seeded, scene_label) = if let Some(preset) = preset {
         // Exactly what `cubarium voxel` does with no TOML, for this preset: the recipe's
         // own extents, cell size and water, the lake gate, the pre-roll with its opening
@@ -310,7 +312,7 @@ fn main() {
         let seeded = habitat::seed_with_founder_counts(&mut world, &mut flora, &mut fauna, counts);
         (world, flora, fauna, seeded, label)
     };
-    let fauna_cfg = *fauna.config();
+    let fauna_cfg = fauna.config().clone();
     eprintln!("scene: {scene_label}; founder counts {counts:?}");
     eprintln!(
         "seeded: stands={} logs={} litter_tiles={} founders={:?}",

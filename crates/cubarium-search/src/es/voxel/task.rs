@@ -182,7 +182,9 @@ pub fn arena_protocol(founder: Founder, stage: Stage, band: Band) -> String {
         | Founder::Seedporter
         | Founder::Chorister
         | Founder::Colony
-        | Founder::Colonist => base,
+        | Founder::Colonist
+        | Founder::Rimling
+        | Founder::Skewgaze => base,
         Founder::Browser => format!("{base}+{BROWSER_CROWN_HEIGHT_REVISION}"),
     }
 }
@@ -236,7 +238,9 @@ pub fn sensed_radius_m(founder: Founder) -> f64 {
         | Founder::Chorister
         // COLONY C1: no cone (0 m); the colony senses through its own phase.
         | Founder::Colony
-        | Founder::Colonist => founder.manifest().cone_range_m,
+        | Founder::Colonist
+        | Founder::Rimling
+        | Founder::Skewgaze => founder.manifest().cone_range_m,
     }
 }
 

@@ -372,14 +372,19 @@ fn every_lineage_places_where_it_can_live() {
     let mut e = Edit::new(&world, &mut flora, &mut fauna);
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`);
     // the editor places it on a host (COLONY C3, `Edit::place_colony`), not in this sweep.
-    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony).enumerate() {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body; its refusal is checked below.
+    for (k, f) in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !cubarium_voxel_fauna::FounderPhysiology::frozen(*f).counted()).enumerate() {
         let at = if f == Founder::RippleSnail { At::Column { x: 43, z: 13 } } else { At::Column { x: 26 + 4 * k as i64, z: 24 } };
         let placed = e.place_animal(f, at, adult());
         assert!(placed.is_ok(), "{}: {placed:?}", f.name());
     }
     let eggs = e.place_animal(Founder::Lanternjaw, At::Column { x: 4, z: 4 }, BodySpec { stage: BodyStage::Egg, ..adult() });
     assert!(matches!(eggs, Ok(Placed::Eggs { eggs: 1, .. })), "{eggs:?}");
-    assert_eq!(fauna.view().animals.len(), Founder::COUNT - 1, "every lineage but the colony");
+    assert!(
+        e.place_animal(Founder::Rimling, At::Column { x: 8, z: 4 }, adult()).is_err(),
+        "a counted lineage is refused as a body"
+    );
+    assert_eq!(fauna.view().animals.len(), Founder::COUNT - 2, "every lineage but the colony and the counted rimling");
     closes(&flora, &fauna);
 }
 

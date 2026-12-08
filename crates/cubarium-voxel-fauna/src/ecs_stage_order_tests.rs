@@ -101,7 +101,7 @@ fn two_riders_on_one_host_take_in_rider_id_order() {
         animal_mut(&mut f, r).attached = Some(Attachment { host });
     }
     neutral(&mut f);
-    let c = *f.config;
+    let c = (*f.config).clone();
     let want = |id: u64| crate::rider_take_per_s(&c, animal(&f, id).body) * crate::DT;
     let (want_small, want_big) = (want(small), want(big));
     assert!(want_small > 0.0 && want_big > 2.0 * want_small, "fixture: the bigger rider wants more than twice the smaller ({want_small}, {want_big})");

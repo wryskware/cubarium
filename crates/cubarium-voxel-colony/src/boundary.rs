@@ -264,7 +264,7 @@ impl ColonyParam<'_, '_> {
         flora: &Flora,
         stands: &[(u64, cubarium_voxel_flora::Site)],
     ) -> Vec<u64> {
-        let config = *fauna.core().config();
+        let config = fauna.core().shared_config();
         let raw: Vec<_> = self
             .colonists
             .iter()
@@ -361,7 +361,7 @@ impl ColonyParam<'_, '_> {
         if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() && self.state.piles.list.is_empty() {
             return;
         }
-        let config = *fauna.core().config();
+        let config = fauna.core().shared_config();
         let tick = world.tick();
         let wc = world.config();
         let (voxel_m, wrap) = (wc.voxel_m, wc.wrap_m());

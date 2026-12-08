@@ -105,6 +105,8 @@ mod groundcover_tests;
 #[cfg(test)]
 mod groundcover_consumer_tests;
 #[cfg(test)]
+mod cover_insects_indep_tests;
+#[cfg(test)]
 mod groundcover_parity_tests;
 pub use film::{FilmWet, film_light_response, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
@@ -7528,6 +7530,18 @@ impl Flora {
         layers: &std::ops::RangeInclusive<i64>,
     ) -> Option<Taken> {
         let (organic, mineral, energy) = groundcover::bite(&self.config, &mut self.field, site, species, want, layers)?;
+        self.ledger.foliage_taken[species.index()] += organic;
+        Some(self.book_consumed(Taken { organic, mineral, energy }))
+    }
+
+    /// **Leaf eaten by insects on the ground-cover field** (RS-SEAMS, the rimling's young on a
+    /// cover): up to `want` of `species`' foliage on the field cell `site`, from every foliage
+    /// layer above its grazing floor, outside the induced defence (neither met nor raised), as
+    /// [`Flora::take_foliage_by_insects_in`] is for a stand. Booked as every consumer's take:
+    /// `consumed_*_out` and `foliage_taken`; the cell's showing refreshed. `None`, booking
+    /// nothing, when there is nothing to take.
+    pub fn take_field_foliage_by_insects(&mut self, site: Site, species: Species, want: f64) -> Option<Taken> {
+        let (organic, mineral, energy) = groundcover::bite_by_insects(&self.config, &mut self.field, site, species, want)?;
         self.ledger.foliage_taken[species.index()] += organic;
         Some(self.book_consumed(Taken { organic, mineral, energy }))
     }

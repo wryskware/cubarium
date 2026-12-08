@@ -436,7 +436,7 @@ fn larvae_and_fruit_at_one_mouth_are_bitten_in_proportion_to_what_each_holds() {
     let inc = fauna.config().founder(BW).core.reproduction.incubation_s;
     let sc = fauna.config().founder(BW).core;
     let organic = 20.0 * 20.0 * egg;
-    let cohort = crate::larva::Cohort { count: 20.0, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: inc + 100.0, unfed_s: 0.0, mother: None };
+    let cohort = crate::larva::Cohort { count: 20.0, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: inc + 100.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(BW, crate::larva::LarvaHost::Stand(stand_id), site, None, cohort);
     let top = flora.view().layers_at(site).filter(|l| l.foliage_index.is_some()).map(|l| l.cell).max().expect("a crown");
     let (x, z) = ((f64::from(site.x) + 0.5) * V, (f64::from(site.z) + 0.5) * V);

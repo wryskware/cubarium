@@ -101,6 +101,7 @@ fn populated(seed: u64, topology: Topology) -> (World, Flora, Fauna) {
         age_s: sc.reproduction.incubation_s + 1.0,
         unfed_s: 0.0,
         mother: None,
+        dose: 0.0,
     };
     let root = Site { x: faces[0].x - 1, y: faces[0].y - 1, z: faces[0].z };
     fauna.introduce_larvae_on(&flora, Founder::Bellwing, crate::larva::LarvaHost::Vine(vine), root, Some(faces[0]), cohort);

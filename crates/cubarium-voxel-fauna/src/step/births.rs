@@ -122,6 +122,10 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     crate::nesting::step(fauna, view, flora, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
+    // RS-SEAMS: the rimling's stocks, beside the larva field: the flying pods' motion (every
+    // `rimling.pod_move_s`), the pods' ecology and the soil egg bank, each on its own phase.
+    // No bodies are born of them (a counted lineage has none).
+    rimling_steps(fauna, view, flora);
     // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
     // the larva field's clock right after it (colony plan §3), and for the deaths.
     timed!(BirthColony, {
@@ -156,6 +160,27 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     }
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthInsert, insert_at, false);
+}
+
+/// **The rimling's steps on their clocks** (RS-SEAMS; [`crate::pods::RimlingConfig`]): the flying
+/// pods' motion every `pod_move_s` (unphased, like the animals' water map: a 4 Hz piece cannot
+/// keep off the 10- and 20-tick pieces), the pods' ecology every `pod_step_s` on
+/// [`cubarium_voxel::cadence::RIMLING`], the soil egg bank every `egg_step_s` on
+/// [`cubarium_voxel::cadence::RIMLING_EGGS`]. Each hook is its own module's.
+fn rimling_steps(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
+    use cubarium_voxel::cadence;
+    let r = fauna.config.rimling;
+    let tick = fauna.tick;
+    let every = |s: f64| cubarium_voxel::ticks_at_least_one(s.max(cubarium_voxel::DT));
+    if cadence::on_phase(tick, every(r.pod_move_s), 0) {
+        crate::pods::step_motion(fauna, view, flora);
+    }
+    if cadence::on_phase(tick, every(r.pod_step_s), cadence::RIMLING) {
+        crate::pods::step_ecology(fauna, view, flora);
+    }
+    if cadence::on_phase(tick, every(r.egg_step_s), cadence::RIMLING_EGGS) {
+        crate::rimling_eggs::step(fauna, view, flora);
+    }
 }
 
 /// The refractory counts down, and the surplus counter moves: up on an eligible tick,
@@ -657,6 +682,7 @@ pub(crate) fn newborn(
         // BELLWING-PIGMENT (Wrysk 2026-12-04, "diet only"): no colour from its parents.
         pigment: Default::default(),
         nesting: Default::default(),
+        dose: 0.0,
     }
 }
 

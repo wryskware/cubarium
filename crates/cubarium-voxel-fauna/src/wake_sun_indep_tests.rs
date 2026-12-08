@@ -119,7 +119,7 @@ fn at_midwinter_the_egg_banks_dusk_is_the_earlier_drawn_sunset_once_a_day() {
 fn dry_one_tick(c: FaunaConfig, year_phase: f64, phase: f64, start: f64) -> (f64, f64, bool) {
     let world = seasonal(year_phase, phase);
     assert!(!world.view().is_raining(), "fixture: no rain");
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     fauna.set_births_enabled(false);
     let id = introduce(&mut fauna, &world, SNAIL, StartingStores::FULL);
     place(&mut fauna, id, 3.0, LANE_Z, EAST);
@@ -157,7 +157,7 @@ fn between_the_two_sunsets_a_snail_dries_by_the_life_sun_and_turns_back_by_the_d
         let w = seasonal(year_phase, phase);
         assert_eq!(w.life_daylight() >= DAY_LINE, life_day, "fixture: the life sun at {phase}: {}", w.life_daylight());
         assert_eq!(w.drawn_daylight() >= DAY_LINE, drawn_day, "fixture: the drawn sun at {phase}: {}", w.drawn_daylight());
-        let (moved, night_step, thirsty) = dry_one_tick(c, year_phase, phase, 0.3);
+        let (moved, night_step, thirsty) = dry_one_tick(c.clone(), year_phase, phase, 0.3);
         let want = if life_day { 3.0 * night_step } else { night_step };
         assert!(night_step > 0.0, "fixture: the ground dries a body");
         assert!((moved - want).abs() < 1e-12 * want.max(1e-12) + 1e-15, "year phase {year_phase}, day phase {phase}: the clock moved {moved}, want {want} (the life sun's rate)");

@@ -353,7 +353,7 @@ fn a_feed_and_void_cycle_conserves_the_three_currencies() {
 
     let a = fauna.animals()[i];
     assert_eq!(a.site, site, "it grazed where it stood");
-    let l = fauna.ledger;
+    let l = **fauna.ledger;
     let checks = [
         (
             a.stored_organic() - before.stored_organic(),

@@ -81,7 +81,7 @@ fn vine(flora: &mut Flora, world: &World, zs: std::ops::Range<u32>, top: u32, ex
 fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site) {
     let sc = fauna.config().founder(Founder::Bellwing).core;
     let (count, organic) = (400.0, 400.0 * 2e-4);
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(Founder::Bellwing, host, site, None, c);
 }
 

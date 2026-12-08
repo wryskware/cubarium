@@ -16,7 +16,7 @@ use fixture::{animal, animal_mut};
 const VH: Founder = Founder::Chorister;
 
 fn min_ratio(fauna: &mut crate::Fauna, hunter: Founder, ratio: f64) {
-    let mut config: FaunaConfig = *fauna.config;
+    let mut config: FaunaConfig = (*fauna.config).clone();
     config.founders[hunter.index()].hunter.as_mut().expect("a hunter").prey_min_body_ratio = ratio;
     fauna.replace_config(config).expect("a valid config");
 }

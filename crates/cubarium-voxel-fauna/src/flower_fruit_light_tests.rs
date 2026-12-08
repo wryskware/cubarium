@@ -154,12 +154,12 @@ fn an_unlearned_bellwing_is_drawn_to_a_glowcap_close_by_but_not_beyond_its_cyan_
     let near = 0.8 * senses.cyan_m;
     let far = 0.5 * (senses.cyan_m + senses.light_m);
     // Close by: drawn.
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world);
     glowcap_at(&mut fauna, &world, &flora, bw, near);
     assert!(drawn(&mut fauna, &world, &flora, bw), "a glowcap {near} m away draws an unlearned bellwing");
     // Beyond the cyan range, inside the light range and bright enough to be read: not drawn.
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world);
     let g = glowcap_at(&mut fauna, &world, &flora, bw, far);
     assert!(light::received(&c.light, g.contrast(&c.light, 1.0), far) >= senses.light_min, "fixture: it would be read");
@@ -182,7 +182,7 @@ fn a_bellwing_that_just_failed_on_a_glowcap_is_not_drawn_until_its_expectation_r
     let flora = Flora::new(FloraConfig::default());
     let c = config();
     let near = 0.8 * c.founder(BW).senses.cyan_m;
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world);
     let g = glowcap_at(&mut fauna, &world, &flora, bw, near);
     assert!(drawn(&mut fauna, &world, &flora, bw), "fixture: unlearned, it is drawn");

@@ -380,7 +380,8 @@ fn a_live_world_runs_one_window_with_every_founders_v3_gru() {
     let mut fauna = Fauna::new(FaunaConfig::placeholder());
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
     // COLONY C5: a window with a colony anchored on a host.
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body to place.
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !cubarium_voxel_fauna::FounderPhysiology::frozen(*f).counted()) {
         assert!(
             fauna.apply(
                 &world,
@@ -427,7 +428,8 @@ fn a_live_world_runs_one_window_with_every_founders_v3_gru() {
         window.step(&mut sim);
     }
     let report = window.finish(&sim, 0);
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) has no body, so no episode to score.
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !cubarium_voxel_fauna::FounderPhysiology::frozen(*f).counted()) {
         assert!(
             report.scores.iter().any(|score| score.founder == founder),
             "{} scored",

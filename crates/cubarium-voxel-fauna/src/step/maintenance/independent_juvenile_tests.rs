@@ -88,11 +88,11 @@ fn the_floor_binds_against_capacity_after_growth() {
 fn reserves_at_or_below_the_floor_do_not_build() {
     for reserve in [0.0, 0.6, 1.99, 2.0] {
         let mut fauna = body(0.5, 0.75, 2.0, reserve, 100.0);
-        let ledger = *fauna.ledger;
+        let ledger = **fauna.ledger;
         grow_once(&mut fauna);
         assert_eq!(fauna.animals()[0].body, 2.0);
         assert_eq!(fauna.animals()[0].reserve, reserve);
-        assert_eq!(*fauna.ledger, ledger);
+        assert_eq!(**fauna.ledger, ledger);
     }
 }
 
@@ -124,11 +124,11 @@ fn zero_floor_matches_the_legacy_fullness_rule() {
 fn unit_floor_disables_growth_even_with_excess_reserve() {
     for reserve in [0.0, 2.0, 4.0, 6.0] {
         let mut fauna = body(1.0, 0.75, 2.0, reserve, 100.0);
-        let ledger = *fauna.ledger;
+        let ledger = **fauna.ledger;
         grow_once(&mut fauna);
         assert_eq!(fauna.animals()[0].body, 2.0);
         assert_eq!(fauna.animals()[0].reserve, reserve);
-        assert_eq!(*fauna.ledger, ledger);
+        assert_eq!(**fauna.ledger, ledger);
     }
 }
 
@@ -215,7 +215,7 @@ fn growth_only_relabels_reserve_and_leaves_flux_ledgers_unchanged() {
         };
     }
     let before = fauna.animals()[0].clone();
-    let mut expected_ledger = *fauna.ledger;
+    let mut expected_ledger = **fauna.ledger;
     grow_once(&mut fauna);
     let after = &fauna.animals()[0];
     let built = after.body - before.body;
@@ -232,7 +232,7 @@ fn growth_only_relabels_reserve_and_leaves_flux_ledgers_unchanged() {
     assert_eq!(after.stomach.pools, before.stomach.pools);
     // Only the diagnostic counter is allowed to change, never any matter/energy flux.
     expected_ledger.growth_by_founder[LINEAGE.index()] += built;
-    assert_eq!(*fauna.ledger, expected_ledger);
+    assert_eq!(**fauna.ledger, expected_ledger);
 }
 
 // Full-stomach digestion and an unconstrained bite from an empty stomach. Measure

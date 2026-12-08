@@ -353,7 +353,7 @@ fn save_without_pile_fields_loads_then_places_its_first_pile() {
     assert!(colony::state(loaded.fauna()).piles.list.is_empty());
     // Loading missing knobs may use any future defaults. Test subsequent placement with our
     // explicit fixture knobs, so no particular default shape, cap or search radius is pinned.
-    let mut config = *loaded.fauna().config();
+    let mut config = loaded.fauna().config().clone();
     config.settlement.pile = sim.fauna().config().settlement.pile;
     loaded.fauna_mut().replace_config(config).unwrap();
     spare(&mut loaded);

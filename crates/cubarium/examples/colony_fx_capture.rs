@@ -697,7 +697,7 @@ fn main() -> Result<()> {
             let mut fed = 0;
             for (h, site) in hosts {
                 if sim.fauna().view().larvae.host(h).is_none() {
-                    let cohort = cubarium_voxel_fauna::larva::Cohort { count: 20.0, organic: 1.0, mineral: 0.01, energy: 1.0, age_s: 1.0, unfed_s: 0.0, mother: None };
+                    let cohort = cubarium_voxel_fauna::larva::Cohort { count: 20.0, organic: 1.0, mineral: 0.01, energy: 1.0, age_s: 1.0, unfed_s: 0.0, mother: None, dose: 0.0 };
                     sim.fauna_mut().introduce_larvae_on(&f, Founder::Bellwing, h, site, None, cohort);
                     fed += 1;
                 }

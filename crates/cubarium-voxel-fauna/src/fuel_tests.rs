@@ -615,7 +615,7 @@ fn lowering_the_configured_fuel_cap_respires_the_surplus_without_losing_matter()
     );
     let before = fauna.animals()[0];
     let cap = before.fuel / 2.0;
-    let mut c = *fauna.config;
+    let mut c = (*fauna.config).clone();
     c.founders[Founder::Browser.index()].core.fuel_cap = cap / before.body;
     let (digestion, heat) = (fauna.ledger.respired_digestion_out, fauna.ledger.heat_out);
 

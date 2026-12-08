@@ -137,7 +137,7 @@ pub fn rest_of(founder: Founder) -> RestTable {
         // COLONIST-BODY: a paced walker like the grazer and the seedporter; it sleeps by its
         // rhythm (the night), deeply.
         Founder::Blind | Founder::Capgnawer | Founder::Browser | Founder::Seedporter | Founder::Colonist => pause(founder),
-        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => d,
+        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony | Founder::Rimling | Founder::Skewgaze => d,
     }
 }
 

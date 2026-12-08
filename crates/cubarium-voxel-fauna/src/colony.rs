@@ -176,12 +176,16 @@ pub struct ColonyLedger {
     pub held_samples: [u64; 3],
 }
 
-/// **The colony phase's clock**, ticks: the larva field's `step_s` (10 s), at least one.
+/// **The colony phase's clock**, ticks: the larva field's own clock, read from the config
+/// whichever lineage lives as larvae (RS-SEAMS: it read the bellwing's table, which the bellwing
+/// no longer carries): the shortest `step_s` of the lineages with a larva table, or with none the
+/// field's reference table's (10 s); at least one tick.
 pub fn stride_ticks(config: &FaunaConfig) -> u64 {
-    let step_s = config
-        .founder(crate::Founder::Bellwing)
-        .larva
-        .map_or(crate::larva::Larva::BELLWING.step_s, |t| t.step_s);
+    let step_s = crate::Founder::ALL
+        .iter()
+        .filter_map(|&f| config.founder(f).larva.map(|t| t.step_s))
+        .reduce(f64::min)
+        .unwrap_or(crate::larva::Larva::BELLWING.step_s);
     cubarium_voxel::ticks_at_least_one(step_s.max(DT))
 }
 
