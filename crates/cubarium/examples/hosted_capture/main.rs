@@ -98,6 +98,10 @@ struct Args {
     orbit_camera: String,
     #[arg(long, default_value_t = 120.0)]
     orbit_degrees: f32,
+    /// NEAREST-COPY: during the orbit the camera also tilts, evenly, from its shot's pitch to
+    /// this one (degrees; with `--orbit-degrees 0` a tilt alone).
+    #[arg(long)]
+    orbit_pitch_to: Option<f32>,
     #[arg(long, default_value_t = 30)]
     fps: u32,
     #[arg(long, value_delimiter = ',')]
@@ -1416,6 +1420,7 @@ fn main() -> Result<()> {
         if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
         let tick_start = live.clock().map(|c| c.tick);
         let (focus0, pan) = (cam.focus, [args.pan.first().copied().unwrap_or(0.0), args.pan.get(1).copied().unwrap_or(0.0)]);
+        let pitch0 = cam.pitch_deg;
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
             if pan != [0.0; 2] {
                 let k = (e / secs) as f32;
@@ -1424,8 +1429,9 @@ fn main() -> Result<()> {
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
                 let d = (want - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
-                if d.abs() > 1e-3 {
-                    l.host.free_orbit(d, 0.0);
+                let tilt = args.orbit_pitch_to.map_or(0.0, |to| pitch0 + (to - pitch0) * (e / secs).min(1.0) as f32 - c.pitch_deg);
+                if d.abs() > 1e-3 || tilt.abs() > 1e-3 {
+                    l.host.free_orbit(d, tilt);
                 }
             }
         })?;
