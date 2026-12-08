@@ -1654,7 +1654,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
             let p = self.renderer.params();
             let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, (p.width as f32, p.depth as f32, p.wrap_z));
-            fp.step(&list, now, &near);
+            // PLANT-CAP: of those, the nearest whose copies in view fit the plant layer's
+            // entries (each stand's copies as the fine pass last counted them; one for a stand
+            // it has not drawn); the rest stay coarse (one drawn fine hands back, eased).
+            let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
+            let core = self.core.as_ref().map(|(c, _)| c);
+            let copies = |s: &PlantSlot| core.and_then(|c| c.fine_plant_copies(s.plant)).unwrap_or(1);
+            let fine = plant_fine_budget(&list, &near, &|id| fp.fine_now(id), &dist2, &copies, PLANT_FINE_ENTRIES);
+            fp.step(&list, now, &|s, _| fine.contains(&s.stand));
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
                 for (slot, model) in fp.puts(whole_set) {
@@ -2805,6 +2812,70 @@ pub(crate) fn plant_near_rule(
             px > 0.0 && cubarium_gpu::fine::ideal_level(px, 1.0 / f32::from(per.max(1)), target_px) < edge
         })
     }
+}
+
+/// PLANT-CAP: the entries the fine plants a frame draws fine may ask for (a copy in view an
+/// entry): three quarters of what the plant layer's samples can name
+/// ([`cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES`]), the rest room for level
+/// changes (a copy whose level fades takes two) and copies this estimate misses. Past it the
+/// fine pass keeps the nearest plants and draws the rest by their coarse cells.
+pub(crate) const PLANT_FINE_ENTRIES: u32 = cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES / 4 * 3;
+
+/// PLANT-CAP: a stand drawn fine now ranks at this share of its distance for
+/// [`plant_fine_budget`], so a stand at the budget's edge does not go back and forth.
+const PLANT_BUDGET_HOLD: f32 = 0.9;
+
+/// PLANT-CAP: each stand's squared distance from the eye of `view` to its nearest copy round
+/// the ring (`w` by `d`, wrapping on z where `wrap_z`), at its anchor as [`plant_near_rule`]
+/// has it.
+pub(crate) fn plant_distance(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (w, d, wrap_z): (f32, f32, bool)) -> impl Fn(&PlantSlot) -> f32 + '_ {
+    let ring = |v: f32, period: f32| v - (v / period).round() * period;
+    move |s: &PlantSlot| {
+        let dx = ring(s.root[0] as f32 + 0.5 - view.eye[0], w);
+        let dy = s.root[1] as f32 - view.eye[1];
+        let dz = s.root[2] as f32 + 0.5 - view.eye[2];
+        let dz = if wrap_z { ring(dz, d) } else { dz };
+        dx * dx + dy * dy + dz * dz
+    }
+}
+
+/// PLANT-CAP: **the stands drawn fine this frame, nearest first, within `budget` entries.** Of
+/// the stands in `list` with a fine draw that `near` says are near (its second argument: drawn
+/// fine now, `fine_now`), each takes its copies in view (`copies`, at least one, each an entry
+/// of the fine pass); nearest first (`dist2`: its squared distance from the eye) they are kept
+/// while their copies fit `budget`, and from the first that does not fit on the rest stay
+/// coarse (one drawn fine hands back, eased, as one gone far does). A stand drawn fine now
+/// ranks at [`PLANT_BUDGET_HOLD`] of its distance, so one at the edge does not go back and forth.
+pub(crate) fn plant_fine_budget(
+    list: &[PlantSlot],
+    near: &dyn Fn(&PlantSlot, bool) -> bool,
+    fine_now: &dyn Fn(u64) -> bool,
+    dist2: &dyn Fn(&PlantSlot) -> f32,
+    copies: &dyn Fn(&PlantSlot) -> u32,
+    budget: u32,
+) -> rustc_hash::FxHashSet<u64> {
+    let mut ranked: Vec<(f32, u64, u32)> = list
+        .iter()
+        .filter(|s| s.fine.is_some())
+        .filter_map(|s| {
+            let now = fine_now(s.stand);
+            near(s, now).then(|| {
+                let d2 = dist2(s);
+                (if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 }, s.stand, copies(s).max(1))
+            })
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut out = rustc_hash::FxHashSet::default();
+    let mut used = 0u32;
+    for (_, stand, n) in ranked {
+        if used + n > budget {
+            break;
+        }
+        used += n;
+        out.insert(stand);
+    }
+    out
 }
 
 /// FINE-PLANTS, for captures: a fed world driven on the calling thread

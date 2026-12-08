@@ -331,7 +331,7 @@ pub(super) const PAL_ALIGN: u32 = 4;
 /// `finePlantSample` keeps 14 bits of its entry, `rcore_plant_fine.wgsl`'s `PF_MAX_ENTRIES`).
 /// Grown plants' keys sort before every other ([`Cands::pack_plant`]), so their entries come
 /// first; one past this many is not drawn into the plant layer.
-const PLANT_ENTRIES: u32 = 1 << 14;
+pub const PLANT_ENTRIES: u32 = 1 << 14;
 
 /// FINE-CAP: the entries one frame can draw: [`DEFAULT_MAX_ENTRIES`], or the environment's
 /// `CUBARIUM_FINE_ENTRIES` (read once a process) for comparing caps. The entries buffer, the
@@ -1149,6 +1149,10 @@ pub(super) struct FinePass {
     /// between frames for their room (no frame grows them from empty).
     cands: Cands,
     near_buf: Vec<(f32, u32)>,
+    /// PLANT-CAP: the last prepared frame's copies in view of each grown plant (by its slot):
+    /// its candidate entries in layer A (one a lap in view; a level's fade adds a layer B
+    /// entry, not counted), before any cap.
+    plant_copies: FxHashMap<u32, u32>,
     order_buf: Vec<(u64, u32)>,
     entry_buf: Vec<EntryGpu>,
     /// FINE-MOVE: the list the next frame's entries are made into, and whether `entry_buf` is
@@ -1309,6 +1313,18 @@ fn ring_dist2(eye: [f32; 3], p: [f32; 3], period: [Option<f32>; 2]) -> f32 {
     };
     let (dx, dy, dz) = (round(p[0] - eye[0], period[0]), p[1] - eye[1], round(p[2] - eye[2], period[1]));
     dx * dx + dy * dy + dz * dz
+}
+
+/// **The plants whose coarse cells the plant pass leaves out this frame**, of `instances`:
+/// FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it. PLANT-CAP: so does
+/// a grown plant not in `drawn` (the plants with an entry drawn fine this frame): one left out
+/// by a cap, or out of the fine pass's view. A plant is never drawn by nothing.
+fn coarse_hidden(instances: &[FineInstance], drawn: &FxHashSet<u32>) -> std::collections::HashSet<u32> {
+    instances.iter().filter_map(|i| match i.place {
+        FinePlace::Plant { plant, .. } => plant,
+        FinePlace::Grown { plant: Some(slot), morph, .. } if morph.handover >= 1.0 && drawn.contains(&slot) => Some(slot),
+        _ => None,
+    }).collect()
 }
 
 /// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
@@ -1835,6 +1851,12 @@ impl FinePipelines {
 }
 
 impl FinePass {
+    /// PLANT-CAP: the last prepared frame's copies in view of grown plant `slot` (its layer A
+    /// candidate entries, before any cap); `None` where it had none.
+    pub(super) fn plant_copies(&self, slot: u32) -> Option<u32> {
+        self.plant_copies.get(&slot).copied()
+    }
+
     /// Upload the scene using the core's warmed pipelines.
     pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, scene: FineScene) -> Result<FinePass> {
         let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
@@ -1902,6 +1924,7 @@ impl FinePass {
             layer_buf: Vec::new(),
             cands: Cands::default(),
             near_buf: Vec::new(),
+            plant_copies: FxHashMap::default(),
             order_buf: Vec::new(),
             entry_buf: Vec::new(),
             entry_spare: Vec::new(),
@@ -2326,6 +2349,8 @@ impl FinePass {
         // a grown plant's ([`Cands::pack_plant`]).
         let mut keyed = std::mem::take(&mut self.cands);
         keyed.clear();
+        let mut plant_copies = std::mem::take(&mut self.plant_copies);
+        plant_copies.clear();
         let mut handing: Vec<u32> = Vec::new();
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
@@ -3028,7 +3053,12 @@ impl FinePass {
                     // PLANT-CAP: a grown plant's entries carry its slot, so the cap keeps or
                     // leaves out the plant whole and its coarse cells show where it is left out.
                     match inst.place {
-                        FinePlace::Grown { plant: Some(slot), .. } if grown => keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot),
+                        FinePlace::Grown { plant: Some(slot), .. } if grown => {
+                            if !layer_b {
+                                *plant_copies.entry(slot).or_insert(0) += 1;
+                            }
+                            keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot)
+                        }
                         _ if grown => keyed.push_key(Cands::pack_plant(m, level), entry, eye_dist2(eye, at)),
                         _ => keyed.push_key(Cands::pack((m, level, layer_b)), entry, eye_dist2(eye, at)),
                     }
@@ -3044,7 +3074,8 @@ impl FinePass {
         // entries ([`ENTRY_BYTES`] each) are moved once, into their place.
         let mut order = std::mem::take(&mut self.order_buf);
         stats.candidates = keyed.key.len() as u32;
-        keyed.order(max_entries(), &mut self.near_buf, &mut order);
+        let mut plant_buf = Vec::new();
+        keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
         stage(&mut cpu, 2);
         let mut draws: Vec<Draw> = Vec::new();
         for (i, &(key, _)) in order.iter().enumerate() {
@@ -3063,7 +3094,8 @@ impl FinePass {
         }
         draws.retain(|d| d.faces > 0 && d.count > 0);
         // PLANT-CAP: the plants this frame draws fine (an entry of theirs in a plant draw), and
-        // those it saw (for the counts).
+        // those it saw: only a plant drawn fine hides its coarse cells, so one left out by a cap
+        // is drawn by them instead, never by nothing.
         let seen_plants: FxHashSet<u32> = keyed.plant.iter().copied().filter(|&p| p != Cands::NO_PLANT).collect();
         let mut drawn_plants: FxHashSet<u32> = FxHashSet::default();
         for d in draws.iter().filter(|d| d.plant) {
@@ -3078,6 +3110,7 @@ impl FinePass {
         stats.plants_seen = seen_plants.len() as u32;
         stats.plants_drawn = drawn_plants.len() as u32;
         stats.plants_cut = seen_plants.len().saturating_sub(drawn_plants.len()) as u32;
+        handing.retain(|w| drawn_plants.contains(&(w >> 8)));
         // FINE-MOVE: made into the spare list; `entry_buf` keeps what the device holds.
         let mut entries = std::mem::take(&mut self.entry_spare);
         entries.clear();
@@ -3115,6 +3148,7 @@ impl FinePass {
         }
         self.order_buf = order;
         self.cands = keyed;
+        self.plant_copies = plant_copies;
         stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
@@ -3211,14 +3245,7 @@ impl FinePass {
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
-        // FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it.
-        let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
-            match i.place {
-                FinePlace::Plant { plant, .. } => plant,
-                FinePlace::Grown { plant, morph, .. } if morph.handover >= 1.0 => plant,
-                _ => None,
-            }
-        }).collect();
+        let hidden_plants = coarse_hidden(&self.scene.instances, &drawn_plants);
         let mut plant_cell_bytes = 0;
         let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {
             let cells: Vec<[u32; 4]> = list.cells.iter().copied()
@@ -3397,6 +3424,55 @@ mod tests {
         assert_eq!(came(&out), [2, 1, 3], "the three nearest (1, 3, 5), by model");
         c.order(0, &mut near, &mut out);
         assert!(out.is_empty());
+    }
+
+    /// PLANT-CAP: past the plants' room a plant is kept or left out whole (every copy), the
+    /// nearest first by its nearest copy; the rest of the room goes to the other candidates,
+    /// nearest first. A plant left out keeps its coarse cells (it is drawn by them, never by
+    /// nothing), and only a plant drawn fine hides them.
+    #[test]
+    fn past_the_plants_room_whole_plants_are_kept_nearest_first_and_the_rest_drawn_coarse() {
+        let mut c = Cands::default();
+        let plant = |c: &mut Cands, slot: u32, d: f32| c.push_plant(Cands::pack_plant(1, 0), EntryGpu { pos: [d; 4], ..EntryGpu::default() }, d, slot);
+        // Plant 7: copies at 1 and 50; plant 3: one at 5; plant 9: copies at 9 and 9.5 (in
+        // the order they came: 0 1 2 3 4). Cover bricks at 0.5, 2 and 3 (5 6 7).
+        plant(&mut c, 7, 1.0);
+        plant(&mut c, 9, 9.0);
+        plant(&mut c, 3, 5.0);
+        plant(&mut c, 7, 50.0);
+        plant(&mut c, 9, 9.5);
+        for d in [0.5, 2.0, 3.0] {
+            c.push((0, 0, false), EntryGpu { pos: [d; 4], ..EntryGpu::default() }, d);
+        }
+        let (mut near, mut plants, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        c.order_plants_first(5, 3, &mut near, &mut plants, &mut out);
+        let came: Vec<u32> = out.iter().map(|&(_, i)| i).collect();
+        // Plant 7 (2 entries) and plant 3 (1) fill the plants' room of 3; plant 9 does not fit
+        // whole, so none of it is kept. The two nearest cover bricks take the room left.
+        assert_eq!(came, [0, 2, 3, 5, 6], "plants first (their keys sort first), then the two nearest bricks");
+        let drawn: FxHashSet<u32> = out.iter().filter_map(|&(_, i)| c.plant_of(i)).collect();
+        assert_eq!(drawn, [7, 3].into_iter().collect(), "plant 9 is left out whole, its near copy too");
+        let grown = |slot: u32, handover: f32| FineInstance {
+            key: u64::from(slot),
+            model: 1,
+            place: FinePlace::Grown { root: [0.0; 3], quarter: 0, plant: Some(slot), exponent: 1.0, top: 1.0, morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) } },
+        };
+        let hidden = coarse_hidden(&[grown(7, 1.0), grown(3, 1.0), grown(9, 1.0)], &drawn);
+        for slot in [7, 3, 9] {
+            assert_eq!(hidden.contains(&slot), drawn.contains(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
+        }
+        // A plant handing over keeps its coarse cells under it, drawn fine or not.
+        assert!(coarse_hidden(&[grown(7, 0.5)], &drawn).is_empty());
+        // Plants that fit their room are kept before any nearer brick when the whole room is
+        // short: max 3, two plant copies at 100, bricks at 1, 2 and 3.
+        let mut c = Cands::default();
+        plant(&mut c, 4, 100.0);
+        plant(&mut c, 4, 101.0);
+        for d in [1.0, 2.0, 3.0] {
+            c.push((0, 0, false), EntryGpu { pos: [d; 4], ..EntryGpu::default() }, d);
+        }
+        c.order_plants_first(3, 3, &mut near, &mut plants, &mut out);
+        assert_eq!(out.iter().map(|&(_, i)| i).collect::<Vec<_>>(), [0, 1, 2], "the plant whole, then the nearest brick");
     }
 
     /// FINE-PREP: a view made again with its numbers moved in their last bits is the same view;

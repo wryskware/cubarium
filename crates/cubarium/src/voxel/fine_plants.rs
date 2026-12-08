@@ -1050,6 +1050,12 @@ impl FinePlants {
         }
     }
 
+    /// PLANT-CAP: whether stand `stand` is drawn fine now (handing over to its fine model or
+    /// there; not one handing back), as [`Self::step`]'s `near` is told.
+    pub fn fine_now(&self, stand: u64) -> bool {
+        self.stands.get(&stand).is_some_and(|t| t.hand.to >= 1.0)
+    }
+
     pub fn slot_count(&self) -> usize {
         self.slots.len()
     }
@@ -1798,6 +1804,36 @@ mod tests {
         assert!(h > 0.0 && h < 1.0, "{h}");
         p.step(&[slot(1, draw(0)), slot(2, draw(1))], 2.5, &far2);
         assert_eq!(p.stats.drawn, 1, "let go once handed back");
+    }
+
+    /// PLANT-CAP: of the near stands, the nearest are drawn fine while their copies in view fit
+    /// the budget, and from the first that does not fit on the rest stay coarse; a stand drawn
+    /// fine now ranks at nine tenths of its distance; a far stand, or one with no fine draw,
+    /// takes no room.
+    #[test]
+    fn the_budget_keeps_the_nearest_near_stands_whose_copies_fit() {
+        use crate::sink::gpu::voxel::{PlantSlot, plant_fine_budget};
+        // (stand, squared distance, copies in view): stand 5 is far, stand 6 has no fine draw.
+        let stands = [(1u64, 100.0f32, 2u32), (2, 110.0, 1), (3, 50.0, 3), (4, 200.0, 1), (5, 10.0, 1), (6, 1.0, 1)];
+        let list: Vec<PlantSlot> = stands.iter().map(|&(id, _, _)| PlantSlot { fine: (id != 6).then(|| draw(0)), ..slot(id, draw(0)) }).collect();
+        let of = |s: &PlantSlot| stands.iter().find(|x| x.0 == s.stand).copied().unwrap();
+        let near = |s: &PlantSlot, _: bool| s.stand != 5;
+        let fine_now = |id: u64| id == 2;
+        let set = |b: u32| {
+            let mut v: Vec<u64> = plant_fine_budget(&list, &near, &fine_now, &|s| of(s).1, &|s| of(s).2, b).into_iter().collect();
+            v.sort_unstable();
+            v
+        };
+        // Ranked: 3 (50, 3 copies), 2 (110 held: 89.1, 1), 1 (100, 2), 4 (200, 1).
+        assert_eq!(set(4), [2, 3], "3 then 2 fill 4; 1 does not fit, and 4 behind it is not taken either");
+        assert_eq!(set(6), [1, 2, 3]);
+        assert_eq!(set(7), [1, 2, 3, 4]);
+        assert_eq!(set(2), Vec::<u64>::new(), "the nearest does not fit: none is drawn fine");
+        // Not held, stand 2 (110) ranks after stand 1 (100).
+        let none_now = |_: u64| false;
+        let v: Vec<u64> = plant_fine_budget(&list, &near, &none_now, &|s| of(s).1, &|s| of(s).2, 5).into_iter().collect();
+        assert_eq!(v.len(), 2, "3 and 1 fill 5: {v:?}");
+        assert!(v.contains(&3) && v.contains(&1));
     }
 
     /// FINE-PLANTS-4: a chain's model names each distinct shape once, in the order the chain
