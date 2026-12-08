@@ -377,16 +377,17 @@ fn the_loftstrider_can_sip_when_the_surface_reaches_its_mouth_in_wadeable_water(
     let phys = c.founders[loft.index()];
     let body = phys.adult_body();
     let wade = phys.wade_depth_m(&body);
-    // Measure the authored geometry without pinning any of its dimensions or thresholds.
-    // An ordinary one-cell bank has no drink while the lake surface is below the mouth.
-    let low = (body.mouth_floor_m / V).floor() * V;
+    // A shallow shelf is below the browsing mouth. Higher water reaches it while wading.
+    let low = SHALLOW;
     let in_reach = (body.mouth_floor_m + wade.min(body.mouth_ceiling_m)) / 2.0;
+    assert!(MIN <= low && low < body.mouth_floor_m);
+    assert!(body.mouth_floor_m <= in_reach && in_reach <= wade);
     let mut w = flat(Topology::Ring);
     let shore = at(10, 1, 8);
     let wading = at(11, 1, 8);
     let mut f = Fauna::new(c);
     introduce(&mut f, &w, loft, shore);
-    for (level, label) in [(low, "ordinary shelf"), (in_reach, "surface at the mouth")] {
+    for (level, face, label) in [(low, shore, "ordinary shelf"), (in_reach, wading, "surface at the mouth")] {
         // The bottom is level across this flooded shelf and its dry shore, so the
         // water depth equals the height of the surface above the feet.
         for x in 11..=19 {
@@ -403,12 +404,8 @@ fn the_loftstrider_can_sip_when_the_surface_reaches_its_mouth_in_wadeable_water(
         }
         warm(&mut f, &w, &[loft]);
         let field = f.drinking_field(loft).expect(label);
-        if level < body.mouth_floor_m {
-            check_routes(field, &[], label);
-        } else if level <= wade && level <= body.mouth_ceiling_m && level >= MIN {
-            let surface_cell = [wading.x, wading.y + (level / V).ceil() as u32, wading.z];
-            assert_eq!(field.route(wading), Some(DrinkRoute::Drink { cell: surface_cell }), "{label}");
-        }
+        let surface_cell = [wading.x, wading.y + (level / V).ceil() as u32, wading.z];
+        assert_eq!(field.route(face), Some(DrinkRoute::Drink { cell: surface_cell }), "{label}");
     }
 }
 

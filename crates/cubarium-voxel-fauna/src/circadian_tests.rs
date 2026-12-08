@@ -309,6 +309,7 @@ fn a_browser_sleeps_and_wakes_over_a_day_and_the_ledgers_stay_closed() {
     });
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(crate::rhythm::fixed_config());
+    fauna.config_mut().wild_thirst.on = false; // The sleep cycle spans three days on a waterless plain.
     let i = founder(&mut fauna, &world, Founder::Browser, 1.0);
     let (mut slept, mut woke) = (0u32, 0u32);
     let mut last = State::Resting;
