@@ -18,6 +18,8 @@ task list.
   app hosts the Rust renderer and session, with voxel ecology and colony systems.
 - [Water](water.md) — current voxel water rules and defaults, followed by the
   legacy flat-world design.
+- [Colony](colony.md) — Wrysk's direction for colonists, food, jobs, buildings,
+  water and the first demo, moved from `direction.md`.
 - [labd](lab-daemon.md) — job tooling; operator examples in
   [scripts/lab/README.md](../scripts/lab/README.md).
 - [Colony roadmap](colony-sim-roadmap-2026-10-19.md) — later planning context;
