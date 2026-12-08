@@ -1756,6 +1756,9 @@ pub(super) fn sip_take(
     };
     let taken = fauna.ledger_mut().book_eaten(taken, Food::Nectar);
     let l = fauna.ledger_mut();
+    // BELLWING-DECLINE: the sip is a bite by its founder like any other; the per-founder
+    // intake row (the census's `nectar_kg`) read 0.0 for the bellwing's whole life without it.
+    l.eaten_by_founder_food[founder.index()][Food::Nectar.index()] += taken.organic;
     l.bites_by_founder[founder.index()] += 1;
     l.bites_by_founder_food[founder.index()][Food::Nectar.index()] += 1;
     l.sips_by_bloom[match bloom {
