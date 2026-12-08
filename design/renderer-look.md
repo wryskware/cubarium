@@ -18,8 +18,9 @@ change-list feed), `design/render-followups-plan-2026-12-08.md` (open follow-ups
 
 - **Godot owns the app; the Rust renderer draws the world** (decided, D-0005). Godot is the application
   layer; the world is drawn by the Rust (wgpu) renderer inside it, lit by its own lighting model. Godot's own
-  lighting fell far short of the old renderer's, which is why. The ledger entry also keeps the pixel-scale
-  raster; the free camera has since been drawn smooth (see "The camera's look").
+  lighting fell far short of the old renderer's, which is why. D-0005 also keeps the pixel-scale raster. The
+  free camera drawn smooth (see "The camera's look") is a later leaning that sits in tension with that; only
+  Wrysk can change the ledger.
 - **One app renderer.** Every world opens in the render core. Which camera a world opens with:
   `design/ui/in-play.md`, "The camera".
 - **The world lives on the GPU, fed by change lists.** The CPU packing step is replaced, not tuned: the sim
@@ -42,7 +43,7 @@ change-list feed), `design/render-followups-plan-2026-12-08.md` (open follow-ups
   required.
 - **The default look should run well on a 3070**: a 3070 should be more than adequate for an indie game. This
   says where the work should go; it does not change the 60 a second requirement.
-- **Playtesting needs 1440p, not 4K**, for now; the full 20 Hz sim speed is required.
+- **Playtesting does not need 4K; 1440p is enough**, for now. The full 20 Hz sim speed is required.
 - **The earlier aims** (2026-10-23): at least 60 pictures a second at 4K, and nearer 120 on Wrysk's own card;
   device memory probably 4 GB at most, perhaps 6 to 8 GB at 4K. Upscalers are for weaker cards only. The cost
   of a picture scales with the screen's pixels.
@@ -113,6 +114,8 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
 - How the map came about: an earlier cached sun map was measured a dead end and its code removed, and Wrysk
   asked for another strategy to improve or simplify shadows; the shadow-map prototype followed, pictures
   first. How shadows look is Wrysk's call.
+- **Open: do shorter days cost frame time** by rebuilding the sun's shadow map more often? Wrysk asked it on
+  the 3x study (2026-12-02); not yet measured.
 
 ## The camera's look and render scale
 
@@ -133,8 +136,8 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
   only for illustration: light, shadow, bloom and water may be smooth.
 - **Haze only for repeats.** Wrysk hates haze that hides what is otherwise fine and visible. There is no haze
   before a start distance, measured along the ground, then a fast ramp: "1.5 with 1.0 ramp. maybe even do
-  1.25 with 1.0 ramp". Since 2026-12-07 that distance is fixed, not a share of the map (see the pointers
-  below).
+  1.25 with 1.0 ramp". Since 2026-12-07 the haze is full at a fixed 96 m from the eye, not a share of the
+  map; the start and ramp scale to that (see the pointers below).
 - **Water follows the weather.** Screen-space water is the default, and its look depends on the weather (wind,
   rain, storm). Ray-traced water is a later option; lakes that are less of a mirror, done with shaders, are
   low priority.
@@ -149,6 +152,8 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
 - Plant changes not eased: a lantern coming on, grass changing colour or a patch of vines vanishing in one
   jump, seen from a still viewpoint (against "Nothing pops" above).
 - An "OUT OF VRAM" notice with 11 of 16 GB in use.
+- The fine vine repeating the same square everywhere, not the vine Wrysk approved: `design/flora.md`,
+  "Latticevine".
 
 ## Pointers to direction that lives elsewhere
 
@@ -165,6 +170,4 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
   "Showing a year pass" (to move to `design/weather-and-year.md`).
 - Clouds, the sky and how the year shows: `design/direction.md`, "Clouds as real volumes above the world" and
   "Showing a year pass" (to move to `design/weather-and-year.md`).
-- Whether shorter days cost frame time by rebuilding the sun's shadow map more often (a question Wrysk
-  raised, not yet measured): `design/direction.md`, "3x, first calls on the study" (to move to
-  `design/sim-speed.md`).
+
