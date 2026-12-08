@@ -232,7 +232,7 @@ fn the_pod_grid_finds_pods_over_both_seams_and_keeps_to_the_reach() {
 /// A bellwing holds a patch around (2, 2) and a skewgaze one around (6, 6), each 1 m; a
 /// seedporter (no nest table) carries a stray patch around (4, 4). In the maps built from the
 /// bodies: each lineage's map holds its own disc and not the other's, and the seedporter's
-/// patch is in no map. A second bellwing that shuns the bellwing holder is turned away (the
+/// patch is in no map. A second (female) bellwing that shuns the bellwing holder is turned away (the
 /// bellwing's rule, as before) at (2, 2); one that shuns the skewgaze holder sips freely at
 /// (6, 6), as the bellwing map has no disc there; the same two checks hold mirrored for a
 /// second skewgaze.
@@ -273,6 +273,8 @@ fn a_lineages_claim_closes_to_its_own_kind_only() {
         let mut v = like;
         v.id = stray.id + 1;
         v.nesting = Default::default();
+        // A female: a male is let into a patch whose male seat is free, whatever it shuns.
+        v.nesting.female = Some(true);
         v.nesting.shun = Some((holder, 1_000));
         v
     };
