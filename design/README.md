@@ -20,6 +20,15 @@ task list.
   legacy flat-world design.
 - [Colony](colony.md) — Wrysk's direction for colonists, food, jobs, buildings,
   water and the first demo, moved from `direction.md`.
+- [The Veilhound](veilhound.md) — the pack hunter's rules: pack odour, kin and
+  pairing, dens and litters, breeding after the dry season, hunting and feeding,
+  meetings between packs, pups and arrival.
+- [Ecology balance](ecology-balance.md) — how the living world is balanced:
+  principles, the clocks, populations and carrying capacity, meals and reserves,
+  per-species calls, failure scenarios as design targets.
+- [UI design language](ui/design-language.md) — the interface look (D-0006) and
+  the layout picks for every screen; [the interface in play](ui/in-play.md) —
+  the top bar, weather readout, picking and the camera.
 - [labd](lab-daemon.md) — job tooling; operator examples in
   [scripts/lab/README.md](../scripts/lab/README.md).
 - [Colony roadmap](colony-sim-roadmap-2026-10-19.md) — later planning context;
