@@ -92,6 +92,9 @@ mod arrival_tests;
 // RS-ARRIVAL-TESTS: independent tests of the rimling's and the skewgaze's arrival.
 #[cfg(test)]
 mod rs_arrival_indep_tests;
+// SAVE-103-TESTS: independent tests of admitting lineages added since a schema-103 save.
+#[cfg(test)]
+mod arrival_save103_indep_tests;
 pub mod colony_start;
 pub mod edit;
 pub mod engagement;
@@ -535,6 +538,8 @@ impl Sim {
         // GPU-WATER-D: the water backend's state (empty until `water_backend = "gpu"` asks).
         ecs.init_resource::<WaterBackendState>();
         ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
+        // A restored world can open paused, before the colony's first Commit.
+        cubarium_voxel_colony::marks::publish(ecs, &world.view());
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);

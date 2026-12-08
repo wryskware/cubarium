@@ -180,8 +180,9 @@ fn eggs_pods_and_doses_round_trip_and_count_in_the_totals() {
     let mut bad = fauna.clone();
     bad.pods_mut().get_mut(a).expect("a").ages[0].count += 1;
     assert!(Fauna::load(&bad.save()).is_err(), "a pod whose ages do not sum to its heads is refused");
-    let older = cubarium_voxel::statecodec::retag(&bytes, 103).expect("a named envelope");
-    assert!(Fauna::load(&older).is_err(), "schema 103 is refused");
+    // SAVE-103: 103 now reads (Wrysk 2026-12-08); the schema before the oldest read is refused.
+    let older = cubarium_voxel::statecodec::retag(&bytes, crate::READS[0] - 1).expect("a named envelope");
+    assert!(Fauna::load(&older).is_err(), "schema 102 is refused");
 }
 
 /// **A catch claim is resolved at the hunter's turn**: a skewgaze holding a claim on one head of

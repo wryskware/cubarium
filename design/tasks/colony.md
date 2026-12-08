@@ -19,11 +19,13 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   each with its own recipes; an order is either "make N" or "keep N in the store" (both, Wrysk 2026-12-08).
   Where (Wrysk 2026-12-08): the colony's crafting overview (every crafting building, mock-up option C) in the
   centre of the screen; clicking a crafting building in the world opens it on that building's panel. Status:
-  mock-up done (design/ui/round7-crafting/); not built (clicking a building selects nothing today). The sim takes
+  mock-up done (design/ui/round7-crafting/). The same window gets an Inventory tab: an overview row and a row
+  per store showing what is in it (Wrysk 2026-12-08, "try this for now"; unsure it scales to many stores).
+  Status: being built (CRAFT-SIM game side, COLONY-WINDOW app side). The sim takes
   "make N" only; "keep N", a made count, cancel and who is crafting need sim work.
 - The ship's stock is counted: plastic film (the cistern's liner) and scrap metal (the grill's grate; a generic
   metal that other early buildings and crafts can need too) come in the landing's store, building uses them up,
-  and later crafting makes more. Wrysk 2026-12-08. Status: not started (today both are free).
+  and later crafting makes more. Wrysk 2026-12-08. Status: being built (CRAFT-SIM).
 - The workbench's water carrier (maybe a yoke for two jugs). Wrysk 2026-12-07. Status: waits.
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
 - Colonist models at x32: base body with thin undergarments, clothes as generated layers, two builds (man, woman)

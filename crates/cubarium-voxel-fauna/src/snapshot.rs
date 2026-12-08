@@ -288,10 +288,27 @@ use crate::{Fauna, FaunaCore, FaunaConfig};
 // 104: RS-SEAMS — the rimling and the skewgaze (plan /build/scratch/RIMLING-PLAN/plan.md): the
 //     layer holds the rimling's soil egg bank (`FaunaCore::eggs`, rain episodes counted) and its
 //     pods (`FaunaCore::pods`); a larva cohort and a body carry a pesticide dose; the ledger
-//     books the rimling's catches; nesting claims are per lineage. A schema-103 world has no
-//     counted lineage and its nesting claims were one map, so it is refused (no conversion:
-//     fauna schema 104 refuses 103 saves).
+//     books the rimling's catches; nesting claims are per lineage.
+//     SAVE-103 (2026-12-08, Wrysk: their world "World 6 kept" loads on main): a schema-103
+//     state reads as 104 unchanged. What 104 added is defaulted state (no egg bank, no pods,
+//     a zero dose, no catches booked) and the claim maps are rebuilt after any load, so the
+//     saved fields mean the same. The one gap is the arrival roster: a 103 world has no record
+//     for the two new lineages, so the loader names them ([`crate::Fauna::added_since_save`])
+//     and the sim puts them on the roster as a fresh founding of that world would
+//     (`cubarium_voxel_sim::arrival::admit_added`).
 pub const SCHEMA: u32 = 104;
+
+/// Every fauna schema this build reads: [`SCHEMA`], and 103 as it stands (SAVE-103).
+pub const READS: [u32; 2] = [103, SCHEMA];
+
+/// Whether this build reads an animal layer saved under `schema` (a save list's check, beside
+/// the loader's own).
+pub fn reads(schema: u32) -> bool {
+    READS.contains(&schema)
+}
+
+/// The lineages a schema-103 world has no roster record for (SAVE-103).
+const ADDED_IN_104: [crate::Founder; 2] = [crate::Founder::Rimling, crate::Founder::Skewgaze];
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {
@@ -345,6 +362,12 @@ struct EnvelopeIn {
 /// ([`cubarium_voxel::savedoc::from_doc_renamed`]). 2026-10-08: the flowers' and the lure's
 /// light channel is near-IR, not UV (Wrysk: "its a red dwarf sun").
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
+
+/// The config's lists with one entry per lineage, in [`crate::Founder::ALL`] order
+/// ([`cubarium_voxel::savedoc::from_doc_grown`], SAVE-103): the founder table and each strike
+/// table's prey columns. Lineages are added at the end of that order, so a list saved before
+/// one existed is its first entries; the lineage added takes today's default.
+const GROWN_LISTS: &[&str] = &["founders", "prey", "prey_weight", "prey_juveniles_only", "prey_ashore_only"];
 
 /// **The whole layer's save** ([`Fauna::save`]): the core's envelope and the installed save
 /// extensions' state ([`crate::ext`]). This is what a save writes; [`decode`] reads it back.
@@ -486,15 +509,15 @@ pub(crate) fn decode_over(
     let bytes = decoded.as_ref();
     let mut moved_to = None;
     let mut fauna = match head(bytes) {
-        Some(Head::Named(SCHEMA)) => {
+        Some(Head::Named(found)) if reads(found) => {
             let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {
                 format!(
-                    "the voxel fauna state does not read as schema {SCHEMA} (a damaged file, or a \
+                    "the voxel fauna state does not read as schema {found} (a damaged file, or a \
                      build that changed what the state holds without a default or a bump)"
                 )
             })?;
             let (config, ignored) =
-                cubarium_voxel::savedoc::from_doc_renamed(&env.config, defaults, RENAMED_KNOBS)
+                cubarium_voxel::savedoc::from_doc_grown(&env.config, defaults, RENAMED_KNOBS, GROWN_LISTS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
@@ -507,6 +530,9 @@ pub(crate) fn decode_over(
                 moved_to = Some(current);
             }
             let mut core = env.fauna;
+            if found == 103 {
+                core.added_since_save = ADDED_IN_104.to_vec();
+            }
             core.config = std::sync::Arc::new(config);
             core.saved_routes = env.routes;
             core.open_air = env.open_air;

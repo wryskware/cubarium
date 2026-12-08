@@ -893,7 +893,7 @@ func _build_dev_shading() -> Control:
 
 ## MODELS-WORLD: "Building models", then one chip a subject showing its candidate; a click
 ## steps it to the subject's next candidate (round to the first) for this session.
-const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon"]
+const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon", "grill"]
 var dev_models := {}  # subject -> its chip
 
 
