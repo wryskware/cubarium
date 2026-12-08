@@ -3032,8 +3032,8 @@ mod tests {
 
     /// PIC-COST: a body out of view whose shadow falls into it is posed. With the light from
     /// +x at 45 degrees, a body at x 33, 12 up, shades x 21 at the ground and x 20 a voxel up
-    /// (in view); one at x 120 shades nothing in view; under a light too low to cast, the first
-    /// is left out too.
+    /// (in view); one at x 120 shades nothing in view; under a light set on the horizon (DUSK-
+    /// SHADOWS: any light above it casts, however low), the first is left out too.
     #[test]
     fn a_caster_out_of_view_whose_shadow_falls_in_it_is_posed() {
         let mut models = FigureModels::default();
@@ -3044,8 +3044,8 @@ mod tests {
         track.push(100, &specs, 5.0);
         track.keep(Some(keep([s, s, 0.0], 4.0, Vec::new())));
         assert_eq!(posed_ids(&track.frame(100.0, None, &models).0), [1]);
-        let low = [0.999, 0.03, 0.0];
-        track.keep(Some(keep(low, 4.0, Vec::new())));
+        let set = [1.0, 0.0, 0.0];
+        track.keep(Some(keep(set, 4.0, Vec::new())));
         assert_eq!(posed_ids(&track.frame(100.2, None, &models).0), Vec::<u64>::new());
     }
 
