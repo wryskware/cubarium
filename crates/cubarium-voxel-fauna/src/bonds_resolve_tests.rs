@@ -1,5 +1,6 @@
 //! **BONDS-RESOLVE: Veilhound meetings are decided the wolf way** (Wrysk 2026-12-05, in
-//! `design/direction.md`: "follow the wolves", "no stake needed", "chase anywhere up to the
+//! `design/veilhound.md`, "Follow the wolves", "Meetings between packs and the chase":
+//! "follow the wolves", "no stake needed", "chase anywhere up to the
 //! limit like wolves do"; the evidence: in 121 Yellowstone encounters an extra wolf and an
 //! extra old wolf each raised the odds of winning, home ground did not).
 //!

@@ -7,7 +7,7 @@ decision_refs: []
 # Standing picks: species looks, models and fine models
 
 Wrysk's picks for how the organisms and the colonists look and how they are modelled, moved from
-`design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger. How the game
+`design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger. How the game
 looks is Wrysk's call: the art direction itself is `Cubarium_Art_Direction_v0.1.md` (summary in this folder's
 `README.md`), and the older per-species designs are in the dossiers and design drafts beside this page. This page
 holds the later picks, made on pictures and models.

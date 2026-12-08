@@ -2,7 +2,7 @@
 
 Moved out of design/ledgers/play-fixes.md (thread cubarium-76) on 2026-12-08 so it survives the ledger's
 pruning. Exploration, not canon: nothing here is decided beyond the Wrysk quotes it carries, and those are
-recorded with their source in design/direction.md where noted. State as of 2026-12-07; the bird and rimling
+recorded with their source in design/archive/direction-2026-12-08.md where noted. State as of 2026-12-07; the bird and rimling
 were later built by the rimling+skewgaze thread (design/ledgers/rimling-skewgaze.md), so check there first.
 
 ## Who orchestrates the ecology balance
@@ -13,15 +13,15 @@ from the food pyramid down. Worker tools: /build/cubarium-tools. Dossiers on set
 life-history tuning meanwhile.
 
 The ecology clocks were decided by Wrysk with neon (12-min day, 8-h year, lengthening dry seasons); never edit
-that direction.md section on main (the series extends it).
+that design/archive/direction-2026-12-08.md section on main (the series extends it).
 
-## Pest review (Wrysk 2026-12-03; direction.md ed52da1c7 + 57de8d9e3, 'Pest review')
+## Pest review (Wrysk 2026-12-03; design/fauna.md, "The bellwing, the pest and the new bird")
 Full write-up: design/rimling-bird-bellwing-2026-12-03.md. Proposals: /build/scratch/SPECIES/proposal-astra.md
 (rimling) and proposal-fable.md (latchmote). In short: bellwings few and bird-like; a new swarming pest (the
 RIMLING: name kept, ~1 g live, 3 stages, count-per-host sim, any leaf) is the bird's prey; colony loop:
 pesticide sinks bellwings -> pest swarms eat crops. The bellwing stays the pollinator with a hummingbird life
 (flower-patch territory, one nest, no larvae). The ~80 g territorial rimling hunter is a NEW bird species (own
-art; name leaning "skewgaze", direction.md). Swarm trigger: crowding + dense planting. The bird eats rimlings +
+art; name leaning "skewgaze", design/fauna.md, "The new bird, the skewgaze"). Swarm trigger: crowding + dense planting. The bird eats rimlings +
 fruit; seedporter, tree-guard, lanternjaw and littershredder eat rimlings. Wrysk: 2 % leaf share; pesticide
 harms bellwings too.
 - Astra's budget fixes (/build/scratch/SPECIES/budget-fixes-astra.md): nectar 1,234 kg was POTENTIAL, not real.
@@ -58,7 +58,7 @@ Renderer: one number per animal blending two palette rows.
 
 ## Stonecushion (from thread cubarium-a7, 12-03)
 Wrysk 12-03: "id rather it do it when its ready" = fold STONECUSHION into the rebalance when ready. It is an
-alien succulent (direction.md "Stonecushion is an alien succulent"). The assessment then: already slow and
+alien succulent (design/flora.md, "Ground cover looks"). The assessment then: already slow and
 dry-site; missing: transpiration down several-fold, reserve_cap up ~2x, cure_* on (long cure_after_s, low
 upkeep), light_half / establish_light_min up, defence_per_bite up mildly; optional small rock-support gate
 (flora lib.rs stonecushion() ~2768). The look redraw is separate (MOSS-3). Since 12-05 the stonecushion work is

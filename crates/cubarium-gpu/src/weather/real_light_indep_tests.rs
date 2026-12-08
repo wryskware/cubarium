@@ -1,6 +1,7 @@
 //! REAL-LIGHT-TESTS: the independent test pass on the real light's pure functions and on the
 //! light `look` hands the renderer. Expectations come from the owner's requirements
-//! (`design/direction.md`, "Sunlight becomes real light", "The noon sun is near-white",
+//! (`design/weather-and-year.md`, "How the season shows by day": "Sunlight becomes real light",
+//! "The noon sun is near-white",
 //! "Real light is the default, night uncompensated") and from hand-worked cases, never from
 //! the code's output:
 //! - a lower sun crosses more air: its light is dimmer and redder; distance never changes

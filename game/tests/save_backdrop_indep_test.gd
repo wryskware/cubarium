@@ -2,7 +2,7 @@ extends SceneTree
 ## SAVE-BACKDROP-TESTS: an independent pass on the save's own picture (backdrop.webp) behind the
 ## loading screen and the title's Continue, written from the requirement, not from the code:
 ##   godot --headless --path game --script res://tests/save_backdrop_indep_test.gd
-## (Wrysk, 2026-12-07, design/direction.md "The save's own picture behind loading and Continue".)
+## (Wrysk, 2026-12-07, design/ui/design-language.md, "Layout notes": "The save's own picture".)
 ## It aims at what save_backdrop_test.gd does not try:
 ## - same frame: the backdrop is the frame the thumbnail was taken from, even when the view has
 ##   shown newer frames by the time the save's files are written (a manual save commits only

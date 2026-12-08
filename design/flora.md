@@ -6,7 +6,7 @@ decision_refs: []
 
 # Flora
 
-Wrysk's direction for the plants, moved from `design/direction.md`; a leaning, like the rest of this page. Nothing
+Wrysk's direction for the plants, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing
 here is decided by the ledger.
 
 Related plans: the succession proposal `design/plant-succession-2026-10-03.md`; ground cover as a density field, and

@@ -7,7 +7,7 @@ decision_refs: []
 # The Veilhound
 
 The Veilhound is the world's pack hunter. This page is Wrysk's direction for how it lives: its pack, kin, dens,
-litters, hunting and meetings with other packs. It was moved from `design/direction.md`; a leaning, like the rest
+litters, hunting and meetings with other packs. It was moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest
 of this page. Nothing here is decided by the ledger. Rules marked "the agent's call" were made by an agent on
 Wrysk's standing go ("just do your recommendation", 2026-12-06, and on 2026-12-07 "do the remaining veilhound
 tasks"); none was asked as a question.

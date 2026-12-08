@@ -50,7 +50,7 @@ is decided.
 
 - **The Core is canon direction.** Its pump is the spring; the seasons are its maintenance cycle, when it
   circulates less water; dry seasons worsen as it fails; repairing it caps the game. Closed-budget worlds
-  recycle water through the atmosphere, cloud, aquifer and Core stores. See `design/direction.md` Setting,
+  recycle water through the atmosphere, cloud, aquifer and Core stores. See `design/game-pillars.md`, "The setting",
   "The Core" (a frozen log: read it, add nothing to it) and `design/water.md`.
 - **Today the dry season barely moves the water.** On the 512 map (64 m square, voxel 0.125 m) the lake is
   about 810 m2 and the free water about 809 m3, so the lake averages about a metre deep. Through the first

@@ -3,7 +3,7 @@ extends SceneTree
 ##
 ##   godot --headless --path game --script res://tests/map_editor_unsaved_prompt_test.gd -- [--maps DIR]
 ##
-## Expectations come from Wrysk's decision (2026-11-30, design/direction.md "Map Editor
+## Expectations come from Wrysk's decision (2026-11-30, design/ui/design-language.md, "Layout notes": "Map Editor
 ## unsaved-changes prompt"): "prompt before dropping unsaved edits on Back to title, Esc, Load,
 ## Blank, and Generate, matching the app Quit prompt." So, for each of the five: with unsaved
 ## work the app's one dialog asks, its first line the Quit prompt's ("This map has unsaved

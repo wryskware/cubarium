@@ -1,5 +1,6 @@
 //! BELLWING-LIFE, the independent test pass: the bellwing's hummingbird life against the
-//! owner's requirements ("Pest review" in `design/direction.md`: "Bellwing numbers", "Nothing
+//! owner's requirements (`design/fauna.md`, "The bellwing", "Nothing leaves the world":
+//! "Bellwing numbers", "Nothing
 //! leaves the world", "Bellwings without a patch starve", "A patch has a male who also defends
 //! it"). Every number a test leans on is set here; expectations are worked by hand from the
 //! rules, never read off a run. Small worlds; a stepped run only where the rule lives in the

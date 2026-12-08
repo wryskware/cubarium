@@ -1,6 +1,7 @@
 //! **BONDS-INDEP5: one independent pass over five merged Veilhound packages** (STAY, BATCH2,
 //! RESOLVE, CHASE, BATCH3; `/build/scratch/BONDS/brief-indep5.md`). Every expectation comes from
-//! Wrysk's decisions of 2026-12-05 and 2026-12-06 as `design/direction.md` quotes them, worked by
+//! Wrysk's decisions of 2026-12-05 and 2026-12-06 as `design/archive/direction-2026-12-08.md` quotes
+//! them, worked by
 //! hand on knobs each case sets itself; no shipped default is asserted. The requirement each test
 //! protects is numbered as in the brief:
 //!

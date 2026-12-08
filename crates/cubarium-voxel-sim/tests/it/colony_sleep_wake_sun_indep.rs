@@ -1,5 +1,5 @@
 //! **WAKE-SUN-TESTS (independent pass): a colony keeps its hours by the drawn sun** (Wrysk
-//! 2026-12-07, `design/direction.md` "Animals wake and sleep by the drawn sun": colony sleep
+//! 2026-12-07, `design/weather-and-year.md`, "The seasons are real": colony sleep
 //! follows the drawn sunrise and sunset). The colony's sleep preference (colony P1 §2.5.4: its
 //! lineage's waking chance at the hour below `sleep.go_below` sends an idle colonist with a
 //! reachable complete shelter there) reads the hour of the sun in the sky.

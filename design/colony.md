@@ -6,7 +6,7 @@ decision_refs: []
 
 # Colony
 
-Wrysk's direction for the colony and for the first demo, moved from `design/direction.md`; a leaning, like the
+Wrysk's direction for the colony and for the first demo, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the
 rest of this page. Nothing here is decided by the ledger.
 
 The colony sim is the active line. It supersedes the September 2026 order "ambient first, game later"; the

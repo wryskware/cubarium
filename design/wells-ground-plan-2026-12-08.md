@@ -6,7 +6,7 @@ decision_refs: []
 # PARKED (Wrysk, 2026-12-08): soil seepage, ground layers and wells; not to start until Wrysk raises it
 
 Wrysk, 2026-12-08: "add a pinned plan to fix soil seepage and ground composistion along with wells".
-Not in the demo. Wrysk's words on each part are in `design/direction.md`, Colony, the 2026-12-08 water
+Not in the demo. Wrysk's words on each part are in `design/archive/direction-2026-12-08.md`, Colony, the 2026-12-08 water
 entries. This note is a plan and its evidence; it decides nothing.
 
 One plan with three parts, in this order. Wells cannot work until part 2 is done.
@@ -42,7 +42,7 @@ straight to bedrock".
 
 - In rock, a shaft yields 1 to 6 L a game day. Three colonists using 8 L each need about 24 L. So no well
   works in today's ground except where the table stands in soil.
-- Decided if a well is built (direction.md, 2026-12-08):
+- Decided if a well is built (design/colony.md, "Water", 2026-12-08):
   - the well and the cistern are separate buildings;
   - it is built as A: a wide pit with steps cut in its side, a stone lining built up from the bottom as a
     column, the pit backfilled round it, then a curb, a rope and bucket, and a pump slot;

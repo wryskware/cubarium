@@ -1,5 +1,6 @@
 //! **The bonded group's rules** (BONDS stage 1, the bond plan of 2026-12-04 §2; the owner's
-//! "Bonded groups review" decisions in `design/direction.md`): what a body of a lineage with a
+//! "Bonded groups review" decisions in `design/fauna.md`, "Bonded groups and territory", and
+//! `design/veilhound.md`): what a body of a lineage with a
 //! social table ([`crate::Social`], the Veilhound) does with its bonds, its den and its mate.
 //! Nothing here stores a pack; every rule reads one body's own bonds, kin and den.
 //!

@@ -327,7 +327,7 @@ Shape of the idea (all open, none binding):
   (`--care`), and is this a display-mode feature only or also allowed in training/experiments
   (probably display only, so runs stay unperturbed).
 - **Relation to other work:** the selection UI belongs to the Godot app shell (D-0005); the game
-  roadmap (`design/game-roadmap-2026-09-16.md`) is September exploration; colony work is now the active line (`design/direction.md`, Colony),
+  roadmap (`design/game-roadmap-2026-09-16.md`) is September exploration; colony work is now the active line (`design/colony.md`),
   while this broader animal-control idea remains deferred.
 
 **Done looks like:** select an animal in the app, issue move / eat / hunt orders, watch it carry
@@ -546,7 +546,7 @@ extra ration, a rest day, first pick of the meat), so an urgent order costs stoc
 
 ## 27. Open items carried from closed session ledgers (2026-12-07)
 Five session ledgers untouched since October were deleted on 2026-12-07. Everything else in them was shipped,
-recorded in `design/direction.md` or a design doc, or superseded. These were recorded nowhere else:
+recorded in `design/archive/direction-2026-12-08.md` or a design doc, or superseded. These were recorded nowhere else:
 - **Colony temperament** (larva colony): Wrysk's call, not yet asked (ledger, about 2026-10-19). The code uses
   an inert temperament table.
 - **Colony visibility**: Wrysk, 2026-10-20: "i actually like all of those ideas combined"; nest: "try A" (a resin

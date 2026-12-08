@@ -57,7 +57,7 @@ each call. A new design decision goes into the document for its topic.
   the top bar, weather readout, picking and the camera.
 - [Backlog](backlog.md) — deferred features and knobs, and the undecided ideas
   from Wrysk's direction, under their own heading.
-- `direction.md` — the frozen log these documents were split from; add nothing
+- `design/archive/direction-2026-12-08.md` — the frozen log these documents were split from; add nothing
   to it.
 
 ## Work in hand

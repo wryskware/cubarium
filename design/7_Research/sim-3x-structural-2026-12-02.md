@@ -65,7 +65,7 @@ Sources:
 
 ## 2. Candidate structural changes
 
-**Reading the 12-minute day interaction:** Planned (not built, `design/direction.md`, "Clocks scaled to a play sitting") is shrinking the day from 2 real hours to **12 real minutes** (720 s) and the biological year from 10 h to **8 real hours** (40 days). Per-tick biological rates (plant growth, drying, metabolism, digestion) rise roughly 10x in real seconds, while physical movement speeds (body lengths per second) and predator-prey strikes stay in real seconds. Every candidate notes how that affects it.
+**Reading the 12-minute day interaction:** Planned (not built, `design/ecology-balance.md`, "Clocks and pace") is shrinking the day from 2 real hours to **12 real minutes** (720 s) and the biological year from 10 h to **8 real hours** (40 days). Per-tick biological rates (plant growth, drying, metabolism, digestion) rise roughly 10x in real seconds, while physical movement speeds (body lengths per second) and predator-prey strikes stay in real seconds. Every candidate notes how that affects it.
 
 ---
 
@@ -165,7 +165,7 @@ Sources:
 - **Build size:** **20-35 days** across all sim and render crates. **Certainty:** derived.
 
 #### B3. Fast-forward-only coarsening (full 20 Hz at 1x, coarser water/plants/senses only at 2x/3x)
-- **What changes:** Keep 100% full 20 Hz fidelity during 1x play (matching `design/direction.md`, "Fidelity per mode: display water every tick... fast-forward coarser", and existing `FAST_FORWARD_WATER_EVERY = 20` at `cubarium-voxel-sim/src/lib.rs:230`), and only switch on coarser cadences (GPU water every 2nd tick, 2-4x slower plant clock and calm animal decisions) while the player runs 2x or 3x.
+- **What changes:** Keep 100% full 20 Hz fidelity during 1x play (matching `design/water.md`, "How the water is stepped", and existing `FAST_FORWARD_WATER_EVERY = 20` at `cubarium-voxel-sim/src/lib.rs:230`), and only switch on coarser cadences (GPU water every 2nd tick, 2-4x slower plant clock and calm animal decisions) while the player runs 2x or 3x.
 - **Stages removed/thinned:** Same stages as C1 + C3 + C5, toggled dynamically by speed multiplier.
 - **Estimated saving:** **~8-14 ms/tick during 3x fast-forward**, 0 ms at 1x.
 - **Player sees/loses:** **Zero loss at 1x.** At 3x, water updates at 30 Hz (2nd-tick GPU water) and animations are slightly snappier, which feels natural during fast-forward.
@@ -200,7 +200,7 @@ Sources:
 - **What changes:** Keep alert, fleeing, hunting, and striking animals at 4 Hz (`0.25 s`, Bellwings at 20 Hz when flushing/chasing), while relaxing calm/routine walkers (shredders, snails, capgnawers, peacefully grazing herds) to **0.5-1.0 s** decisions and `remote_hz` from 4 Hz to 1-2 Hz.
 - **Stages removed/thinned:** `FaunaReflex` (`2.6-4.8 ms`), `FaunaObserve` (`0.34-0.65 ms`), `FaunaRemote` (`0.42-0.65 ms`), `FaunaLight` (`0.54-1.05 ms`), `FaunaCone` (`0.24-0.65 ms`) in `step/windows.rs:95-114`, `step/controllers.rs:56-303`, `perception.rs:754-765`.
 - **Estimated saving:** **2.0-3.5 ms/tick** on World 5 (Oct 31 measured blanket 1 s cutting `sense` by **-55%** and `reflex` by **-60%**; on today's post-FAUNA-MAPS `Reflex+Observe+Remote+Light` of ~5.5 ms, cutting the calm ~85% of bodies by half-to-three-quarters saves ~2.0-3.5 ms).
-- **Player sees/loses:** Calm small animals and grazing herds pause up to 0.5-1 s longer before turning to a new patch — barely noticeable since they already walk slowly and pause to inspect (`direction.md:266`). Chases, flights, and hunts remain crisp at full rate.
+- **Player sees/loses:** Calm small animals and grazing herds pause up to 0.5-1 s longer before turning to a new patch — barely noticeable since they already walk slowly and pause to inspect (`design/fauna.md`, "Motion"). Chases, flights, and hunts remain crisp at full rate.
 - **Ecology shift:** Low if alert/threat wake-up triggers immediately from `perception::sense_pass` / tremor / hits (avoids the Oct 31 blanket-1 s objection).
 - **12-min day:** Neutral (steering and fights stay in real seconds).
 - **Build size:** **2-4 days** (`cubarium-voxel-fauna`: turn `CONTROLLER_PERIOD_S` into a knob + calm state multiplier). **Certainty:** measured upper bound (Oct 31), derived for state-gated version.
@@ -256,13 +256,13 @@ Sources:
   - *Density field (same 3 species):* bodies 1,258 -> ~515 (-59%). Est. **5.0-7.5 ms/tick** today (**2.5-4.0 ms/tick** on top of C3/C4).
 - **Player sees/loses:**
   - *Super-individuals:* Small critters move in loose pods of 4-6 sharing one temperament instead of solo wanderers.
-  - *Density field:* You can no longer click, follow, or name an individual snail, shredder, or bellwing. The newly shipped fine littershredder rig (`direction.md:636-651`, 2026-11-30) draws cosmetic critters sampled from local patch density rather than tracked individuals.
+  - *Density field:* You can no longer click, follow, or name an individual snail, shredder, or bellwing. The newly shipped fine littershredder rig (`design/art-direction/standing-picks.md`, "The littershredder", 2026-11-30) draws cosmetic critters sampled from local patch density rather than tracked individuals.
 - **Ecology shift:** Significant — alters grazing patchiness, individual dispersal, and predator search/handling (a predator meeting a pod of 4 finds 4 meals together unless pods scatter on strike; density fields remove body-to-body chases for those prey).
 - **12-min day:** **Helps** — faster boom-and-bust cycles (bellwing outbreaks, shredder surges) stay $O(\text{patches})$ instead of blowing up tick time during booms.
 - **Build size:** **8-14 days** (super-individuals) or **12-18 days** (density field + cosmetic local critters) across `cubarium-voxel-fauna`, `cubarium`, `cubarium-gpu`. **Certainty:** derived (exact World 5 roster from `meta.json`; per-species CPU share unmeasured -> +/-30% uncertainty).
 
 #### D2. Distance / attention LoD for off-camera and far-from-colony animals
-*Note: Explicitly revisits Wrysk's 2026-10-18 leaning ("the camera decides drawing only", `direction.md:126-127`); listed here as an option for Wrysk's call in Section 5.*
+*Note: Explicitly revisits Wrysk's 2026-10-18 leaning ("the camera decides drawing only", `design/sim-speed.md`, "What may change for speed"); listed here as an option for Wrysk's call in Section 5.*
 - **What changes:** Step animals inside the camera view or within the colony's radius at full 20 Hz fidelity, while stepping animals far from both at 1-2 Hz using analytic travel along route edges and simplified patch-intake rates (RimWorld/Veloren-style off-screen simulation). Headless ecology studies keep a `camera_lod = false` switch.
 - **Stages removed/thinned:** All per-body fauna stages (`FaunaObserve`, `FaunaReflex`, `FaunaAct`, `FaunaMaintenance`, `FaunaBirths`). On a 512x512 world at the new 139-voxel opening zoom (`CAM-ZOOM`), ~75-90% of animals are off-screen at any moment.
 - **Estimated saving:** **4.5-7.5 ms/tick** today (**2.0-3.5 ms/tick** on top of C3/C4). Crucially, scales to **1024^2+ worlds** where >95% of animals are off-screen.

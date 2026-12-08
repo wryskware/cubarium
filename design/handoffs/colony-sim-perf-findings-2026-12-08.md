@@ -9,7 +9,7 @@ lever list below where they overlap. Re-measure before relying on any figure.
 - GPU water is the default. Guard: an agent env without CUBARIUM_GPU, or a test without opt-in, runs CPU water;
   a labd GPU lane's card always wins. All 64-bit maths on u32 halves (no SHADER_INT64).
   World 5 full sim t10: dry tick 46.5 -> 32.8 ms, rain 69.5 -> 41.5 ms. Rain costs +4.9 % a tick on the GPU
-  water, so rain-into-the-ground was dropped (Wrysk 2026-11-05; direction.md records it).
+  water, so rain-into-the-ground was dropped (Wrysk 2026-11-05; `design/sim-speed.md`, "Plant and water stepping" records it).
 - Plant step spread over its 40 ticks in 20 random-tile slices. Costs left: crowns reach index, column index,
   membership scan, beacon copies, W5 Propagate/SeedBank; vines on the slice-0 tick 140-180 ms (not sliced).
 - Fauna shared maps stages 1-3 merged. Animals don't scale 2 -> 12 threads (overlap contention ~40 %); GPU water

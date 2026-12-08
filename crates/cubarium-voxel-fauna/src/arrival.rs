@@ -1,4 +1,5 @@
-//! **The pending roster** (arrival by capacity, Wrysk 2026-12-03, `design/direction.md`
+//! **The pending roster** (arrival by capacity, Wrysk 2026-12-03, `design/ecology-balance.md`,
+//! "Populations and carrying capacity",
 //! "Arrival by capacity is how the roster is set"): the state the animal layer saves for it.
 //! The rule that reads the live world and brings a group in is
 //! `cubarium_voxel_sim::arrival`; this module only holds what a save must carry: which

@@ -1,6 +1,6 @@
 # Animal thirst and the ecology balance pass: the plan (2026-12-08)
 
-Exploration, not canon. Wrysk's words are in design/direction.md "Animals get thirst" (2026-12-08). Merged from two
+Exploration, not canon. Wrysk's words are in design/archive/direction-2026-12-08.md "Animals get thirst" (2026-12-08). Merged from two
 independent proposals: /build/scratch/THIRST-PLAN/astra/proposal.md and /build/scratch/THIRST-PLAN/neon/proposal.md
 (their budgets, sources and code citations are there).
 

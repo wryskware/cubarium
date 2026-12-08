@@ -1,5 +1,5 @@
 //! **WAKE-SUN: animals wake, sleep and hunt by the drawn sun** (Wrysk 2026-12-07,
-//! `design/direction.md` "Animals wake and sleep by the drawn sun"). With the year's life
+//! `design/weather-and-year.md`, "The seasons are real"). With the year's life
 //! effect at 0 the sky is drawn in the season while the amounts (plant light, drying) keep
 //! today's sun; an animal's active window opens at the sunset the player sees. A child of
 //! `step`, sharing the predation fixture.

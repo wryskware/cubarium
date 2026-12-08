@@ -1,7 +1,7 @@
 class_name PlanView
 extends Control
 ## **The plan view** (PLAN-VIEW): the colonists' AI's model of the world, where all building and
-## all beacon placing happens (Wrysk, design/direction.md "Building and beacons from the cyber
+## all beacon placing happens (Wrysk, design/colony.md, "Jobs and orders": "Building and beacons from the cyber
 ## view"). Its layout is Wrysk's pick, round 5's plan view option C, "cyber-native frames"
 ## (design/ui/design-language.md, "The plan view uses cyber-native frames"): translucent bracket
 ## frames on the 82 % backing, the tabs along the top with Leave plan view, the tool list on the

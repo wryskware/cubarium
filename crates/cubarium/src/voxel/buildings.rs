@@ -3,7 +3,7 @@
 //! The store, the workbench, the hunter's rack, the latrine and the beacon each have several
 //! candidate models (`art/buildings/`, round 2: `designs_r2.py`, built by `build_r2.py` into
 //! FVX1 files beside a `palette.json`). None is picked; Wrysk judges them in the game
-//! (`design/direction.md`, Colony, 2026-11-26: "a lot of them are good"). This module reads them
+//! (`design/colony.md`, "Buildings and materials", 2026-11-26: "a lot of them are good"). This module reads them
 //! into fine [`Model`]s (static, the fine path's own level chain), says which candidate each
 //! subject draws ([`BuildingsConfig`], live from the dev menu) and turns the colony's published
 //! standing marks (`colony::marks::StandingMark`) into fine instances and the world cells the
@@ -85,7 +85,7 @@ impl Subject {
 /// The candidates are working defaults, not picks: the ship tech make of each subject, as
 /// Wrysk said the colony starts with what the ship brought ("initial colony storage will be
 /// the tech storage containers, but when they build their own its from wood or stone",
-/// `design/direction.md`, Colony). Every beacon candidate is ship tech; the first is the default.
+/// `design/colony.md`, "Buildings and materials"). Every beacon candidate is ship tech; the first is the default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BuildingsConfig {

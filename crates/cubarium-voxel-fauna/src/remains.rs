@@ -1,4 +1,4 @@
-//! **REMAINS: a dead body stays a body** (`design/direction.md`, "One path for every dead body"
+//! **REMAINS: a dead body stays a body** (`design/fauna.md`, "Dead bodies": "One path for every dead body"
 //! and "A dead body stays a body", 2026-12-02/03). Every death that leaves a corpse leaves a
 //! [`Remains`] record on this layer, whatever the cause: it holds the body's organic matter,
 //! mineral and energy, with its lineage, size, pose, time of death and how far it has rotted.

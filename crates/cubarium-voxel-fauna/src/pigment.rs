@@ -1,6 +1,6 @@
 //! **A body's nectar pigment** (BELLWING-PIGMENT, Wrysk 2026-12-04: "diet only"; 2026-12-05:
 //! "Pigment is a property of each nectar plant", "Amber is the second pigment";
-//! `design/direction.md`). A body of a lineage that takes pigment up
+//! `design/art-direction/standing-picks.md`, "The bellwing"). A body of a lineage that takes pigment up
 //! ([`PigmentUptake::gain`] > 0: the bellwing) carries one amount per [`Pigment`] in
 //! [`crate::Animal::pigment`], each in `[0, 1]`, 0 at birth. No colour is inherited.
 //!

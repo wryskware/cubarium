@@ -7,7 +7,7 @@ decision_refs: []
 # Weather and the year
 
 Wrysk's direction for the weather, the clouds, the dry season's arrival and how a year shows in the sky, moved
-from `design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger. How the
+from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger. How the
 sky, the clouds and the light look is Wrysk's call, picked from pictures.
 
 The water behind the weather (the closed cycle, the cloud store that rains by its thickness and burns off as the
