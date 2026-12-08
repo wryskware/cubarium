@@ -72,6 +72,10 @@ pub mod flora_changes;
 #[cfg(test)]
 #[path = "snapshot_pods_tests.rs"]
 mod pods_tests;
+/// RS-DRAW-TESTS: the pods through every fill (independent pass).
+#[cfg(test)]
+#[path = "snapshot_pods_indep_tests.rs"]
+mod pods_indep_tests;
 use flora_changes::{FloraChanges, FloraTrack};
 
 use cubarium_gpu::voxel::BRICK;

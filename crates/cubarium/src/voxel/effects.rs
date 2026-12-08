@@ -496,3 +496,6 @@ mod tests;
 mod indep_tests;
 #[cfg(test)]
 mod level_tests;
+/// RS-DRAW-TESTS: the swarms' presenter (independent pass).
+#[cfg(test)]
+mod pods_indep_tests;
