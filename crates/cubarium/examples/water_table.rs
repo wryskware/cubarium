@@ -38,7 +38,9 @@ use cubarium_voxel_sim::Sim;
 use serde_json::json;
 
 const STANDING_M: f32 = 0.05;
+/// Near-water radii (m): the brief's ~20 m, and 5 m (on a 64 m map every land column is within 20 m).
 const NEAR_WATER_M: f64 = 20.0;
+const NEAR_SHORE_M: f64 = 5.0;
 const WELLS_M: [f64; 4] = [0.5, 1.0, 2.0, 3.0];
 
 fn arg<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
@@ -223,6 +225,8 @@ fn stats(cols: &Cols, head: f64, near: &[f64]) -> serde_json::Value {
     let n = cols.w * cols.d;
     let mut all = [0usize; 6];
     let mut nearc = [0usize; 6];
+    let mut shorec = [0usize; 6];
+    let mut land_shore = 0usize;
     let (mut land, mut land_near, mut lake, mut none) = (0usize, 0usize, 0usize, 0usize);
     let (mut in_soil, mut in_rock, mut in_bed, mut in_other) = (0usize, 0usize, 0usize, 0usize);
     for i in 0..n {
@@ -237,6 +241,10 @@ fn stats(cols: &Cols, head: f64, near: &[f64]) -> serde_json::Value {
                 if near[i] <= NEAR_WATER_M {
                     nearc[k] += 1;
                     land_near += 1;
+                }
+                if near[i] <= NEAR_SHORE_M {
+                    shorec[k] += 1;
+                    land_shore += 1;
                 }
                 if b != Band::AtSurface {
                     match cols.at_table[i] {
@@ -276,6 +284,8 @@ fn stats(cols: &Cols, head: f64, near: &[f64]) -> serde_json::Value {
         "land_within_20m_of_water": land_near,
         "bands_land": frac(&all, land),
         "bands_land_within_20m_of_water": frac(&nearc, land_near),
+        "land_within_5m_of_water": land_shore,
+        "bands_land_within_5m_of_water": frac(&shorec, land_shore),
         "well_reaches_water_fraction_of_land": wells,
         "depth_to_water_m_percentiles_land": {"p10": pct(0.1), "p25": pct(0.25), "p50": pct(0.5), "p75": pct(0.75), "p90": pct(0.9), "min": pct(0.0), "max": pct(1.0)},
         "table_cell_material_dry_land": {"soil": in_soil, "rock": in_rock, "bedrock": in_bed, "other": in_other},
@@ -361,8 +371,8 @@ fn render(cols: &Cols, head: f64, vm: f64, title: &str, sub: &str, st: &serde_js
     let lx = M + w * S + M;
     im.text(lx, top, "DEPTH FROM GROUND TO WATER TABLE", 3, ink);
     let bands = &st["bands_land"];
-    let near = &st["bands_land_within_20m_of_water"];
-    im.text(lx + 560, top + 40, "LAND  <20M WATER", 2, [190, 185, 225]);
+    let near = &st["bands_land_within_5m_of_water"];
+    im.text(lx + 560, top + 40, "ALL LAND  LAND <5M FROM WATER", 2, [190, 185, 225]);
     let mut y = top + 70;
     for b in [Band::Lake, Band::AtSurface, Band::Lt05, Band::To1, Band::To2, Band::To4, Band::Over4] {
         im.rect(lx, y, 60, 44, b.color());
