@@ -2529,6 +2529,7 @@ pub(super) fn wound(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey: u6
     let (mut core, animals) = fauna.split();
     let a = &mut animals[j];
     if harmed {
+        a.drink_goal = None;
         a.wound += damage;
     }
     if a.state == State::Asleep {

@@ -350,7 +350,9 @@ pub(crate) fn commit(cx: &mut crate::live::Cx<'_>, world: &mut World, protected:
     for claim in claims.drain(..) {
         let Some(i) = cx.animals.index_of(claim.id) else { continue };
         let a = &cx.animals[i];
-        if !can_go(&cx.config, a) || a.body < crate::body::effective_config(&cx.config, a).body_min {
+        if a.drink_goal != Some(DrinkRoute::Drink { cell: claim.cell }) || !can_go(&cx.config, a)
+            || a.body < crate::body::effective_config(&cx.config, a).body_min
+        {
             continue;
         }
         let phys = cx.config.founder(a.founder.expect("a drinker has a lineage"));

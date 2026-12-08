@@ -367,6 +367,14 @@ fn a_saved_or_departed_claimant_cannot_spend_a_sip() {
     assert!(animal(&loaded, id).drinking);
     assert!(animal(&loaded, id).drink_goal.is_none() && !loaded.has_drink_claims());
 
+    // A nonlethal hit can land after the claim but before the water commit.
+    let mut flora = Flora::new(FloraConfig::default());
+    crate::apply_hit(&mut fauna, &mut flora, id, 0.1, Founder::Chorister);
+    assert!(animal(&fauna, id).drink_goal.is_none());
+    crate::ecs::commit_wild_drinks(fauna.ecs_mut(), &mut w, &Default::default());
+    assert_eq!(fauna.view().ledger.thirst.drunk_m3[Founder::Browser.index()], 0.0);
+
+    fauna.core_mut().drink_claims.push(claim);
     assert!(fauna.apply(&w, Command::Remove { x: i64::from(cell[0]), z: cell[2] }));
     crate::ecs::commit_wild_drinks(fauna.ecs_mut(), &mut w, &Default::default());
     assert!(!fauna.has_drink_claims());
