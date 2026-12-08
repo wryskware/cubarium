@@ -16,6 +16,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 
 ## Succession and the end state
 
+- **Night stops photosynthesis.**
 - **The order.** Velvetpad moss is the early colonizer. Springturf comes after it: like wild grasses (maybe
   wildflowers later), drought-resistant, with more foliage than moss. The world must not get leaner as it goes.
 - **Woody plants beat grass by shading.** That is intended. Seedlings should not simply colonize the grass and kill

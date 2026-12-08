@@ -166,11 +166,8 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 
 ## Pointers to direction that lives elsewhere
 
-- The Setting (an asteroid belt round a red dwarf, each asteroid its own micro world): `design/direction.md`,
-  Setting, "Asteroid belt round a red dwarf" (to move to `design/game-pillars.md`).
-- The Core, whose maintenance cycle is the dry season: `design/direction.md`, Setting, "The Core" (to move to
-  `design/game-pillars.md`).
-- The subtlety principle behind the dry season's quiet arrival: `design/direction.md`, "Subtlety is a central
-  motif: the game rewards watching the world" (to move to `design/game-pillars.md`).
+- The Setting (an asteroid belt round a red dwarf, each asteroid its own micro world): `design/game-pillars.md`, "The setting".
+- The Core, whose maintenance cycle is the dry season: `design/game-pillars.md`, "The setting".
+- The subtlety principle behind the dry season's quiet arrival: `design/game-pillars.md`, "What the game is".
 - The idea of the world warping back into a sphere when zoomed far out: `design/direction.md`, "Spherical worlds"
   (to move to `design/backlog.md`).

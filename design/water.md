@@ -82,8 +82,7 @@ this page.
 
 Pointers to direction that lives elsewhere:
 
-- The Core, whose pump is the spring: `design/direction.md`, Setting, "The Core"
-  (to move to `design/game-pillars.md`).
+- The Core, whose pump is the spring: `design/game-pillars.md`, "The setting".
 - How the dry season arrives (not announced; rain thins into it, so the start
   need not be a switch): `design/weather-and-year.md`, "The dry season's arrival".
 - Clouds as stored volumes in a sky layer: `design/weather-and-year.md`, "Clouds".

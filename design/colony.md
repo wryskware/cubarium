@@ -247,9 +247,8 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 
 ## Pointers to direction that lives elsewhere
 
-- The Core: `design/direction.md`, Setting, "The Core" (to move to `design/game-pillars.md`).
-- The subtlety principle behind the dry season's quiet arrival: `design/direction.md`, "Subtlety is a central
-  motif: the game rewards watching the world" (to move to `design/game-pillars.md`).
+- The Core: `design/game-pillars.md`, "The setting".
+- The subtlety principle behind the dry season's quiet arrival: `design/game-pillars.md`, "What the game is".
 - How the dry season arrives: `design/weather-and-year.md`, "The dry season's arrival".
 - The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, and the bellwings too):
   `design/rimling-bird-bellwing-2026-12-03.md`, and `design/direction.md`, "Pest review, first answers" (to

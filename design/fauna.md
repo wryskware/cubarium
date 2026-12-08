@@ -31,6 +31,8 @@ are in `design/ecology-balance.md`.
 
 ## Daily rhythms
 
+- Animals wake by the drawn sun, and the sun's distance acts through light and heat: `design/weather-and-year.md`,
+  "The seasons are real".
 - **Rhythms are leanings with random rests**, not on and off.
   - The littershredder is always active, at random, and just takes random breaks.
   - The capgnawer leans nocturnal.
