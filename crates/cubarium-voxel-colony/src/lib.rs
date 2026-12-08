@@ -750,7 +750,8 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
             Ok(c)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let knobs = fauna.config().settlement;
+    let config = *fauna.config();
+    let knobs = config.settlement;
     let mut state = state_mut(fauna)?;
     let id = state.ids.take();
     let mut cells = cells;
@@ -765,14 +766,13 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
         b.store = Some(sid);
         state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
-    // CISTERN: a placed cistern gets its water store, worked from its front wall's middle
-    // (`blueprints::plan_with`'s point for the knobs' tank on this origin).
+    // CISTERN: a placed cistern gets its water store, worked from in front of it
+    // (`blueprints::cistern_at`).
     if kind == BuildingKind::Cistern {
         let sid = state.ids.take();
         b.store = Some(sid);
-        let (v, c) = (geometry.voxel_m, knobs.cistern);
-        let at = [(f64::from(origin[0]) + 0.5 * f64::from(c.inner_x.max(1) + 2)) * v, (f64::from(origin[1]) + 1.0) * v, f64::from(origin[2]) * v];
-        state.stores.0.push(blueprints::cistern_store(sid, id, at, &knobs, v));
+        let at = blueprints::cistern_at(&config, origin, geometry.voxel_m);
+        state.stores.0.push(blueprints::cistern_store(sid, id, at, &knobs, geometry.voxel_m));
     }
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.

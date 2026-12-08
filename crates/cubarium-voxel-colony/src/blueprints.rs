@@ -29,8 +29,8 @@
 //!   cells `depth` high (each costing a stone wall cell's stone, [`wall_cost`]), with no roof and
 //!   no door: the ground is its floor. Cells already solid where the ring falls are left out, as a
 //!   shelter's are. Its store holds only water, at most the inside's volume
-//!   ([`cistern_capacity_m3`]); it is worked from the middle of its front (low-z) wall's outside,
-//!   where a colonist stands to pour over the rim.
+//!   ([`cistern_capacity_m3`]); it is worked from the ground in front of its front (low-z) wall's
+//!   middle ([`cistern_at`]), where a colonist stands to pour over the rim.
 //!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
@@ -176,8 +176,7 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
         BuildingKind::Cistern => {
             let c = config.settlement.cistern;
             let (ox, oz) = (c.inner_x.max(1) + 2, c.inner_z.max(1) + 2);
-            // Worked from the middle of its front wall's outside face (low z), on the floor.
-            at = [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * v, (f64::from(origin[1]) + 1.0) * v, f64::from(origin[2]) * v];
+            at = cistern_at(config, origin, v);
             let stone = WallMaterial::Stone;
             let mut costs = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
             for dy in 1..=c.depth.max(1) {
@@ -339,6 +338,14 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
         }
     }
     Ok(())
+}
+
+/// **Where a cistern on floor face `origin` is worked from**, metres: on the floor one cell out
+/// from the middle of its front (low-z) wall, where a colonist stands to pour over the rim. One
+/// cell out, so the nearest walking face to it is the ground in front, never the wall's top.
+pub fn cistern_at(config: &FaunaConfig, origin: Cell, voxel_m: f64) -> [f64; 3] {
+    let ox = config.settlement.cistern.inner_x.max(1) + 2;
+    [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
 }
 
 /// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × depth`
