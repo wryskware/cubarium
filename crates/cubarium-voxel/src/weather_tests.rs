@@ -52,6 +52,14 @@ fn calm() -> Climate {
         m.g_cool = 0.0;
         m.g_front = 0.0;
     }
+    // These tests pin the machinery as it ran before WEATHER-TIMING: the once-a-minute draw,
+    // no day-scale trend, the dry season on its schedule with a step at each edge.
+    // WEATHER-TIMING's own tests cover those knobs.
+    c.rain_draw_s = 60.0;
+    c.wet_trend_sd = 0.0;
+    c.dry_season_jitter_days = 0.0;
+    c.dry_season_lead_days = 0.0;
+    c.dry_season_lag_days = 0.0;
     c
 }
 
@@ -783,7 +791,7 @@ fn the_season_clock_opens_and_closes_on_its_knobs_phase_included() {
         DayClock { length_min: 45.0, ..DayClock::default() },
         DayClock { mode: DayMode::Off, length_min: 300.0, ..DayClock::default() },
     ] {
-        let at = |d: f64| c.in_dry_season(&clock, tick_at(&clock, d));
+        let at = |d: f64| c.in_dry_season(&clock, 0, tick_at(&clock, d));
         // Nothing before the phase, though `phase mod every` would fall in a season.
         assert!(!at(0.0) && !at(0.25) && !at(phase - 0.01), "{clock:?}: no season before the phase");
         assert!(!at(phase - every + 0.1), "{clock:?}");
@@ -797,13 +805,13 @@ fn the_season_clock_opens_and_closes_on_its_knobs_phase_included() {
     let mut off = c;
     off.dry_season = false;
     let clock = DayClock::default();
-    assert!((0..200).all(|k| !off.in_dry_season(&clock, tick_at(&clock, k as f64 * 0.1))));
+    assert!((0..200).all(|k| !off.in_dry_season(&clock, 0, tick_at(&clock, k as f64 * 0.1))));
     // A season of no length or no period is no season.
     for (e, l) in [(every, 0.0), (0.0, len)] {
         let mut z = c;
         z.dry_season_every_days = e;
         z.dry_season_len_days = l;
-        assert!(!z.in_dry_season(&clock, tick_at(&clock, phase + 0.1 * len)));
+        assert!(!z.in_dry_season(&clock, 0, tick_at(&clock, phase + 0.1 * len)));
     }
 }
 
@@ -811,12 +819,12 @@ fn the_season_clock_opens_and_closes_on_its_knobs_phase_included() {
 fn the_seasons_rain_scale_is_its_knob_inside_and_one_outside() {
     let c = seasonal(4.0, 1.0, 1.0, 0.37);
     let clock = DayClock::default();
-    assert_eq!(c.rain_scale(&clock, tick_at(&clock, 1.5)), 0.37);
-    assert_eq!(c.rain_scale(&clock, tick_at(&clock, 2.5)), 1.0);
-    assert_eq!(c.rain_scale(&clock, tick_at(&clock, 0.5)), 1.0);
+    assert_eq!(c.rain_scale(&clock, 0, tick_at(&clock, 1.5)), 0.37);
+    assert_eq!(c.rain_scale(&clock, 0, tick_at(&clock, 2.5)), 1.0);
+    assert_eq!(c.rain_scale(&clock, 0, tick_at(&clock, 0.5)), 1.0);
     let mut off = c;
     off.dry_season = false;
-    assert_eq!(off.rain_scale(&clock, tick_at(&clock, 1.5)), 1.0);
+    assert_eq!(off.rain_scale(&clock, 0, tick_at(&clock, 1.5)), 1.0);
 }
 
 /// A sky world whose shower hazard is all but certain each minute, with the clock off at
@@ -865,7 +873,7 @@ fn the_forced_downpour_is_held_off_inside_the_season_and_fires_once_it_ends() {
     c.capacity_share = 1.0 / (c.rh_max + 0.1);
     let mut w = sky_world(c, 1.0);
     w.config.day.length_min = 120.0;
-    assert!(c.in_dry_season(&w.config.day, w.tick));
+    assert!(c.in_dry_season(&w.config.day, w.config.seed, w.tick));
     assert!(w.rh() >= c.rh_max);
     for _ in 0..3 * MIN {
         w.step();
@@ -975,7 +983,7 @@ fn the_biological_year_follows_bio_year_days_independently_of_dry_season() {
     let clock = DayClock::default();
     assert!(c.year(&clock, tick_at(&clock, 2.5)).is_none());
     assert_eq!(c.year_s(&clock), 0.0);
-    assert!(c.in_dry_season(&clock, tick_at(&clock, 2.5)));
+    assert!(c.in_dry_season(&clock, 0, tick_at(&clock, 2.5)));
 }
 
 /// ECO-C2: the O(1) progressive Core dry-season schedule matches brute-force cycle summation
@@ -1005,9 +1013,9 @@ fn progressive_core_dry_season_escalates_monotonically_and_matches_cycle_sum() {
 
         // Nothing before the first dry season.
         if phase > 0.0 {
-            assert!(!c.in_dry_season(&clock, tick_at(&clock, 0.0)));
-            assert!(!c.in_dry_season(&clock, tick_at(&clock, phase - 0.05)));
-            assert!(c.dry_season_cycle(&clock, tick_at(&clock, phase - 0.05)).is_none());
+            assert!(!c.in_dry_season(&clock, 0, tick_at(&clock, 0.0)));
+            assert!(!c.in_dry_season(&clock, 0, tick_at(&clock, phase - 0.05)));
+            assert!(c.dry_season_cycle(&clock, 0, tick_at(&clock, phase - 0.05)).is_none());
         }
 
         // Walk cycles 0..14 explicitly and check exact boundaries and monotonicity.
@@ -1025,17 +1033,17 @@ fn progressive_core_dry_season_escalates_monotonically_and_matches_cycle_sum() {
             prev_wet = w_len;
 
             let mid_dry = cursor + 0.5 * d_len;
-            let cyc_dry = c.dry_season_cycle(&clock, tick_at(&clock, mid_dry)).expect("in cycle");
+            let cyc_dry = c.dry_season_cycle(&clock, 0, tick_at(&clock, mid_dry)).expect("in cycle");
             assert_eq!(cyc_dry.cycle, k, "case ({phase},{every},{len},{lstep},{lmax},{wstep},{wmin}) cycle {k} dry");
             assert!(cyc_dry.in_dry);
-            assert!(c.in_dry_season(&clock, tick_at(&clock, mid_dry)));
+            assert!(c.in_dry_season(&clock, 0, tick_at(&clock, mid_dry)));
 
             if w_len > 0.1 {
                 let mid_wet = cursor + d_len + 0.5 * w_len;
-                let cyc_wet = c.dry_season_cycle(&clock, tick_at(&clock, mid_wet)).expect("in cycle");
+                let cyc_wet = c.dry_season_cycle(&clock, 0, tick_at(&clock, mid_wet)).expect("in cycle");
                 assert_eq!(cyc_wet.cycle, k, "case ({phase},{every},{len},{lstep},{lmax},{wstep},{wmin}) cycle {k} wet");
                 assert!(!cyc_wet.in_dry);
-                assert!(!c.in_dry_season(&clock, tick_at(&clock, mid_wet)));
+                assert!(!c.in_dry_season(&clock, 0, tick_at(&clock, mid_wet)));
             }
             cursor += d_len + w_len;
         }
@@ -1043,7 +1051,7 @@ fn progressive_core_dry_season_escalates_monotonically_and_matches_cycle_sum() {
         // Disabling via dry_season_len_days = 0 suppresses all seasons even with positive steps.
         let mut disabled = c;
         disabled.dry_season_len_days = 0.0;
-        assert!(!disabled.in_dry_season(&clock, tick_at(&clock, phase + 0.5)));
+        assert!(!disabled.in_dry_season(&clock, 0, tick_at(&clock, phase + 0.5)));
     }
 }
 

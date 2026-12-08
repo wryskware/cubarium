@@ -12,5 +12,6 @@ mod meadow_levers;
 mod meadow_round2;
 mod pyramid_tool_indep;
 mod wmsync_laws;
+mod weather_timing_indep;
 mod wmsync_state;
 mod web_solve_indep;

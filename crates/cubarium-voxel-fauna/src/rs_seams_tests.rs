@@ -103,7 +103,7 @@ fn one_lineages_claims_never_block_anothers() {
     assert!(aloft(&mut fauna, &world, Founder::Skewgaze, 4.0));
     let mut bodies: Vec<crate::Animal> = fauna.animals().to_vec();
     for a in &mut bodies {
-        a.nesting.patch = Some(Patch { x_m: 4.0, z_m: 4.0, r_m: 1.5, low_s: 0.0, male: None });
+        a.nesting.patch = Some(Patch { x_m: 4.0, z_m: 4.0, r_m: 1.5, low_s: 0.0, male: None, nest_at: None });
     }
     let (bw, sg) = (bodies[0], bodies[1]);
     assert_eq!((bw.founder, sg.founder), (Some(Founder::Bellwing), Some(Founder::Skewgaze)));

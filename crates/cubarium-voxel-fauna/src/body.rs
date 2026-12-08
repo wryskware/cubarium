@@ -256,6 +256,12 @@ pub const RIMLING_MASS_RATIO: f64 = 0.0003 / 0.003;
 /// is 24 g dry. Its box is the bellwing's at twice the length (8 = 2³).
 pub const SKEWGAZE_MASS_RATIO: f64 = 0.024 / 0.003;
 
+/// **The skewgaze's flight ceiling** over the support face below, metres (RS-SKEWGAZE-FIX):
+/// the full-grown vaulttree's height (`flora.species.vaulttree.crown_height_m` top, 6.5 m), so
+/// a pair reaches every point of the crown its nest is in. Shipped as
+/// `fauna.founders.skewgaze.flight.band_max_m`.
+pub const SKEWGAZE_BAND_MAX_M: f64 = 6.5;
+
 pub const LOFTSTRIDER_VOLUME_RATIO: f64 = (1.5 * 0.55 * 0.45) / (0.75 * 0.375 * 0.375);
 
 /// **A living body's physical geometry**, in metres, resolved from its lineage's
@@ -3585,6 +3591,10 @@ impl FounderPhysiology {
                         // The note's kept share of a rimling (0.80) and of fruit.
                         y[crate::Food::Larva.index()] = 0.80;
                         y[crate::Food::Fruit.index()] = FRUIT_YIELD;
+                        // RS-SKEWGAZE: a small animal it takes (a littershredder, a free
+                        // lanternjaw young) is eaten from its kill, booked as carrion: kept at
+                        // the rimling's 0.80 (the note's carrion-eaters, 0.75 to 0.82).
+                        y[crate::Food::Carrion.index()] = 0.80;
                         y
                     },
                     diet: crate::Diet::of(&[crate::Food::Larva, crate::Food::Fruit]),
@@ -3603,6 +3613,11 @@ impl FounderPhysiology {
                     // Fruit and prey: k 0.05, tau 60 s (the fruit eaters' gut).
                     gut: Gut::of(0.05, 60.0),
                     heal_cost: None,
+                    // RS-SKEWGAZE-FIX: its nest is in a crowned vaulttree's crown (up to 6.5 m
+                    // tall, the flora's `crown_height_m`), so its ceiling over the ground is a
+                    // full-grown vaulttree's height, not the hummingbird's 2.5 m: under that it
+                    // could not be placed at, fly to or feed at its own nest (a starting knob).
+                    flight: bellwing.flight.map(|f| Flight { band_max_m: SKEWGAZE_BAND_MAX_M, ..f }),
                     ..bellwing
                 }
             }
