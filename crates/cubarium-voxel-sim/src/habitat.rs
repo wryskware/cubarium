@@ -1530,6 +1530,16 @@ pub(crate) fn seed_pre_rolled_reserved(
     seeded
 }
 
+/// **Founded at its own nest site, never by a body's founding-site rule** (RS-ARRIVAL): the
+/// skewgaze arrives as one bonded pair at a free crowned vaulttree
+/// ([`cubarium_voxel_fauna::skewgaze::arrival_site`], [`cubarium_voxel_fauna::skewgaze::found_pair`]).
+/// An absent site means "not yet", never "this terrain is unfit", and its food (rimlings) is
+/// read by arrival readiness: the terrain gate, the placement-retry verdict and the acceptance
+/// check do not judge it by the perches its inherited `FoundingSite::NearNectar` would ask for.
+pub(crate) fn founded_at_nest_site(founder: Founder) -> bool {
+    founder == Founder::Skewgaze
+}
+
 /// A cheap upper bound before water runs: some dry/clear body face and some enabled
 /// source of this lineage's renewable food must exist. Water and future canopy shade
 /// are deliberately allowed to improve, so this never rejects merely dry raw soil.
@@ -1551,7 +1561,7 @@ pub(crate) fn terrain_food_refusal(
     for lineage in Founder::ALL {
         let wanted = scaled_founder_counts(&layers.fauna, counts, scale)[lineage.index()];
         let phys = layers.fauna.founder(lineage);
-        if wanted == 0 || phys.founding != Founding::Bodies { continue; }
+        if wanted == 0 || phys.founding != Founding::Bodies || founded_at_nest_site(lineage) { continue; }
         let body = phys.adult_body();
         let radius = body.footprint_radius();
         let room = body.headroom_voxels(world.config().voxel_m);
@@ -1631,7 +1641,7 @@ pub(crate) fn food_capacity_refusal(world: &World, flora: &Flora, fauna: &Fauna,
         let wanted = seeded.wanted[founder.index()];
         if wanted == 0 || seeded.shortfall[founder.index()] == 0 { continue; }
         let phys = fauna.config().founder(founder);
-        if phys.founding != Founding::Bodies { continue; }
+        if phys.founding != Founding::Bodies || founded_at_nest_site(founder) { continue; }
         if phys.founding_site == FoundingSite::NearNectar || phys.glider.is_some() {
             return Some(TerrainRejection::NoFoodPerches { lineage: founder });
         }
@@ -2737,7 +2747,8 @@ fn accept_cached(
         let phys = *fauna.config().founder(founder);
         // COLONY C3: a lineage founded per host (the tree-guard colony) is placed on its hosts
         // and lives on their larvae, not on a walkable component's stock: no verdict to fail.
-        if phys.founding == cubarium_voxel_fauna::Founding::PerHost {
+        // RS-ARRIVAL: likewise a pair founded at its own nest site ([`founded_at_nest_site`]).
+        if phys.founding == cubarium_voxel_fauna::Founding::PerHost || founded_at_nest_site(founder) {
             out.lineages[founder.index()] = LineageVerdict {
                 placed: av.animals.iter().filter(|a| a.founder == Some(founder)).count(),
                 accepted: true,

@@ -218,10 +218,10 @@ impl Params {
     /// Expand a search file over this set's plants and animals ([`Genome::expand`]):
     /// `tie = "each"` split, every path, group and rule checked.
     ///
-    /// **A lineage this set founds none of** (`founding_count` 0, a new founder's code
-    /// default) **has no gene**: its `fauna.founders.<lineage>` subtree is hidden from the
-    /// expansion, so a `tie = "each"` over `fauna.founders.*` splits only over the
-    /// lineages a world is founded with.
+    /// **A lineage without search genes** ([`Params::searched`]: one this set founds none
+    /// of, a counted one, the skewgaze) has its `fauna.founders.<lineage>` subtree hidden
+    /// from the expansion, so a `tie = "each"` over `fauna.founders.*` splits only over the
+    /// searched lineages.
     pub fn expand_genome(&self, file: SearchFile) -> Result<Genome, String> {
         let flora = registry::to_value(&self.flora)?;
         let mut fauna = registry::to_value(&self.fauna)?;
@@ -230,8 +230,8 @@ impl Params {
             .and_then(|t| t.get_mut("founders"))
             .and_then(|f| f.as_array_mut())
         {
-            for (slot, count) in founders.iter_mut().zip(self.fauna.founder_counts()) {
-                if count == 0 {
+            for (slot, f) in founders.iter_mut().zip(cubarium_voxel_fauna::Founder::ALL) {
+                if !self.searched(f) {
                     *slot = toml::Value::Table(toml::Table::new());
                 }
             }
@@ -243,6 +243,19 @@ impl Params {
                 (cubarium_voxel_fauna::registry(), &fauna),
             ],
         )
+    }
+
+    /// **Whether search genes reach `founder`** ([`Params::expand_genome`]): a lineage this
+    /// set founds (`founding_count` above 0; 0 is a new founder's code default) with a body
+    /// the per-lineage genes (upkeep, gut, yield) act on. Not a counted lineage (the
+    /// rimling: eggs, young and pods, never a body). Not the skewgaze (RS-ARRIVAL): it went
+    /// on the default roster after every shipped search was tuned, and a search world
+    /// founds at once (`ArrivalMode::AtFounding`), where the skewgaze is placed only at a
+    /// free crowned vaulttree, which a freshly founded world usually lacks: its genes would
+    /// mostly move nothing, and would add dimensions to every shipped search.
+    pub fn searched(&self, founder: cubarium_voxel_fauna::Founder) -> bool {
+        let phys = self.fauna.founder(founder);
+        phys.founding_count > 0 && !phys.counted() && !crate::habitat::founded_at_nest_site(founder)
     }
 
     /// Decode `genome` over this set's plants (as authored) and animals, then validate.

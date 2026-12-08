@@ -57,16 +57,19 @@ fn pod(count: u32, x: f64, z: f64) -> RimlingPod {
     }
 }
 
-/// **Inert by default**: neither lineage is founded, nor on a hunter's prey list; the rimling is
-/// a counted lineage and the generic placement refuses it (no body is made, the id allocator does
-/// not move), while the skewgaze is an ordinary flyer that can be placed and never breeds by the
-/// animal rule. The skewgaze's shipped adult is 24 g dry and the rimling's 0.3 g (the note).
+/// **On the roster, never a body by the generic rule**: both lineages are on the default arrival
+/// roster (RS-ARRIVAL: new worlds get them by capacity; the skewgaze as one pair, both birds or
+/// neither), neither is on a hunter's prey list; the rimling is a counted lineage and the generic
+/// placement refuses it (no body is made, the id allocator does not move), while the skewgaze is
+/// an ordinary flyer that can be placed and never breeds by the animal rule. The skewgaze's
+/// shipped adult is 24 g dry and the rimling's 0.3 g (the note).
 #[test]
 fn the_two_lineages_are_inert_and_the_rimling_never_has_a_body() {
     let c = FaunaConfig::default();
+    assert!(c.founder(Founder::Rimling).founding_count > 0, "the rimling is on the default roster");
+    assert_eq!(c.founder(Founder::Skewgaze).founding_count, 2, "the skewgaze arrives as one pair");
     for f in [Founder::Rimling, Founder::Skewgaze] {
         let p = c.founder(f);
-        assert_eq!(p.founding_count, 0, "{f:?} is not founded");
         assert!(!p.core.reproduction.breeds, "{f:?} does not breed by the animal rule");
         for h in Founder::ALL {
             assert!(!c.founder(h).active_hunter().is_some_and(|t| t.hunts(f)), "{h:?} hunts {f:?}");
