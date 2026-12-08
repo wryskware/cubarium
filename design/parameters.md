@@ -2105,7 +2105,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8305 rows)
+**`fauna.*`** (8332 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -9559,7 +9559,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.skewgaze.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.skewgaze.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.skewgaze.yield_by_food.*` | 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.65, 0.8 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.skewgaze.yield_by_food.*` | 0.45, 0.45, 0.8, 0.45, 0.45, 0.45, 0.65, 0.8 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
 | `fauna.founders.skewgaze.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.skewgaze.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.skewgaze.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -9586,7 +9586,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.skewgaze.gut.stomach_k` | 0.05 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
 | `fauna.founders.skewgaze.gut.bite_per_body_s` | 0.0043749999999999995 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.skewgaze.gut.digestion_s.*` | 12.857142857142858, 12.857142857142858, 12.857142857142858, 12.857142857142858, 12.857142857142858, 12.857142857142858, 18.571428571428573, 22.85714285714286 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.skewgaze.gut.digestion_s.*` | 12.857142857142858, 12.857142857142858, 22.85714285714286, 12.857142857142858, 12.857142857142858, 12.857142857142858, 18.571428571428573, 22.85714285714286 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.skewgaze.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.skewgaze.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.skewgaze.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -9700,8 +9700,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.young.arrive_m` | 0.0 | m | [0, inf) |  | - | placeholder | YOUNG-ROAM: within this of its goal the excursion ends (quietly) |
 | `fauna.founders.skewgaze.young.excursion_s` | 0.0 | s | [0, inf) |  | - | placeholder | YOUNG-ROAM: an excursion ends (quietly) after this long |
 | `fauna.founders.skewgaze.young.lost_s.*` | 0.0, 0.0 | s | [0, inf) |  | - | placeholder | CALF-ROAM: out on an excursion, the young gives up and bleats once it has sensed no kin for this long, at the roam's start and at independence; linear between (0: as soon as it loses sight; older calves wander farther, balance knobs, topic 8) |
-| `fauna.founders.skewgaze.calls.range_m` | 0.0 | m | [0, inf) |  | - | placeholder | CONTRACTS: a call of loudness 1 is heard this far on open ground (0: no calls); hoofed and canid calls carry tens to hundreds of metres |
-| `fauna.founders.skewgaze.calls.loudness.*` | 1.0, 1.0 | x range | [0, inf) |  | - | placeholder | CONTRACTS: each call kind's loudness (kinds_of order); through terrain x perception.occlusion |
+| `fauna.founders.skewgaze.calls.range_m` | 30.0 | m | [0, inf) |  | - | placeholder | CONTRACTS: a call of loudness 1 is heard this far on open ground (0: no calls); hoofed and canid calls carry tens to hundreds of metres |
+| `fauna.founders.skewgaze.calls.loudness.*` | 1.0, 0.0 | x range | [0, inf) |  | - | placeholder | CONTRACTS: each call kind's loudness (kinds_of order); through terrain x perception.occlusion |
 | `fauna.founders.skewgaze.calls.cooldown_s.*` | 5.0, 5.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a caller emits each kind at most once per this (CALLS-REST: per kind) |
 | `fauna.founders.skewgaze.calls.records` | 4 | records | [0, inf) |  | - | placeholder | CONTRACTS: call records a hearer keeps |
 | `fauna.founders.skewgaze.calls.keep_s` | 10.0 | s | [0, inf) |  | - | placeholder | CONTRACTS: a call record is dropped this long after its call |
@@ -10381,6 +10381,33 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.rimling.egg_cohorts_max` | 4 | cohorts | [0, inf) |  | - | placeholder | RS-SEAMS: egg cohorts one soil face holds at most (plan: 4) |
 | `fauna.rimling.pod_age_bins` | 4 | bins | [0, inf) |  | - | placeholder | RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young) |
 | `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology) |
+| `fauna.skewgaze.step_s` | 2.0 | s | (0, inf) | 0.5–10 log | - | placeholder | RS-SKEWGAZE: the pair life's clock: pairing, grounds, laying, the nest, deliveries, fruit bites and small-prey takes |
+| `fauna.skewgaze.mature_s` | 28800.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: a fledged bird pairs and breeds this long after fledging (one biological year: the note's first breeding at 1 year); a founded or arrived bird is grown |
+| `fauna.skewgaze.meet_m` | 8.0 | m | [0, inf) | 2–20 | - | placeholder | RS-SKEWGAZE: two birds this near meet: unpaired grown birds of opposite sex may pair (mutual first choice, the least related first), mates refresh their tie |
+| `fauna.skewgaze.bond_slots` | 4 | slots | [0, inf) |  | - | placeholder | RS-SKEWGAZE: the most bonds one bird keeps (the mate's slot is never replaced) |
+| `fauna.skewgaze.bond_half_fade_days` | 20.0 | world days | (0, inf) | 2–100 log | - | placeholder | RS-SKEWGAZE: the half-life of a tie while apart, the mate tie included (mates near each other refresh it) |
+| `fauna.skewgaze.ground_radius_m` | 5.077706251929807 | m | (0, inf) | 2–12 | - | placeholder | RS-SKEWGAZE: a pair's ground is a disc of this radius round its nest tree (5.08: the note's about 81 m2 a pair) |
+| `fauna.skewgaze.site_search_m` | 64.0 | m | [0, inf) | 8–128 log | - | placeholder | RS-SKEWGAZE: a pair with no ground claims the free crowned vaulttree nearest its female within this |
+| `fauna.skewgaze.nest_height_share` | 0.5 | fraction of the crown band | [0, 1] |  | - | placeholder | RS-SKEWGAZE: the nest's height in its tree's crown band, from its bottom (0.5: a sheltered fork at mid-crown; parent's interim pick) |
+| `fauna.skewgaze.chase_s` | 3.0 | s | [0, inf) | 1–10 | - | placeholder | RS-SKEWGAZE: a resident flies at a stranger it saw inside its ground this long (non-lethal; each pays the motor it flies) |
+| `fauna.skewgaze.shun_s` | 720.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: a chased stranger shuns the ground this long (1 world day) |
+| `fauna.skewgaze.young_grace_s` | 720.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: the residents tolerate their own fledged young inside the ground this long after fledging (1 world day) |
+| `fauna.skewgaze.hunt_light_min` | 0.25 | fraction | [0, 1] |  | - | placeholder | RS-SKEWGAZE: it hunts rimlings only while the daylight is at least this |
+| `fauna.skewgaze.bill_reach_m` | 0.3 | m | (0, inf) | 0.1–1 | - | placeholder | RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle) |
+| `fauna.skewgaze.catch_cooldown_s` | 18.0 | s | [0, inf) | 4–120 log | - | placeholder | RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood) |
+| `fauna.skewgaze.nest_reach_m` | 0.5 | m | (0, inf) | 0.2–2 | - | placeholder | RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D) |
+| `fauna.skewgaze.prey_max_ratio` | 0.25 | x own structure | [0, inf) | 0.05–0.5 | - | placeholder | RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big) |
+| `fauna.skewgaze.brood` | 2 | eggs | [0, inf) |  | - | placeholder | RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots |
+| `fauna.skewgaze.egg_fraction` | 0.1 | x body_max | (0, inf) | 0.03–0.3 | - | placeholder | RS-SKEWGAZE: one egg's organic matter |
+| `fauna.skewgaze.fledge_fraction` | 1.0 | x body_max | (0, inf) | 0.5–1.2 | - | placeholder | RS-SKEWGAZE: a chick fledges as a body at this organic matter (the note: a fledged young is 24 g of tissue) |
+| `fauna.skewgaze.fledge_body_share` | 0.85 | fraction | [0, 1] |  | - | placeholder | RS-SKEWGAZE: the share of a fledgling's matter built as structure; the rest is its reserve |
+| `fauna.skewgaze.lay_floor` | 0.25 | x reserve cap | [0, 1] |  | - | placeholder | RS-SKEWGAZE: the mother lays only from reserve above this share of her cap |
+| `fauna.skewgaze.incubation_s` | 3600.0 | s | (0, inf) |  | - | placeholder | RS-SKEWGAZE: eggs incubate this long (the note: 5 world days) |
+| `fauna.skewgaze.nestling_s` | 7200.0 | s | (0, inf) |  | - | placeholder | RS-SKEWGAZE: chicks are fed toward fledging over this; a chick under its share of the way from egg to fledging at its age is hungry (the note: 10 world days) |
+| `fauna.skewgaze.brood_interval_s` | 28800.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: no new clutch sooner than this after the last was laid, when it fledged a young (one biological year: the note's one brood a year); after a failed brood, retry_s |
+| `fauna.skewgaze.retry_s` | 720.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: after a brood none of whose young fledged, a new clutch no sooner than this after it ended (1 world day) |
+| `fauna.skewgaze.chick_upkeep_share` | 1.0 | x awake maintenance | [0, inf) | 0.25–2 | - | placeholder | RS-SKEWGAZE: a chick's upkeep on its own matter, as a share of the lineage's awake maintenance rate (the note: about 16 g of upkeep a fledged young) |
+| `fauna.skewgaze.chick_starve_s` | 720.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: a hungry chick unfed this long dies to the litter at the nest (1 world day) |
 | `fauna.founding.arrival_body` | 1.0 | fraction of adult body | [0, 1] | 0.3–1 | - | decision | a seeded founder arrives at this fraction of its adult body |
 | `fauna.founding.arrival_reserve` | 1.0 | fraction of reserve cap | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its reserve cap |
 | `fauna.founding.arrival_stomach` | 1.0 | fraction of stomach capacity K | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its stomach capacity, of its first food |
