@@ -39,9 +39,11 @@ fn meadow_look(cfg: &super::VoxelConfig) -> anyhow::Result<CoreLook> {
     Ok(look)
 }
 
-/// **Both switches default to off and a set value reaches the look.** An empty config and
-/// one with other meadow and light keys load with `cover_far_px` 0 and `fine_sun` march; the
-/// core's own default look is off too. `cover_far_px = 4.5` and `fine_sun = "hardware"` load
+/// **The far cover defaults to off, the fine sun to the hardware ray, and a set value reaches
+/// the look.** An empty config and one with other meadow and light keys load with
+/// `cover_far_px` 0 and `fine_sun` hardware (made the default after FAR-LOOKS' pictures showed
+/// it draws the march's picture); the core's own default look keeps the march.
+/// `cover_far_px = 4.5` and `fine_sun = "march"` (now the non-default value) load
 /// as written and 4.5 reaches the look's meadow. Rejects a default left on, a key read under
 /// another table, and a value dropped between the config and the look.
 #[test]
@@ -52,14 +54,14 @@ fn both_switches_default_off_and_set_values_reach_the_look() {
     for text in ["", "[render.meadow]\nsheen = 0.5\n[light]\nsky_fade_s = 0.2\n"] {
         let cfg = dir.load(text).unwrap_or_else(|e| panic!("{text:?} loads: {e:#}"));
         assert_eq!(cfg.render.meadow.cover_far_px, 0.0, "{text:?}: cover_far_px defaults to off");
-        assert_eq!(cfg.light.fine_sun, FineSun::March, "{text:?}: fine_sun defaults to march");
+        assert_eq!(cfg.light.fine_sun, FineSun::Hardware, "{text:?}: fine_sun defaults to hardware");
         assert_eq!(meadow_look(&cfg).expect("the default meadow applies").meadow.cover_far_px, 0.0);
     }
     let cfg = dir
-        .load("[render.meadow]\ncover_far_px = 4.5\n[light]\nfine_sun = \"hardware\"\n")
+        .load("[render.meadow]\ncover_far_px = 4.5\n[light]\nfine_sun = \"march\"\n")
         .expect("the set switches load");
     assert_eq!(cfg.render.meadow.cover_far_px, 4.5);
-    assert_eq!(cfg.light.fine_sun, FineSun::Hardware);
+    assert_eq!(cfg.light.fine_sun, FineSun::March);
     assert_eq!(meadow_look(&cfg).expect("4.5 applies").meadow.cover_far_px, 4.5, "the value reaches the look");
 }
 

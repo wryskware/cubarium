@@ -9779,7 +9779,7 @@ light.exposure_key	1.600000023841858
 light.exposure_max	4.0
 light.exposure_min	0.25
 light.figure_sun_per_cube	false
-light.fine_sun	"march"
+light.fine_sun	"hardware"
 light.horizon	"curve-haze"
 light.horizon_band_m	32.0
 light.horizon_curve_m	128.0
