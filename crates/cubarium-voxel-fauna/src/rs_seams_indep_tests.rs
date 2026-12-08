@@ -249,7 +249,7 @@ fn a_lineages_claim_closes_to_its_own_kind_only() {
         assert!(fauna.apply(&world, Command::IntroduceAloft { pose, founder: f, stores: StartingStores::FULL }), "{f:?} placed");
     }
     let found = |f: Founder| *fauna.animals().iter().find(|a| a.founder == Some(f)).expect("placed");
-    let patch = |x: f64| Some(Patch { x_m: x, z_m: x, r_m: 1.0, low_s: 0.0, male: None });
+    let patch = |x: f64| Some(Patch { x_m: x, z_m: x, r_m: 1.0, low_s: 0.0, male: None, nest_at: None });
     let mut bw = found(Founder::Bellwing);
     bw.nesting.patch = patch(2.0);
     let mut sg = found(Founder::Skewgaze);
