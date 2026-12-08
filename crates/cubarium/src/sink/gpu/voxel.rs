@@ -1301,6 +1301,17 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
     }
 
+    /// RS-DRAW: the free camera's last frame's particle pass, the swarms' dots included
+    /// (captures and logs; `None`: no render core).
+    pub fn particle_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::particles::ParticleStats> {
+        self.core.as_ref().map(|(core, _)| core.particle_stats())
+    }
+
+    /// RS-DRAW: the rimling pods the renderer holds this frame (captures and logs).
+    pub fn pods_held(&self) -> usize {
+        self.renderer.pod_book().pods().len()
+    }
+
     /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
     pub fn fine_buffer_bytes(&self) -> Option<u64> {
         self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())

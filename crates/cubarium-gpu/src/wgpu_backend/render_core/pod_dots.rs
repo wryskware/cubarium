@@ -9,7 +9,9 @@
 //!   outer leaves (the outer tenth of an ellipsoid of the crown's radius and half height round its
 //!   middle); settled elsewhere (a vine face, a ground-cover patch), in a flattened ball of
 //!   [`PodLook::settled_spread_vox`] round its landing point. A dot behind foliage is hidden by
-//!   it, as the particles are. A pod draws slots `0..n`, so its dots never reshuffle as its count or the
+//!   it, as the particles are, except that a dot on a crown is drawn on the leaves in front of
+//!   it within the crown's radius ([`Instance::reach_vox`]): the plant drawn is the plant
+//!   model, wider than the sim's leaf discs the dots are placed on. A pod draws slots `0..n`, so its dots never reshuffle as its count or the
 //!   camera changes, and losing a head that takes `n` down by one removes exactly one dot (the
 //!   last slot).
 //! - **How many** ([`dots_for`]): one a head up to [`PodLook::dots_max`], all of them out to
@@ -170,11 +172,17 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
     let dist = |p: [f32; 3]| ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
     let (w, d) = (dims[0], dims[2]);
     // Each pod in view: its laps in view, its nearest copy's distance and its dots.
-    let mut seen: Vec<(f32, &Pod, Vec<(i32, i32)>, u32)> = Vec::new();
+    let mut seen: Vec<(f32, &Pod, Vec<(i32, i32)>, u32, f32)> = Vec::new();
     for p in &book.pods {
         if p.count == 0 {
             continue;
         }
+        // A dot on a crown is drawn on the leaves in front of it within the crown's radius
+        // (the drawn crown is the plant model's, wider than the sim's leaf discs it sits on).
+        let reach = match (p.flying, p.crown) {
+            (false, Some([across, _])) => across,
+            _ => 0.0,
+        };
         let spread = match (p.flying, p.crown) {
             (true, _) => look.flying_spread_vox,
             (false, Some([across, half])) => across.max(half),
@@ -186,11 +194,11 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
         let n = dots_for(p.count, near, &look);
         counts.pods += 1;
         counts.asked += n;
-        seen.push((near, p, laps, n));
+        seen.push((near, p, laps, n, reach));
     }
     seen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
     let mut left = look.budget;
-    for (_, p, laps, n) in seen {
+    for (_, p, laps, n, reach) in seen {
         for k in 0..n {
             let off = dot_offset(p.id, k, p.flying, p.crown, &look);
             for &(lx, lz) in &laps {
@@ -211,6 +219,7 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
                     lap_z: lz,
                     depth: depth(c),
                     p: Particle { pos: c, radius: look.dot_vox, rgb: look.rgb, alpha: 1.0, bloom: [0.0; 3] },
+                    reach_vox: reach,
                 });
             }
         }

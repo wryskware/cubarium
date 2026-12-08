@@ -432,6 +432,9 @@ pub struct Instance {
     /// View depth along the camera's axis from the picture's ray origin, voxels.
     pub depth: f32,
     pub p: Particle,
+    /// RS-DRAW: voxels behind the front surface within which it is still drawn, on that
+    /// surface (a swarm's dot on the leaves of the crown it sits in); 0 for a particle.
+    pub reach_vox: f32,
 }
 
 /// What [`evaluate`] did: base slots (admitted emitters' counts), particles alive, submitted
@@ -544,7 +547,7 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
                     counts.capped += 1;
                     continue;
                 }
-                out.push(Instance { id: e.e.id, slot: k, lap, lap_z, depth: depth(c), p: Particle { pos: c, ..p } });
+                out.push(Instance { id: e.e.id, slot: k, lap, lap_z, depth: depth(c), p: Particle { pos: c, ..p }, reach_vox: 0.0 });
             }
         }
     }
@@ -731,7 +734,7 @@ impl CoreParticles {
         self.bytes.clear();
         for i in &scratch {
             let p = &i.p;
-            for x in [p.pos[0], p.pos[1], p.pos[2], p.radius, p.rgb[0], p.rgb[1], p.rgb[2], p.alpha, p.bloom[0], p.bloom[1], p.bloom[2], 0.0] {
+            for x in [p.pos[0], p.pos[1], p.pos[2], p.radius, p.rgb[0], p.rgb[1], p.rgb[2], p.alpha, p.bloom[0], p.bloom[1], p.bloom[2], i.reach_vox] {
                 self.bytes.extend_from_slice(&x.to_le_bytes());
             }
         }

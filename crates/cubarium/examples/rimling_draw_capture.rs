@@ -2,7 +2,7 @@
 //! app's free camera, headless (never a window). Built with `--features rtx`.
 //!
 //! ```text
-//! rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD]
+//! rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R]
 //! ```
 //!
 //! The fixture: the config's world founded small (128 x 128, seed 61, 10:00), then rimling pods
@@ -11,7 +11,7 @@
 //! nothing is placed or steered after the founding. Each picture is taken the first time its
 //! subject appears away from the ring's seams, at the game's 45-degree pitch in the app's free
 //! camera with four samples:
-//! - `swarm-on-plant.png`: the largest settled pod, 16 voxels across;
+//! - `swarm-on-plant.png`: the largest settled pod, 28 voxels across;
 //! - `swarm-in-flight.png`: a flying pod a second or more into its flight, 12 voxels across;
 //! - `skewgaze-flying.png`, `skewgaze-perched.png` (a body perched two seconds or more), 8 across;
 //! - `overview.png`: the first settled pod's surroundings, 64 voxels across.
@@ -125,14 +125,15 @@ fn still(sink: &mut VoxelGpuSink<Offscreen>, sim: &Sim, clock: &mut f64, view: &
 fn off_seam(sim: &Sim, p: [f32; 3]) -> bool {
     let c = sim.world().config();
     let inside = |v: f32, span: f32| v >= SEAM_MARGIN && v <= span - SEAM_MARGIN;
-    inside(p[0], c.width as f32) && (!c.topology.wraps_z() || inside(p[2], c.depth as f32))
+    // Off the x seam, and off the z seam or the world's z edge alike.
+    inside(p[0], c.width as f32) && inside(p[2], c.depth as f32)
 }
 
 fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
     let mut sim = fixture(cfg, run)?;
     let v = sim.world().config().voxel_m;
     let mut sink = new_sink(cfg, &sim)?;
-    let size = if smoke { (320, 180) } else { (1920, 1080) };
+    let size = if smoke { (960, 540) } else { (1920, 1080) };
     let look = look(cfg);
     let mut clock = 0.0;
     // Warm: the pipelines and the fine models, on a tiny picture.
@@ -182,7 +183,7 @@ fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
         if todo.contains(&"swarm-on-plant")
             && let Some(p) = pods.iter().filter(|p| !p.flying() && off_seam(&sim, vox(p.pos))).max_by_key(|p| p.count)
         {
-            shots.push(("swarm-on-plant", vox(p.pos), 16.0, format!("pod {} settled, {} heads", p.id, p.count)));
+            shots.push(("swarm-on-plant", vox(p.pos), 28.0, format!("pod {} settled, {} heads", p.id, p.count)));
             shots.push(("overview", vox(p.pos), 64.0, format!("round pod {} ({} pods, {} birds)", p.id, pods.len(), birds.len())));
         }
         if todo.contains(&"swarm-in-flight")
@@ -208,7 +209,8 @@ fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
             todo.retain(|n| *n != name);
             let path = dir.join(format!("{name}.png"));
             still(&mut sink, &sim, &mut clock, &camera(focus, across, size), size, look, &path)?;
-            run.note(format!("{name}: tick {tick} ({:.0} s), {what}, at {focus:?}; fine {:?}", k as f64 / HZ, sink.fine_stats()));
+            let parts = sink.particle_stats().map(|p| p.pods);
+            run.note(format!("{name}: tick {tick} ({:.0} s), {what}, at {focus:?}; pods held {}, dots {parts:?}; fine {:?}", k as f64 / HZ, sink.pods_held(), sink.fine_stats()));
         }
     }
     for name in todo {
@@ -220,7 +222,7 @@ fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD]";
+    let usage = "rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -258,6 +260,10 @@ fn main() -> Result<()> {
         }
     }
     cfg.render.fine.rigs = rigs;
+    // A dot size other than the shipped one (`[particles.rimling] dot_vox`), for comparisons.
+    if let Some(d) = flag("--dot-vox") {
+        cfg.particles.rimling.dot_vox = d.parse()?;
+    }
     cfg.render.fine.rig_dir = None;
     cfg.render.fine.rig_per_world = None;
     run.note(format!("{mode}: config {}, world {}x{}x{}, root {}; rimling dots {:?}", config.display(), cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, root.display(), cfg.particles.rimling));

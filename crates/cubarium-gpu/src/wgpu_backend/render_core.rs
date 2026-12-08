@@ -3143,6 +3143,11 @@ impl RenderCore {
 
     pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
 
+    /// The particle pass's last frame (RS-DRAW: the swarms' dots included).
+    pub fn particle_stats(&self) -> particles::ParticleStats {
+        self.particles.stats
+    }
+
     /// VIEW-DISTANCE: what the last recorded frame iterated over map copies ([`ViewCounts`]).
     pub fn view_counts(&self) -> ViewCounts {
         ViewCounts { sun_laps: self.sun_counts.0, sun_terrain_quads: self.sun_counts.1, particles: self.particles.stats.counts }
