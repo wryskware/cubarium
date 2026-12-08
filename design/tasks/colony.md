@@ -27,8 +27,10 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
 - Demo build order: 1 weather (merged 0ac1bdd3c), 2 cistern, 3 grill + cooking + spear/carrier + weak bare
   hands, 4 goal line, 5 cistern and grill models, 6 colonist bodies with worn pieces. Agreed with Wrysk
   2026-12-07. Detail: design/demo-loop-checklist-2026-12-07.md.
-- Voxel models for the grill and the cistern, following the material built from. Wrysk 2026-12-07. Status: a
-  candidate sheet awaits Wrysk's pick. Detail: design/demo-loop-checklist-2026-12-07.md row 18.
+- Voxel models for the grill and the cistern, following the material built from. Wrysk 2026-12-07. Grill: model
+  A, the fieldstone ring, 5 x 5 cells (Wrysk 2026-12-08: "looks more hewn together"; no metalworking off the ship
+  yet; better stoves later). Status: grill model going in (GRILL-MODEL); the cistern pit has no model yet.
+  Detail: design/demo-loop-checklist-2026-12-07.md row 18.
 - Ores, mass conserved, deposits richer than natural; they come with the tech tree. Wrysk 2026-10-25. Status:
   later. Detail: design/direction.md Colony ("Ore conserves mass").
 
