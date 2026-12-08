@@ -84,6 +84,7 @@ pub enum StandingKind {
     HuntersRack,
     Latrine,
     Beacon,
+    Grill,
 }
 
 impl StandingKind {
@@ -94,6 +95,7 @@ impl StandingKind {
             StandingKind::HuntersRack => "hunters_rack",
             StandingKind::Latrine => "latrine",
             StandingKind::Beacon => "beacon",
+            StandingKind::Grill => "grill",
         }
     }
 }
@@ -102,8 +104,8 @@ impl StandingKind {
 /// as a model: its id (the building's or the beacon's), what it is, its origin cell (a
 /// building's floor face, `Building::origin`; a beacon's centre cell, `Beacon::at`) and whether
 /// it is built (a building complete; a beacon whose drone arrived). The sim gives none of them
-/// a facing: every model's front faces -z. `cells`: the world cells it built (a rack's or a
-/// latrine's timber), which a drawn model stands in for.
+/// a facing: every model's front faces -z. `cells`: the world cells it built, which a drawn model
+/// stands in for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StandingMark {
     pub id: u64,
@@ -132,7 +134,7 @@ pub struct ColonyMarks {
     pub workbenches: Vec<BuildingMark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grills: Vec<BuildingMark>,
-    /// MODELS-WORLD: every store, workbench, hunter's rack, latrine and beacon, by id.
+    /// MODELS-WORLD: every modeled building and beacon, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub standing: Vec<StandingMark>,
 }
@@ -219,8 +221,9 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
             BuildingKind::Workbench => Some(StandingKind::Workbench),
             BuildingKind::HuntersRack => Some(StandingKind::HuntersRack),
             BuildingKind::Latrine => Some(StandingKind::Latrine),
+            BuildingKind::Grill => Some(StandingKind::Grill),
             // CISTERN: no model yet; its built stone walls stand in the world as cells.
-            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Cistern | BuildingKind::Grill => None,
+            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Cistern => None,
         };
         if let Some(kind) = kind {
             let cells = b.cells.iter().filter(|c| c.built).map(|c| c.cell).collect();
@@ -336,6 +339,35 @@ mod tests {
         assert!(after.version > before.version);
         assert_ne!(before.plan_version, 0);
         assert_eq!(after.plan_version, before.plan_version);
+    }
+
+    #[test]
+    fn a_grill_mark_tracks_completion_and_only_its_built_cells() {
+        let world = World::empty(Config { width: 16, height: 8, depth: 16, ..Default::default() });
+        let mut fauna = Fauna::new(Default::default());
+        crate::install(&mut fauna).unwrap();
+        fauna.ecs_mut().insert_resource(Geometry::new(world.config()));
+        let origin = [3, 0, 4];
+        let sites = [[3, 1, 4], [4, 1, 4]];
+        let cells = sites.map(|c| SiteCell::new(c, Material::StoneWall, None));
+        let id = crate::place_building(&mut fauna, BuildingKind::Grill, origin, cells.to_vec(), 0.0).unwrap();
+        publish(fauna.ecs_mut(), &world.view());
+        let before = crate::marks(&fauna);
+        assert_eq!(before.standing, [StandingMark { id, kind: StandingKind::Grill, origin, built: false, cells: vec![] }]);
+        assert_eq!(before.grills[0].id, id);
+
+        {
+            let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+            let b = state.buildings.get_mut(id).unwrap();
+            for c in &mut b.cells {
+                c.built = true;
+            }
+            b.complete = true;
+        }
+        publish(fauna.ecs_mut(), &world.view());
+        let after = crate::marks(&fauna);
+        assert!(after.version > before.version);
+        assert_eq!(after.standing, [StandingMark { id, kind: StandingKind::Grill, origin, built: true, cells: sites.to_vec() }]);
     }
 
     /// MODELS-WORLD-TESTS (independent): what the renderer is told stands. A store, a

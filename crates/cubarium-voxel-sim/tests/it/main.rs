@@ -83,6 +83,7 @@ mod ecs_barrier;
 mod ecs_s8b_busy_world;
 mod grill;
 mod grill_independent;
+mod grill_model_indep;
 mod gut_mass_presets;
 mod independent_arena;
 mod knob_wiring;

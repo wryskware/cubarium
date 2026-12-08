@@ -2,8 +2,9 @@
 //!
 //! The store, the workbench, the hunter's rack, the latrine and the beacon each have several
 //! candidate models (`art/buildings/`, round 2: `designs_r2.py`, built by `build_r2.py` into
-//! FVX1 files beside a `palette.json`). None is picked; Wrysk judges them in the game
-//! (`design/colony.md`, "Buildings and materials", 2026-11-26: "a lot of them are good"). This module reads them
+//! FVX1 files beside a `palette.json`). None of theirs is picked; Wrysk judges them in the game
+//! (`design/colony.md`, "Buildings and materials", 2026-11-26: "a lot of them are good"). The grill draws
+//! its picked model, the Fieldstone grill (Wrysk 2026-12-08). This module reads them
 //! into fine [`Model`]s (static, the fine path's own level chain), says which candidate each
 //! subject draws ([`BuildingsConfig`], live from the dev menu) and turns the colony's published
 //! standing marks (`colony::marks::StandingMark`) into fine instances and the world cells the
@@ -39,10 +40,11 @@ pub enum Subject {
     Rack,
     Latrine,
     Beacon,
+    Grill,
 }
 
 impl Subject {
-    pub const ALL: [Subject; 5] = [Subject::Store, Subject::Workbench, Subject::Rack, Subject::Latrine, Subject::Beacon];
+    pub const ALL: [Subject; 6] = [Subject::Store, Subject::Workbench, Subject::Rack, Subject::Latrine, Subject::Beacon, Subject::Grill];
 
     /// Its name in the settings and the Godot methods.
     pub fn name(self) -> &'static str {
@@ -52,6 +54,7 @@ impl Subject {
             Subject::Rack => "rack",
             Subject::Latrine => "latrine",
             Subject::Beacon => "beacon",
+            Subject::Grill => "grill",
         }
     }
 
@@ -75,6 +78,7 @@ impl Subject {
             StandingKind::HuntersRack => Subject::Rack,
             StandingKind::Latrine => Subject::Latrine,
             StandingKind::Beacon => Subject::Beacon,
+            StandingKind::Grill => Subject::Grill,
         }
     }
 }
@@ -82,7 +86,7 @@ impl Subject {
 /// **`[render.buildings]`**: whether the buildings draw as models, where their files are, which
 /// candidate each subject draws, and how long a building eases in over.
 ///
-/// The candidates are working defaults, not picks: the ship tech make of each subject, as
+/// Except for the picked Fieldstone grill, the defaults use the ship tech make of each subject, as
 /// Wrysk said the colony starts with what the ship brought ("initial colony storage will be
 /// the tech storage containers, but when they build their own its from wood or stone",
 /// `design/colony.md`, "Buildings and materials"). Every beacon candidate is ship tech; the first is the default.
@@ -100,6 +104,7 @@ pub struct BuildingsConfig {
     pub rack: String,
     pub latrine: String,
     pub beacon: String,
+    pub grill: String,
     /// Seconds a building eases in over when it first appears (a look value: an option).
     pub ease_s: f32,
 }
@@ -114,6 +119,7 @@ impl Default for BuildingsConfig {
             rack: "rack-tech-a".into(),
             latrine: "latrine-tech-a".into(),
             beacon: "beacon-a".into(),
+            grill: "grill-stone-a".into(),
             ease_s: 0.6,
         }
     }
@@ -128,6 +134,7 @@ impl BuildingsConfig {
             Subject::Rack => &self.rack,
             Subject::Latrine => &self.latrine,
             Subject::Beacon => &self.beacon,
+            Subject::Grill => &self.grill,
         }
     }
 
@@ -138,6 +145,7 @@ impl BuildingsConfig {
             Subject::Rack => &mut self.rack,
             Subject::Latrine => &mut self.latrine,
             Subject::Beacon => &mut self.beacon,
+            Subject::Grill => &mut self.grill,
         };
         *slot = name.to_string();
     }
@@ -361,7 +369,7 @@ mod tests {
     use cubarium_voxel_sim::colony::marks::StandingMark;
 
     #[test]
-    fn the_defaults_are_the_ship_tech_candidates_and_names_round_trip() {
+    fn subject_names_round_trip_and_candidates_can_be_selected() {
         let c = BuildingsConfig::default();
         for s in Subject::ALL {
             assert_eq!(Subject::from_name(s.name()), Some(s));
@@ -371,6 +379,25 @@ mod tests {
         c2.set_candidate(Subject::Latrine, "latrine-wood-b");
         assert_eq!(c2.candidate(Subject::Latrine), "latrine-wood-b");
         assert_eq!(c2.candidate(Subject::Store), c.candidate(Subject::Store));
+    }
+
+    #[test]
+    fn an_old_config_draws_the_fieldstone_grill_over_only_the_saved_ring() {
+        let config: BuildingsConfig = toml::from_str("store = \"store-wood-a\"").unwrap();
+        assert_eq!(config.candidate(Subject::Grill), "grill-stone-a");
+        let dir = crate::manifest_dir().join("../..").join(&config.models_dir);
+        let lib = load(&dir, 0.125).unwrap();
+        let grill = lib.index(Subject::Grill, "grill-stone-a").unwrap();
+        let cells: Vec<_> = (3..6).flat_map(|x| {
+            (7..10).filter(move |&z| (x, z) != (4, 8)).map(move |z| [x, 6, z])
+        }).collect();
+        let mark = StandingMark { id: 4, kind: StandingKind::Grill, origin: [3, 5, 7], built: true, cells: cells.clone() };
+        let marks = ColonyMarks { standing: vec![mark], ..ColonyMarks::default() };
+        let (drawn, hidden) = instances(&standing(&marks), &lib, &config, 0);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].model, grill);
+        assert!(matches!(drawn[0].place, FinePlace::Building { pos: [3.0, 6.0, 7.0], .. }));
+        assert_eq!(hidden, cells);
     }
 
     #[test]
