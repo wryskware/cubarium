@@ -590,6 +590,10 @@ mod bonds_dens_indep_tests;
 #[cfg(test)]
 #[path = "../bonds_meet_indep_tests.rs"]
 mod bonds_meet_indep_tests;
+// TESTS-DEAD-RIVAL: the independent pass over a Veilhound's meeting with a rival that dies.
+#[cfg(test)]
+#[path = "../bonds_dead_rival_indep_tests.rs"]
+mod bonds_dead_rival_indep_tests;
 #[cfg(test)]
 #[path = "../chorister_tests.rs"]
 mod chorister_tests;
