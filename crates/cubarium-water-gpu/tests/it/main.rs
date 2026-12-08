@@ -11,6 +11,7 @@ mod gpu_leg;
 mod gpu_leg_indep;
 mod gpu_leg_switch_indep;
 mod gpu_rain_books;
+mod gpu_tank;
 mod gpu_wardian_indep;
 mod gpu_water_indep2;
 mod guard_indep;
