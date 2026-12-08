@@ -258,6 +258,13 @@ var antialiasing_override := ""
 var render_scale_override := 0
 var vine_fine_override: Variant = null
 var sun_shadows_override := ""
+## HDR-OUTPUT: display output format and HDR tone knobs (off by default: SDR unchanged).
+var hdr_output_enabled := false
+var hdr_paper_white_nits := 200.0
+var hdr_peak_nits := 1000.0
+var _hdr_override := false
+var _hdr_window_applied := false
+var _image_hdr := false
 var frame_generation := -1
 var frame_tick := -1
 var frames_shown := 0
@@ -337,6 +344,7 @@ var _texture: Texture2D
 var _rd: RenderingDevice
 var _display := RID()
 var _display_size := Vector2i.ZERO
+var _display_hdr := false
 ## Frames read back for `capture_async` without waiting (APP-SAVE-STALL), for the tests.
 var capture_reads := 0
 var _rd_texture: Texture2DRD
@@ -345,11 +353,14 @@ var _rd_texture: Texture2DRD
 ## generations to forget a frame from now, the self-check's texture and the bytes it and the
 ## verify mode compare against, and the negative control (slots given back when taken).
 var _slot_rids := {}
+var _slot_hdr := {}
 var _tick := RID()
 var _scratch := RID()
+var _scratch_hdr := RID()
 var _forget_next: Array = []
 var _check := RID()
 var _check_size := Vector2i.ZERO
+var _check_hdr := false
 ## Keyed by Vector2i(generation, serial): each generation's serials start again at 1.
 var _check_bytes := {}
 var _verify_bytes := {}
@@ -387,6 +398,8 @@ func _ready() -> void:
 	_scope_material.shader = SCOPE
 	_scope.material = _scope_material
 	add_child(_scope)
+	if hdr_output_enabled:
+		_apply_hdr_window()
 
 
 func _exit_tree() -> void:
@@ -463,6 +476,18 @@ func _handoff_objects() -> String:
 	return ""
 
 
+func _ensure_scratch_hdr() -> RID:
+	if _scratch_hdr.is_valid() or _rd == null:
+		return _scratch_hdr
+	var fmt_hdr := RDTextureFormat.new()
+	fmt_hdr.format = RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
+	fmt_hdr.width = 1
+	fmt_hdr.height = 1
+	fmt_hdr.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	_scratch_hdr = _rd.texture_create(fmt_hdr, RDTextureView.new(), [])
+	return _scratch_hdr
+
+
 ## The fault injection's frame: "download:N" -> N (from 1), anything else -> -1.
 static func fault_frame(spec: String) -> int:
 	var parts := spec.strip_edges().split(":")
@@ -503,15 +528,18 @@ func _handoff_service() -> void:
 		print("WorldView: frame handoff off, frames come the CPU way: " + str(s["failed"]))
 	if s.has("import_gen"):
 		var gen := int(s["import_gen"])
+		var gen_hdr := bool(s.get("hdr", false))
+		var rd_fmt := RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT if gen_hdr else RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+		var scratch := _ensure_scratch_hdr() if gen_hdr else _scratch
 		var usage := (RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
 			| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT)
 		var rids: Array[RID] = []
-		var ok := _scratch.is_valid()
+		var ok := scratch.is_valid()
 		for image in s["images"]:
 			if not ok:
 				break
 			var rid := _rd.texture_create_from_extension(RenderingDevice.TEXTURE_TYPE_2D,
-				RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.TEXTURE_SAMPLES_1, usage, image,
+				rd_fmt, RenderingDevice.TEXTURE_SAMPLES_1, usage, image,
 				int(s["width"]), int(s["height"]), 1, 1, 1)
 			if not rid.is_valid():
 				ok = false
@@ -521,7 +549,7 @@ func _handoff_service() -> void:
 			# cleared (from UNDEFINED), then copied from, so it holds it in
 			# TRANSFER_SRC_OPTIMAL from now on, the layout the renderer's copies leave it in.
 			ok = (_rd.texture_clear(rid, Color(0, 0, 0, 0), 0, 1, 0, 1) == OK
-				and _rd.texture_copy(rid, _scratch, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1, 1), 0, 0, 0, 0) == OK)
+				and _rd.texture_copy(rid, scratch, Vector3.ZERO, Vector3.ZERO, Vector3(1, 1, 1), 0, 0, 0, 0) == OK)
 		ok = ok and _when_done(_handoff_armed.bind(gen))
 		if not ok:
 			# Never armed: the renderer never writes these, and they go with the renderer.
@@ -530,10 +558,12 @@ func _handoff_service() -> void:
 			renderer.handoff_armed(gen, false)
 		else:
 			_slot_rids[gen] = rids
+			_slot_hdr[gen] = gen_hdr
 	for gen in s.get("retire", []):
 		for rid in _slot_rids.get(gen, []):
 			_rd.free_rid(rid)
 		_slot_rids.erase(gen)
+		_slot_hdr.erase(gen)
 		_forget_next.append(gen)
 	handoff_state = renderer.handoff_state()
 
@@ -586,17 +616,18 @@ func _verified(data: PackedByteArray, gen: int, serial: int) -> void:
 ## sampled as an ImageTexture of FORMAT_RGBA8 is: R8G8B8A8_UNORM with its sRGB view), or the
 ## self-check's. Made again when the size changes (RenderingDevice frees the old one once the
 ## frames using it are done); an invalid RID when it cannot be, and then the old one stays.
-func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
-	if old.is_valid() and old_size == Vector2i(w, h):
+func _rd_target(old: RID, old_size: Vector2i, old_hdr: bool, w: int, h: int, hdr: bool) -> RID:
+	if old.is_valid() and old_size == Vector2i(w, h) and old_hdr == hdr:
 		return old
 	var fmt := RDTextureFormat.new()
-	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	fmt.format = RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT if hdr else RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
 	fmt.width = w
 	fmt.height = h
 	fmt.usage_bits = (RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT)
-	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
-	fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB)
+	if not hdr:
+		fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM)
+		fmt.add_shareable_format(RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB)
 	var made := _rd.texture_create(fmt, RDTextureView.new(), [])
 	if not made.is_valid():
 		return RID()
@@ -607,13 +638,14 @@ func _rd_target(old: RID, old_size: Vector2i, w: int, h: int) -> RID:
 	return made
 
 
-## False (nothing changed) when the texture of the new size cannot be made.
-func _ensure_display(w: int, h: int) -> bool:
-	var made := _rd_target(_display, _display_size, w, h)
+## False (nothing changed) when the texture of the new size/format cannot be made.
+func _ensure_display(w: int, h: int, hdr: bool) -> bool:
+	var made := _rd_target(_display, _display_size, _display_hdr, w, h, hdr)
 	if not made.is_valid():
 		return false
 	_display = made
 	_display_size = Vector2i(w, h)
+	_display_hdr = hdr
 	if _rd_texture == null:
 		_rd_texture = Texture2DRD.new()
 	if _rd_texture.texture_rd_rid != _display:
@@ -638,20 +670,25 @@ func _handoff_upload(f: Dictionary, w: int, h: int) -> bool:
 	var serial := int(f["slot_serial"])
 	var key := Vector2i(gen, serial)
 	var has_bytes := f.has("rgba")
+	var hdr := bool(f.get("hdr", false))
 	var rids: Array = _slot_rids.get(gen, [])
+	var slot_hdr := bool(_slot_hdr.get(gen, false))
 	var check := bool(f.get("check", false))
 	var why := ""
 	var shown := false
 	_slot_frames += 1
 	if slot >= rids.size():
 		why = "a frame came in a slot the view has no texture for"
+	elif slot_hdr != hdr:
+		why = "a frame's HDR format did not match its handoff generation"
 	elif check:
-		var target := _rd_target(_check, _check_size, w, h)
+		var target := _rd_target(_check, _check_size, _check_hdr, w, h, hdr)
 		if not target.is_valid():
 			why = "Godot could not make the self-check's texture"
 		else:
 			_check = target
 			_check_size = Vector2i(w, h)
+			_check_hdr = hdr
 			if _rd.texture_copy(rids[slot], _check, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
 				why = "Godot refused the self-check's copy"
 			else:
@@ -659,7 +696,7 @@ func _handoff_upload(f: Dictionary, w: int, h: int) -> bool:
 				if _rd.texture_get_data_async(_check, 0, _checked.bind(gen, serial)) != OK:
 					_check_bytes.erase(key)
 					why = "Godot refused the self-check's download"
-	elif not _ensure_display(w, h):
+	elif not _ensure_display(w, h, hdr):
 		why = "Godot could not make the view's texture"
 	elif _rd.texture_copy(rids[slot], _display, Vector3.ZERO, Vector3.ZERO, Vector3(w, h, 1), 0, 0, 0, 0) != OK:
 		why = "Godot refused the copy into the view's texture"
@@ -853,6 +890,87 @@ func sun_shadows() -> String:
 	if sun_shadows_override != "":
 		return sun_shadows_override
 	return renderer.sun_shadows() if renderer != null else "map"
+
+
+## HDR-OUTPUT: toggle linear Rgba16Float HDR display output (Godot 4.7 Wayland HDR output +
+## `use_hdr_2d` + float hand-off + HDR tone-step knobs). Off by default; SDR is untouched when off.
+func set_hdr_output(enabled: bool, paper_white_nits := -1.0, peak_nits := -1.0) -> void:
+	hdr_output_enabled = enabled
+	if paper_white_nits > 0.0:
+		hdr_paper_white_nits = paper_white_nits
+	if peak_nits > 0.0:
+		hdr_peak_nits = peak_nits
+	_hdr_override = true
+	_apply_hdr_window()
+	if renderer != null and renderer.has_method("set_hdr_output"):
+		renderer.set_hdr_output(hdr_output_enabled, hdr_paper_white_nits, hdr_peak_nits)
+
+
+func hdr_output() -> Dictionary:
+	if renderer != null and renderer.has_method("hdr_output"):
+		return renderer.hdr_output()
+	var pw := maxf(hdr_paper_white_nits, 1.0)
+	var peak := maxf(hdr_peak_nits, pw)
+	return {
+		"enabled": hdr_output_enabled,
+		"paper_white_nits": pw,
+		"peak_nits": peak,
+		"peak_linear": maxf(peak / pw, 1.0),
+	}
+
+
+## HDR-OUTPUT: query Godot 4.7's active window/Wayland HDR display state.
+func hdr_display_info() -> Dictionary:
+	var info := {
+		"supported": false,
+		"requested": false,
+		"enabled": false,
+		"use_hdr_2d": false,
+		"max_linear": 1.0,
+		"reference_luminance": 0.0,
+		"max_luminance": 0.0,
+	}
+	if not is_inside_tree():
+		return info
+	var vp := get_viewport()
+	if vp != null:
+		info["use_hdr_2d"] = vp.use_hdr_2d
+	var win := get_window()
+	if win == null:
+		return info
+	var wid := win.get_window_id()
+	if DisplayServer.has_method("window_is_hdr_output_supported"):
+		info["supported"] = bool(DisplayServer.call("window_is_hdr_output_supported", wid))
+	if DisplayServer.has_method("window_is_hdr_output_requested"):
+		info["requested"] = bool(DisplayServer.call("window_is_hdr_output_requested", wid))
+	if DisplayServer.has_method("window_is_hdr_output_enabled"):
+		info["enabled"] = bool(DisplayServer.call("window_is_hdr_output_enabled", wid))
+	if win.has_method("get_output_max_linear_value"):
+		info["max_linear"] = float(win.call("get_output_max_linear_value"))
+	elif DisplayServer.has_method("window_get_output_max_linear_value"):
+		info["max_linear"] = float(DisplayServer.call("window_get_output_max_linear_value", wid))
+	if DisplayServer.has_method("window_get_hdr_output_current_reference_luminance"):
+		info["reference_luminance"] = float(DisplayServer.call("window_get_hdr_output_current_reference_luminance", wid))
+	if DisplayServer.has_method("window_get_hdr_output_current_max_luminance"):
+		info["max_luminance"] = float(DisplayServer.call("window_get_hdr_output_current_max_luminance", wid))
+	return info
+
+
+func _apply_hdr_window() -> void:
+	if not is_inside_tree():
+		return
+	if not hdr_output_enabled and not _hdr_window_applied:
+		return
+	var vp := get_viewport()
+	if vp != null:
+		vp.use_hdr_2d = hdr_output_enabled
+	var win := get_window()
+	if win != null:
+		if "hdr_output_requested" in win:
+			win.set("hdr_output_requested", hdr_output_enabled)
+		elif DisplayServer.has_method("window_request_hdr_output"):
+			DisplayServer.call("window_request_hdr_output", hdr_output_enabled, win.get_window_id())
+	_hdr_window_applied = hdr_output_enabled
 
 
 func set_fine_animal_draw(draw: String) -> void:
@@ -1078,7 +1196,7 @@ func capture_async(target_size: Vector2i, done: Callable) -> void:
 		return
 	var rid := _rd_texture.texture_rd_rid
 	# Static, so it is safe to call after this view is freed (a quit), with `done` checked.
-	var arrived := WorldView._capture_arrived.bind(_display_size.x, _display_size.y, plan, done)
+	var arrived := WorldView._capture_arrived.bind(_display_size.x, _display_size.y, plan, done, _display_hdr)
 	capture_reads += 1
 	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
 		capture_reads -= 1
@@ -1099,7 +1217,7 @@ func capture_pair_async(target_size: Vector2i, done: Callable, backdrop_width :=
 		return
 	var rid := _rd_texture.texture_rd_rid
 	var backdrop_plan := _backdrop_plan(backdrop_width, _display_size.x)
-	var arrived := WorldView._pair_arrived.bind(_display_size.x, _display_size.y, plan, backdrop_plan, done)
+	var arrived := WorldView._pair_arrived.bind(_display_size.x, _display_size.y, plan, backdrop_plan, done, _display_hdr)
 	capture_reads += 1
 	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
 		capture_reads -= 1
@@ -1146,13 +1264,15 @@ static func backdrop_source(backdrop_plan: Dictionary, frame: Image) -> Dictiona
 
 ## A `capture_pair_async` readback has come back: as `_capture_arrived`, with the backdrop's
 ## makings from the same frame ({} when the readback failed).
-static func _pair_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, backdrop_plan: Dictionary, done: Callable) -> void:
+static func _pair_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, backdrop_plan: Dictionary, done: Callable, hdr := false) -> void:
 	if not done.is_valid():
 		return
-	if data.size() != w * h * 4:
+	var bpp := 8 if hdr else 4
+	if data.size() != w * h * bpp:
 		done.call(null, {})
 		return
-	var frame := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
+	var fmt := Image.FORMAT_RGBAH if hdr else Image.FORMAT_RGBA8
+	var frame := Image.create_from_data(w, h, false, fmt, data)
 	done.call(_capture_from(plan, frame), backdrop_source(backdrop_plan, frame))
 
 
@@ -1168,13 +1288,15 @@ static func _capture_or_null(plan: Dictionary, image: Image) -> Image:
 ## readback failed or brought the wrong number of bytes (the save keeps the thumbnail it has
 ## rather than a black one). Nothing when `done`'s owner has been freed: the readback can come
 ## back after the shell and this view went (REVIEW-APP-FIX).
-static func _capture_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, done: Callable) -> void:
+static func _capture_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, done: Callable, hdr := false) -> void:
 	if not done.is_valid():
 		return
-	if data.size() != w * h * 4:
+	var bpp := 8 if hdr else 4
+	if data.size() != w * h * bpp:
 		done.call(null)
 		return
-	done.call(_capture_from(plan, Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)))
+	var fmt := Image.FORMAT_RGBAH if hdr else Image.FORMAT_RGBA8
+	done.call(_capture_from(plan, Image.create_from_data(w, h, false, fmt, data)))
 
 
 ## Where a capture of `target_size` takes its pixels from: the picture's size `fit` and
@@ -1217,6 +1339,8 @@ static func _capture_from(plan: Dictionary, image: Image) -> Image:
 		return out
 	if image.get_format() != Image.FORMAT_RGBA8:
 		image = image.duplicate()
+		if image.get_format() == Image.FORMAT_RGBAH:
+			image.linear_to_srgb()
 		image.convert(Image.FORMAT_RGBA8)
 	var width := image.get_width()
 	var strip := Image.create_empty(width, rows.size(), false, Image.FORMAT_RGBA8)
@@ -1343,6 +1467,16 @@ func _begin() -> void:
 			renderer.set_sun_shadows(sun_shadows_override)
 		if fine_draw_override != "":
 			renderer.set_fine_animal_draw(fine_draw_override)
+		if renderer.has_method("set_hdr_output"):
+			if _hdr_override:
+				renderer.set_hdr_output(hdr_output_enabled, hdr_paper_white_nits, hdr_peak_nits)
+			elif renderer.has_method("hdr_output"):
+				var cfg_hdr: Dictionary = renderer.hdr_output()
+				if bool(cfg_hdr.get("enabled", false)):
+					hdr_output_enabled = true
+					hdr_paper_white_nits = float(cfg_hdr.get("paper_white_nits", hdr_paper_white_nits))
+					hdr_peak_nits = float(cfg_hdr.get("peak_nits", hdr_peak_nits))
+					_apply_hdr_window()
 		if free_camera:
 			_apply_free()
 		# FRAME-HANDOFF: a live world's view (any view under CUBARIUM_FRAME_HANDOFF_ALL=1: a
@@ -1560,17 +1694,20 @@ func _take_frame() -> void:
 	_last_handoff_upload_ms = (Time.get_ticks_usec() - at) / 1000.0
 	if not handed:
 		var uploading := Time.get_ticks_usec()
+		var hdr := bool(f.get("hdr", false))
+		var img_fmt := Image.FORMAT_RGBAH if hdr else Image.FORMAT_RGBA8
 		# The CPU way: one Image reused through set_data (BRIDGE-REUSE), a fresh one after a
-		# GPU frame (that left _image null), when reuse is off, or once a save has the last one.
-		if _image == null or not reuse_image or _image_lent:
-			_image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+		# GPU frame (that left _image null), a format change, when reuse is off, or once a save has the last one.
+		if _image == null or not reuse_image or _image_lent or _image.get_format() != img_fmt:
+			_image = Image.create_from_data(w, h, false, img_fmt, f["rgba"])
 			_image_lent = false
 		else:
-			_image.set_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
-		if not (_texture is ImageTexture) or Vector2i(w, h) != raster_size:
+			_image.set_data(w, h, false, img_fmt, f["rgba"])
+		if not (_texture is ImageTexture) or Vector2i(w, h) != raster_size or _image_hdr != hdr:
 			_texture = ImageTexture.create_from_image(_image)
 		else:
 			(_texture as ImageTexture).update(_image)
+		_image_hdr = hdr
 		last_frame_path = "cpu"
 		_last_frame_path = "cpu"
 		_last_cpu_upload_ms = (Time.get_ticks_usec() - uploading) / 1000.0
@@ -1913,7 +2050,8 @@ func _notification(what: int) -> void:
 			for rid in _slot_rids[gen]:
 				_rd.free_rid(rid)
 		_slot_rids.clear()
-		for rid in [_display, _check, _tick, _scratch]:
+		_slot_hdr.clear()
+		for rid in [_display, _check, _tick, _scratch, _scratch_hdr]:
 			if rid.is_valid():
 				_rd.free_rid(rid)
 	elif what == NOTIFICATION_MOUSE_EXIT:

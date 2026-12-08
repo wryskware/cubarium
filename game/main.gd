@@ -97,6 +97,7 @@ var launch_antialiasing := ""
 var launch_render_scale := 0
 var launch_vine_fine: Variant = null
 var launch_sun_shadows := ""
+var launch_hdr_output: Variant = null
 var screensaver := false
 ## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
 var screensaver_save := ""
@@ -264,6 +265,13 @@ func _ready() -> void:
 	# yet: `frame_handoff = false` under [view] in the settings file keeps them on the CPU path).
 	if world_view.has_method("set_frame_handoff"):
 		world_view.set_frame_handoff(settings.get_value("view", "frame_handoff", true))
+	# HDR-OUTPUT: off by default (`hdr_output = true` under [view] or `--hdr` turns it on).
+	if world_view.has_method("set_hdr_output"):
+		var hdr_on := bool(launch_hdr_output) if launch_hdr_output != null else bool(settings.get_value("view", "hdr_output", false))
+		var hdr_pw := float(settings.get_value("view", "hdr_paper_white_nits", 200.0))
+		var hdr_peak := float(settings.get_value("view", "hdr_peak_nits", 1000.0))
+		if hdr_on or launch_hdr_output != null or settings.has_section_key("view", "hdr_output"):
+			world_view.set_hdr_output(hdr_on, hdr_pw, hdr_peak)
 
 	open_menu()
 	if start_new:
@@ -299,6 +307,10 @@ func _read_args() -> void:
 					launch_sun_shadows = args[i + 1]
 				else:
 					push_error("--sun-shadows takes map or traced")
+			"--hdr":
+				launch_hdr_output = true
+			"--no-hdr":
+				launch_hdr_output = false
 			"--no-autoload":
 				autoload = false
 			"--new":
@@ -1353,6 +1365,46 @@ func _on_fixed_camera_changed(on: bool) -> void:
 	settings.save(settings_path)
 	if world_view.has_method("set_camera_locked"):
 		world_view.set_camera_locked(on)
+
+
+## HDR-OUTPUT: display output and paper white / peak nits knobs (off by default).
+func current_hdr_output() -> bool:
+	if world_view != null and world_view.has_method("hdr_output"):
+		return bool(world_view.hdr_output().get("enabled", false))
+	return bool(settings.get_value("view", "hdr_output", false))
+
+
+func current_hdr_paper_white() -> float:
+	if world_view != null and world_view.has_method("hdr_output"):
+		return float(world_view.hdr_output().get("paper_white_nits", 200.0))
+	return float(settings.get_value("view", "hdr_paper_white_nits", 200.0))
+
+
+func current_hdr_peak_nits() -> float:
+	if world_view != null and world_view.has_method("hdr_output"):
+		return float(world_view.hdr_output().get("peak_nits", 1000.0))
+	return float(settings.get_value("view", "hdr_peak_nits", 1000.0))
+
+
+func _on_hdr_output_changed(on: bool) -> void:
+	var pw := current_hdr_paper_white()
+	var peak := current_hdr_peak_nits()
+	if world_view != null and world_view.has_method("set_hdr_output"):
+		world_view.set_hdr_output(on, pw, peak)
+
+
+func _on_hdr_paper_white_changed(nits: float) -> void:
+	var on := current_hdr_output()
+	var peak := current_hdr_peak_nits()
+	if world_view != null and world_view.has_method("set_hdr_output"):
+		world_view.set_hdr_output(on, nits, peak)
+
+
+func _on_hdr_peak_nits_changed(nits: float) -> void:
+	var on := current_hdr_output()
+	var pw := current_hdr_paper_white()
+	if world_view != null and world_view.has_method("set_hdr_output"):
+		world_view.set_hdr_output(on, pw, nits)
 
 
 ## Animal style ("skin" or "live": how rigged fine animals draw): a stored viewer preference,

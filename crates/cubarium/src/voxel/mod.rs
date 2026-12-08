@@ -1233,6 +1233,24 @@ pub struct LightConfig {
     /// Flowing: how fast the banks drift along +x, voxels a second of sim time (on top of
     /// the clouds' drift the pattern always has).
     pub fog_flow: f32,
+    /// HDR-OUTPUT: output linear Rec.709 HDR frames (`Rgba16Float`) instead of SDR `Rgba8UnormSrgb`.
+    /// Off by default; SDR stays identical when false.
+    pub hdr_output: bool,
+    /// HDR-OUTPUT: SDR reference white ("paper white") luminance in nits (cd/m²) when `hdr_output` is on.
+    pub hdr_paper_white_nits: f32,
+    /// HDR-OUTPUT: peak display luminance in nits (cd/m²) when `hdr_output` is on.
+    pub hdr_peak_nits: f32,
+}
+
+impl LightConfig {
+    /// HDR-OUTPUT: build the render-core HDR output parameters from `[light]`.
+    pub fn hdr_output_config(&self) -> cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput {
+        cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput {
+            enabled: self.hdr_output,
+            paper_white_nits: self.hdr_paper_white_nits,
+            peak_nits: self.hdr_peak_nits,
+        }
+    }
 }
 
 /// `[light] fog_motion`: [`LightConfig::fog_motion`].
@@ -1432,6 +1450,9 @@ impl Default for LightConfig {
             fog_breath: cubarium_gpu::weather::FOG_BREATH_DEFAULT,
             fog_breath_s: cubarium_gpu::weather::FOG_BREATH_S_DEFAULT,
             fog_flow: cubarium_gpu::weather::FOG_FLOW_DEFAULT,
+            hdr_output: false,
+            hdr_paper_white_nits: cubarium_gpu::wgpu_backend::render_core::hdr::DEFAULT_PAPER_WHITE_NITS,
+            hdr_peak_nits: cubarium_gpu::wgpu_backend::render_core::hdr::DEFAULT_PEAK_NITS,
         }
     }
 }

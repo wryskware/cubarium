@@ -28,6 +28,9 @@ pub enum Reach {
     /// The torus distance haze (`light.torus_haze_*`): the render core's haze, from the
     /// next picture.
     Haze,
+    /// HDR-OUTPUT (`light.hdr_output`, `light.hdr_paper_white_nits`, `light.hdr_peak_nits`):
+    /// the free camera's output format and HDR tone step, from the next picture.
+    Hdr,
     /// Anything else: read when a renderer starts (the next world loaded, or the app
     /// started again).
     Restart,
@@ -44,6 +47,8 @@ pub fn reach(key: &str) -> Reach {
         Reach::Horizon
     } else if key.starts_with("light.torus_haze_") {
         Reach::Haze
+    } else if key == "light.hdr_output" || key == "light.hdr_paper_white_nits" || key == "light.hdr_peak_nits" {
+        Reach::Hdr
     } else {
         Reach::Restart
     }
@@ -222,7 +227,26 @@ mod tests {
         assert_eq!(reach("light.horizon"), Reach::Horizon);
         assert_eq!(reach("light.horizon_distance_m"), Reach::Horizon);
         assert_eq!(reach("light.torus_haze_enabled"), Reach::Haze);
+        assert_eq!(reach("light.hdr_output"), Reach::Hdr);
+        assert_eq!(reach("light.hdr_paper_white_nits"), Reach::Hdr);
+        assert_eq!(reach("light.hdr_peak_nits"), Reach::Hdr);
         assert_eq!(reach("vine_tiles"), Reach::Restart);
         assert_eq!(reach("render.rockery"), Reach::Restart);
+    }
+
+    #[test]
+    fn hdr_output_defaults_off_and_updates_via_live_option() {
+        let cfg = VoxelConfig::default();
+        assert!(!cfg.light.hdr_output);
+        let hdr = cfg.light.hdr_output_config();
+        assert!(!hdr.enabled);
+        assert_eq!(hdr.target_format(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        let cfg = set(&cfg, "light.hdr_output", Value::Boolean(true)).unwrap();
+        let cfg = set(&cfg, "light.hdr_paper_white_nits", Value::Integer(250)).unwrap();
+        let cfg = set(&cfg, "light.hdr_peak_nits", Value::Float(1000.0)).unwrap();
+        let hdr = cfg.light.hdr_output_config();
+        assert!(hdr.enabled);
+        assert_eq!(hdr.target_format(), wgpu::TextureFormat::Rgba16Float);
+        assert!((hdr.peak_linear() - 4.0).abs() < 1e-6);
     }
 }
