@@ -433,6 +433,44 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
     out
 }
 
+/// The save extensions in `rest`, the bytes after the envelope: one trailer and nothing after
+/// it, each name once in order (ASTRA-FIX-1 R2: a save writes each extension once, by name in
+/// order; two under one name would otherwise keep the last silently).
+fn trailer_after(rest: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+    let (exts, tail): (TrailerIn, &[u8]) =
+        cubarium_voxel::statecodec::decode_prefix(rest).context("the voxel fauna snapshot's extension trailer")?;
+    if !tail.is_empty() {
+        bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
+    }
+    let exts: Vec<(String, Vec<u8>)> = exts.into_iter().map(|(n, b)| (n, b.into_vec())).collect();
+    if let Some(w) = exts.windows(2).find(|w| w[0].0 >= w[1].0) {
+        bail!("the voxel fauna snapshot's extension trailer has {:?} twice or out of order", w[1].0);
+    }
+    Ok(exts)
+}
+
+/// **The save extensions of a saved animal layer read apart** (compressed or not), for a layer
+/// whose envelope this build may not read (another schema): the envelope is skipped as one
+/// MessagePack value of any shape, nothing in it interpreted, and the trailer after it read as
+/// written. Empty when there is no trailer. Err for a positional or unrecognisable file, or a
+/// trailer that does not read.
+pub fn exts_apart(bytes: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+    use cubarium_voxel::statecodec::{Head, head};
+    let decoded = cubarium_voxel::savefile::decompress(bytes)?;
+    let bytes = decoded.as_ref();
+    match head(bytes) {
+        Some(Head::Named(_)) => {}
+        Some(Head::Positional(tag)) => bail!("{}", cubarium_voxel::statecodec::positional_refusal("voxel fauna", tag)),
+        None => bail!("not a voxel fauna snapshot"),
+    }
+    let (_, rest): (serde::de::IgnoredAny, &[u8]) =
+        cubarium_voxel::statecodec::decode_prefix(bytes).context("the voxel fauna snapshot's envelope is not one value")?;
+    if rest.is_empty() {
+        return Ok(Vec::new());
+    }
+    trailer_after(rest)
+}
+
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     decode_over(bytes, &FaunaConfig::default(), crate::registry::registry())
 }
@@ -489,18 +527,7 @@ pub(crate) fn decode_over(
             if !env.retain_dust { clear_dust(&mut rows); }
             let mut fauna = Fauna::from_parts(core, crate::live::Roster::of(rows, table));
             if !rest.is_empty() {
-                let (exts, tail): (TrailerIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(rest)
-                    .context("the voxel fauna snapshot's extension trailer")?;
-                if !tail.is_empty() {
-                    bail!("the voxel fauna snapshot has {} bytes after its extension trailer", tail.len());
-                }
-                let exts: Vec<(String, Vec<u8>)> = exts.into_iter().map(|(n, b)| (n, b.into_vec())).collect();
-                // ASTRA-FIX-1 R2: a save writes each extension once, by name in order; two
-                // under one name would otherwise keep the last silently.
-                if let Some(w) = exts.windows(2).find(|w| w[0].0 >= w[1].0) {
-                    bail!("the voxel fauna snapshot's extension trailer has {:?} twice or out of order", w[1].0);
-                }
-                fauna.set_pending_exts(exts);
+                fauna.set_pending_exts(trailer_after(rest)?);
             }
             fauna
         }
@@ -1471,5 +1498,46 @@ mod tests {
             let err = format!("{:#}", decode(&encode(&layer(vec![a], 1))).expect_err("a real negative"));
             assert!(err.contains(field), "{field}: {err}");
         }
+    }
+
+    /// **READ-APART: the extensions of a layer this build cannot read.** A layer with bodies
+    /// and two extensions, its schema faked one higher (never today's number written by hand):
+    /// `decode` refuses it, `exts_apart` gives the extensions as written, compressed or not.
+    #[test]
+    fn exts_apart_reads_the_trailer_of_a_layer_of_another_schema() {
+        use cubarium_voxel::statecodec::retag;
+        let f = layer(vec![animal(0, 0.5), animal(1, 0.25)], 3);
+        let exts = vec![("ambient_cues".to_string(), vec![1u8, 2, 3]), ("colony".to_string(), vec![0x90, 7, 8, 9])];
+        let ours = encode_with_exts(&f, &exts);
+        assert_eq!(exts_apart(&ours).unwrap(), exts, "today's layer reads apart too");
+        let other = retag(&ours, SCHEMA + 1).expect("a named envelope retags");
+        assert!(decode(&other).is_err(), "the faked schema is refused by the full decode");
+        assert_eq!(exts_apart(&other).unwrap(), exts);
+        let packed = cubarium_voxel::savefile::compress(&other);
+        assert_eq!(exts_apart(&packed).unwrap(), exts, "a compressed file reads apart");
+        // No trailer: none.
+        let bare = retag(&encode_core_only(&f), SCHEMA + 1).unwrap();
+        assert_eq!(exts_apart(&bare).unwrap(), Vec::<(String, Vec<u8>)>::new());
+    }
+
+    /// A positional file, garbage, an envelope cut short, or a damaged trailer is an error.
+    #[test]
+    fn exts_apart_refuses_what_is_not_a_named_layer_with_a_trailer() {
+        let f = layer(vec![animal(0, 0.5)], 3);
+        let exts = vec![("colony".to_string(), vec![1u8, 2, 3])];
+        let ours = cubarium_voxel::statecodec::retag(&encode_with_exts(&f, &exts), SCHEMA + 1).unwrap();
+        assert!(exts_apart(&[42u8, 1, 2, 3]).is_err(), "positional");
+        assert!(exts_apart(&[0xc1, 0xc1]).is_err(), "garbage");
+        assert!(exts_apart(&[]).is_err(), "empty");
+        let core = encode_core_only(&f).len();
+        assert!(exts_apart(&ours[..core / 2]).is_err(), "envelope cut short");
+        assert!(exts_apart(&ours[..ours.len() - 1]).is_err(), "trailer cut short");
+        let mut extra = ours.clone();
+        extra.push(0);
+        assert!(exts_apart(&extra).is_err(), "bytes after the trailer");
+        let twice = vec![("colony".to_string(), vec![1u8]), ("colony".to_string(), vec![2u8])];
+        let mut dup = cubarium_voxel::statecodec::retag(&encode_core_only(&f), SCHEMA + 1).unwrap();
+        dup.extend(trailer(&twice));
+        assert!(exts_apart(&dup).is_err(), "a name twice");
     }
 }
