@@ -32,6 +32,28 @@ pub fn annual_flow(from: f64, to: f64, seconds: f64, year_s: f64) -> f64 {
     if seconds > 0.0 { (to - from).max(0.0) * year_s / seconds } else { 0.0 }
 }
 
+/// Dry kg of leaf per year for a cohort that replaces itself at the budgeted survival rate.
+pub fn rimling_leaf_need(heads: f64, year_days: f64, cfg: &cubarium_voxel_fauna::ArrivalConfig) -> f64 {
+    heads * cfg.rimling_emergence_share * year_days / cfg.rimling_generation_days * cfg.rimling_leaf_per_emergence
+}
+
+/// A skewgaze pair's yearly rimling demand, dry kg swallowed by adults and their chicks.
+pub fn skewgaze_pair_need(config: &cubarium_voxel_fauna::FaunaConfig, year_s: f64) -> f64 {
+    use cubarium_voxel_fauna::{Food, Founder};
+    let cfg = &config.founding.arrival;
+    let bird = &config.skewgaze;
+    let young = if bird.brood_interval_s > 0.0 {
+        bird.clutch() as f64 * year_s / bird.brood_interval_s
+    } else {
+        0.0
+    };
+    swallowed_need(
+        2.0 * cfg.skewgaze_spend_kg_yr * cfg.skewgaze_rimling_share,
+        young * cfg.skewgaze_fledgling_kg,
+        config.founder(Founder::Skewgaze).yield_for(Food::Larva),
+    )
+}
+
 /// **Young per adult per year**, the greatest the reproduction settings allow: a seasonal
 /// lineage (`litters_per_year > 0`) has that many litters of `per_event` young; any other
 /// breeds once per `cycle_s` (pregnancy, refractory interval and the surplus hold back to

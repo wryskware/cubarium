@@ -283,7 +283,7 @@ fn dry_eggs_wait_and_wet_eggs_hatch_after_rain() {
         let (site, id) = tree(&mut flora, w, 10, 10);
         let mut fauna = Fauna::new(config(|r| r.egg_hatch_moisture = 0.5 * moist));
         let (x, z) = ((10.5) * V, (10.5) * V);
-        let plan = RimlingFounding { near: Some((x, z, 0.5)), egg_cells: 1, eggs_per_cell: 40, young_hosts: 0, young_per_host: 0.0, pods: 0, heads_per_pod: 0 };
+        let plan = RimlingFounding { require_damp_soil: false, head_limit: usize::MAX, near: Some((x, z, 0.5)), egg_cells: 1, eggs_per_cell: 40, young_hosts: 0, young_per_host: 0.0, pods: 0, heads_per_pod: 0 };
         let got = fauna.found_rimlings(w, &flora, &plan);
         assert_eq!(got.eggs, 40, "fixture: the eggs are founded");
         books_balance(&fauna, &flora, "founded");
@@ -702,7 +702,7 @@ fn currency_and_stage_books_balance_over_a_few_hundred_ticks() {
         // Founded adults carry a small reserve; they lay from it all.
         r.lay_reserve_floor = 0.0;
     }));
-    let plan = RimlingFounding { near: Some((11.0 * V, 11.0 * V, 2.0)), egg_cells: 2, eggs_per_cell: 30, young_hosts: 2, young_per_host: 20.0, pods: 2, heads_per_pod: 40 };
+    let plan = RimlingFounding { require_damp_soil: false, head_limit: usize::MAX, near: Some((11.0 * V, 11.0 * V, 2.0)), egg_cells: 2, eggs_per_cell: 30, young_hosts: 2, young_per_host: 20.0, pods: 2, heads_per_pod: 40 };
     let got = fauna.found_rimlings(&w, &flora, &plan);
     assert!(got.eggs > 0 && got.young > 0.0 && got.pods > 0, "fixture: every stage founded: {got:?}");
     let (_, target) = crate::larva::emerge_size(&fauna, RL).expect("a larva lineage");

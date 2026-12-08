@@ -5566,7 +5566,7 @@ fauna.founders.rimling.amphibious.water_wander_leg_m	(absent)
 fauna.founders.rimling.amphibious.wet_ground_s	(absent)
 fauna.founders.rimling.armour	0.0
 fauna.founders.rimling.arrival_effort	0.3
-fauna.founders.rimling.arrival_group	0
+fauna.founders.rimling.arrival_group	200
 fauna.founders.rimling.bite_spill_fraction	0.0
 fauna.founders.rimling.bowel.age_drop	0.3
 fauna.founders.rimling.bowel.capacity_x	3.0
@@ -5702,7 +5702,7 @@ fauna.founders.rimling.flight.span_m	0.375
 fauna.founders.rimling.flight.takeoff_s	1.0
 fauna.founders.rimling.flower_ambush_m	1.0
 fauna.founders.rimling.foliage_handling	1.0
-fauna.founders.rimling.founding_count	0
+fauna.founders.rimling.founding_count	200
 fauna.founders.rimling.founding_min_region_faces	0
 fauna.founders.rimling.founding_together	false
 fauna.founders.rimling.fruit_bite_half_stock	(absent)
@@ -7396,7 +7396,7 @@ fauna.founders.skewgaze.amphibious.water_wander_leg_m	(absent)
 fauna.founders.skewgaze.amphibious.wet_ground_s	(absent)
 fauna.founders.skewgaze.armour	0.0
 fauna.founders.skewgaze.arrival_effort	0.3
-fauna.founders.skewgaze.arrival_group	0
+fauna.founders.skewgaze.arrival_group	2
 fauna.founders.skewgaze.bite_spill_fraction	0.0
 fauna.founders.skewgaze.bowel.age_drop	0.3
 fauna.founders.skewgaze.bowel.capacity_x	3.0
@@ -7532,7 +7532,7 @@ fauna.founders.skewgaze.flight.span_m	0.375
 fauna.founders.skewgaze.flight.takeoff_s	1.0
 fauna.founders.skewgaze.flower_ambush_m	1.0
 fauna.founders.skewgaze.foliage_handling	1.0
-fauna.founders.skewgaze.founding_count	0
+fauna.founders.skewgaze.founding_count	2
 fauna.founders.skewgaze.founding_min_region_faces	0
 fauna.founders.skewgaze.founding_together	false
 fauna.founders.skewgaze.fruit_bite_half_stock	(absent)
@@ -7979,6 +7979,15 @@ fauna.founding.arrival.fill	true
 fauna.founding.arrival.hunter_take_share	0.25
 fauna.founding.arrival.plant_take_share	0.2
 fauna.founding.arrival.rearrive	false
+fauna.founding.arrival.rimling_eggs_per_host	30
+fauna.founding.arrival.rimling_emergence_share	0.5
+fauna.founding.arrival.rimling_generation_days	6.0
+fauna.founding.arrival.rimling_leaf_per_emergence	0.0015
+fauna.founding.arrival.rimling_take_share	0.02
+fauna.founding.arrival.rimling_young_per_host	20
+fauna.founding.arrival.skewgaze_fledgling_kg	0.04
+fauna.founding.arrival.skewgaze_rimling_share	0.75
+fauna.founding.arrival.skewgaze_spend_kg_yr	0.134
 fauna.founding.arrival.sustain_days	1.0
 fauna.founding.arrival_body	1.0
 fauna.founding.arrival_reserve	1.0
