@@ -93,7 +93,7 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
 - **Things that are not visible are optimised, but the camera decides drawing only**: ecology runs the same
   watched or not. `design/sim-speed.md`, "What may change for speed".
 - **Bigger sim voxels**, with organisms still drawn at today's resolution, are an idea, not chosen:
-  `design/sim-speed.md`, "Coarser simulation everywhere".
+  `design/sim-speed.md`, "A coarser sim voxel".
 - **Wardian's display world is wide and deep**: twice as deep as its old 640 × 128 × 96 world, or at least 128
   deep.
 

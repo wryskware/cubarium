@@ -111,8 +111,7 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
 ## Pointers to direction that lives elsewhere
 
 - The camera deciding drawing only, optimisations for things that are not visible, and bigger sim voxels with
-  organism graphics at today's resolution: `design/direction.md`, "Scale" (to move to
-  `design/world-and-terrain.md`).
+  organism graphics at today's resolution: `design/world-and-terrain.md`, "Scale".
 - Full sim speed (20 ticks a second) is required for play: `design/renderer-look.md`, "Frame rate and target
   cards".
 - No in-game loaders for stale world versions: `design/saves-and-app.md`, "No loaders for stale worlds".
