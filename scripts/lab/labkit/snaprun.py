@@ -428,6 +428,8 @@ def present_tree(target, tree):
     try:
         recorded = json.loads((target / SOURCES).read_text())
         last = recorded["files"] if recorded.get("version") == 1 else {}
+        if not isinstance(last, dict):
+            last = {}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         last = {}   # never presented (or unreadable): every file is stamped now, a full workspace rebuild
     now = time.time_ns()
@@ -438,8 +440,10 @@ def present_tree(target, tree):
             continue
         digest = file_sha1(mine)
         entry = last.get(name)
-        if isinstance(entry, list) and len(entry) == 2 and entry[0] == digest:
-            mtime, kept = int(entry[1]), kept + 1
+        # A malformed entry (outside corruption) counts as no record for that file: stamped now.
+        if (isinstance(entry, list) and len(entry) == 2 and entry[0] == digest
+                and isinstance(entry[1], int) and not isinstance(entry[1], bool) and entry[1] > 0):
+            mtime, kept = entry[1], kept + 1
         else:
             mtime, stamped = now, stamped + 1
         if mine.stat().st_mtime_ns != mtime:
