@@ -28,9 +28,15 @@ pub const MAX_TEXELS_PER_VOXEL: f32 = 16.0;
 pub const HIDDEN_CAP: usize = 16384;
 /// Header words, then the hidden cells from word [`HEADER_WORDS`].
 pub const HEADER_WORDS: usize = 64;
+/// FINE-PLANTS-6: the plant pass's hand-over list (`life.rs`'s `HAND_MAX` plants and their
+/// count) from word [`HAND_AT`], past the hidden cells: the plant visibility reads it here
+/// (`rcore_plant.wgsl`'s `plantHand`, `PLANT_HAND_AT`) so the plant shade binds no buffer of
+/// its own for it.
+pub const HAND_AT: usize = HEADER_WORDS + HIDDEN_CAP;
+pub const HAND_WORDS: usize = 4096;
 /// The byte the heights start at (two unorm16 a word, rows of [`MAP`] texels): past the
-/// hidden cells, at a copy's 256-byte alignment.
-pub const HEIGHTS_AT: u64 = (((HEADER_WORDS + HIDDEN_CAP) * 4) as u64).next_multiple_of(256);
+/// hidden cells and the hand-over list, at a copy's 256-byte alignment.
+pub const HEIGHTS_AT: u64 = (((HAND_AT + HAND_WORDS) * 4) as u64).next_multiple_of(256);
 /// The map's format: a voxel's height over the world's height.
 pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 /// Below this sun height (the y of the unit vector toward it) the fine models cast no shadow;

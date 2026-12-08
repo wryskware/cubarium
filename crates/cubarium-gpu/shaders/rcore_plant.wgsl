@@ -310,26 +310,33 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function,
 // (`fine.rs`'s `FineFrame::handing`): the count, then one word each, sorted, the plant's slot
 // over 8 bits of its fine share. The fine model's samples take the first share of a 4 x 4
 // dither on the layer's samples (`rcore_fine.wgsl`'s `rcFinePlantVis`), its coarse cells the
-// rest, so the one layer holds one plant's sample at each.
-@group(2) @binding(7) var<storage, read> plantHand: array<u32>;
+// rest, so the one layer holds one plant's sample at each. FINE-PLANTS-6: the list rides in
+// `rcExtra` from word PLANT_HAND_AT (`fine_sun.rs`'s `HAND_AT`; a buffer without it lists none),
+// so the plant shade and jobs bind no buffer of their own for it.
+const PLANT_HAND_AT = 16448u;
+const PLANT_HAND_WORDS = 4096u;
+fn plantHand(i: u32) -> u32 {
+    let j = PLANT_HAND_AT + min(i, PLANT_HAND_WORDS - 1u);
+    return select(0u, rcExtra[min(j, arrayLength(&rcExtra) - 1u)], j < arrayLength(&rcExtra));
+}
 const PLANT_BAYER = array(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
 
 fn plantHandShare(slot: u32) -> f32 {
-    let n = min(plantHand[0], arrayLength(&plantHand) - 1u);
+    let n = min(plantHand(0u), PLANT_HAND_WORDS - 1u);
     var lo = 0u;
     var hi = n;
     loop {
         if (lo >= hi) { break; }
         let mid = (lo + hi) / 2u;
-        if ((plantHand[1u + mid] >> 8u) < slot) { lo = mid + 1u; } else { hi = mid; }
+        if ((plantHand(1u + mid) >> 8u) < slot) { lo = mid + 1u; } else { hi = mid; }
     }
-    if (lo < n && (plantHand[1u + lo] >> 8u) == slot) { return f32(plantHand[1u + lo] & 255u) / 255.0; }
+    if (lo < n && (plantHand(1u + lo) >> 8u) == slot) { return f32(plantHand(1u + lo) & 255u) / 255.0; }
     return 0.0;
 }
 
 // Whether the sample at layer pixel `px` of plant cell `inst` is its fine model's, not its own.
 fn plantHandedOver(px: vec2<f32>, inst: u32) -> bool {
-    if (!FEED_LIFE || plantHand[0] == 0u || inst >= arrayLength(&cells)) { return false; }
+    if (!FEED_LIFE || plantHand(0u) == 0u || inst >= arrayLength(&cells)) { return false; }
     let h = plantHandShare(plantOf(cells[inst]));
     if (h <= 0.0) { return false; }
     let p = vec2<u32>(px) & vec2(3u);
@@ -549,8 +556,11 @@ struct PlantJobs {
     job: array<PlantJob>,
 }
 @group(3) @binding(19) var<storage, read_write> plantJobs: PlantJobs;
-// Per pixel: its first job + 1, or 0 (no plant texel, or no room).
-@group(3) @binding(20) var<storage, read_write> plantJobBase: array<u32>;
+// Per pixel: its first job + 1, or 0 (no plant texel, or no room). FINE-PLANTS-6: an image,
+// so the plant shade's and jobs' storage buffers stay within the shared device's 13; a frame
+// whose shade lights every texel itself (no plan) leaves the jobs' count 0 and the shade reads
+// every pixel's as 0 (`rcPlantShade`).
+@group(3) @binding(20) var plantJobBase: texture_storage_2d<r32uint, read_write>;
 
 @compute @workgroup_size(8, 8)
 fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -570,7 +580,7 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
             base = b + 1u;
         }
     }
-    plantJobBase[gid.y * size.x + gid.x] = base;
+    textureStore(plantJobBase, vec2<i32>(gid.xy), vec4(base, 0u, 0u, 0u));
 }
 
 // Finalize after every planner invocation has finished. Indirect dispatches over the
@@ -628,7 +638,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         plantTally(PL_N_TEXELS, u32(m));
     }
     if (m == 0) { return out; }
-    let jobs = plantJobBase[u32(px.y) * u32(pc.layer.z) + u32(px.x)];
+    var jobs = textureLoad(plantJobBase, px).r;
+    if (jobs > atomicLoad(&plantJobs.head.count)) { jobs = 0u; }
     var col = vec3(0.0);
     var em = vec3(0.0);
     var cover = 0.0;

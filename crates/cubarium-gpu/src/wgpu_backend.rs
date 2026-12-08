@@ -414,10 +414,9 @@ impl Gpu {
             // portable eight, where the adapter has them.
             // MODELS-SHADOW: one more, the core's fine sun buffer in every pass that shades
             // with the sun (`render_core/fine_sun.rs`; the plant shade then holds 13).
-            // FINE-PLANTS-3: four more, the grown plants in the plant pass (the fine pass's faces,
-            // entries and palette in the plant shade, the hand-over list in the camera group:
-            // the plant shade then holds 17).
-            max_storage_buffers_per_shader_stage: 17.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
+            // FINE-PLANTS-6: the grown plants in the plant pass fit within it (the fine pass's
+            // one arena in the plant shade: 13; the hand-over list only in its visibility).
+            max_storage_buffers_per_shader_stage: 13.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
             } else {

@@ -713,6 +713,9 @@ pub struct Timing {
     pub grow_s: f32,
     pub jitter: f32,
     pub colour_fade_s: f32,
+    /// FINE-PLANTS-6: `[light] emit_fade_s`, over which a change's glow comes on (as the
+    /// coarse cells' does).
+    pub emit_fade_s: f32,
     pub centre_out: bool,
     /// FINE-PLANTS-2: seconds a stand's hand-over between its coarse cells and its fine model
     /// takes (the fine pass's change of level, `LodLook::fade_s`).
@@ -727,12 +730,13 @@ impl Timing {
             grow_s: self.grow_s.max(0.0),
             jitter: self.jitter,
             centre_out: self.centre_out,
+            emit_fade_s: self.emit_fade_s.max(0.0),
         }
     }
 
     /// Seconds after its start a change has landed (`LifeTiming::window`).
     pub fn landed(&self) -> f64 {
-        f64::from(self.fade_s.max(self.colour_fade_s).max(self.grow_s).max(0.0))
+        f64::from(self.fade_s.max(self.colour_fade_s).max(self.emit_fade_s).max(self.grow_s).max(0.0))
     }
 }
 
@@ -1574,7 +1578,7 @@ mod tests {
             let sides: Vec<Option<&Cells>> = sides.iter().map(Option::as_ref).collect();
             build(Species::Siphonreed, 0, true, &sides, 0.125, false)
         });
-        FinePlants::with_builder(builder, slots, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, centre_out: false, hand_s: 0.4 })
+        FinePlants::with_builder(builder, slots, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, emit_fade_s: 2.0, centre_out: false, hand_s: 0.4 })
     }
 
     fn since(p: &FinePlants, now: f64) -> Vec<(u64, f32)> {

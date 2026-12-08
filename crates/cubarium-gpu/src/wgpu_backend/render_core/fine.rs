@@ -176,11 +176,14 @@ pub struct PlantTiming {
     pub jitter: f32,
     /// Ranks out from the axis (true) or up from the root (false).
     pub centre_out: bool,
+    /// FINE-PLANTS-6: seconds a change's glow takes to come on (`[light] emit_fade_s`, the
+    /// coarse cells' GLOW-EASE): the plant shade eases each state's glow share over it.
+    pub emit_fade_s: f32,
 }
 
 impl Default for PlantTiming {
     fn default() -> PlantTiming {
-        PlantTiming { window: 1.65, grow_s: 0.35, jitter: 0.3, centre_out: false }
+        PlantTiming { window: 1.65, grow_s: 0.35, jitter: 0.3, centre_out: false, emit_fade_s: 2.0 }
     }
 }
 
@@ -284,6 +287,16 @@ pub(super) const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
 pub(super) const MAX_ENTRIES: usize = 16384;
+/// FINE-PLANTS-6: **one arena holds the frame's entries, the models' faces and their palette
+/// rows**, in slots of 8 bytes (a face's): the first [`ENTRY_SLOTS`] the entries ([`MAX_ENTRIES`]
+/// of them, written each frame), then the models' faces and palette rows wherever [`Slots`]
+/// puts them, a palette row four slots from a multiple of four ([`PAL_ALIGN`]). The pass binds
+/// it three times (its faces, its entries' range, its palette rows: `rcore_fine.wgsl` as
+/// before); the plant pass binds it once (`rcore_plant_fine.wgsl`'s `pfArena`), so its jobs and
+/// shade stay within the shared device's 13 storage buffers a stage.
+pub(super) const ENTRY_SLOTS: u32 = (MAX_ENTRIES as u64 * ENTRY_BYTES / 8) as u32;
+/// A palette row's slots (32 bytes), and the multiple its first slot is.
+pub(super) const PAL_ALIGN: u32 = 4;
 /// COVER-FAULTS: the fine instances one frame can draw, in figure slots of their own past the
 /// animals' (the life pass's figure buffer holds both, `life.rs`). They used to share
 /// [`crate::figures::MAX_FIGS`] with every animal of the frame, in view or not: World 5's ~1,230
@@ -320,7 +333,7 @@ const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
 /// FINE-PLANTS-4: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): [0] its
 /// flags (1 grown, 2 thins, 4 handing over; bits 4-7 its states, 8-11 its model's), its id (low,
 /// high), the order's bit with the glow's dimming above bit 16; [1] the pass's window, grow
-/// seconds and jitter, and its top; [2] its reach; [3 + k] state k's seconds since its change
+/// seconds and jitter, and its top; [2] its reach and the glow's ease (FINE-PLANTS-6); [3 + k] state k's seconds since its change
 /// began, colour weight, look's first palette row (absolute: `pal` and the state's look row,
 /// past the model's palette `pal` alone) and model state; [7 + k] state k's fills.
 fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u32; 4]; GROWN_WORDS] {
@@ -335,7 +348,7 @@ fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u
         u32::from(t.centre_out) | glow_bits(m.glow) << 16,
     ];
     out[1] = [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), f(m.top)];
-    out[2] = [f(m.radius), 0, 0, 0];
+    out[2] = [f(m.radius), f(t.emit_fade_s.max(0.0)), 0, 0];
     for (k, s) in m.states.iter().take(n).enumerate() {
         let row = pal + if (s.look as usize) < palette { s.look as i32 } else { 0 };
         let weight = if n == 1 { 1.0 } else { s.weight.clamp(0.0, 1.0) };
@@ -427,6 +440,19 @@ impl Slots {
         Some(at)
     }
 
+    /// FINE-PLANTS-6: `n` slots in a row from a multiple of `align` (its start), or `None`;
+    /// the slots before that start and past the `n` stay free. Nothing is taken for `n` = 0.
+    pub(super) fn take_aligned(&mut self, n: u32, align: u32) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        let at = self.take(n + align - 1)?;
+        let start = at.next_multiple_of(align);
+        self.give(at, start - at);
+        self.give(start + n, at + align - 1 - start);
+        Some(start)
+    }
+
     /// Slots `at..at + n` free again, joined to the free ranges either side.
     pub(super) fn give(&mut self, at: u32, n: u32) {
         if n == 0 {
@@ -450,6 +476,7 @@ impl Slots {
 
     /// Whether [`Self::take`] would find `n` slots once `given` (a taken range) is given back,
     /// without changing anything.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn fits(&self, n: u32, given: Option<(u32, u32)>) -> bool {
         if n == 0 || self.by_len.range((n, 0)..).next().is_some() {
             return true;
@@ -591,12 +618,13 @@ impl MeadowGrid {
 /// One frame of the pass, made by [`FinePass::prepare`] and drawn by `life.rs`.
 pub(super) struct FineFrame {
     pipeline: wgpu::RenderPipeline,
-    /// FINE-PLANTS-3: the grown plants' pipeline into the plant pass's layer, the buffers the
-    /// plant shade reads their samples from (faces, entries, palette), and the plants handing
+    /// FINE-PLANTS-3: the grown plants' pipeline into the plant pass's layer, the arena the
+    /// plant shade reads their samples from (FINE-PLANTS-6: entries, faces and palette rows,
+    /// [`ENTRY_SLOTS`]), and the plants handing
     /// over between coarse and fine this frame (`rcore_plant.wgsl`'s `plantHand`: each plant's
     /// slot over 8 bits of its fine share, sorted).
     plant_pipeline: wgpu::RenderPipeline,
-    pub(super) buffers: [wgpu::Buffer; 3],
+    pub(super) arena: wgpu::Buffer,
     pub(super) handing: Vec<u32>,
     group: wgpu::BindGroup,
     draws: Vec<Draw>,
@@ -866,16 +894,16 @@ pub(super) struct FinePass {
     /// Whether the fine models cast at all (a capture's A/B).
     shadows: bool,
     data_layout: wgpu::BindGroupLayout,
-    faces: wgpu::Buffer,
-    palette: wgpu::Buffer,
-    entries: wgpu::Buffer,
+    /// FINE-PLANTS-6: the entries, faces and palette rows ([`ENTRY_SLOTS`]).
+    arena: wgpu::Buffer,
     bones: wgpu::Buffer,
     still_tips: wgpu::Buffer,
     skin: wgpu::Buffer,
     /// PRESENTER-QUIET: "core fine data" with the seven buffers it binds, kept while they are
-    /// the same ones. `faces`, `palette` and `skin` are replaced by [`Self::set_models`]; the
-    /// tips are the caller's (RF-LIFE's slots, the plant pass's, or `still_tips`); `entries`,
-    /// `bones`, `still_tips` and `sun_uniform` are made once, keyed all the same.
+    /// the same ones. The arena (bound three times) and `skin` are replaced by
+    /// [`Self::set_models`] and as the arena grows or shrinks; the tips are the caller's
+    /// (RF-LIFE's slots, the plant pass's, or `still_tips`); `bones`, `still_tips` and
+    /// `sun_uniform` are made once, keyed all the same.
     data_group: Option<([wgpu::Buffer; 7], wgpu::BindGroup)>,
     quads: wgpu::Buffer,
     indexed: bool,
@@ -884,10 +912,9 @@ pub(super) struct FinePass {
     args: wgpu::Buffer,
     pub(super) indirect: bool,
     models: Vec<ModelGpu>,
-    /// COVER-WIRE: the face and palette buffers' slots, taken and free (PIC-FINE: a model put
-    /// in place of one it outgrows gives the old ones back, [`Slots`]).
-    face_slots: Slots,
-    palette_slots: Slots,
+    /// COVER-WIRE: the arena's slots, taken and free (PIC-FINE: a model put in place of one it
+    /// outgrows gives the old ones back, [`Slots`]; FINE-PLANTS-6: the entries' always taken).
+    slots: Slots,
     /// PIC-FINE: how often the arenas grew (diagnostics and tests).
     pub(super) arena_grows: u32,
     /// FINE-PLANTS-3: how often they shrank.
@@ -939,15 +966,12 @@ pub(super) struct FinePass {
 /// The device buffers of a list of models: faces, palette, skin, each model's table and the
 /// bytes they take.
 struct Uploaded {
-    faces: wgpu::Buffer,
-    palette: wgpu::Buffer,
+    arena: wgpu::Buffer,
     skin: wgpu::Buffer,
     models: Vec<ModelGpu>,
     bytes: u64,
-    /// The face and palette slots: those written taken, from the buffers' starts; the rest
-    /// free.
-    face_slots: Slots,
-    palette_slots: Slots,
+    /// The arena's slots: the entries' and those written taken, from its start; the rest free.
+    slots: Slots,
 }
 
 /// The faces of a model and its level table from `first` (no skin: the caller checks).
@@ -989,13 +1013,13 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
         for l in &m.levels {
             ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
             let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
-            levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
+            levels.push((ENTRY_SLOTS + faces.len() as u32, l.faces.len() as u32, first_skin));
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
         let bounds = None;
         let face_room = levels.iter().map(|l| l.1).sum();
-        let face_at = (faces.len() as u32).saturating_sub(face_room);
+        let face_at = (ENTRY_SLOTS + faces.len() as u32).saturating_sub(face_room);
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
     }
@@ -1003,23 +1027,27 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
     let face_bytes = (faces.len() * 8) as u64;
     let pal_bytes = (palette.len() * 32) as u64;
     let room = room / 8 * 8;
-    let faces_buf = storage(gpu, "core fine faces", face_bytes + room);
-    let palette_buf = storage(gpu, "core fine palette", pal_bytes + room / 16 / 32 * 32);
+    // FINE-PLANTS-6: the entries' slots, the faces, then the palette rows (the room after them:
+    // the faces' and a sixteenth of it for palette rows, as when each had its own buffer).
+    let pal_at = (ENTRY_SLOTS + faces.len() as u32).next_multiple_of(PAL_ALIGN);
+    for m in &mut models {
+        m.palette += pal_at / PAL_ALIGN;
+    }
+    let used = pal_at + palette.len() as u32 * PAL_ALIGN;
+    let arena = storage(gpu, "core fine arena", u64::from(used) * 8 + room + room / 16 / 32 * 32);
     let skin_bytes = (skin.len() * 16) as u64;
     let skin_buf = storage(gpu, "core fine skin", skin_bytes);
     if !skin.is_empty() {
         gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
     }
     if !faces.is_empty() {
-        gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
+        gpu.queue.write_buffer(&arena, u64::from(ENTRY_SLOTS) * 8, bytemuck::cast_slice(&faces));
     }
     if !palette.is_empty() {
-        gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
+        gpu.queue.write_buffer(&arena, u64::from(pal_at) * 8, bytemuck::cast_slice(&palette));
     }
-    let face_slots = Slots::new(faces.len() as u32, (faces_buf.size() / 8) as u32);
-    let palette_slots = Slots::new(palette.len() as u32, (palette_buf.size() / 32) as u32);
-    Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes,
-        face_slots, palette_slots })
+    let slots = Slots::new(used, (arena.size() / 8) as u32);
+    Ok(Uploaded { arena, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes, slots })
 }
 
 /// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
@@ -1178,6 +1206,40 @@ fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     })
 }
 
+/// FINE-PLANTS-6: where a model of `faces` faces and `colours` palette rows goes in the arena's
+/// `slots`: its first face slot and their count, its first palette row and their count, or
+/// `None` with no room. `old`, the ranges the model it replaces holds (faces, then rows), are
+/// kept from their start when the new model fits them (the rest given back: a slot keeps only
+/// what it holds, so one that once held a big change model never keeps its bytes from the next
+/// model that fits in fewer), else given back first.
+fn place(slots: &mut Slots, old: Option<(u32, u32, u32, u32)>, faces: u32, colours: u32) -> Option<(u32, u32, u32, u32)> {
+    let first = match old {
+        Some((at, room, _, _)) if faces <= room => {
+            slots.give(at + faces, room - faces);
+            at
+        }
+        _ => {
+            if let Some((at, room, _, _)) = old {
+                slots.give(at, room);
+            }
+            slots.take(faces)?
+        }
+    };
+    let palette = match old {
+        Some((_, _, at, room)) if colours <= room => {
+            slots.give(PAL_ALIGN * (at + colours), PAL_ALIGN * (room - colours));
+            at
+        }
+        _ => {
+            if let Some((_, _, at, room)) = old {
+                slots.give(PAL_ALIGN * at, PAL_ALIGN * room);
+            }
+            slots.take_aligned(PAL_ALIGN * colours, PAL_ALIGN)? / PAL_ALIGN
+        }
+    };
+    Some((first, faces, palette, colours))
+}
+
 /// PIC-FINE: `buffer` (of `slots`, `unit` bytes each) made to hold at least `need` free slots in
 /// a row: a new buffer half as large again (or larger, as `need` asks), the old one's bytes
 /// copied into it on the device and the new slots free. `false`: the device's limits leave no
@@ -1303,9 +1365,8 @@ impl FinePass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes, face_slots, palette_slots } = upload(gpu, &scene.models)?;
-        let arena_bytes = faces_buf.size() + palette_buf.size();
-        let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
+        let Uploaded { arena, skin: skin_buf, models, bytes: model_bytes, slots } = upload(gpu, &scene.models)?;
+        let arena_bytes = arena.size() - u64::from(ENTRY_SLOTS) * 8;
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
         let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
@@ -1327,9 +1388,7 @@ impl FinePass {
             shadow_plants: false,
             shadows: true,
             data_layout: pipes.data_layout.clone(),
-            faces: faces_buf,
-            palette: palette_buf,
-            entries,
+            arena,
             bones,
             still_tips,
             skin: skin_buf,
@@ -1339,8 +1398,7 @@ impl FinePass {
             args,
             indirect,
             models,
-            face_slots,
-            palette_slots,
+            slots,
             arena_grows: 0,
             arena_shrinks: 0,
             scene,
@@ -1380,14 +1438,12 @@ impl FinePass {
     /// [`Self::set_models`] with `room` bytes of faces to spare for [`Self::put_model`].
     pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, models: Vec<Model>, room: u64) -> Result<()> {
         let up = upload_with_room(gpu, &models, room)?;
-        self.faces = up.faces;
-        self.palette = up.palette;
+        self.arena = up.arena;
         self.skin = up.skin;
         self.models = up.models;
-        self.face_slots = up.face_slots;
-        self.palette_slots = up.palette_slots;
+        self.slots = up.slots;
         self.stats.model_bytes = up.bytes;
-        self.stats.arena_bytes = self.faces.size() + self.palette.size();
+        self.stats.arena_bytes = self.arena.size() - u64::from(ENTRY_SLOTS) * 8;
         self.scene.models = models;
         self.meadow_grid = None;
         Ok(())
@@ -1407,52 +1463,35 @@ impl FinePass {
         }
         let faces: u32 = model.levels.iter().map(|l| l.faces.len() as u32).sum();
         let colours = model.palette.len() as u32;
-        // Room first, so a refusal changes nothing: what this put needs past what is free (the
-        // old model's slots counted as free when it gives them up).
+        // Room first, on a copy of the slots, so a refusal changes nothing (the old model's slots
+        // counted as free when it gives them up); the arena grows when the copy finds none.
         let old = self.models.get(index).map(|o| (o.face_at, o.face_room, o.palette, o.palette_room));
-        let grow_faces = !old.is_some_and(|o| faces <= o.1) && !self.face_slots.fits(faces, old.map(|o| (o.0, o.1)));
-        let grow_colours = !old.is_some_and(|o| colours <= o.3) && !self.palette_slots.fits(colours, old.map(|o| (o.2, o.3)));
-        if grow_faces && !grow_arena(gpu, &mut self.faces, &mut self.face_slots, faces, 8, "core fine faces") {
-            return Ok(false);
-        }
-        if grow_colours && !grow_arena(gpu, &mut self.palette, &mut self.palette_slots, colours, 32, "core fine palette") {
-            return Ok(false);
-        }
-        self.arena_grows += u32::from(grow_faces) + u32::from(grow_colours);
-        // FINE-PLANTS-2: a model put where a larger one was gives the rest of its room back
-        // (a slot keeps only what it holds, so a plant slot that once held a big change model
-        // never keeps its bytes from the next model that fits in fewer).
-        let (first, face_room) = match old {
-            Some((at, room, _, _)) if faces <= room => {
-                self.face_slots.give(at + faces, room - faces);
-                (at, faces)
-            }
-            _ => {
-                if let Some((at, room, _, _)) = old { self.face_slots.give(at, room); }
-                (self.face_slots.take(faces).expect("room checked"), faces)
+        let mut slots = self.slots.clone();
+        let placed = match place(&mut slots, old, faces, colours) {
+            Some(p) => p,
+            None => {
+                if !grow_arena(gpu, &mut self.arena, &mut self.slots, faces + PAL_ALIGN * (colours + 1), 8, "core fine arena") {
+                    return Ok(false);
+                }
+                self.arena_grows += 1;
+                slots = self.slots.clone();
+                let Some(p) = place(&mut slots, old, faces, colours) else { return Ok(false) };
+                p
             }
         };
-        let (palette, palette_room) = match old {
-            Some((_, _, at, room)) if colours <= room => {
-                self.palette_slots.give(at + colours, room - colours);
-                (at, colours)
-            }
-            _ => {
-                if let Some((_, _, at, room)) = old { self.palette_slots.give(at, room); }
-                (self.palette_slots.take(colours).expect("room checked"), colours)
-            }
-        };
+        self.slots = slots;
+        let (first, face_room, palette, palette_room) = placed;
         // Each level straight from the model into the queue's staging (no packed copy first).
         let mut at = u64::from(first);
         for l in &model.levels {
             if !l.faces.is_empty() {
-                gpu.queue.write_buffer(&self.faces, at * 8, bytemuck::cast_slice(&l.faces));
+                gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&l.faces));
             }
             at += l.faces.len() as u64;
         }
         let rows = palette_rows(&model);
         if !rows.is_empty() {
-            gpu.queue.write_buffer(&self.palette, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
+            gpu.queue.write_buffer(&self.arena, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
         let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
         self.meadow_grid = None;
@@ -1464,65 +1503,55 @@ impl FinePass {
             self.scene.models[index] = model;
         }
         self.shrink(gpu);
-        let taken = |s: &Slots| u64::from(s.cap()) - s.free();
-        self.stats.model_bytes = taken(&self.face_slots) * 8 + taken(&self.palette_slots) * 32;
-        self.stats.arena_bytes = self.faces.size() + self.palette.size();
+        self.stats.model_bytes = (u64::from(self.slots.cap()) - self.slots.free()) * 8 - u64::from(ENTRY_SLOTS) * 8;
+        self.stats.arena_bytes = self.arena.size() - u64::from(ENTRY_SLOTS) * 8;
         Ok(true)
     }
 
-    /// **FINE-PLANTS-3: the model buffers give room back.** A buffer whose models take less
-    /// than [`SHRINK_BELOW`] of it (and that is past [`SHRINK_FROM`] bytes) is made again
-    /// [`SHRINK_TO`] times as large as its models, each model's range copied on the device to
-    /// its place packed from the start, in the models' order; the models' tables move with
-    /// them. Growing is half as large again, so a buffer just shrunk is far from both edges.
-    /// Ordering as [`grow_arena`]'s: the writes staged before are on the device ahead of the
-    /// copy, and draws name the new buffer from the next prepare on.
+    /// **FINE-PLANTS-3: the arena gives room back.** An arena whose models take less than
+    /// [`SHRINK_BELOW`] of it (and that is past [`SHRINK_FROM`] bytes) is made again with
+    /// [`SHRINK_TO`] times its models' room past the entries', each model's ranges copied on the
+    /// device to their places packed from the entries' end (faces, then palette rows), in the
+    /// models' order; the models' tables move with them. Growing is half as large again, so an
+    /// arena just shrunk is far from both edges. Ordering as [`grow_arena`]'s: the writes staged
+    /// before are on the device ahead of the copy, and draws name the new buffer from the next
+    /// prepare on.
     fn shrink(&mut self, gpu: &Gpu) {
-        let shrinks = |s: &Slots, unit: u64| {
-            let used = u64::from(s.cap()) - s.free();
-            u64::from(s.cap()) * unit > SHRINK_FROM && (used as f64) < SHRINK_BELOW * f64::from(s.cap())
-        };
-        if shrinks(&self.face_slots, 8) {
-            let used: u64 = self.models.iter().map(|m| u64::from(m.face_room)).sum();
-            let cap = ((used as f64 * SHRINK_TO) as u64).max(16);
-            let fresh = storage(gpu, "core fine faces", cap * 8);
-            let mut encoder = gpu.encoder("core fine faces shrink");
-            let mut at = 0u32;
-            for m in &mut self.models {
-                if m.face_room > 0 {
-                    encoder.copy_buffer_to_buffer(&self.faces, u64::from(m.face_at) * 8, &fresh, u64::from(at) * 8, u64::from(m.face_room) * 8);
-                }
-                let shift = i64::from(at) - i64::from(m.face_at);
-                for l in &mut m.levels {
-                    l.0 = (i64::from(l.0) + shift).max(0) as u32;
-                }
-                m.face_at = at;
-                at += m.face_room;
-            }
-            gpu.queue.submit([encoder.finish()]);
-            self.faces = fresh;
-            self.face_slots = Slots::new(at, cap as u32);
-            self.meadow_grid = None;
-            self.arena_shrinks += 1;
+        let cap = u64::from(self.slots.cap());
+        let used = cap - self.slots.free();
+        if cap * 8 <= SHRINK_FROM || (used as f64) >= SHRINK_BELOW * cap as f64 {
+            return;
         }
-        if shrinks(&self.palette_slots, 32) {
-            let used: u64 = self.models.iter().map(|m| u64::from(m.palette_room)).sum();
-            let cap = ((used as f64 * SHRINK_TO) as u64).max(16);
-            let fresh = storage(gpu, "core fine palette", cap * 32);
-            let mut encoder = gpu.encoder("core fine palette shrink");
-            let mut at = 0u32;
-            for m in &mut self.models {
-                if m.palette_room > 0 {
-                    encoder.copy_buffer_to_buffer(&self.palette, u64::from(m.palette) * 32, &fresh, u64::from(at) * 32, u64::from(m.palette_room) * 32);
-                }
-                m.palette = at;
-                at += m.palette_room;
+        let models: u64 = self.models.iter().map(|m| u64::from(m.face_room) + u64::from(PAL_ALIGN * m.palette_room)).sum();
+        let cap = u64::from(ENTRY_SLOTS + PAL_ALIGN) + ((models as f64 * SHRINK_TO) as u64).max(16);
+        let fresh = storage(gpu, "core fine arena", cap * 8);
+        let mut encoder = gpu.encoder("core fine arena shrink");
+        encoder.copy_buffer_to_buffer(&self.arena, 0, &fresh, 0, u64::from(ENTRY_SLOTS) * 8);
+        let mut at = ENTRY_SLOTS;
+        for m in &mut self.models {
+            if m.face_room > 0 {
+                encoder.copy_buffer_to_buffer(&self.arena, u64::from(m.face_at) * 8, &fresh, u64::from(at) * 8, u64::from(m.face_room) * 8);
             }
-            gpu.queue.submit([encoder.finish()]);
-            self.palette = fresh;
-            self.palette_slots = Slots::new(at, cap as u32);
-            self.arena_shrinks += 1;
+            let shift = i64::from(at) - i64::from(m.face_at);
+            for l in &mut m.levels {
+                l.0 = (i64::from(l.0) + shift).max(0) as u32;
+            }
+            m.face_at = at;
+            at += m.face_room;
         }
+        at = at.next_multiple_of(PAL_ALIGN);
+        for m in &mut self.models {
+            if m.palette_room > 0 {
+                encoder.copy_buffer_to_buffer(&self.arena, u64::from(m.palette) * 32, &fresh, u64::from(at) * 8, u64::from(m.palette_room) * 32);
+            }
+            m.palette = at / PAL_ALIGN;
+            at += PAL_ALIGN * m.palette_room;
+        }
+        gpu.queue.submit([encoder.finish()]);
+        self.arena = fresh;
+        self.slots = Slots::new(at, cap as u32);
+        self.meadow_grid = None;
+        self.arena_shrinks += 1;
     }
 
     /// The models drawn.
@@ -2340,7 +2369,7 @@ impl FinePass {
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
         if (!entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
             if !entries.is_empty() {
-                gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
+                gpu.queue.write_buffer(&self.arena, 0, bytemuck::cast_slice(&entries));
                 stats.upload_bytes += std::mem::size_of_val(entries.as_slice()) as u64;
             }
             if !bones.is_empty() {
@@ -2351,11 +2380,17 @@ impl FinePass {
         let tips = life_tips
             .or_else(|| plant_pass.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
             .unwrap_or(&self.still_tips);
-        let bound = [&self.faces, &self.entries, &self.palette, &self.bones, tips, &self.skin, &self.sun_uniform];
+        // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
+        let bound = [&self.arena, &self.arena, &self.arena, &self.bones, tips, &self.skin, &self.sun_uniform];
         let group = match &self.data_group {
             Some((k, group)) if k.each_ref() == bound => group.clone(),
             _ => {
-                let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, b.as_entire_binding())).collect();
+                let entries_range = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.arena,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(u64::from(ENTRY_SLOTS) * 8),
+                });
+                let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, if i == 1 { entries_range.clone() } else { b.as_entire_binding() })).collect();
                 let group = life::group(gpu, "core fine data", &self.data_layout, &resources);
                 self.data_group = Some((bound.map(Clone::clone), group.clone()));
                 group
@@ -2443,8 +2478,8 @@ impl FinePass {
         casting_plants.dedup();
         handing.sort_unstable();
         handing.dedup_by_key(|w| *w >> 8);
-        let buffers = [self.faces.clone(), self.entries.clone(), self.palette.clone()];
-        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), buffers, handing, group, draws, quads, indirect, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
+        let arena = self.arena.clone();
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena, handing, group, draws, quads, indirect, figs, hidden, has_b, b_spheres, a_spheres, a_sphere_ends, plant_cells, hidden_plants, live, sun })
     }
 }
 
@@ -2452,6 +2487,29 @@ impl FinePass {
 mod tests {
     use super::super::camera::CoreCamera;
     use super::*;
+
+    /// FINE-PLANTS-6: an aligned take starts on the multiple and gives back what it skipped.
+    #[test]
+    fn an_aligned_take_starts_on_its_multiple_and_leaves_the_rest_free() {
+        let mut s = Slots::new(5, 40);
+        let at = s.take_aligned(8, 4).expect("room");
+        assert!(at >= 5 && at % 4 == 0, "{at}");
+        assert_eq!(s.free(), 40 - 5 - 8);
+    }
+
+    /// FINE-PLANTS-6: a model's faces and palette rows share the arena past the entries without
+    /// overlapping, the rows on a row's boundary; a smaller model put in its place keeps both.
+    #[test]
+    fn a_model_in_the_arena_keeps_faces_and_rows_apart_past_the_entries() {
+        let mut s = Slots::new(ENTRY_SLOTS + 3, ENTRY_SLOTS + 200);
+        let (f, nf, p, np) = place(&mut s, None, 7, 5).expect("room");
+        let (faces, rows) = (f..f + 7, PAL_ALIGN * p..PAL_ALIGN * (p + 5));
+        assert!(faces.start >= ENTRY_SLOTS && rows.start >= ENTRY_SLOTS);
+        assert!(faces.end <= rows.start || rows.end <= faces.start, "{faces:?} {rows:?}");
+        let again = place(&mut s, Some((f, nf, p, np)), 3, 2).expect("room");
+        assert_eq!((again.0, again.2), (f, p));
+        assert_eq!(s.free(), u64::from(200 - 3 - 3 - PAL_ALIGN * 2), "only what it holds is taken");
+    }
 
     #[test]
     fn skin_bounds_hold_translated_scaled_bones_and_the_widest_face() {

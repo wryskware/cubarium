@@ -8,27 +8,40 @@
 // the sample's place on it (`rcFinePlantVis` puts it in the depth word). Composed after
 // `rcore_plant.wgsl`.
 
-struct PfEntry {
-    pos: vec4<f32>,
-    ax: vec4<f32>,
-    ay: vec4<f32>,
-    az: vec4<f32>,
-    origin: vec4<f32>,
-    sway: vec4<f32>,
-    k: vec4<i32>,
-    sunCast: vec4<f32>,
-    grown: array<vec4<u32>, 11>,
-    face: vec4<u32>,
-}
+// FINE-PLANTS-6: the fine pass's arena (`fine.rs`'s `ENTRY_SLOTS`), one binding so the plant
+// jobs and shade stay within the shared device's 13 storage buffers a stage: the frame's
+// entries first (PF_ENTRY_WORDS vec4s each, `rcore_fine.wgsl`'s `FineEntry`), then the models'
+// faces (two to a vec4) and palette rows (two vec4s each: base, emit), at their absolute slots.
+@group(3) @binding(40) var<storage, read> pfArena: array<vec4<u32>>;
+const PF_ENTRY_WORDS = 20u;
+const PF_MAX_ENTRIES = 16384u;
+// `FineEntry`'s vec4s: its place (pos, ax, ay, az, origin), sway, then `grown` from PF_GROWN,
+// then `face`.
+const PF_GROWN = 8u;
+const PF_FACE = 19u;
 
-struct PfPal {
-    base: vec4<f32>,
-    emit: vec4<f32>,
+fn pfWord(i: u32) -> vec4<u32> {
+    return pfArena[min(i, arrayLength(&pfArena) - 1u)];
 }
-
-@group(3) @binding(40) var<storage, read> pfFaces: array<vec2<u32>>;
-@group(3) @binding(41) var<storage, read> pfEntries: array<PfEntry>;
-@group(3) @binding(42) var<storage, read> pfPal: array<PfPal>;
+// Entry `ei`'s vec4 `k`.
+fn pfEntry(ei: u32, k: u32) -> vec4<u32> {
+    return pfWord(ei * PF_ENTRY_WORDS + k);
+}
+fn pfEntryF(ei: u32, k: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(pfEntry(ei, k));
+}
+// Face `fi` (its slot).
+fn pfFace(fi: u32) -> vec2<u32> {
+    let w = pfWord(fi / 2u);
+    return select(w.xy, w.zw, (fi & 1u) == 1u);
+}
+// Palette row `r`'s base (rgb, 1 where it glows) and glow.
+fn pfPalBase(r: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(pfWord(2u * r));
+}
+fn pfPalEmit(r: u32) -> vec3<f32> {
+    return bitcast<vec4<f32>>(pfWord(2u * r + 1u)).rgb;
+}
 
 // `figure.wgsl`'s face tables, as `rcore_fine.wgsl`'s.
 const PF_O = array(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0));
@@ -63,31 +76,36 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
     let ei = cell1 >> 10u;
     // One exit (the RTX 3070's rule 1, `rtx3070_rules.rs`): a struct-returning callee
     // returns once, so a sample naming no face falls through with `ok` false.
-    let e = pfEntries[min(ei, arrayLength(&pfEntries) - 1u)];
-    let fi = e.face.x + face;
-    let w = pfFaces[min(fi, arrayLength(&pfFaces) - 1u)];
+    let e = min(ei, PF_MAX_ENTRIES - 1u);
+    let fi = pfEntry(e, PF_FACE).x + face;
+    let w = pfFace(fi);
     let k = i32((w.x >> 27u) & 7u);
-    if (ei < arrayLength(&pfEntries) && fi < arrayLength(&pfFaces) && k <= 5) {
+    if (ei < PF_MAX_ENTRIES && fi / 2u < arrayLength(&pfArena) && k <= 5) {
         let c = vec3(f32(w.x & 511u), f32((w.x >> 9u) & 511u), f32((w.x >> 18u) & 511u));
-        let size = e.pos.w;
-        let base = e.origin.xyz;
+        let pos = pfEntryF(e, 0u);
+        let ax = pfEntryF(e, 1u).xyz;
+        let ay = pfEntryF(e, 2u).xyz;
+        let az = pfEntryF(e, 3u).xyz;
+        let origin = pfEntryF(e, 4u).xyz;
+        let sway = pfEntryF(e, 5u);
+        let size = pos.w;
         var shift = vec3(0.0);
-        if (e.sway.z > 0.5) {
-            let h = e.origin.y + (c.y + 0.5) * size - 0.5;
-            let share = pow(clamp(h / max(e.sway.w, 1e-3), 0.0, 1.0), max(e.sway.y, 0.0));
-            shift.x = tips[u32(e.sway.x)] * share;
+        if (sway.z > 0.5) {
+            let h = origin.y + (c.y + 0.5) * size - 0.5;
+            let share = pow(clamp(h / max(sway.w, 1e-3), 0.0, 1.0), max(sway.y, 0.0));
+            shift.x = tips[u32(sway.x)] * share;
         }
-        let ml = base + (c + PF_O[k] + 0.5 * (PF_U[k] + PF_V[k])) * size;
-        let vm = base + (c + 0.5) * size;
-        out.mid = e.pos.xyz + e.ax.xyz * ml.x + e.ay.xyz * ml.y + e.az.xyz * ml.z + shift;
-        out.cell = e.pos.xyz + e.ax.xyz * vm.x + e.ay.xyz * vm.y + e.az.xyz * vm.z;
+        let ml = origin + (c + PF_O[k] + 0.5 * (PF_U[k] + PF_V[k])) * size;
+        let vm = origin + (c + 0.5) * size;
+        out.mid = pos.xyz + ax * ml.x + ay * ml.y + az * ml.z + shift;
+        out.cell = pos.xyz + ax * vm.x + ay * vm.y + az * vm.z;
         let n = PF_N[k];
-        out.n = normalize(e.ax.xyz * n.x + e.ay.xyz * n.y + e.az.xyz * n.z);
-        out.slot = u32(e.sway.x);
-        out.entry = ei;
+        out.n = normalize(ax * n.x + ay * n.y + az * n.z);
+        out.slot = u32(sway.x);
+        out.entry = e;
         out.tuple = i32(w.y & 4095u);
         out.crease = (w.y >> 18u) & 255u;
-        out.glow = 1.0 - f32(e.grown[0].w >> 16u) / 65535.0;
+        out.glow = 1.0 - f32(pfEntry(e, PF_GROWN).w >> 16u) / 65535.0;
         out.ok = true;
     }
     return out;
@@ -109,51 +127,66 @@ fn plantFineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f3
 
 // A grown plant's face lit (`plantTexelShade` for a fine sample): its colour into `rgb`, the
 // glow it sends the bloom in `RC_EMIT`; false where the sample names nothing. FINE-PLANTS-4: each
-// state of its change chain gives its row of the face's tuple (`rcore_fine.wgsl`'s `fineShade`:
-// a glowing row its glow unlit, times the candle; the rest lit), mixed by the states' weights;
-// the lit rows' colours are mixed before they are lit once (the light is affine in the colour).
-// The crease darkens the face at the sample's place on it (bits 3-6 of `depth`'s word).
+// state of its change chain gives its row of the face's tuple, mixed by the states' weights; the
+// rows' colours are mixed before they are lit once (the light is affine in the colour). The
+// crease darkens the face at the sample's place on it (bits 3-6 of `depth`'s word).
+// FINE-PLANTS-6: a glowing row lights as a coarse cell's emitting texel does (`rcGlyphFace` with
+// GLOW-EASE's `entryEmit`): the glow `e` (each glowing state's, by its share, times the candle)
+// plus the lit pigment times what the glow has not taken over (`1 - on`), where a state's glow
+// share eases in over `[light] emit_fade_s` (the entry's word [2].y) from its change's start,
+// layered as the colour shares are over `colour_fade_s`.
 fn plantFineShade(cell1: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f32>>) -> bool {
     RC_EMIT = vec3(0.0);
     let f = plantFineFace(cell1, texel);
     if (!f.ok) { return false; }
     RC_DEPTH = depth;
     let hz = rcHaze(f.mid.z);
-    let e = pfEntries[f.entry];
-    var g = e.grown;
-    let n = clamp((g[0].x >> 4u) & 15u, 1u, 4u);
-    let stride = i32(clamp((g[0].x >> 8u) & 15u, 1u, 4u));
-    let rows = arrayLength(&pfPal);
+    let g0 = pfEntry(f.entry, PF_GROWN);
+    let n = clamp((g0.x >> 4u) & 15u, 1u, 4u);
+    let stride = i32(clamp((g0.x >> 8u) & 15u, 1u, 4u));
+    let fadeE = bitcast<f32>(pfEntry(f.entry, PF_GROWN + 2u).y);
+    // The glow shares: the first state whole, each later one easing in over the ones before.
+    var ew = array(1.0, 0.0, 0.0, 0.0);
+    for (var k = 1u; k < n; k++) {
+        let since = bitcast<f32>(pfEntry(f.entry, PF_GROWN + 3u + k).x);
+        let share = select(1.0, clamp(since / fadeE, 0.0, 1.0), fadeE > 0.0);
+        for (var j = 0u; j < k; j++) { ew[j] *= 1.0 - share; }
+        ew[k] = share;
+    }
     var lit = vec3(0.0);
     var litW = 0.0;
-    var colour = vec3(0.0);
-    var emit = vec3(0.0);
+    var e = vec3(0.0);
+    var on = 0.0;
     var found = false;
     for (var k = 0u; k < n; k++) {
-        let st = g[3u + k];
+        let st = pfEntry(f.entry, PF_GROWN + 3u + k);
         let w = select(bitcast<f32>(st.y), 1.0, n == 1u);
         let row = bitcast<i32>(st.z) + stride * f.tuple + i32(min(st.w, 3u));
-        if (w <= 0.0 || row < 0 || u32(row) >= rows) { continue; }
+        if (row < 0) { continue; }
         found = true;
-        let pe = pfPal[row];
-        if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
-            let drawn = hazed(pe.emit.rgb * f.glow, hz);
-            colour += w * drawn;
-            emit += w * rcEmitted(drawn, hz);
-        } else {
-            lit += w * pe.base.rgb;
+        let base = pfPalBase(u32(row));
+        let glows = base.w > 0.5 && any(pfPalEmit(u32(row)) > vec3(0.0));
+        if (w > 0.0) {
+            lit += w * base.rgb;
             litW += w;
+        }
+        if (glows) {
+            e += ew[k] * pfPalEmit(u32(row));
+            on += ew[k];
         }
     }
     if (!found) { return false; }
-    if (litW > 0.0) {
+    e *= f.glow;
+    on = clamp(on, 0.0, 1.0);
+    var colour = e;
+    if (on < 1.0 && litW > 0.0) {
         let word = bitcast<u32>(depth);
         let du = i32((word >> 3u) & 3u);
         let dv = i32((word >> 5u) & 3u);
         let ao = modelCrease(f.crease, du, dv, vec2(4, 4));
-        colour += litW * hazed(plantFineLit(lit / litW, f.mid, f.n, ao), hz);
+        colour += (1.0 - on) * plantFineLit(lit / litW, f.mid, f.n, ao);
     }
-    *rgb = colour;
-    RC_EMIT = emit;
+    *rgb = hazed(colour, hz);
+    if (any(e > vec3(0.0))) { RC_EMIT = rcEmitted(hazed(e, hz), hz); }
     return true;
 }

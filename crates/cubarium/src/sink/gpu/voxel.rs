@@ -550,6 +550,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     grow_s: t.grow_s,
                     jitter: t.jitter,
                     colour_fade_s: t.colour_fade_s,
+                    emit_fade_s: cfg.light.emit_fade_s,
                     centre_out: cfg.plants.order == crate::voxel::plant_motion::GrowOrder::CentreOut,
                     hand_s: cubarium_gpu::fine::LodLook::default().fade_s,
                 }

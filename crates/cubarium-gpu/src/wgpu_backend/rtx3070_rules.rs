@@ -9,7 +9,7 @@
 //!    early returns never crashed and stay.
 //! 2. CORE-3070 round 6 (a4b1ae17): no function an entry point reaches returns from inside a
 //!    loop. Again called functions only, as round 6 and `core_callgraph --loop-returns` hold it.
-//! 3. At most [`STORAGE_BUFFERS`] storage buffers a stage: the shared device asks for 17
+//! 3. At most [`STORAGE_BUFFERS`] storage buffers a stage: the shared device asks for 13
 //!    (`wgpu_backend.rs`, `max_storage_buffers_per_shader_stage`). Counted per entry point (one
 //!    entry point is one stage) as the storage-address-space globals it or a function it
 //!    reaches names. That is the auto layout's count; an explicit layout that declares more
@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use naga::{AddressSpace, Block, Expression, Function, Handle, Module, Statement, TypeInner};
 
 /// The storage buffers a stage may bind on the shared device.
-pub const STORAGE_BUFFERS: usize = 17;
+pub const STORAGE_BUFFERS: usize = 13;
 
 pub fn parse(name: &str, source: &str) -> Module {
     naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)))
