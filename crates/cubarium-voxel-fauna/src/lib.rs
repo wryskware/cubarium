@@ -263,6 +263,8 @@ pub(crate) mod skewgaze;
 #[cfg(test)]
 mod rs_seams_tests;
 #[cfg(test)]
+mod rs_seams_indep_tests;
+#[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
 mod larva_tests;
