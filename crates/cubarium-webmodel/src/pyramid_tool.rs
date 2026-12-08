@@ -57,6 +57,7 @@ impl Table {
 pub enum Level {
     LeafLow,
     LeafTall,
+    LeafAll,
     Fruit,
     Nectar,
     Litter,
@@ -66,12 +67,13 @@ pub enum Level {
 }
 
 impl Level {
-    pub const PLANT: [Level; 7] =
-        [Level::LeafLow, Level::LeafTall, Level::Fruit, Level::Nectar, Level::Litter, Level::Caps, Level::Film];
+    pub const PLANT: [Level; 8] =
+        [Level::LeafLow, Level::LeafTall, Level::LeafAll, Level::Fruit, Level::Nectar, Level::Litter, Level::Caps, Level::Film];
     pub fn name(self) -> &'static str {
         match self {
             Level::LeafLow => "leaf, low band",
             Level::LeafTall => "leaf, tall band",
+            Level::LeafAll => "leaf, all hosts",
             Level::Fruit => "fruit",
             Level::Nectar => "nectar",
             Level::Litter => "litter (leaf fall)",
@@ -82,7 +84,7 @@ impl Level {
     }
     pub fn food(self) -> Food {
         match self {
-            Level::LeafLow | Level::LeafTall => Food::Foliage,
+            Level::LeafLow | Level::LeafTall | Level::LeafAll => Food::Foliage,
             Level::Fruit => Food::Fruit,
             Level::Nectar => Food::Nectar,
             Level::Litter => Food::Litter,
@@ -104,9 +106,9 @@ pub fn level_of(f: Founder) -> Option<Level> {
         Founder::Capgnawer => Level::Caps,
         Founder::Blind => Level::Litter,
         Founder::RippleSnail => Level::Film,
-        Founder::Lanternjaw | Founder::Chorister => Level::Hunter,
-        // RS-SEAMS: the rimling and the skewgaze join the pyramid with their arrival package.
-        Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => return None,
+        Founder::Rimling => Level::LeafAll,
+        Founder::Lanternjaw | Founder::Chorister | Founder::Skewgaze => Level::Hunter,
+        Founder::Colony | Founder::Colonist => return None,
     })
 }
 
@@ -155,6 +157,33 @@ pub fn read_vitals<P: AsRef<Path>>(paths: &[P], from_min: f64) -> Result<BTreeMa
         .collect())
 }
 
+/// Count and dry kg flowing to an eater per second of the census window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatchRate {
+    pub heads_per_s: f64,
+    pub organic_per_s: f64,
+}
+
+pub const RIMLING_EATERS: [&str; 5] = ["seedporter", "colony", "browser", "skewgaze", "lanternjaw"];
+
+/// Life stocks at the window's end and rates across the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RimlingWindow {
+    pub eggs: f64,
+    pub young: f64,
+    pub landed: f64,
+    pub flying: f64,
+    /// Dry kg of leaf eaten per second, in stand, vine and field order.
+    pub leaf_per_s: [f64; 3],
+    pub emergence: CatchRate,
+    pub catches: [CatchRate; RIMLING_EATERS.len()],
+    pub skewgaze_pairs: f64,
+    pub skewgaze_grounds: f64,
+    pub skewgaze_nests: f64,
+    pub skewgaze_chicks: f64,
+    pub skewgaze_deliveries: CatchRate,
+}
+
 /// Production by food from a census window, kg per second, with each figure's basis.
 #[derive(Clone, Debug)]
 pub struct Production {
@@ -170,9 +199,13 @@ pub struct Production {
     pub caps_standing_kg: f64,
     /// The census minutes of the rows the window starts and ends on.
     pub window: (f64, f64),
-    /// Leaf eaten by every animal, and by bellwing larvae alone, kg per second.
+    /// Leaf eaten by every animal across all hosts, kg per second.
     pub leaf_eaten_per_s: f64,
-    pub larva_leaf_per_s: f64,
+    /// The vine's contribution to the all-host production and consumption above.
+    pub vine_leaf_per_s: f64,
+    pub vine_eaten_per_s: f64,
+    /// Older census files predate these columns.
+    pub rimlings: Option<RimlingWindow>,
     /// Living bodies of each lineage at the window's end (`founders_<lineage>`), by index.
     pub alive: [f64; Founder::COUNT],
 }
@@ -213,10 +246,16 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
     let mut per_s = BTreeMap::new();
     let mut basis = BTreeMap::new();
     let leaf = d("leaf_produced");
-    per_s.insert(Level::LeafLow, leaf * band.0);
-    per_s.insert(Level::LeafTall, leaf * band.1);
-    basis.insert(Level::LeafLow, format!("measured leaf built (census leaf_produced) x band_low {:.3}", band.0));
-    basis.insert(Level::LeafTall, format!("measured leaf built x band_tall {:.3}", band.1));
+    let optional = |c: &str| if t.cols.contains_key(c) { d(c) } else { 0.0 };
+    let vine_leaf = optional("vine_leaf_produced");
+    let vine_eaten = optional("vine_leaf_eaten");
+    let stand_field_leaf = leaf - vine_leaf;
+    per_s.insert(Level::LeafLow, stand_field_leaf * band.0);
+    per_s.insert(Level::LeafTall, stand_field_leaf * band.1);
+    per_s.insert(Level::LeafAll, leaf);
+    basis.insert(Level::LeafLow, format!("measured stand and field leaf x band_low {:.3}", band.0));
+    basis.insert(Level::LeafTall, format!("measured stand and field leaf x band_tall {:.3}", band.1));
+    basis.insert(Level::LeafAll, format!("measured stand and field plus vine leaf ({:.1} kg/h vine)", vine_leaf * 3600.0));
     // Fruit: stands' fruit made, by species, plus the vines' fruit set (the census's set
     // total, stands and vines together, less the stands' set).
     let stands = [Species::Bloomcrown, Species::Lanternberry, Species::Vaulttree];
@@ -237,9 +276,9 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
         clocks.daylight, (bloom + lantern) * clocks.daylight * 3600.0, vine * 3600.0));
     // Litter: the leaf mass balance, leaf built less leaf eaten less the change in standing
     // foliage (dead wood, roots and whole dead stands are left out).
-    let fall = (leaf - d("leaf_eaten") - d("standing_foliage")).max(0.0);
+    let fall = (stand_field_leaf - (d("leaf_eaten") - vine_eaten) - d("standing_foliage")).max(0.0);
     per_s.insert(Level::Litter, fall);
-    basis.insert(Level::Litter, "measured leaf fall: leaf built - leaf eaten - change in standing foliage".into());
+    basis.insert(Level::Litter, "measured stand and field leaf fall: leaf built - leaf eaten - change in standing foliage".into());
     // Caps: the standing caps (mean) turned over at the glowcap's senescence (steady state).
     let caps_standing = mean("gc_foliage");
     let caps = caps_standing * flora.glowcap.senescence;
@@ -265,7 +304,29 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
         caps_standing_kg: caps_standing,
         window: (m0, m1),
         leaf_eaten_per_s: d("leaf_eaten"),
-        larva_leaf_per_s: d("larva_leaf_eaten"),
+        vine_leaf_per_s: vine_leaf,
+        vine_eaten_per_s: vine_eaten,
+        rimlings: t.cols.contains_key("rimling_eggs").then(|| {
+            let end = |col| t.get(b, col);
+            let rate = |heads, kg| CatchRate { heads_per_s: d(heads), organic_per_s: d(kg) };
+            RimlingWindow {
+                eggs: end("rimling_eggs"),
+                young: end("rimling_young"),
+                landed: end("rimling_landed"),
+                flying: end("rimling_flying"),
+                leaf_per_s: ["stand", "vine", "field"].map(|host| d(&format!("rimling_leaf_{host}"))),
+                emergence: rate("rimling_emerged", "rimling_emerged_organic"),
+                catches: RIMLING_EATERS.map(|eater| {
+                    let col = format!("rimling_caught_{eater}");
+                    CatchRate { heads_per_s: d(&col), organic_per_s: d(&format!("{col}_organic")) }
+                }),
+                skewgaze_pairs: end("skewgaze_pairs"),
+                skewgaze_grounds: end("skewgaze_grounds"),
+                skewgaze_nests: end("skewgaze_nests"),
+                skewgaze_chicks: end("skewgaze_chicks"),
+                skewgaze_deliveries: rate("skewgaze_deliveries", "skewgaze_delivered_organic"),
+            }
+        }),
         alive: Founder::ALL.map(|f| t.cols.get(&format!("founders_{}", f.name())).map_or(0.0, |_| t.get(b, &format!("founders_{}", f.name())))),
     };
     t.check()?;
@@ -314,6 +375,12 @@ pub struct Brood {
 
 pub fn brood(p: &Params, f: Founder) -> Brood {
     let ph = p.fauna.founder(f);
+    if f == Founder::Skewgaze {
+        return Brood { per_event: p.fauna.skewgaze.clutch() as f64, breeders: 0.5, is_egg: true };
+    }
+    if let Some(nest) = ph.nest {
+        return Brood { per_event: f64::from(nest.brood_well_fed), breeders: 0.5, is_egg: true };
+    }
     let r = ph.core.reproduction;
     let is_egg = r.mode == BirthMode::Eggs || f == Founder::Bellwing;
     let (per_event, breeders) = match ph.pack {
@@ -348,6 +415,65 @@ pub fn founding_bodies(p: &Params, f: Founder, land_m2: f64) -> (f64, String) {
             let per_event = brood(p, f).per_event;
             (scaled * per_event, format!("{scaled:.0} clutches x {per_event:.0} eggs"))
         }
+        Founding::Pods => (scaled, "counted eggs and young".into()),
         _ => (scaled, if ph.founding_per_world { "per world".into() } else { format!("{count} x land {land_scale:.2}") }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_minute_of_rimling_and_skewgaze_census_reads_flows_and_end_stocks() {
+        let mut columns = vec![
+            ("sim_min".to_string(), 1.0),
+            ("voxel_m".into(), 0.25), ("support_sites".into(), 400.0), ("floor_area_m2".into(), 25.0),
+            ("leaf_produced".into(), 100.0), ("vine_leaf_produced".into(), 20.0),
+            ("leaf_eaten".into(), 16.0), ("vine_leaf_eaten".into(), 3.0), ("standing_foliage".into(), 40.0),
+            ("rimling_eggs".into(), 11.0), ("rimling_young".into(), 7.5),
+            ("rimling_landed".into(), 2.0), ("rimling_flying".into(), 3.0),
+            ("rimling_leaf_stand".into(), 5.0), ("rimling_leaf_vine".into(), 2.0), ("rimling_leaf_field".into(), 1.0),
+            ("rimling_emerged".into(), 6.0), ("rimling_emerged_organic".into(), 0.0024),
+            ("skewgaze_pairs".into(), 1.0), ("skewgaze_grounds".into(), 1.0),
+            ("skewgaze_nests".into(), 1.0), ("skewgaze_chicks".into(), 2.0),
+            ("skewgaze_deliveries".into(), 2.0), ("skewgaze_delivered_organic".into(), 0.0008),
+        ];
+        for (eater, count) in RIMLING_EATERS.into_iter().zip([3.0, 4.0, 0.0, 2.0, 1.0]) {
+            columns.push((format!("rimling_caught_{eater}"), count));
+            columns.push((format!("rimling_caught_{eater}_organic"), count * 0.0004));
+        }
+        for name in ["fixed_in", "fruit_set_floor", "fruit_set_visited", "bloomcrown_in_flower",
+            "lanternberry_in_flower", "vine_faces", "gc_foliage", "lake_m2"] {
+            columns.push((name.into(), 0.0));
+        }
+        for s in [Species::Bloomcrown, Species::Lanternberry, Species::Vaulttree] {
+            columns.push((format!("{}_fruit_made", s.name()), 0.0));
+            columns.push((format!("{}_fruit_set", s.name()), 0.0));
+        }
+        let header = columns.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join(",");
+        // Six heads emerged in the window, above an earlier bank of six.
+        let start = columns.iter().map(|(s, v)| match s.as_str() {
+            "voxel_m" | "support_sites" | "floor_area_m2" | "rimling_emerged" | "rimling_emerged_organic" => v.to_string(),
+            _ => "0".into(),
+        }).collect::<Vec<_>>().join(",");
+        let end = columns.iter().map(|(s, v)| {
+            let v = if matches!(s.as_str(), "rimling_emerged" | "rimling_emerged_organic") { v * 2.0 } else { *v };
+            v.to_string()
+        }).collect::<Vec<_>>().join(",");
+        let data = Table::parse(&format!("{header}\n{start}\n{end}\n"));
+        let p = Params::defaults();
+        let c = census_from_table(&data, Some(0.0), Some(1.0), &p, (0.75, 0.25)).unwrap();
+        let r = c.rimlings.unwrap();
+        assert_eq!((r.eggs, r.young, r.landed, r.flying), (11.0, 7.5, 2.0, 3.0));
+        assert_eq!((r.skewgaze_pairs, r.skewgaze_grounds, r.skewgaze_nests, r.skewgaze_chicks), (1.0, 1.0, 1.0, 2.0));
+        assert_eq!(c.per_s[&Level::LeafAll], 100.0 / 60.0);
+        assert!((c.per_s[&Level::LeafLow] - 1.0).abs() < 1e-12);
+        assert_eq!(c.leaf_eaten_per_s, 16.0 / 60.0);
+        assert_eq!(c.vine_eaten_per_s, 3.0 / 60.0);
+        assert_eq!(r.leaf_per_s, [5.0 / 60.0, 2.0 / 60.0, 1.0 / 60.0]);
+        assert_eq!(r.emergence, CatchRate { heads_per_s: 6.0 / 60.0, organic_per_s: 0.0024 / 60.0 });
+        assert_eq!(r.catches.map(|c| c.heads_per_s), [3.0, 4.0, 0.0, 2.0, 1.0].map(|n| n / 60.0));
+        assert_eq!(r.skewgaze_deliveries, CatchRate { heads_per_s: 2.0 / 60.0, organic_per_s: 0.0008 / 60.0 });
     }
 }

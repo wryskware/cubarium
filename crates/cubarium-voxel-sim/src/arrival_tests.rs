@@ -147,6 +147,10 @@ fn a_founding_by_capacity_places_no_animal_and_leaves_each_lineage_pending() {
         assert_eq!(r.group, s_by.wanted[f.index()], "{f:?}: the group is the count the founding would have placed");
         assert_eq!(s_by.pending[f.index()], r.group);
     }
+    for f in [Founder::Rimling, Founder::Skewgaze] {
+        assert_eq!(f_by.arrivals().of(f).state, ArrivalState::Pending);
+        assert!(s_by.pending[f.index()] > 0, "default {f:?} on the roster");
+    }
     assert!(s_by.acceptance.accepted, "a pending lineage is not a shortfall: {}", s_by.acceptance.reasons());
     assert!(f_by.arrivals().next_check_s.is_some(), "a check is due");
 }
@@ -780,4 +784,143 @@ fn the_veilhound_arrives_as_one_mated_pair_when_the_pairs_need_is_covered() {
         }
     }
     assert!(marked, "the pair marked its den's ground");
+}
+
+/// A damp plain with a hand-placed leafy host; flower clusters are beside the nest tree.
+fn rimling_ground() -> (cubarium_voxel::World, cubarium_voxel_flora::Flora) {
+    use cubarium_voxel::{Command, Config, Material, Materials, World};
+    let mut world = World::empty(Config { width: 32, height: 48, depth: 32, voxel_m: 0.25, ..Config::default() });
+    let moisture = 0.4 * Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
+    for z in 0..32 {
+        for x in 0..32 {
+            world.apply(Command::AddWater { x, y: 1, z, volume_m3: moisture });
+            world.apply(Command::SetMaterial { x, y: 1, z, material: Material::Soil });
+        }
+    }
+    (world, cubarium_voxel_flora::Flora::new(Default::default()))
+}
+
+fn leafy_host(world: &cubarium_voxel::World, flora: &mut cubarium_voxel_flora::Flora, species: cubarium_voxel_flora::Species) {
+    let wood = flora.config().species(species).wood_max;
+    assert!(flora.apply(world, cubarium_voxel_flora::Command::Seed { x: 16, z: 16, species, wood }));
+}
+
+fn counted_config() -> FaunaConfig {
+    let mut cfg = FaunaConfig::default();
+    cfg.founding.arrival.sustain_days = 0.0;
+    cfg.founding.arrival.rimling_eggs_per_host = 4;
+    cfg.founding.arrival.rimling_young_per_host = 2;
+    cfg.rimling.egg_hatch_moisture = 0.2;
+    cfg
+}
+
+#[test]
+fn rimlings_need_leaf_and_arrive_as_paid_eggs_and_young_under_a_host() {
+    use cubarium_voxel_fauna::{Command, Fauna, Pose, StartingStores};
+    use cubarium_voxel_flora::Species;
+    let (world, mut flora) = rimling_ground();
+    let clocks = world.config().ecology_clocks();
+    let mut fauna = Fauna::new(counted_config());
+    let f = Founder::Rimling;
+    let mut groups = [(ArrivalState::Off, 0); Founder::COUNT];
+    groups[f.index()] = (ArrivalState::Pending, 4);
+    let mut ceiling = [0; Founder::COUNT];
+    ceiling[f.index()] = 6;
+    arrival::open(&world, &flora, &mut fauna, groups, ceiling);
+    let meter = ProductionMeter { at_s: clocks.day_s, ..Default::default() };
+    assert!(arrival::check_metered(&world, &mut flora, &mut fauna, meter.clone()).arrived.is_empty());
+    let cfg = fauna.config().founding.arrival;
+    let leaf = crate::pyramid::rimling_leaf_need(6.5, 1.0, &cfg) / cfg.rimling_take_share;
+    let mut meter = ProductionMeter { at_s: 2.0 * clocks.day_s, ..meter };
+    meter.foliage_built[Species::Vaulttree.index()] = leaf;
+    // Production alone cannot put eggs where there is no current host.
+    assert!(arrival::check_metered(&world, &mut flora, &mut fauna, meter.clone()).arrived.is_empty());
+    assert_eq!(fauna.arrivals().of(f).state, ArrivalState::Pending);
+    leafy_host(&world, &mut flora, Species::Vaulttree);
+    meter.at_s += clocks.day_s;
+    meter.foliage_built[Species::Vaulttree.index()] += leaf;
+    assert_eq!(arrival::check_metered(&world, &mut flora, &mut fauna, meter).arrived, vec![(f, 6)]);
+    let av = fauna.view();
+    let stocks = av.rimling_stocks();
+    assert_eq!((stocks.eggs, stocks.young, stocks.adults), (4, 2.0, 0));
+    assert!(av.animals.is_empty());
+    assert_eq!(av.ledger.rimling.eggs_founded.heads, 4.0);
+    assert!(close(av.ledger.introduced_organic_in, av.ledger.rimling.eggs_founded.organic + av.ledger.larva.founded_in.organic));
+    let pose = Pose { x: 4.0, z: 4.0, y_m: 2.0, heading_rad: 0.0 };
+    assert!(!fauna.apply(&world, Command::IntroduceAloft { pose, founder: f, stores: StartingStores::FULL }));
+}
+
+#[test]
+fn dormant_rimling_eggs_keep_the_rearrival_roster_arrived() {
+    use cubarium_voxel_fauna::Fauna;
+    use cubarium_voxel_flora::Species;
+    let (world, mut flora) = rimling_ground();
+    leafy_host(&world, &mut flora, Species::Vaulttree);
+    let mut cfg = counted_config();
+    cfg.founding.arrival.rearrive = true;
+    cfg.founding.arrival.rimling_young_per_host = 0;
+    let mut fauna = Fauna::new(cfg);
+    let f = Founder::Rimling;
+    assert_eq!(crate::habitat::arrive(&world, &mut flora, &mut fauna, f, 4), 4);
+    let stock = fauna.view().rimling_stocks();
+    assert_eq!((stock.eggs, stock.young, stock.adults), (4, 0.0, 0));
+    let mut groups = [(ArrivalState::Off, 0); Founder::COUNT];
+    groups[f.index()] = (ArrivalState::Arrived, 4);
+    arrival::open(&world, &flora, &mut fauna, groups, [4; Founder::COUNT]);
+    fauna.arrivals_mut().next_check_s = Some(arrival::now_s(&world));
+    assert!(arrival::check(&world, &mut flora, &mut fauna).arrived.is_empty());
+    assert_eq!(fauna.arrivals().of(f).state, ArrivalState::Arrived);
+}
+
+#[test]
+fn skewgaze_needs_recent_rimling_emergence_and_a_free_nest_and_arrives_bonded() {
+    use cubarium_voxel_fauna::{Fauna, skewgaze};
+    use cubarium_voxel_flora::Species;
+    let f = Founder::Skewgaze;
+    for (rimlings, recent, tree, occupied) in [
+        (false, false, true, false),
+        (true, false, true, false),
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, true, true, false),
+    ] {
+        let (world, mut flora) = rimling_ground();
+        leafy_host(&world, &mut flora, if tree { Species::Vaulttree } else { Species::Bloomcrown });
+        let mut cfg = counted_config();
+        // Even with a flower table and fruit in the diet, this lineage reads rimlings.
+        cfg.founders[f.index()].nest = cfg.founder(Founder::Bellwing).nest;
+        let mut fauna = Fauna::new(cfg);
+        if rimlings {
+            assert_eq!(crate::habitat::arrive(&world, &mut flora, &mut fauna, Founder::Rimling, 6), 6);
+        }
+        if occupied {
+            skewgaze::found_pair(&mut fauna, &world, &flora, 4.0, 4.0).expect("fixture occupies the only tree");
+        }
+        let mut groups = [(ArrivalState::Off, 0); Founder::COUNT];
+        groups[f.index()] = (ArrivalState::Pending, 2);
+        arrival::open(&world, &flora, &mut fauna, groups, [8; Founder::COUNT]);
+        let clocks = world.config().ecology_clocks();
+        let need = crate::pyramid::skewgaze_pair_need(fauna.config(), clocks.bio_year_s);
+        let take_share = fauna.config().founding.arrival.hunter_take_share;
+        let meter = ProductionMeter {
+            at_s: clocks.bio_year_s,
+            rimling_emerged_heads: if recent { 100_000.0 } else { 0.0 },
+            rimling_emerged_organic: if recent { 4.0 * need / take_share } else { 0.0 },
+            fruit: 1000.0,
+            ..Default::default()
+        };
+        let out = arrival::check_metered(&world, &mut flora, &mut fauna, meter);
+        let read = fauna.arrivals().of(f);
+        assert!(close(read.supply_kg_yr, if recent { 4.0 * need } else { 0.0 }));
+        let census = skewgaze::census(&fauna);
+        if recent && tree && !occupied {
+            assert_eq!(out.arrived, vec![(f, 2)]);
+            assert_eq!(read.state, ArrivalState::Arrived);
+            assert_eq!((fauna.view().animals.len(), census.pairs, census.grounds), (2, 1, 1));
+        } else {
+            assert!(out.arrived.is_empty());
+            assert_eq!(read.state, ArrivalState::Pending);
+            assert_eq!(fauna.view().animals.len(), if occupied { 2 } else { 0 });
+        }
+    }
 }

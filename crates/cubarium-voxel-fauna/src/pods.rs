@@ -634,6 +634,10 @@ pub const ADULT_STARVED: usize = 2;
 /// lanternjaw's lure.
 pub const CAUGHT_HUNTER: usize = 0;
 pub const CAUGHT_LURE: usize = 1;
+/// The young's eaters ([`RimlingBooks::young_caught`]).
+pub const CAUGHT_SEEDPORTER: usize = 0;
+pub const CAUGHT_COLONY: usize = 1;
+pub const CAUGHT_BROWSER: usize = 2;
 /// The host classes ([`RimlingBooks::young_leaf`], [`RimlingBooks::adult_leaf`]): a stand, a
 /// vine, a ground-cover patch ([`crate::larva::host_class`]).
 pub const HOST_STAND: usize = 0;
@@ -673,6 +677,7 @@ pub struct RimlingBooks {
     pub adults_laid: Flow,
     pub adults_died: [Flow; 3],
     pub adults_caught: [Flow; 2],
+    pub young_caught: [Flow; 3],
     /// **Work** (diagnostics, counts): host steps of the young, motion steps of flying pods,
     /// host candidates read at lifts, hatches and drifts, lifts, splits and merges.
     pub work_young_hosts: u64,
@@ -1592,12 +1597,15 @@ pub(crate) fn emerge(
     }
 }
 
-/// **Explicit founding** (RS-RIMLING; for fixtures and verification runs, capacity arrival
-/// being a later package): what [`crate::Fauna::found_rimlings`] places.
+/// What [`crate::Fauna::found_rimlings`] places.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RimlingFounding {
     /// Where to look for hosts, `(x, z, radius)` metres; `None`: the whole world.
     pub near: Option<(f64, f64, f64)>,
+    /// Require host soil wet enough to hatch and free of standing water.
+    pub require_damp_soil: bool,
+    /// A ceiling on eggs and young combined; zero permits no eggs or young.
+    pub head_limit: usize,
     /// Soil cells under the leafiest hosts that take an egg cohort, and its eggs (mature,
     /// waiting for the next rain).
     pub egg_cells: u32,
@@ -1638,12 +1646,19 @@ impl crate::Fauna {
         let (cx, cz, reach) = plan.near.unwrap_or((
             0.5 * f64::from(view.config.width) * v,
             0.5 * f64::from(view.config.depth) * v,
-            f64::from(view.config.width.max(view.config.depth)) * v,
+            f64::from(view.config.width).hypot(f64::from(view.config.depth)) * v,
         ));
         let ground = crate::flight::support_below(&view, cx, cz, f64::from(view.config.height) * v).map_or(0.0, |s| crate::surface_m(s.y, v));
         let mut work = 0;
         let mut cands = hosts_near(&view, &fv, &cfg, &t, [cx, ground, cz], reach, &mut work);
-        cands.retain(|c| c.leaf > 0.0);
+        let soil = |c: &Cand| {
+            let s = c.site;
+            s.y < view.config.height && s.z < view.config.depth
+                && view.material_at(i64::from(s.x), s.y, s.z) == cubarium_voxel::Material::Soil
+        };
+        cands.retain(|c| c.leaf > 0.0 && (!plan.require_damp_soil || (soil(c)
+            && view.standing_depth_m(i64::from(c.site.x), c.site.y, c.site.z) == 0.0
+            && crate::body::ground_moisture(&view, i64::from(c.site.x), c.site.y, c.site.z) >= cfg.egg_hatch_moisture)));
         cands.sort_by(|a, b| b.leaf.total_cmp(&a.leaf).then(a.d.total_cmp(&b.d)).then(a.host.cmp(&b.host)));
         let mut out = RimlingFounded::default();
         let now = now_s(self.tick());
@@ -1651,15 +1666,18 @@ impl crate::Fauna {
         // Eggs: mature, waiting for a rain to come.
         let egg = sc.reproduction.egg_organic;
         let mut cells = 0;
+        let mut planted = rustc_hash::FxHashSet::default();
+        let mut left = plan.head_limit;
         for c in &cands {
-            if cells >= plan.egg_cells || plan.eggs_per_cell == 0 || !(egg > 0.0) {
+            if cells >= plan.egg_cells || left == 0 || plan.eggs_per_cell == 0 || !(egg > 0.0) {
                 break;
             }
             let s = c.site;
-            if s.y >= view.config.height || s.z >= view.config.depth || view.material_at(i64::from(s.x), s.y, s.z) != cubarium_voxel::Material::Soil {
+            if !soil(c) || !planted.insert(s) {
                 continue;
             }
-            let n = plan.eggs_per_cell;
+            let n = (plan.eggs_per_cell as usize).min(left) as u32;
+            left -= n as usize;
             let o = f64::from(n) * egg;
             let cohort = crate::rimling_eggs::EggCohort {
                 count: n,
@@ -1688,9 +1706,14 @@ impl crate::Fauna {
             let inc = sc.reproduction.incubation_s.max(0.0);
             let body = (egg * target).sqrt().max(egg).min(target);
             for c in cands.iter().take(plan.young_hosts as usize) {
-                let organic = plan.young_per_host * body;
+                let count = plan.young_per_host.min(left as f64);
+                if count == 0.0 {
+                    break;
+                }
+                left = left.saturating_sub(count.ceil() as usize);
+                let organic = count * body;
                 let cohort = crate::larva::Cohort {
-                    count: plan.young_per_host,
+                    count,
                     organic,
                     mineral: sc.n_tissue * organic,
                     energy: sc.energy_density * organic,
@@ -1700,7 +1723,7 @@ impl crate::Fauna {
                     dose: 0.0,
                 };
                 crate::larva::introduce(&mut core, Founder::Rimling, c.host, c.site, c.anchor, cohort, Some(flora));
-                out.young += plan.young_per_host;
+                out.young += count;
             }
         }
         // Pods: just emerged, settled on their host.

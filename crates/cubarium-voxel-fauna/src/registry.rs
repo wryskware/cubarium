@@ -271,9 +271,9 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("bite_spill_fraction", "fraction of a bite", fraction, "share of each bite's withdrawn tissue spilt as litter at the standing face")
             .prov("decision"),
-        r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
+        r("founding_count", "bodies (clutches, packs or counted heads)", nonneg, "how many a fresh world founds or puts on the arrival roster (0: leave out)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs or counted heads)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
         r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
             .prov("measured"),
@@ -1496,6 +1496,15 @@ fn knob_rows() -> Vec<Row> {
         f("reference_land_m2", "m2", nonneg, "dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written)").prov("decision"),
         // Arrival by capacity (Wrysk 2026-12-03; `mode` is a switch by name: no row).
         f("arrival.plant_take_share", "fraction of yearly production", fraction, "arrival by capacity: the share of its reachable foods' yearly production a plant-eater's group may take").prov("decision"),
+        f("arrival.rimling_take_share", "fraction of all yearly leaf production", fraction, "rimling arrival: its separate share of the leaf built by stands, field patches and vines"),
+        f("arrival.rimling_leaf_per_emergence", "kg dry leaf per emerged head", Range::positive(), "rimling arrival budget: leaf spent per mature rimling, including losses"),
+        f("arrival.rimling_emergence_share", "fraction of founding heads", fraction, "rimling arrival budget: the share of an entering cohort that matures"),
+        f("arrival.rimling_generation_days", "world days per generation", Range::positive(), "rimling arrival budget: time for a cohort to replace itself"),
+        f("arrival.rimling_eggs_per_host", "eggs per soil face", Range::positive(), "rimling arrival: largest egg cohort seeded under one leafy host"),
+        f("arrival.rimling_young_per_host", "young per host", nonneg, "rimling arrival: largest young cohort placed on one host (0: found eggs only)"),
+        f("arrival.skewgaze_spend_kg_yr", "kg dry per bird per year", nonneg, "skewgaze arrival budget: yearly adult upkeep and movement"),
+        f("arrival.skewgaze_fledgling_kg", "kg dry per fledgling", nonneg, "skewgaze arrival budget: growth and upkeep a chick needs to fledge"),
+        f("arrival.skewgaze_rimling_share", "fraction of adult spend", fraction, "skewgaze arrival budget: the share of adult spend paid by rimlings; all chick costs are paid by rimlings"),
         f("arrival.hunter_take_share", "fraction of yearly prey yield", fraction, "arrival by capacity: the share of its prey's yearly yield a hunter's group may take").prov("decision"),
         f("arrival.sustain_days", "world days", nonneg, "arrival by capacity: how long a lineage must stay ready before its group arrives").prov("decision"),
         f("arrival.check_days", "world days", Range::positive(), "arrival by capacity: world days between readiness checks; production is metered over each interval").prov("decision"),

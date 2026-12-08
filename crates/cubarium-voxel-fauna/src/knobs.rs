@@ -804,6 +804,24 @@ pub struct ArrivalConfig {
     pub mode: ArrivalMode,
     /// The share of its foods' yearly production a plant-eating lineage's group may take.
     pub plant_take_share: f64,
+    /// Fraction of yearly photosynthetic leaf production available to a rimling founding group.
+    pub rimling_take_share: f64,
+    /// Dry kg of leaf eaten per rimling that reaches adulthood, including juvenile losses.
+    pub rimling_leaf_per_emergence: f64,
+    /// Fraction of founding eggs or young expected to reach adulthood for the arrival budget.
+    pub rimling_emergence_share: f64,
+    /// World days per rimling generation in the arrival budget.
+    pub rimling_generation_days: f64,
+    /// Most founding eggs sown in one damp soil face.
+    pub rimling_eggs_per_host: u32,
+    /// Most young placed under the leaves at one founding host.
+    pub rimling_young_per_host: u32,
+    /// Dry kg of yearly upkeep and movement per adult skewgaze in the arrival budget.
+    pub skewgaze_spend_kg_yr: f64,
+    /// Dry kg kept by a chick to cover the growth and upkeep needed to fledge.
+    pub skewgaze_fledgling_kg: f64,
+    /// Fraction of the skewgaze's adult spend budgeted against rimlings; chicks eat rimlings.
+    pub skewgaze_rimling_share: f64,
     /// The share of its prey's yearly yield a hunting lineage's group may take.
     pub hunter_take_share: f64,
     /// World days a lineage must stay ready, check after check, before its group arrives.
@@ -828,6 +846,15 @@ impl Default for ArrivalConfig {
         ArrivalConfig {
             mode: ArrivalMode::ByCapacity,
             plant_take_share: 0.20,
+            rimling_take_share: 0.02,
+            rimling_leaf_per_emergence: 0.0015,
+            rimling_emergence_share: 0.5,
+            rimling_generation_days: 6.0,
+            rimling_eggs_per_host: 30,
+            rimling_young_per_host: 20,
+            skewgaze_spend_kg_yr: 0.134,
+            skewgaze_fledgling_kg: 0.040,
+            skewgaze_rimling_share: 0.75,
             hunter_take_share: 0.25,
             sustain_days: 1.0,
             check_days: 1.0,

@@ -1036,6 +1036,7 @@ pub(crate) fn seed_pre_rolled_reserved(
     let wanted = founder_counts;
     let present: [usize; Founder::COUNT] = std::array::from_fn(|i| match fauna.config().founder(Founder::ALL[i]).founding {
         cubarium_voxel_fauna::Founding::Pack => reserved.packs[i],
+        cubarium_voxel_fauna::Founding::Pods => usize::from(crate::arrival::rimlings_present(fauna)),
         cubarium_voxel_fauna::Founding::Clutches => fauna.view().clutches.iter().filter(|c| c.lineage == Founder::ALL[i]).count(),
         _ => reserved.bodies[i],
     });
@@ -1053,7 +1054,17 @@ pub(crate) fn seed_pre_rolled_reserved(
             if wanted[i] == 0 || !crate::arrival::on_roster(phys) {
                 continue;
             }
-            let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
+            let group = if f == Founder::Skewgaze {
+                if wanted[i] < 2 {
+                    founder_counts[i] = 0;
+                    accept_wanted[i] = present[i];
+                    continue;
+                }
+                2
+            } else {
+                let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
+                if f == Founder::Rimling { group.min(wanted[i]) } else { group }
+            };
             roster[i] = if present[i] > 0 {
                 (cubarium_voxel_fauna::arrival::ArrivalState::Arrived, group)
             } else {
@@ -1437,11 +1448,19 @@ pub(crate) fn seed_pre_rolled_reserved(
                 }
                 continue;
             }
-            // RS-SEAMS: a counted lineage (the rimling) is never placed as bodies; its own
-            // founding (eggs, young and pods) is a later package's. Nothing here.
-            cubarium_voxel_fauna::Founding::Pods => continue,
+            cubarium_voxel_fauna::Founding::Pods => {
+                if want > 0 {
+                    arrive_rimlings(world, flora, fauna, want);
+                }
+                continue;
+            }
         }
         if want == 0 {
+            continue;
+        }
+        if founder == Founder::Skewgaze {
+            seeded.founders[founder.index()] += arrive(world, flora, fauna, founder, want);
+            seeded.shortfall[founder.index()] = want.saturating_sub(seeded.founders[founder.index()]);
             continue;
         }
         // Every lineage left is founded as bodies ([`place_bodies`]), each arriving grown
@@ -1511,6 +1530,16 @@ pub(crate) fn seed_pre_rolled_reserved(
     seeded
 }
 
+/// **Founded at its own nest site, never by a body's founding-site rule** (RS-ARRIVAL): the
+/// skewgaze arrives as one bonded pair at a free crowned vaulttree
+/// ([`cubarium_voxel_fauna::skewgaze::arrival_site`], [`cubarium_voxel_fauna::skewgaze::found_pair`]).
+/// An absent site means "not yet", never "this terrain is unfit", and its food (rimlings) is
+/// read by arrival readiness: the terrain gate, the placement-retry verdict and the acceptance
+/// check do not judge it by the perches its inherited `FoundingSite::NearNectar` would ask for.
+pub(crate) fn founded_at_nest_site(founder: Founder) -> bool {
+    founder == Founder::Skewgaze
+}
+
 /// A cheap upper bound before water runs: some dry/clear body face and some enabled
 /// source of this lineage's renewable food must exist. Water and future canopy shade
 /// are deliberately allowed to improve, so this never rejects merely dry raw soil.
@@ -1532,7 +1561,7 @@ pub(crate) fn terrain_food_refusal(
     for lineage in Founder::ALL {
         let wanted = scaled_founder_counts(&layers.fauna, counts, scale)[lineage.index()];
         let phys = layers.fauna.founder(lineage);
-        if wanted == 0 || phys.founding != Founding::Bodies { continue; }
+        if wanted == 0 || phys.founding != Founding::Bodies || founded_at_nest_site(lineage) { continue; }
         let body = phys.adult_body();
         let radius = body.footprint_radius();
         let room = body.headroom_voxels(world.config().voxel_m);
@@ -1612,7 +1641,7 @@ pub(crate) fn food_capacity_refusal(world: &World, flora: &Flora, fauna: &Fauna,
         let wanted = seeded.wanted[founder.index()];
         if wanted == 0 || seeded.shortfall[founder.index()] == 0 { continue; }
         let phys = fauna.config().founder(founder);
-        if phys.founding != Founding::Bodies { continue; }
+        if phys.founding != Founding::Bodies || founded_at_nest_site(founder) { continue; }
         if phys.founding_site == FoundingSite::NearNectar || phys.glider.is_some() {
             return Some(TerrainRejection::NoFoodPerches { lineage: founder });
         }
@@ -2718,7 +2747,8 @@ fn accept_cached(
         let phys = *fauna.config().founder(founder);
         // COLONY C3: a lineage founded per host (the tree-guard colony) is placed on its hosts
         // and lives on their larvae, not on a walkable component's stock: no verdict to fail.
-        if phys.founding == cubarium_voxel_fauna::Founding::PerHost {
+        // RS-ARRIVAL: likewise a pair founded at its own nest site ([`founded_at_nest_site`]).
+        if phys.founding == cubarium_voxel_fauna::Founding::PerHost || founded_at_nest_site(founder) {
             out.lineages[founder.index()] = LineageVerdict {
                 placed: av.animals.iter().filter(|a| a.founder == Some(founder)).count(),
                 accepted: true,
@@ -3016,6 +3046,25 @@ pub fn introduce_packs(
     found_packs(world, flora, fauna, founder, n, stores, None)
 }
 
+/// Seed as many damp leafy hosts as the head budget will stock with cohorts.
+fn arrive_rimlings(world: &World, flora: &Flora, fauna: &mut Fauna, heads: usize) -> usize {
+    let cfg = fauna.config().founding.arrival;
+    let per_host = (cfg.rimling_eggs_per_host as usize + cfg.rimling_young_per_host as usize).max(1);
+    let hosts = heads.div_ceil(per_host).min(u32::MAX as usize) as u32;
+    let placed = fauna.found_rimlings(world, flora, &cubarium_voxel_fauna::pods::RimlingFounding {
+        near: None,
+        require_damp_soil: true,
+        head_limit: heads,
+        egg_cells: hosts,
+        eggs_per_cell: cfg.rimling_eggs_per_host,
+        young_hosts: hosts,
+        young_per_host: f64::from(cfg.rimling_young_per_host),
+        pods: 0,
+        heads_per_pod: 0,
+    });
+    placed.eggs as usize + placed.young as usize
+}
+
 /// **A lineage's group arrives** (arrival by capacity, [`crate::arrival`]): `units` of it
 /// (bodies, packs or clutches) placed as the founding places them — bodies by the
 /// lineage's founding site rule on the support faces with the water standing now, packs of
@@ -3047,8 +3096,15 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
             fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
         }
         Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
-        // RS-SEAMS: a counted lineage arrives as counts, never bodies (a later package).
-        Founding::PerHost | Founding::Pods => 0,
+        Founding::Pods => return arrive_rimlings(world, flora, fauna, units),
+        Founding::PerHost => 0,
+        Founding::Bodies if founder == Founder::Skewgaze => {
+            if units < 2 {
+                return 0;
+            }
+            let Some(nest) = cubarium_voxel_fauna::skewgaze::arrival_site(fauna, world, flora) else { return 0 };
+            cubarium_voxel_fauna::skewgaze::found_pair(fauna, world, flora, nest.point[0], nest.point[2]).map_or(0, |pair| pair.len())
+        }
         Founding::Bodies => {
             let sites = support_sites(world);
             let wettest: Vec<f64> = {

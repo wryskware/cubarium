@@ -1685,6 +1685,7 @@ pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, frac
         return None;
     }
     let h = fauna.larvae.hosts.get_mut(&host)?;
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     for c in &mut h.cohorts {
@@ -1701,7 +1702,11 @@ pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, frac
     if !(got.organic > 0.0 || got.mineral > 0.0 || got.energy > 0.0) {
         return None;
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_COLONY].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_colony += count;
     l.eaten_colony_out.add(got);
     book_found(l, host, fullness, count);
@@ -1723,6 +1728,7 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     let fullness = h.crown_fullness;
     let inc = core.config.founder(h.lineage).core.reproduction.incubation_s;
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     // Only the hatched larvae it can find (BW-COVER): the bite takes no more than those.
@@ -1746,7 +1752,11 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     if !(got.organic > 0.0) {
         return None;
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_SEEDPORTER].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_seedporter += count;
     l.eaten_seedporter_out.add(got);
     book_found(l, host, fullness, count);
@@ -1767,6 +1777,7 @@ pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, frac
         return None;
     }
     let h = fauna.larvae.hosts.get_mut(&key)?;
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     for c in &mut h.cohorts {
@@ -1780,7 +1791,11 @@ pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, frac
     if h.cohorts.is_empty() {
         fauna.larvae.hosts.remove(&key);
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_BROWSER].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_browser += count;
     l.eaten_browser_out.add(got);
     book_found(l, key, fullness, count);

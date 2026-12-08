@@ -123,7 +123,7 @@ pub fn eats_plants(phys: &FounderPhysiology) -> bool {
 /// The lineages the roster carries: those founded as bodies, packs or an egg bank. The
 /// tree-guard colony (per host) and the player's colonists are not on it.
 pub fn on_roster(phys: &FounderPhysiology) -> bool {
-    matches!(phys.founding, Founding::Bodies | Founding::Pack | Founding::Clutches)
+    matches!(phys.founding, Founding::Bodies | Founding::Pack | Founding::Clutches | Founding::Pods)
 }
 
 /// A group of `units` (bodies, packs or clutches) in bodies. A pack that arrives is its
@@ -146,11 +146,28 @@ pub fn meter_now(flora: &Flora, at_s: f64) -> ProductionMeter {
     ProductionMeter {
         at_s,
         foliage_built: l.foliage_built,
+        vine_foliage_built: l.vine_foliage_built,
         litter: l.shed_organic.iter().sum::<f64>() + l.vine_litter,
         fruit: l.fruit_made.iter().sum::<f64>() + vine_fruit,
         nectar: l.nectar_made,
         film: l.film_produced,
+        ..ProductionMeter::default()
     }
+}
+
+fn meter_with_fauna(flora: &Flora, fauna: &Fauna, at_s: f64) -> ProductionMeter {
+    let emerged = fauna.view().ledger.rimling.adults_emerged;
+    ProductionMeter {
+        rimling_emerged_heads: emerged.heads,
+        rimling_emerged_organic: emerged.organic,
+        ..meter_now(flora, at_s)
+    }
+}
+
+/// Eggs and young count even when the world has no adult pods.
+pub(crate) fn rimlings_present(fauna: &Fauna) -> bool {
+    let stock = fauna.view().rimling_stocks();
+    stock.eggs > 0 || stock.young > 0.0 || stock.adults > 0
 }
 
 /// **Production over an interval, kg a year**: the counters' growth between two meters,
@@ -158,6 +175,9 @@ pub fn meter_now(flora: &Flora, at_s: f64) -> ProductionMeter {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Production {
     pub foliage: [f64; Species::COUNT],
+    pub vine_foliage: f64,
+    pub rimling_heads: f64,
+    pub rimling_organic: f64,
     pub litter: f64,
     pub fruit: f64,
     pub nectar: f64,
@@ -167,10 +187,12 @@ pub struct Production {
 impl Production {
     pub fn between(from: &ProductionMeter, to: &ProductionMeter, year_s: f64) -> Production {
         let dt = to.at_s - from.at_s;
-        let per_year = if dt > 0.0 { year_s / dt } else { 0.0 };
-        let d = |a: f64, b: f64| ((b - a) * per_year).max(0.0);
+        let d = |a: f64, b: f64| pyramid::annual_flow(a, b, dt, year_s);
         Production {
             foliage: std::array::from_fn(|i| d(from.foliage_built[i], to.foliage_built[i])),
+            vine_foliage: d(from.vine_foliage_built, to.vine_foliage_built),
+            rimling_heads: d(from.rimling_emerged_heads, to.rimling_emerged_heads),
+            rimling_organic: d(from.rimling_emerged_organic, to.rimling_emerged_organic),
             litter: d(from.litter, to.litter),
             fruit: d(from.fruit, to.fruit),
             nectar: d(from.nectar, to.nectar),
@@ -309,7 +331,7 @@ pub fn arriving_units(read: Readiness, group: usize, ceiling: usize, fill: bool)
 /// will hunt.
 pub fn prey_of(config: &FaunaConfig, founder: Founder) -> Vec<Founder> {
     let phys = config.founder(founder);
-    let Some(h) = phys.hunter else { return Vec::new() };
+    let Some(h) = phys.active_hunter() else { return Vec::new() };
     let mut prey: Vec<Founder> = Founder::ALL.into_iter().filter(|q| h.prey[q.index()] && *q != founder).collect();
     if phys.catch_bellwings && !prey.contains(&Founder::Bellwing) {
         prey.push(Founder::Bellwing);
@@ -368,7 +390,7 @@ pub fn open(
     *fauna.arrivals_mut() = Arrivals {
         founded_s: now,
         next_check_s: any.then(|| now + cfg.check_days * clocks.day_s),
-        meter: meter_now(flora, now),
+        meter: meter_with_fauna(flora, fauna, now),
         lineages,
     };
 }
@@ -387,14 +409,19 @@ pub struct Checked {
 /// serial code; deterministic for a world.
 pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
     let now = now_s(world);
-    let mut out = Checked::default();
     if !fauna.arrivals().due(now) {
-        return out;
+        return Checked::default();
     }
+    let meter = meter_with_fauna(flora, fauna, now);
+    check_metered(world, flora, fauna, meter)
+}
+
+pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna, meter: ProductionMeter) -> Checked {
+    let now = meter.at_s;
+    let mut out = Checked::default();
     let cfg = fauna.config().founding.arrival;
     let clocks = world.config().ecology_clocks();
     let voxel_m = world.config().voxel_m;
-    let meter = meter_now(flora, now);
     let production = Production::between(&fauna.arrivals().meter, &meter, clocks.bio_year_s);
     let mut alive = [0usize; Founder::COUNT];
     // The bodies at breeding size (`birth_body` of the physiology the body runs, the test
@@ -416,11 +443,17 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         }
     }
     let mut roster = fauna.arrivals().clone();
+    let rimlings_present = rimlings_present(fauna);
     // Veilhounds stay extinct. The existing re-arrival option still applies to other lineages.
     if cfg.rearrive {
         for f in Founder::ALL {
             let r = &mut roster.lineages[f.index()];
-            if f != Founder::Chorister && r.state == ArrivalState::Arrived && alive[f.index()] == 0 && clutches[f.index()] == 0 {
+            let present = if f == Founder::Rimling {
+                rimlings_present
+            } else {
+                alive[f.index()] > 0 || clutches[f.index()] > 0
+            };
+            if f != Founder::Chorister && r.state == ArrivalState::Arrived && !present {
                 r.state = ArrivalState::Pending;
                 r.ready_since_s = None;
             }
@@ -436,7 +469,22 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         let phys = fauna.config().founder(f);
         let b = &budgets[f.index()];
         let bodies = roster.lineages[f.index()].group_bodies;
-        let read = if let Some(t) = phys.nest {
+        let flower_nest = phys.nest.filter(|_| f != Founder::Skewgaze && phys.active_hunter().is_none());
+        let read = if f == Founder::Rimling {
+            Readiness {
+                supply: cfg.rimling_take_share * pyramid::all_leaf(&production.foliage, production.vine_foliage, flora.config()),
+                need: pyramid::rimling_leaf_need(bodies, clocks.bio_year_s / clocks.day_s, &cfg),
+            }
+        } else if f == Founder::Skewgaze {
+            Readiness {
+                supply: if rimlings_present && production.rimling_heads > 0.0 {
+                    cfg.hunter_take_share * production.rimling_organic
+                } else {
+                    0.0
+                },
+                need: pyramid::skewgaze_pair_need(fauna.config(), clocks.bio_year_s),
+            }
+        } else if let Some(t) = flower_nest {
             // BELLWING-LIFE: a nesting lineage reads free flower patches, not nectar (nectar is
             // over a thousand times what a patch's female drinks). BELLWING-LIFE-FIX: ready when
             // the flowers hold one free patch (a pair can settle); it arrives as pairs for its
@@ -473,22 +521,29 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
             ];
             plant_eater_readiness(phys, b, bodies, cfg.plant_take_share, &foods)
         } else {
+            // A seed eater that also takes the odd bellwing (the seedporter) stays on plant
+            // readiness above: the skewgaze is the one hunter routed ahead of its fruit.
             let prey: Vec<(f64, Budget)> =
                 prey_of(fauna.config(), f).into_iter().map(|q| (adults[q.index()] as f64, budgets[q.index()])).collect();
             hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         };
+        let ready = read.ready() && (f != Founder::Skewgaze
+            || cubarium_voxel_fauna::skewgaze::arrival_site(fauna, world, flora).is_some());
         let r = &mut roster.lineages[f.index()];
         r.checked_s = Some(now);
         r.supply_kg_yr = read.supply;
         r.need_kg_yr = read.need;
         r.checks += 1;
-        if read.ready() {
+        if ready {
             r.ready_checks += 1;
             let since = *r.ready_since_s.get_or_insert(now);
             if now - since >= cfg.sustain_days * clocks.day_s - 1e-6 {
-                let units = match phys.nest {
-                    Some(t) => 2 * cubarium_voxel_fauna::nesting::arriving_pairs(read.supply as usize, t.arrival_share, r.ceiling),
-                    None => arriving_units(read, r.group, r.ceiling, cfg.fill),
+                let units = if f == Founder::Skewgaze {
+                    2
+                } else if let Some(t) = flower_nest {
+                    2 * cubarium_voxel_fauna::nesting::arriving_pairs(read.supply as usize, t.arrival_share, r.ceiling)
+                } else {
+                    arriving_units(read, r.group, r.ceiling, cfg.fill)
                 };
                 arriving.push((f, units));
             }
@@ -503,7 +558,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         let births_before = fauna.view().ledger.births;
         let placed = crate::habitat::arrive(world, flora, fauna, f, units);
         // A nesting lineage arrives as pairs: its bodies female and male in turn, in id order.
-        if fauna.config().founder(f).nest.is_some() {
+        if f != Founder::Skewgaze && fauna.config().founder(f).nest.is_some() && fauna.config().founder(f).active_hunter().is_none() {
             let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
             for (k, id) in ids.into_iter().enumerate() {
                 fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
@@ -518,7 +573,7 @@ pub fn check(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> Checked {
         r.state = ArrivalState::Arrived;
         r.arrived_s = Some(now);
         r.arrived_bodies = placed;
-        r.arrived_units = units;
+        r.arrived_units = if f == Founder::Rimling { placed } else { units };
         out.arrived.push((f, placed));
     }
     out

@@ -2112,8 +2112,9 @@ pub fn arrival_group_of(founder: Founder) -> usize {
         Founder::Blind | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 4,
         Founder::Lanternjaw => 2,
         Founder::Chorister => 1,
-        // RS-SEAMS: neither new lineage arrives yet (the arrival package sets theirs).
-        Founder::Loftstrider | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => 0,
+        Founder::Rimling => 200,
+        Founder::Skewgaze => 2,
+        Founder::Loftstrider | Founder::Colony | Founder::Colonist => 0,
     }
 }
 
@@ -3549,7 +3550,7 @@ impl FounderPhysiology {
                     active_window: crate::ActiveWindow::default(),
                     founding: Founding::Pods,
                     founding_site: FoundingSite::AtFood,
-                    founding_count: 0,
+                    founding_count: arrival_group_of(founder),
                     // Its eggs lie in the soil ([`crate::rimling_eggs`]), never laid by a body.
                     egg_site: EggSite::Litter,
                     // RS-RIMLING: its young on any leafy plant ([`crate::larva::Larva::RIMLING`]).
@@ -3602,7 +3603,8 @@ impl FounderPhysiology {
                     active_window: crate::ActiveWindow::default(),
                     founding: Founding::Bodies,
                     founding_site: FoundingSite::NearNectar,
-                    founding_count: 0,
+                    founding_per_world: true,
+                    founding_count: arrival_group_of(founder),
                     // Unread: it never lays by the animal rule.
                     egg_site: EggSite::Litter,
                     larva: None,
