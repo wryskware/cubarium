@@ -499,6 +499,7 @@ impl MeadowGrid {
                 self.rows.push(r);
             }
             self.made += instances.len() as u64;
+            dirty.instances.clear();
         } else {
             let mut redo = std::mem::take(&mut dirty.instances);
             if !dirty.models.is_empty() {
