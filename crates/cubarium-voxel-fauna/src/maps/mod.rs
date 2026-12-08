@@ -138,7 +138,7 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
     let _ = (row, same);
 }
 
-/// Only the water map holds facts from earlier ticks.
+/// Only the snail's water map preserves its scheduled reads across a save.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Maps {
     #[serde(skip)]

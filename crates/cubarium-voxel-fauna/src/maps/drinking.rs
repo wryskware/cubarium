@@ -406,7 +406,9 @@ impl FaunaCore {
         let entry = self.maps.drinking.fields[founder.index()].as_ref()?;
         entry.pending.is_none().then_some(&entry.field)
     }
-    /// Warm from the same frozen roster and world the controllers read.
+    /// Warm from the frozen roster and world the controllers read. In copied overlap,
+    /// warm on the authoritative world just before lending its water to the read copy,
+    /// whose journal gets a fresh identity at every lend.
     pub fn warm_drinking_fields(
         &mut self, animals: &[crate::Animal], view: &VoxelView<'_>, requested: &[Founder],
         protected: &FxHashSet<WaterCell>,
