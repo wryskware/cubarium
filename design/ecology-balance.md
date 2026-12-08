@@ -157,9 +157,8 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 
 - What a grown Veilhound pup does when the pack is full, and packs fighting over territory when Veilhounds are
   too many: `design/veilhound.md`.
-- Bellwings are few, like hummingbirds: `design/direction.md`, "Bellwings are few, like hummingbirds, not a swarm
-  of flies" (to move to `design/fauna.md`).
-- The lanternjaw's place in the web, its lure, and the new bird eating hostless lanternjaw young:
-  `design/direction.md`, "Pest review, first answers" (to move to `design/fauna.md`).
+- Bellwings are few, like hummingbirds: `design/fauna.md`, "The bellwing".
+- The lanternjaw's place in the web, its lure, and the new bird eating hostless lanternjaw young: `design/fauna.md`,
+  "The lanternjaw's place in the web".
 - The Core's dry and wet seasons over the game: `design/direction.md`, "Showing a year pass" (to move to
   `design/weather-and-year.md`).
