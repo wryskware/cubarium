@@ -35,10 +35,18 @@ transport_backoff_max_s = 900 # the longest such wait
 fetch_workers = 3           # output mirrors (rsync home) in flight at once, all hosts together
 stopped_fetch_tries = 3     # a cancelled remote task's failed final fetches before it finishes without
                             # its output (LAB-SCHED: a caller that deleted the folder held jobs in `aborting` 5 h)
+# A task a VRAM watchdog stopped, outside any timing job, goes back to pending by itself and may take any
+# open card (LAB-REQUEUE, Wrysk 2026-12-07); after this many such requeues of one task it fails as before
+# and `lab revive` runs it again by hand. 0 turns the automatic requeue off.
+watchdog_requeues = 2
 # Wait alarm (labkit/stuck.py, LAB-SCHED 2026-12-07): a task eligible to run that has waited past each
 # of these minutes raises one `stuck` event (timing tasks only those of 120 and above); at the first,
 # labd widens what it safely can (a named card to any card, a host pin when another host has room).
 stuck_after_min = [30, 120, 360]
+# Timing wait (LAB-TIMING-GATE, Wrysk 2026-12-07): `lab submit` refuses a whole-machine timing (a timing or
+# same-host job, or a task asking every thread of the host it names) when every host it may run on is held by
+# running jobs for more than this many hours, and says how long; wait = "allow" in the spec accepts the wait.
+timing_wait_max_h = 1
 # kind_paths = ["~/lab-kinds"]   # extra kind plugin dirs (also $LAB_KIND_PATH)
 
 [build]

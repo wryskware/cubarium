@@ -542,3 +542,16 @@ fruit tugs loose, drifts a few metres and sows itself where it lands. Not for th
 From the orders thread (`design/colony-orders-brainstorm-2026-10-22.md`). Orders start with priority dots: more dots
 and colonists accept more risk and hunger to do the job. Later, the AI can back an order with a real reward (an
 extra ration, a rest day, first pick of the meat), so an urgent order costs stock. This needs an economy behind it.
+
+## 27. Open items carried from closed session ledgers (2026-12-07)
+Five session ledgers untouched since October were deleted on 2026-12-07. Everything else in them was shipped,
+recorded in `design/direction.md` or a design doc, or superseded. These were recorded nowhere else:
+- **Colony temperament** (larva colony): Wrysk's call, not yet asked (ledger, about 2026-10-19). The code uses
+  an inert temperament table.
+- **Colony visibility**: Wrysk, 2026-10-20: "i actually like all of those ideas combined"; nest: "try A" (a resin
+  bead cluster); render: "lower priority … finish all the renderer rewriting before working on this, especially
+  cuz the particle effects". Not built. Handoff: `design/handoffs/colony-visibility-2026-10-20.md`.
+- **Vine wet-cliff mechanism** (Wrysk, "after colony Q4"): rock faces dry by evaporation and/or new vine faces
+  need a wet wall. Open in `design/groundcover-field-plan-2026-10-18.md` ("Open for Wrysk").
+- **Agent questions never put to Wrysk:** a night-woken seedporter finishes its meal before sleeping; the small
+  feeders' front dip (a look question); the "ripe" accent following nut fullness (built as "keep").

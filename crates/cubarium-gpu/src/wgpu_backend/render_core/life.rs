@@ -1774,7 +1774,7 @@ impl Life {
         mut tiles: Option<&mut super::layer_b::FigureTiles>,
         models: &[figures::FigureVoxel],
     ) -> [super::layer_b::Need; 2] {
-        let mut covers = [super::layer_b::Cover::new(size), super::layer_b::Cover::new(size)];
+        let mut covers = [super::layer_b::Cover::layer(size), super::layer_b::Cover::layer(size)];
         for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
             if full {
                 cover.full();
@@ -1812,6 +1812,9 @@ impl Life {
         if let Some(f) = fine {
             for (cover, b) in covers.iter_mut().zip([false, true]) {
                 for &(c, r) in f.spheres(b) {
+                    if cover.is_full() {
+                        break;
+                    }
                     cover.sphere(view, c, r + if b { FIGURE_CULL_MARGIN } else { 0.0 });
                 }
             }

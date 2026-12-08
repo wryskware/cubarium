@@ -97,7 +97,7 @@ class NamedLaneTests(guard.GuardCase):
         self.now[0] += .1
         self.d.gpu.tick()
         self.assertEqual(self.kills(), [("kill", ["u-display-t"], 10.0)])
-        self.assertEqual(self.state("display", "t"), "failed")
+        self.assertEqual(self.state("display", "t"), "pending")   # LAB-REQUEUE: requeued by itself
         self.assertIn("below 1.5 GiB", self.row("display", "t")["reason"])
         self.assertEqual(self.state("compute", "t"), "running")
         self.assertFalse(self.d.gpu.holds())  # reserve can recover without a fault resume
@@ -212,7 +212,7 @@ class NamedLaneTests(guard.GuardCase):
         self.assertIn("below 1.5 GiB", json.loads((lab / "gpu-failure.json").read_text())["reason"])
         self.assertFalse((lab / "rc.json").exists())
         self.d.poll_tasks(force=True)
-        self.assertEqual(self.state("display", "t"), "failed")
+        self.assertEqual(self.state("display", "t"), "pending")   # LAB-REQUEUE: requeued by itself
         self.assertIn("below 1.5 GiB", self.row("display", "t")["reason"])
         self.assertEqual(self.state("compute", "t"), "running")
 

@@ -15,15 +15,26 @@ mapfile -t files < <(find "$dir" -maxdepth 1 -name '*.md' -mtime "-$days" -print
 # for pruning, and nothing past HARD lines is printed.
 soft="${LEDGER_SOFT_LINES:-60}"
 hard="${LEDGER_HARD_LINES:-80}"
+# Bytes are capped too: the line budget was dodged with lines thousands of characters long (one
+# ledger reached 33 KB in 57 lines). Over SOFT bytes is flagged; nothing past HARD bytes is printed.
+soft_b="${LEDGER_SOFT_BYTES:-6000}"
+hard_b="${LEDGER_HARD_BYTES:-7000}"
 echo "WORKING LEDGERS (.claude/ledgers/): current notes for this work area. Read the one for your"
 echo "topic before acting. On every update, delete what is done: merged branches, answered"
-echo "questions, finished jobs, superseded facts. State now, not history; at most $soft lines each."
+echo "questions, finished jobs, superseded facts. State now, not history; at most $soft lines and $soft_b bytes each, lines under 160 characters."
 echo "Decided-but-unshipped items come first and must not be parked."
 for f in "${files[@]}"; do
   n=$(wc -l < "$f")
   echo
   echo "===== $(basename "$f") (updated $(date -r "$f" '+%Y-%m-%d %H:%M'), $n lines) ====="
-  head -n "$hard" "$f"
+  bytes=$(wc -c < "$f")
+  head -n "$hard" "$f" | head -c "$hard_b"
+  if [ "$bytes" -gt "$hard_b" ]; then
+    echo
+    echo "[... cut at $hard_b of $bytes bytes. PRUNE THIS LEDGER NOW: it is over the byte limit.]"
+  elif [ "$bytes" -gt "$soft_b" ]; then
+    echo "[PRUNE THIS LEDGER: $bytes bytes is over the $soft_b-byte budget.]"
+  fi
   if [ "$n" -gt "$hard" ]; then
     echo "[... $((n - hard)) lines cut. PRUNE THIS LEDGER NOW: it is over the $hard-line limit.]"
   elif [ "$n" -gt "$soft" ]; then

@@ -22,3 +22,6 @@ timing = ["target/release/examples/my_probe", "measure", "{out}"]
 timing_max_min = 15
 est_h = 0.5
 done_marker = "DONE"
+# `lab submit` refuses a timing whose host is held by running jobs for more than [lab] timing_wait_max_h (1 h)
+# and says how long and by what; submit later or name a free host, or accept the wait:
+# wait = "allow"
