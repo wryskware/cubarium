@@ -342,7 +342,7 @@ func unsaved() -> bool:
 	return ticket >= 0 and not operation in ["save", "load"]
 
 
-## Ask before an action drops unsaved map work (Wrysk 2026-11-30, design/direction.md "Map Editor
+## Ask before an action drops unsaved map work (Wrysk 2026-11-30, design/ui/design-language.md, "Layout notes": "Map Editor
 ## unsaved-changes prompt"), in the app Quit prompt's words and dialog (main.gd request_quit).
 ## True when the action must not run now: the question is asked and confirming runs `action`, or
 ## a question is already open (one at a time, never stacked). False when nothing is unsaved, or
