@@ -1070,10 +1070,13 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
     };
     // The sky's light: the hemisphere's mean colour as drawn (the base gradient, the day sky
     // over it as much as it shows), the sun's light the air scattered, and the lever by day.
+    // At night `[light] night_ambient` scales it as it scales today's ambient, relative to its
+    // default (so the default night is unchanged and 0 leaves no sky light at night).
     let real_sky = {
         let base = lerp3(sky, sky_horizon, 0.5);
         let day_mean = [0, 1, 2].map(|i| (day_sky[0][i] + day_sky[1][i] + day_sky[2][i]) / 3.0);
-        real_light::sky_light(real, lerp3(base, day_mean, day), lost, winter * dl)
+        let light = real_light::sky_light(real, lerp3(base, day_mean, day), lost, winter * dl);
+        scale3(light, lerp(p.night.ambient.max(0.0) / NIGHT_AMBIENT, 1.0, dl))
     };
     let open = p.ambient_gain.max(0.0)
         * luma([0, 1, 2].map(|i| real_sky[i] + real_sun[i] * sun[1].max(0.0)));
