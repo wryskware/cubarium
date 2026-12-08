@@ -894,7 +894,7 @@ class Daemon:
             return None
         job_spec = json.loads(job["spec"] or "{}")
         task = Task.from_dict(json.loads(row["spec"]))
-        if in_timing_job(task, job_spec):
+        if in_timing_job(task, job_spec) or same_host(task, job_spec):   # a same_host job is a comparison too
             return None
         cap = int(self.inv.get("watchdog_requeues", WATCHDOG_REQUEUES))
         count = int((task.meta.get("watchdog_requeue") or {}).get("count", 0))
