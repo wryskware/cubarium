@@ -914,8 +914,9 @@ pub enum CordShapeConfig {
 /// night_ambient = 0.34 # the ambient light at night, a share of the day's (0: none)
 /// # REAL-LIGHT (2026-12-07): "lean" is today's light; "real" lights each surface's own colour by
 /// # the sun (its colour from its height, times N·L), the sky and the emitters, then an exposure
-/// # and a tone curve. Interim numbers: Wrysk picks from pictures.
-/// model = "lean"       # "lean" (today's) or "real"
+/// # and a tone curve. Interim numbers: Wrysk picks from pictures. Real is the default (Wrysk,
+/// # 2026-12-08: "switch it on and dont compensate night brightness yet").
+/// model = "real"       # "real" or "lean" (the old light)
 /// real_sun_colour = [255, 246, 236] # real: the sun's colour before the air, sRGB 0-255 (near-white: the palette as painted at noon)
 /// real_sun = 1.0       # real: the sun's light overhead before the air (the moon's: night_direct of it)
 /// real_sky = 0.6       # real: the sky's soft light, the sky's colour as drawn times this
@@ -1515,7 +1516,7 @@ impl Default for LightConfig {
             night_direct: cubarium_gpu::weather::MOON,
             night_direct_colour: None,
             night_ambient: cubarium_gpu::weather::NIGHT_AMBIENT,
-            model: LightModelConfig::Lean,
+            model: LightModelConfig::Real,
             real_sun_colour: [255, 246, 236],
             real_sun: real.real_sun,
             real_sky: real.real_sky,
@@ -1558,8 +1559,8 @@ impl Default for LightConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LightModelConfig {
-    #[default]
     Lean,
+    #[default]
     Real,
 }
 

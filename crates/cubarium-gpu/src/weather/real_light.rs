@@ -21,10 +21,10 @@
 pub enum LightModel {
     /// Today's light: a sunlit texel leans toward a fixed colour (`[light] sun_tint`), no N·L
     /// on the light, no exposure or tone step.
-    #[default]
     Lean,
     /// REAL-LIGHT: albedo times (sun · N·L · shadow + sky · AO) plus the emitters' light, the
-    /// sun's colour from its height, an exposure and a tone curve.
+    /// sun's colour from its height, an exposure and a tone curve. The default (Wrysk, 2026-12-08).
+    #[default]
     Real,
 }
 
@@ -88,7 +88,7 @@ pub struct RealLight {
 impl Default for RealLight {
     fn default() -> RealLight {
         RealLight {
-            model: LightModel::Lean,
+            model: LightModel::Real,
             // Near-white, a little warm: the palette shows as painted at midday (round 2).
             sun_colour: crate::palette::srgb_linear(0xFF_F6_EC),
             air: [0.2, 0.45, 0.8],
