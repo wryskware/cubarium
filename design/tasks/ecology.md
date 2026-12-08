@@ -2,6 +2,11 @@
 Flora, fauna and the balance of the living world. Format and rules: design/tasks/README.md.
 
 ## Decided, not shipped
+- Siphonreed rootstock, for the lake that falls in the dry season, in the first demo: a rootstock that survives
+  dry mud and deep water, shoots that die back and come up where the water is right, runners that lay rootstock
+  across the bed. Then two full dry-and-wet cycles on the game's settings, counting reeds, glassfilm, snails and
+  umbrellafronds (which depend on the lowered water table). Wrysk 2026-12-08. Status: not built.
+  Detail: design/flora.md "Siphonreed"; design/lake-drawdown-plan-2026-12-08.md.
 - Stonecushion as an alien succulent folded into the rebalance "when its ready": succulent numbers, thin-soil
   gate, shore fix. Wrysk 2026-12-03. Status: built on an unmerged branch, still rare in runs; not on main.
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion"; design/flora.md "Ground cover looks".

@@ -7,8 +7,12 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   water in camp), the food store and the spear each answer part. Wrysk 2026-12-08 ("A is good"). Status: thirst
   shipped unbalanced; fruit stopping not built; no run yet shows a pack at the lake. Background: an unprepared
   colony is unhurt today, /build/scratch/DRY-CHECK/findings.md.
-- Leanings from the same answer, not decided: stagnant water once the Core's stream stops (bad water, sickness);
-  the lake falling far more in the dry season, with shore plants and the algal film able to live through it.
+- The lake falls in the dry season, in the first demo ("we arent in a rush for the demo. looking good is
+  important for the marketing goal"): about 0.6 m in the first one (the lake at 58 % of its area), further in
+  later ones toward a metre; back in about two game days, in step with the restarting stream; later a little
+  less each cycle until the Core is repaired. Wrysk 2026-12-08. Status: planned, not built.
+  Detail: design/lake-drawdown-plan-2026-12-08.md; design/water.md "The water cycle".
+- A leaning from the same answer, not decided: stagnant water once the Core's stream stops (bad water, sickness).
 - A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
   orders since 79b472d7a; the app has no control for them): one crafting panel for every crafting building,
   each with its own recipes; an order is either "make N" or "keep N in the store" (both, Wrysk 2026-12-08).
