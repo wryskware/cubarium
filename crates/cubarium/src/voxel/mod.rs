@@ -457,6 +457,7 @@ impl BuiltConfig {
             door: pick(&present::DOOR_LOOK_SRGB, self.door),
             door_look: self.door,
             pile: crate::present::srgb_linear(present::PILE_COVER_SRGB),
+            liner: crate::present::srgb_linear(present::LINER_FILM_SRGB),
         }
     }
 }

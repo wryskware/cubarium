@@ -35,9 +35,9 @@ pub enum BuildingKind {
     /// LATRINE: a latrine (`crate::jobs::relieve`): a colonist that needs to go stands on its
     /// origin face, and its waste goes into the soil at that face (its pit).
     Latrine,
-    /// CISTERN: an open-topped stone tank (`crate::blueprints`): a stone floor and a ring of stone
-    /// wall cells round an open interior. CISTERN-2: it has no store; its water is the world's
-    /// free water inside its walls ([`crate::cisterns`]), at most the interior's volume. Colonists
+    /// CISTERN: the water store (`crate::blueprints`). CISTERN-3: a lined pit in the ground under a
+    /// stone kerb and a timber lid with one open draw hatch. CISTERN-2: it has no store; its water
+    /// is the world's free water in its pit ([`crate::cisterns`]), at most its volume. Colonists
     /// fill it by fetching water ([`crate::jobs::fetch`]) and drink from it
     /// ([`crate::jobs::drink`]).
     Cistern,

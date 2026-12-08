@@ -294,6 +294,8 @@ pub const BUILT_TIMBER: u8 = 3;
 pub const BUILT_EARTH: u8 = 4;
 /// A covered dirt pile's cell's kind (DIRT-PILE): one flat cover colour, no pattern.
 pub const BUILT_PILE: u8 = 5;
+/// A cistern liner's kind (CISTERN-3): one flat film colour, no pattern.
+pub const BUILT_LINER: u8 = 6;
 pub const PART_TRUNK: u8 = 1;
 pub const PART_CROWN: u8 = 2;
 pub const PART_CROWN_HEART: u8 = 3;
@@ -761,6 +763,7 @@ impl VoxelTexel {
             6 => BUILT_TIMBER,
             7 => BUILT_EARTH,
             8 => BUILT_PILE,
+            9 => BUILT_LINER,
             m => return Self::pack_glyph(m, part, glyph, free, dry, pore, style),
         };
         if part == PART_NONE && glyph == 0 {
@@ -774,7 +777,7 @@ impl VoxelTexel {
     /// [`BUILT_EARTH`] or `0` (natural ground, or a cell with a part in it), as the shaders'
     /// `builtOf` reads it.
     pub fn built(self) -> u8 {
-        if self.0[0] & 0x1F == 2 && (BUILT_WALL..=BUILT_PILE).contains(&self.0[3]) { self.0[3] } else { 0 }
+        if self.0[0] & 0x1F == 2 && (BUILT_WALL..=BUILT_LINER).contains(&self.0[3]) { self.0[3] } else { 0 }
     }
 
     #[inline]
@@ -1217,6 +1220,9 @@ pub struct BuiltLook {
     /// **A covered dirt pile's cover colour**, linear light (DIRT-PILE placeholder: one flat
     /// colour, no pattern, until Wrysk picks its look).
     pub pile: [f32; 3],
+    /// **A cistern liner's film colour**, linear light (CISTERN-3 placeholder: one flat colour,
+    /// no pattern, until Wrysk picks its look).
+    pub liner: [f32; 3],
 }
 
 impl BuiltLook {
@@ -1228,13 +1234,15 @@ impl BuiltLook {
     /// The pattern index the pile's row carries: past the wall patterns, a flat colour.
     pub const PILE_LOOK: u32 = 3;
 
-    /// The uniform's five rows, colour and pattern index each: `wallC` (the stone wall),
-    /// `doorC`, `timberC`, `earthC`, `pileC` (the dirt pile's cover, [`BuiltLook::PILE_LOOK`]).
-    pub(crate) fn rows(&self) -> [[f32; 4]; 5] {
+    /// The uniform's six rows, colour and pattern index each: `wallC` (the stone wall),
+    /// `doorC`, `timberC`, `earthC`, `pileC` (the dirt pile's cover, [`BuiltLook::PILE_LOOK`]),
+    /// `linerC` (a cistern's liner, flat as the pile's).
+    pub(crate) fn rows(&self) -> [[f32; 4]; 6] {
         let d = self.door_look.min(Self::DOOR_LOOKS.len() as u32 - 1) as f32;
         let row = |k: usize| [self.walls[k][0], self.walls[k][1], self.walls[k][2], k as f32];
         let pile = [self.pile[0], self.pile[1], self.pile[2], Self::PILE_LOOK as f32];
-        [row(1), [self.door[0], self.door[1], self.door[2], d], row(0), row(2), pile]
+        let liner = [self.liner[0], self.liner[1], self.liner[2], Self::PILE_LOOK as f32];
+        [row(1), [self.door[0], self.door[1], self.door[2], d], row(0), row(2), pile, liner]
     }
 }
 
@@ -1758,8 +1766,8 @@ pub(crate) struct VoxelUniforms {
     /// darkening rides in `water[2]`.
     pub(crate) water_f: [f32; 4],
     /// The built cells' looks ([`BuiltLook::rows`]): `wallC`, `doorC`, `timberC`, `earthC`,
-    /// `pileC`.
-    pub(crate) built: [[f32; 4]; 5],
+    /// `pileC`, `linerC`.
+    pub(crate) built: [[f32; 4]; 6],
     /// YEAR-SUN: the sun's disc (`sunDisc`, [`crate::weather::Look::sun_disc`]); its light
     /// rides in `day_l[2]`.
     pub(crate) sun_disc: [f32; 4],

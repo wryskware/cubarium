@@ -106,6 +106,7 @@ struct VoxelScene {
     timberC: vec4<f32>,       // the timber wall's, likewise
     earthC: vec4<f32>,        // the packed-earth wall's, likewise
     pileC: vec4<f32>,         // DIRT-PILE: a covered dirt pile's cover colour; w 3: flat, no pattern
+    linerC: vec4<f32>,        // CISTERN-3: a cistern liner's film colour; w 3: flat, no pattern
     // YEAR-SUN: the sun's disc in the sky: the unit direction toward it, its angular radius
     // (radians; 0 none). Its light rides in dayL.z.
     sunDisc: vec4<f32>,
@@ -447,11 +448,12 @@ fn vineTexel(v: vec4<u32>, x: i32, y: i32, z: i32, dx: i32, dy: i32) -> vec4<f32
 
 // --- colour ---------------------------------------------------------------------------
 
-// MAT-BUILT, WALL-MATERIALS, DIRT-PILE: a built stone wall (1), door (2), timber wall (3),
-// earth wall (4) or covered dirt pile cell (5) packs as rock's material code with no part, its
-// kind in the style byte (`VoxelTexel::pack_built`); 0 for every other texel.
+// MAT-BUILT, WALL-MATERIALS, DIRT-PILE, CISTERN-3: a built stone wall (1), door (2), timber
+// wall (3), earth wall (4), covered dirt pile cell (5) or cistern liner (6) packs as rock's
+// material code with no part, its kind in the style byte (`VoxelTexel::pack_built`); 0 for
+// every other texel.
 fn builtOf(v: vec4<u32>) -> i32 {
-    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 5u);
+    return select(0, i32(v.a), (v.r & 31u) == 2u && v.a >= 1u && v.a <= 6u);
 }
 
 // A built wall kind's uniform row: its base colour and its pattern.
@@ -459,6 +461,7 @@ fn wallRow(b: i32) -> vec4<f32> {
     if (b == 3) { return u.timberC; }
     if (b == 4) { return u.earthC; }
     if (b == 5) { return u.pileC; }
+    if (b == 6) { return u.linerC; }
     return u.wallC;
 }
 

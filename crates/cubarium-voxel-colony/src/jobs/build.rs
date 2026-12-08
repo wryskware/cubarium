@@ -160,20 +160,31 @@ fn dims(f: &Frozen<'_>, body: &Animal) -> Option<(f64, f64)> {
     Some((b.footprint_radius(), b.height_m))
 }
 
-/// **CISTERN-5: a cistern's pit while its walls rise**: the cells of its inside's lowest course
-/// (over its floor, inside its ring: a body standing on the floor stands in them), from when its
-/// first course (the floor and the ring's foot) is laid until it is finished; none for any other
-/// building, a cistern still laying its first course, or a finished one. The floor is laid
-/// standing on it (`stand`); the walls rise from outside with nobody in the pit, so nobody is
-/// walled in: a body in it is in the way ([`in_the_way`]: nobody stands there to build, an idle
-/// body in it steps out, `step_off`) and holds the next course's ops ([`walls_in`]) as a body in
-/// the cell does.
+/// **CISTERN-5: a cistern's pit while it is made** (CISTERN-3: the pit under its floor face):
+/// its inside's cells, from when it is placed until it is finished; none for any other building
+/// or a finished cistern. Nobody stands in it to dig, line or cover it (every standing face is
+/// outside its footprint: `dig::stand_for`), so nobody is ever trapped in it or walled in: a body
+/// in it is in the way ([`in_the_way`]: nobody stands there to build, an idle body in it steps
+/// out, `step_off`), holds its Build ops ([`walls_in`]) as a body in the cell does, and holds the
+/// Dig ops that would deepen it under that body ([`digs_under`]).
 pub(crate) fn pit(k: &SettlementConfig, wc: &cubarium_voxel::Config, b: &Building) -> Vec<Cell> {
-    let first = b.origin[1] + 1;
-    if b.kind != crate::buildings::BuildingKind::Cistern || b.complete || b.cells.iter().any(|c| c.cell[1] == first && !c.built) {
+    if b.kind != crate::buildings::BuildingKind::Cistern || b.complete {
         return Vec::new();
     }
-    crate::blueprints::cistern_inside(k, b.origin, wc).into_iter().filter(|c| c[1] == first + 1).collect()
+    crate::blueprints::cistern_inside(k, b.origin, wc)
+}
+
+/// **CISTERN-3: whether a body stands in an unfinished cistern's pit** whose inside holds `cell`:
+/// a Dig op there waits on it, then is refused, as a Build op on a body in its cell is (the pit
+/// is never deepened under anyone).
+pub(crate) fn digs_under(cx: &CommitCx<'_>, op: &Op) -> bool {
+    let Request::Dig { cell } = op.request else { return false };
+    let wc = cx.world.config();
+    let k = cx.knobs();
+    cx.state.buildings.0.iter().filter(|b| b.kind == crate::buildings::BuildingKind::Cistern && !b.complete).any(|b| {
+        let inside = pit(k, wc, b);
+        inside.contains(&cell) && inside.iter().any(|&c| cx.bodies.occupied(c, wc.voxel_m, wc.wrap_m(), Material::Rock))
+    })
 }
 
 /// CISTERN-5: whether Build op `op`, turning its cell to `to`, raises a cistern's wall while a
@@ -207,21 +218,17 @@ fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
 /// every unfinished building's unbuilt wall and roof cells by an arrival's slack (DIG-SHELTER: a builder standing in
 /// the next cell of the course deferred that cell's op, two crews each in the other's cell
 /// were refused until both let go, and the one left idle there blocked the course).
-/// CISTERN-3: a cistern's floor is a floor: its first course's laid stones are ground to lay the
-/// rest of that course from (the middle of a wide floor is out of reach from outside the tank);
-/// its higher courses are built from outside, and nobody stays in the pit while they rise
-/// (CISTERN-5, [`pit`]).
+/// CISTERN-3: a cistern is lined, kerbed and covered from outside its footprint (`stand_for`
+/// never stands a body in one), and nobody is in its pit meanwhile (CISTERN-5, [`pit`]).
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
     use crate::buildings::BuildingKind;
     let wrap = f.world.config.wrap();
     let door = c.material == Material::Door;
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
-    let first = b.origin[1] + 1;
     let ground = |x: &SiteCell| match b.kind {
         // PLAN-LAYER: a plan building's built cell is ground, a face to build the next course from.
         BuildingKind::Plan => x.built,
-        BuildingKind::Cistern => x.built && x.cell[1] == first && c.cell[1] == first,
         _ => false,
     };
     stand_for(f, body, c.cell, Stand::Fill, &|s| {
@@ -320,12 +327,24 @@ pub(crate) fn plan_gate(f: &Frozen<'_>, held: Option<LotKey>, body: &Animal, b: 
     Some(if open { Blocked::MissingMaterials } else { Blocked::OutOfReach })
 }
 
-/// **Whether `c` is a worn cell whose own stock still fills it** in `view` (module note: a worn
-/// earth cell's soil; a dressed-stone cell's rock, were stone ever to wear): its rebuild works
-/// that cell again, so it needs one cell less and its Build op expects that material.
+/// **Whether `c` is built over what fills its place now** in `view`: a worn cell whose own stock
+/// still fills it (module note: a worn earth cell's soil; a dressed-stone cell's rock, were stone
+/// ever to wear), whose rebuild works that cell again, so it needs one cell less; or (CISTERN-3)
+/// a liner cell over natural ground (`blueprints`: the film laid on the pit's dug face). Either
+/// way its Build op expects that material, and the built cell embodies it ([`commit_build`]).
 pub(crate) fn in_place(view: &VoxelView<'_>, c: &SiteCell) -> bool {
     let here = view.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]);
-    c.worn && !c.built && here.is_solid() && c.need.is_some_and(|(k, _)| k == LotKey::Cells(here as u8))
+    if c.built || !here.is_solid() {
+        return false;
+    }
+    let worn = c.worn && c.need.is_some_and(|(k, _)| k == LotKey::Cells(here as u8));
+    worn || laid_over(c.material, here)
+}
+
+/// CISTERN-3: whether a cell of `material` is laid over a cell of `here` in place: a liner over
+/// natural ground (not bedrock, not a built cell).
+fn laid_over(material: Material, here: Material) -> bool {
+    material == Material::Liner && here.is_solid() && here != Material::Bedrock && !here.is_built()
 }
 
 /// Whether cell `c`'s place is open to build in `view`: air, or a worn earth cell's own soil.
@@ -697,6 +716,8 @@ pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> A
     cx.state.ledger.cells_built[w.now as usize] += 1;
     let Some(sc) = cx.state.buildings.get_mut(blueprint).and_then(|b| b.cell_mut(cell)) else { return amounts };
     let rammed = sc.worn && w.was.is_solid() && sc.need.is_some_and(|(k, _)| k == crate::stock::LotKey::Cells(w.was as u8));
+    // CISTERN-3: a liner laid over the ground embodies that ground cell as a rammed cell does.
+    let laid = laid_over(sc.material, w.was);
     // The cost is read while the cell still counts as worn: a rammed cell's own soil is part of it.
     let need = sc.need_now(rammed);
     sc.built = true;
@@ -713,9 +734,10 @@ pub(crate) fn commit_build(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> A
         (None, h) => (None, h),
         (Some(_), None) => (None, None),
     };
-    // The rammed cell's own soil, out of the world into its embodied spoil.
+    // The rammed cell's own soil (or the ground a liner was laid over), out of the world into
+    // its embodied stock.
     let mut embodied = embodied;
-    if rammed {
+    if rammed || laid {
         let parcels: Vec<_> = w.parcel.clone().into_iter().filter(|p| *p != cubarium_voxel_flora::DugParcel::default()).collect();
         let soil = crate::stock::Stock::Cells { material: w.was, count: 1, parcels };
         cx.state.ledger.cells_from_world[w.was as usize] += 1;

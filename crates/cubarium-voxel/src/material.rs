@@ -41,6 +41,14 @@ pub enum Material {
     /// it. Only the colony piles it; the generator never places it. Its cell's mass is the spoil
     /// parcel that went in, held as the pile's embodied stock (`cubarium_voxel_colony::pile`).
     DirtPile = 8,
+    /// **A cistern's liner** (CISTERN-3; Wrysk, 2026-12-08: "cistern is lined. we can use intial
+    /// ship supplied \"plastic film\" or \"liner\" for that"): the ground of a lined pit's floor
+    /// and walls with the ship's plastic film laid over it, so the pit's water neither seeps out
+    /// nor the ground's in. Solid to bodies, light and routes like the ground it is; its own
+    /// water rule (`[world.materials.liner]`, sealed by default: no pore water, no flow through
+    /// it); built, so plants never root on, in or against it. Only the colony lays it (over the
+    /// ground cell, which it holds as its embodied stock); the generator never places it.
+    Liner = 9,
 }
 
 /// **A cell's passage class**: what a terrain edit changes for routes and motion. The terrain
@@ -155,6 +163,9 @@ impl MaterialProps {
     /// **A covered dirt pile** (DIRT-PILE): its cover keeps rain out, so no pore space and no
     /// flow; the soil under the cover stays as dry as it went in.
     pub const DIRT_PILE: MaterialProps = MaterialProps::NONE;
+    /// **A cistern's liner** (CISTERN-3): plastic film over the pit's ground passes no water
+    /// either way, so no pore space and no flow: water stands against it as against bedrock.
+    pub const LINER: MaterialProps = MaterialProps::NONE;
 }
 
 /// `[world.materials]`: what the porous and the built materials hold and how fast they pass
@@ -177,6 +188,8 @@ pub struct Materials {
     pub earth_wall: MaterialProps,
     /// A covered dirt pile's water rule ([`MaterialProps::DIRT_PILE`], sealed).
     pub dirt_pile: MaterialProps,
+    /// A cistern liner's water rule ([`MaterialProps::LINER`], sealed).
+    pub liner: MaterialProps,
 }
 
 impl Materials {
@@ -189,6 +202,7 @@ impl Materials {
         timber_wall: MaterialProps::TIMBER_WALL,
         earth_wall: MaterialProps::EARTH_WALL,
         dirt_pile: MaterialProps::DIRT_PILE,
+        liner: MaterialProps::LINER,
     };
 
     /// One material's numbers (`Air` and `Bedrock` have none).
@@ -203,6 +217,7 @@ impl Materials {
             Material::TimberWall => &self.timber_wall,
             Material::EarthWall => &self.earth_wall,
             Material::DirtPile => &self.dirt_pile,
+            Material::Liner => &self.liner,
         }
     }
 
@@ -260,7 +275,7 @@ impl Default for Materials {
 
 impl Material {
     /// Every material, in the order of its discriminant.
-    pub const ALL: [Material; 9] = [
+    pub const ALL: [Material; 10] = [
         Material::Air,
         Material::Bedrock,
         Material::Rock,
@@ -270,6 +285,7 @@ impl Material {
         Material::TimberWall,
         Material::EarthWall,
         Material::DirtPile,
+        Material::Liner,
     ];
 
     /// The three built walls (WALL-MATERIALS): timber, dressed stone, packed earth.
@@ -290,7 +306,8 @@ impl Material {
             | Material::StoneWall
             | Material::TimberWall
             | Material::EarthWall
-            | Material::DirtPile => Passage::Solid,
+            | Material::DirtPile
+            | Material::Liner => Passage::Solid,
             Material::Door => Passage::Door,
         }
     }
@@ -310,12 +327,12 @@ impl Material {
         }
     }
 
-    /// Whether the colony builds it: a wall (of any of the three), a door, or a covered dirt
-    /// pile's cell. Plants never establish on, in or against a built cell, and the generator
-    /// never places one.
+    /// Whether the colony builds it: a wall (of any of the three), a door, a covered dirt
+    /// pile's cell or a cistern's liner. Plants never establish on, in or against a built cell,
+    /// and the generator never places one.
     #[inline]
     pub fn is_built(self) -> bool {
-        matches!(self, Material::StoneWall | Material::Door | Material::TimberWall | Material::EarthWall | Material::DirtPile)
+        matches!(self, Material::StoneWall | Material::Door | Material::TimberWall | Material::EarthWall | Material::DirtPile | Material::Liner)
     }
 
     /// Whether it is one of the three built walls (not a door).
@@ -336,6 +353,7 @@ impl Material {
             Material::TimberWall => "timber_wall",
             Material::EarthWall => "earth_wall",
             Material::DirtPile => "dirt_pile",
+            Material::Liner => "liner",
         }
     }
 
@@ -349,7 +367,7 @@ impl Material {
 mod tests {
     use super::*;
 
-    const ALL: [Material; 9] = Material::ALL;
+    const ALL: [Material; 10] = Material::ALL;
 
     /// A config written before WALL-MATERIALS names the stone wall's water rule `wall`: it
     /// still loads, into `stone_wall`.

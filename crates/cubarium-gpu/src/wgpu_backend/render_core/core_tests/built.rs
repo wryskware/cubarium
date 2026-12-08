@@ -17,7 +17,7 @@ use crate::voxel::{BuiltLook, PART_NONE};
 /// [`params`] with blue walls (all three materials) and a green door on its first pattern.
 fn built_params() -> VoxelParams {
     VoxelParams {
-        built: BuiltLook { walls: [[0.04, 0.04, 0.9]; 3], door: [0.04, 0.9, 0.04], door_look: 0, pile: [0.9, 0.04, 0.04] },
+        built: BuiltLook { walls: [[0.04, 0.04, 0.9]; 3], door: [0.04, 0.9, 0.04], door_look: 0, pile: [0.9, 0.04, 0.04], liner: [0.9, 0.9, 0.04] },
         ..params()
     }
 }

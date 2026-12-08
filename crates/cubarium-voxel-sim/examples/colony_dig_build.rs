@@ -743,7 +743,7 @@ fn queue(sim: &mut Sim, arm: &str, rng: &mut u64, caps: u32) -> Result<(u32, u32
             cells.sort_by_key(|c| c.cell);
             let list: Vec<[u32; 3]> = cells.iter().map(|c| c.cell).collect();
             let origin = *list.first().ok_or("build cost arm: no dry support cells in this world")?;
-            let bp = blueprints::Blueprint { kind: BuildingKind::Workbench, origin, cells, at: [0.0; 3] };
+            let bp = blueprints::Blueprint { kind: BuildingKind::Workbench, origin, cells, at: [0.0; 3], dig: Vec::new() };
             let b = blueprints::place(sim.fauna_mut(), bp)?;
             blueprints::grant_supply(sim.fauna_mut(), b)?;
             for cell in list {

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (813 rows)
+**`world.*`** (817 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -199,6 +199,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.materials.dirt_pile.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
 | `world.materials.dirt_pile.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores the built cell holds against gravity |
 | `world.materials.dirt_pile.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
+| `world.materials.liner.pore_capacity` | 0.0 | fraction of voxel volume | [0, 1] |  | - | placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow) | the share of a built cell that holds pore water |
+| `world.materials.liner.permeability_per_s` | 0.0 | fraction of pore capacity per s on a 0.25 m cell | [0, inf) |  | - | placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow) | how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m) |
+| `world.materials.liner.field_capacity` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow) | the share of the pores the built cell holds against gravity |
+| `world.materials.liner.wilting_point` | 0.0 | fraction of pore capacity | [0, 1] |  | - | placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow) | the share of the pores held too tightly for roots to draw (no root reaches a built cell) |
 | `world.climate.drizzle.lambda_max_per_h` | 1.5 | events per sim hour | [0, inf] | 0.5–5 log | C | tuned | ceiling of the event hazard |
 | `world.climate.drizzle.rh50` | 0.98 | RH or moisture M | [-inf, inf] | 0.7–1.3 | C | tuned | humidity at which the hazard's logistic is half |
 | `world.climate.drizzle.width` | 0.03 | RH or moisture M | (0, inf] |  | N | tuned | the logistic's width |
@@ -10165,12 +10169,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
 | `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
-| `fauna.settlement.cistern.inner_x` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x (depth - 1) cells of water) |
-| `fauna.settlement.cistern.inner_z` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along z |
-| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN: the tank's stone walls above the floor face; its stone floor is the first course, so the water stands depth - 1 cells deep |
-| `fauna.settlement.cistern.load_m3` | 0.0005 | m3 | [0, inf) |  | N | placeholder | CISTERN: water one fetch trip carries without a water carrier (a bottle from the ship's kit) |
+| `fauna.settlement.cistern.inner_x` | 3 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the lined pit's inside along x (its capacity is inner_x x inner_z x depth cells of water) |
+| `fauna.settlement.cistern.inner_z` | 3 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the lined pit's inside along z |
+| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the courses of water the lined pit holds, all below the ground face it is placed on (its liner floor lies one course lower) |
+| `fauna.settlement.cistern.load_m3` | 0.005 | m3 | [0, inf) |  | N | placeholder | CISTERN-3: water one fetch trip carries (a 5 L jug from the ship's stock) |
 | `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
-| `fauna.settlement.thirst.drink_m3_per_day` | 0.001725 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-2: what one colonist drinks in a world day, its thirst's rate (Holliday-Segar for a ~13 kg body, 1.15 l an Earth day, x 1.5 Earth days of metabolism a world day) |
+| `fauna.settlement.thirst.drink_m3_per_day` | 0.003 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-3: what one colonist drinks in a world day, its thirst's rate (Wrysk 2026-12-08: about 3 l, a working colonist in the heat) |
 | `fauna.settlement.thirst.drink_days` | 0.13 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day) |
 | `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
 | `fauna.settlement.thirst.lethal_days` | 2.0 | days of need | (0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock) |

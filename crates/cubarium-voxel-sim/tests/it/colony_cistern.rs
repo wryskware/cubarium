@@ -1,17 +1,19 @@
-//! CISTERN and CISTERN-2, the implementer's checks (Wrysk, 2026-12-07: the water store is "a big
-//! cistern", its own building, of stone, filled first by colonists hauling water; "real water in
-//! the tank yeah, and build thirst for colonists"; "store is its own thing"). Every expectation
-//! comes from the knobs each case sets, never from a shipped default:
-//! - the blueprint is a stone floor and a ring of stone wall cells round an open inside, `depth`
-//!   courses high (the floor the first); the tank holds its inside's volume of the world's own water;
+//! CISTERN, CISTERN-2 and CISTERN-3, the implementer's checks (Wrysk, 2026-12-07: the water store
+//! is "a big cistern", its own building, filled first by colonists hauling water; "real water in
+//! the tank yeah, and build thirst for colonists"; "store is its own thing"; 2026-12-08: covered,
+//! in the ground, lined, a plank lid with an open draw hatch). Every expectation comes from the
+//! knobs each case sets, never from a shipped default:
+//! - the blueprint is a pit under its floor face (`inner × depth` cells, dug, not built), a liner
+//!   floor and liner walls round it, a stone kerb round the footprint on the ground and a timber lid
+//!   over the inside but its one hatch cell; the tank holds its inside's volume of the world's water;
 //! - a fetch moves water out of the pond and pours it into the tank: the world's water is the same
 //!   water moved (no evaporation here), the tank's cells hold what was poured, every layer's books
 //!   closing every tick;
 //! - a full tank stops the fetches; an unbuilt one takes none;
-//! - the stone tank holds its water: nothing seeps out through the floor or the walls beyond the
-//!   stone's own slow crevice flow; the sun lifts it at the open-water rate over its inside;
-//! - a thirsty colonist drinks from the pond or the tank: the water leaves the world, its thirst
-//!   falls by as much, the water goes to the air, and the books close;
+//! - the lined pit holds its water: nothing seeps out; the sun lifts it at the open-water rate over
+//!   its hatch alone, and rain reaches it only through the hatch;
+//! - a thirsty colonist drinks from the pond or the tank (down to its bottom course): the water
+//!   leaves the world, its thirst falls by as much, the water goes to the air, and the books close;
 //! - one with no water in reach weakens and dies of thirst at its lethal span;
 //! - the general store takes no water: water in hand with no cistern is poured on the ground;
 //! - a save keeps the cistern and a body's thirst.
@@ -28,7 +30,9 @@ use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig, saved};
 const V: f64 = 0.25;
 const W: u32 = 48;
 const DEPTH: u32 = 16;
-const TOP: u32 = 2;
+/// The ground's top row: room under it for the pit and its liner floor.
+const TOP: u32 = 5;
+const H: u32 = 12;
 const Z: u32 = 8;
 /// The pond: columns `POND_X` across `POND_Z`, the top soil cell dug out and filled with water.
 const POND_X: std::ops::Range<u32> = 30..34;
@@ -56,7 +60,7 @@ impl Default for Tank {
 
 fn sim_with(t: Tank) -> Sim {
     let day = cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, length_min: t.day_s / 60.0, ..Default::default() };
-    let mut world = World::empty(VoxelConfig { width: W, height: 10, depth: DEPTH, voxel_m: V, day, evaporation_m_per_s: t.evaporation_m_per_s, rain_m_per_s: t.rain_m_per_s, ..VoxelConfig::default() });
+    let mut world = World::empty(VoxelConfig { width: W, height: H, depth: DEPTH, voxel_m: V, day, evaporation_m_per_s: t.evaporation_m_per_s, rain_m_per_s: t.rain_m_per_s, ..VoxelConfig::default() });
     for z in 0..DEPTH {
         for x in 0..W {
             for y in 1..=TOP {
@@ -123,10 +127,13 @@ fn origin(x: u32) -> [u32; 3] {
     [x, TOP, Z - 1]
 }
 
-/// A cistern on the floor face at column `x`, its floor and walls built into the world (as the
-/// build jobs would), complete.
+/// A cistern on the floor face at column `x`, its pit dug and its liner, kerb and lid built into
+/// the world (as the jobs would), complete.
 fn built_cistern(sim: &mut Sim, x: u32) -> u64 {
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin(x), &sim.world().view());
+    for c in &bp.dig {
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c[0]), y: c[1], z: c[2], material: Material::Air });
+    }
     for c in &bp.cells {
         sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
     }
@@ -152,37 +159,75 @@ fn thirst(sim: &Sim, id: u64) -> f64 {
     sim.fauna().animals().iter().find(|a| a.id == id).expect("alive").thirst_m3
 }
 
-/// **The blueprint** is a stone floor over the inside's footprint (the first course) and a ring
-/// one cell thick round it, `depth` courses high above the floor face, no roof, each cell costing
-/// stone; the inside, `inner × (depth − 1)` cells over the floor, is open and is the capacity.
+/// **The blueprint** (CISTERN-3) is a pit under its floor face and the cells round it: its inside,
+/// `inner × depth` cells with the top course the floor face's own, is the dig (none of it a
+/// building cell) and the capacity; the liner is its floor (one course under) and the cells beside
+/// it course by course (not the corners), laid in place over the ground at no cost; the kerb is
+/// the footprint's ring on the ground, stone; the lid covers the inside on that course, timber,
+/// all but the hatch, the front row's middle cell, which stays open.
 #[test]
-fn the_blueprint_is_a_floored_stone_ring_and_holds_its_inside_of_water() {
-    let t = Tank { inner: (3, 2), depth: 4, ..Tank::default() };
+fn the_blueprint_is_a_lined_pit_with_a_kerb_and_a_lid_but_its_hatch() {
+    let t = Tank { inner: (3, 2), depth: 3, ..Tank::default() };
     let mut sim = sim_with(t);
     let o = [4, TOP, 3];
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, o, &sim.world().view());
-    let (ox, oz) = (t.inner.0 + 2, t.inner.1 + 2);
-    let ring = ox * oz - t.inner.0 * t.inner.1;
-    assert_eq!(bp.cells.len() as u32, ring * t.depth + t.inner.0 * t.inner.1, "the ring's every course and the floor");
+    let (ix, iz, d) = (t.inner.0, t.inner.1, t.depth);
+    let (ox, oz) = (ix + 2, iz + 2);
+    let inside = colony::blueprints::cistern_inside(&sim.fauna().config().settlement, o, &sim.world().config());
+    assert_eq!(inside.len() as u32, ix * iz * d);
+    assert!(inside.iter().all(|c| c[1] <= TOP && c[1] > TOP - d), "the inside is under the floor face: {inside:?}");
+    let mut dig = bp.dig.clone();
+    dig.sort();
+    let mut want = inside.clone();
+    want.sort();
+    assert_eq!(dig, want, "the pit is the dig");
+    let hatch = [o[0] + 1 + ix / 2, TOP + 1, o[2] + 1];
+    assert_eq!(colony::blueprints::cistern_hatch(&sim.fauna().config().settlement, o, &sim.world().config()), Some(hatch));
+    let (mut liner, mut kerb, mut lid) = (0u32, 0u32, 0u32);
     for c in &bp.cells {
-        let (dx, dy, dz) = (c.cell[0] - o[0], c.cell[1] - o[1], c.cell[2] - o[2]);
-        assert!(dx < ox && dz < oz && (1..=t.depth).contains(&dy), "inside the footprint, above the floor face: {:?}", c.cell);
-        let on_ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
-        assert!(on_ring || dy == 1, "inside the ring only the floor course: {:?}", c.cell);
-        assert_eq!(c.material, Material::StoneWall);
-        assert!(matches!(c.need, Some((colony::LotKey::Cells(m), q)) if m == Material::Rock as u8 && q > 0.0), "it costs stone: {:?}", c.need);
+        assert!(!inside.contains(&c.cell), "no building cell in the pit: {:?}", c.cell);
+        assert_ne!(c.cell, hatch, "the hatch stays open");
+        let (dx, dz) = (c.cell[0] - o[0], c.cell[2] - o[2]);
+        assert!(dx < ox && dz < oz, "inside the footprint: {:?}", c.cell);
+        let ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
+        match c.material {
+            Material::Liner => {
+                liner += 1;
+                assert_eq!(c.need, None, "laid in place over the ground, at no cost");
+                let corner = (dx == 0 || dx == ox - 1) && (dz == 0 || dz == oz - 1);
+                assert!(!corner, "no liner at a corner: {:?}", c.cell);
+                let floor = c.cell[1] == TOP - d && !ring;
+                let wall = ring && c.cell[1] <= TOP && c.cell[1] > TOP - d;
+                assert!(floor || wall, "a liner cell is the pit's floor or wall: {:?}", c.cell);
+            }
+            Material::StoneWall => {
+                kerb += 1;
+                assert!(ring && c.cell[1] == TOP + 1, "the kerb is the ring on the ground: {:?}", c.cell);
+                assert!(matches!(c.need, Some((colony::LotKey::Cells(m), q)) if m == Material::Rock as u8 && q > 0.0), "stone: {:?}", c.need);
+            }
+            Material::TimberWall => {
+                lid += 1;
+                assert!(!ring && c.cell[1] == TOP + 1, "the lid covers the inside on the ground's course: {:?}", c.cell);
+                assert!(matches!(c.need, Some((colony::LotKey::Bio(colony::stock::BioFood::Wood), q)) if q > 0.0), "wood: {:?}", c.need);
+            }
+            m => panic!("a {m:?} cell in a cistern: {:?}", c.cell),
+        }
     }
-    let cells = colony::blueprints::cistern_inside(&sim.fauna().config().settlement, o, &sim.world().config());
-    assert_eq!(cells.len() as u32, t.inner.0 * t.inner.1 * (t.depth - 1));
-    assert!(cells.iter().all(|c| !bp.cells.iter().any(|b| b.cell == *c)), "the inside is open");
+    assert_eq!(liner, ix * iz + 2 * (ix + iz) * d, "the liner's floor and walls");
+    assert_eq!(kerb, ox * oz - ix * iz, "the kerb's ring");
+    assert_eq!(lid, ix * iz - 1, "the lid, but the hatch");
     let id = colony::blueprints::place(sim.fauna_mut(), bp).expect("placed");
     let w = tank(&sim);
     assert_eq!(w.building, id);
     assert!(!w.complete, "not built yet");
-    let want = f64::from(t.inner.0 * t.inner.1 * (t.depth - 1)) * V * V * V;
+    let want = f64::from(ix * iz * d) * V * V * V;
     assert!((w.capacity_m3 - want).abs() < 1e-12, "capacity {} against the inside's {want}", w.capacity_m3);
     assert_eq!(w.m3, 0.0);
-    assert_eq!(colony::state(sim.fauna()).buildings.get(id).expect("it").store, None, "a cistern has no store");
+    let state = colony::state(sim.fauna());
+    assert_eq!(state.buildings.get(id).expect("it").store, None, "a cistern has no store");
+    let digs: Vec<_> = state.designations.list.iter().filter(|d| matches!(d.kind, colony::DesignationKind::Dig { .. })).collect();
+    let builds = state.designations.list.iter().filter(|d| matches!(d.kind, colony::DesignationKind::Build { .. })).count();
+    assert!(!digs.is_empty() && builds == 0, "its pit's Dig orders open first, its Build orders once it is dug");
 }
 
 /// **A fetch moves the pond's water into the tank**: a colonist with nothing else to do walks to
@@ -225,7 +270,7 @@ fn a_fetch_moves_the_ponds_water_into_the_tank() {
 /// then no colonist fetches again; it never holds more than its capacity.
 #[test]
 fn a_tank_with_no_room_for_a_load_takes_no_more_fetches() {
-    let t = Tank { inner: (1, 1), depth: 2, load_m3: 0.004, ..Tank::default() };
+    let t = Tank { inner: (1, 1), depth: 1, load_m3: 0.004, ..Tank::default() };
     let cap = V * V * V;
     let loads = (cap / t.load_m3).floor();
     let mut sim = sim_with(t);
@@ -387,23 +432,15 @@ fn tank_world(t: Tank) -> (World, Vec<[u32; 3]>) {
     (sim.world().clone(), cells)
 }
 
-/// **The stone floor's seep, m³ a second**: dressed stone passes water at rock's crevice rate
-/// (`world.materials.stone_wall`, MAT-BUILT's interim numbers), `K × A` through the floor's
-/// `inner` area under the standing water (unit gradient into the drier soil below).
-fn floor_seep(w: &World, t: Tank) -> f64 {
-    w.view().config.materials.conductivity_m_per_s(Material::StoneWall) * f64::from(t.inner.0 * t.inner.1) * V * V
-}
-
 fn held(w: &World, cells: &[[u32; 3]]) -> f64 {
     cells.iter().map(|c| w.view().free_at(i64::from(c[0]), c[1], c[2])).sum::<f64>() * V * V * V
 }
 
-/// **The stone tank holds its water** (CPU water). A full tank on soil, no rain, no sun, stepped
-/// 6000 ticks (300 s): its inside loses only what its stone floor passes at the stone's own
-/// crevice rate ([`floor_seep`], within a hundredth): nothing through the walls, nothing over the
-/// rim; no free water stands anywhere outside it; the world's books close.
+/// **The lined pit holds its water** (CPU water). A full pit in soil, no rain, no sun, stepped
+/// 6000 ticks (300 s): its inside loses nothing (the liner is sealed); no free water stands
+/// anywhere outside it; the world's books close.
 #[test]
-fn the_stone_tank_holds_its_water() {
+fn the_lined_pit_holds_its_water() {
     let t = Tank { pond: false, thirst: false, ..Tank::default() };
     let (mut w, cells) = tank_world(t);
     let cap = held(&w, &cells);
@@ -413,11 +450,10 @@ fn the_stone_tank_holds_its_water() {
     }
     assert!(w.view().water_residual().abs() < 1e-9, "the world's books: {}", w.view().water_residual());
     let lost = cap - held(&w, &cells);
-    let seep = floor_seep(&w, t) * f64::from(n) * cubarium_voxel::DT;
-    assert!((lost - seep).abs() <= 1e-2 * seep, "the tank lost {lost} of {cap}: its floor's seep is {seep}");
+    assert!(lost.abs() <= 1e-12, "the pit lost {lost} of {cap}");
     let mut outside = 0.0;
     for x in 0..W {
-        for y in 0..10 {
+        for y in 0..H {
             for z in 0..DEPTH {
                 if !cells.contains(&[x, y, z]) {
                     outside += w.view().free_at(i64::from(x), y, z);
@@ -425,15 +461,14 @@ fn the_stone_tank_holds_its_water() {
             }
         }
     }
-    assert!(outside * V * V * V < 1e-9, "no free water outside the tank: {outside}");
-    eprintln!("the_stone_tank_holds_its_water: lost {lost:.3e} m3 of {cap} m3 in 300 s");
+    assert!(outside * V * V * V < 1e-9, "no free water outside the pit: {outside}");
 }
 
-/// **The sun lifts the tank's water at the open-water rate** (CPU water). Open budget, evaporation
-/// `e` m/s: each tick the tank loses `e × DT × cell area` from each of its inside's columns (its
-/// open surface), as any open water does, besides its floor's seep.
+/// **The sun lifts the pit's water through its hatch alone** (CPU water). Open budget, evaporation
+/// `e` m/s: each tick the pit loses `e × DT × cell area` from the hatch's one column, the only
+/// water open to the sky (the lid covers the rest), and nothing else.
 #[test]
-fn evaporation_lifts_the_tanks_water_at_the_open_water_rate() {
+fn evaporation_lifts_the_pits_water_through_its_hatch_alone() {
     let e = 1e-5;
     let t = Tank { pond: false, thirst: false, evaporation_m_per_s: e, ..Tank::default() };
     let (mut w, cells) = tank_world(t);
@@ -444,16 +479,17 @@ fn evaporation_lifts_the_tanks_water_at_the_open_water_rate() {
     }
     let lost = before - held(&w, &cells);
     let secs = f64::from(n) * cubarium_voxel::DT;
-    let want = secs * (e * V * V * f64::from(t.inner.0 * t.inner.1) + floor_seep(&w, t));
-    assert!((lost - want).abs() <= 1e-3 * want, "lost {lost} against the open surface's evaporation and the floor's seep, {want}");
+    let want = secs * e * V * V;
+    assert!((lost - want).abs() <= 1e-3 * want, "lost {lost} against the hatch's evaporation, {want}");
     assert!(w.view().water_residual().abs() < 1e-9, "the world's books: {}", w.view().water_residual());
 }
 
-/// **Rain falling into the open tank stays in it** (CPU water, open budget's prescribed rain `r`
-/// m/s, no sun): less its floor's seep, the tank gains at least the rain on its inside's columns
-/// and at most the rain on its whole footprint (the rim's run-off included).
+/// **Rain reaches the pit only through its hatch** (CPU water, open budget's prescribed rain `r`
+/// m/s, no sun): the pit gains at least the rain on the hatch's column and, with what runs off
+/// the lid into the hatch, at most the rain on the lid and the hatch (never the kerb's or the
+/// ground's beyond). Prints the share that came off the lid.
 #[test]
-fn rain_into_the_open_tank_stays_in_it() {
+fn rain_reaches_the_pit_only_through_its_hatch() {
     let r = 2e-5;
     let t = Tank { pond: false, thirst: false, rain_m_per_s: r, ..Tank::default() };
     let (mut w, cells) = tank_world(t);
@@ -466,11 +502,11 @@ fn rain_into_the_open_tank_stays_in_it() {
     for _ in 0..n {
         cubarium_voxel::water::step(&mut w, 1);
     }
-    let gained = held(&w, &cells) - before + floor_seep(&w, t) * f64::from(n) * cubarium_voxel::DT;
+    let gained = held(&w, &cells) - before;
     let per_column = f64::from(n) * r * cubarium_voxel::DT * V * V;
     let inner = f64::from(t.inner.0 * t.inner.1);
-    let outer = f64::from((t.inner.0 + 2) * (t.inner.1 + 2));
-    assert!(gained >= (1.0 - 1e-3) * inner * per_column && gained <= (1.0 + 1e-3) * outer * per_column, "gained {gained}: inside's rain {} footprint's {}", inner * per_column, outer * per_column);
+    assert!(gained >= (1.0 - 1e-3) * per_column && gained <= (1.0 + 1e-3) * inner * per_column, "gained {gained}: the hatch's rain {per_column}, the lid's and hatch's {}", inner * per_column);
+    eprintln!("rain into the covered pit: {:.2} hatch columns' worth ({} columns under the lid and hatch)", gained / per_column, inner);
     assert!(w.view().water_residual().abs() < 1e-9, "the world's books: {}", w.view().water_residual());
 }
 
@@ -500,6 +536,35 @@ fn a_thirsty_colonist_drinks_from_the_tank() {
     assert!(d >= want && d < want * (1.0 + 1e-3), "it drank its thirst (what it was short when it drank): {d} of {want}");
     assert!((before - tank(&sim).m3 - d).abs() < 1e-12, "the tank lost what it drank");
     assert!(thirst(&sim, me) < 1e-3 * want, "its thirst fell by what it drank: {}", thirst(&sim, me));
+}
+
+/// **It draws from the bottom course** (CISTERN-3: a colonist lowers its vessel through the
+/// hatch): with water only in the pit's lowest course, a thirsty colonist on the ground in front
+/// still drinks its thirst from it, and a fetcher still pours into it.
+#[test]
+fn a_thirsty_colonist_drinks_from_the_pits_bottom_course() {
+    let mut sim = sim_with(Tank { pond: false, ..Tank::default() });
+    let me = colonist(&mut sim, 12);
+    built_cistern(&mut sim, 8);
+    let bottom: Vec<[u32; 3]> = inside(&sim, 8).into_iter().filter(|c| c[1] == TOP + 1 - 3).collect();
+    for c in &bottom {
+        sim.world_mut().apply(WorldCommand::AddWater { x: i64::from(c[0]), y: c[1], z: c[2], volume_m3: 0.5 * V * V * V });
+    }
+    let want = 0.5 * 0.002;
+    sim.fauna_mut().body_mut(me).thirst_m3 = want;
+    let before = tank(&sim).m3;
+    for _ in 0..4000 {
+        sim.step();
+        closes(&sim, "every tick");
+        if colony::ledger(sim.fauna()).water_drunk_m3 > 0.0 {
+            break;
+        }
+    }
+    let d = colony::ledger(sim.fauna()).water_drunk_m3;
+    assert!(d >= want && d < want * (1.0 + 1e-3), "it drank its thirst from the bottom course: {d} of {want}");
+    assert!((before - tank(&sim).m3 - d).abs() < 1e-12, "the pit lost what it drank");
+    let p = sim.fauna().animals().iter().find(|a| a.id == me).expect("alive").pose;
+    assert!(p.y_m >= f64::from(TOP + 1) * V - 1e-9, "it drank from the ground, never down in the pit: y {}", p.y_m);
 }
 
 /// **A thirsty colonist drinks from the pond** (no tank): the pond loses what it drank, its thirst

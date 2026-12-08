@@ -526,6 +526,7 @@ pub(crate) fn rows() -> Vec<Row> {
         ("timber_wall", "placeholder (interim: rock's crevice numbers)"),
         ("earth_wall", "derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's)"),
         ("dirt_pile", "placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off)"),
+        ("liner", "placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow)"),
     ] {
         let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
             p(&format!("materials.{mat}.{field}"), unit, range, what).prov(prov)

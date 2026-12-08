@@ -7,6 +7,7 @@ mod core;
 mod cpus;
 mod door_lend;
 mod dirt_pile_water;
+mod liner_water;
 mod door_open_view;
 mod edit_log;
 mod exposed_rock_indep;

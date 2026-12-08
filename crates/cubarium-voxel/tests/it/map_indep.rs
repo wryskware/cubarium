@@ -114,9 +114,10 @@ fn code_of(m: Material) -> u8 {
         Material::TimberWall => 6,
         Material::EarthWall => 7,
         Material::DirtPile => 8,
+        Material::Liner => 9,
     }
 }
-const VARIANTS: [Material; 9] = [
+const VARIANTS: [Material; 10] = [
     Material::Air,
     Material::Bedrock,
     Material::Rock,
@@ -126,6 +127,7 @@ const VARIANTS: [Material; 9] = [
     Material::TimberWall,
     Material::EarthWall,
     Material::DirtPile,
+    Material::Liner,
 ];
 
 /// A material per coordinate whose value changes differently along each axis, so any swap of
@@ -295,7 +297,7 @@ fn damaged_maps_are_named_refusals_and_loading_never_touches_the_directory() {
         }), &["terrain.bin"], true),
         ("terrain.bin garbage", Box::new(|d: &Path| fs::write(d.join("terrain.bin"), [0xAB; 64]).unwrap()), &["terrain.bin"], true),
         ("one cell short, digests consistent", Box::new(move |d: &Path| reblob(d, &cc, &short)), &["terrain.bin", "size"], true),
-        ("unknown material code, digests consistent", Box::new(move |d: &Path| reblob(d, &cc2, &unknown)), &["material", "9"], true),
+        ("unknown material code, digests consistent", Box::new(move |d: &Path| reblob(d, &cc2, &unknown)), &["material", "10"], true),
         ("wrong terrain.bin digest", edit(|v| v["terrain_bin_digest"] = hex(&Sha256::digest(b"other")).into()), &["digest"], false),
         ("wrong terrain digest", edit(|v| v["terrain_digest"] = hex(&Sha256::digest(b"other")).into()), &["digest"], false),
         ("unknown capability beside the known one", edit(|v| v["required_capabilities"] = serde_json::json!(["zstd-u8-v1", "water-source-v9"])), &["water-source-v9"], false),
