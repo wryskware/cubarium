@@ -144,15 +144,10 @@ command sets no `SLOT_GPU`. Never set `MESA_VK_DEVICE_SELECT` yourself.
 
 ## Lean orchestration
 
-Wrysk: tokens are getting tighter; cut the parallel overhead of agents getting
-up to context. "If things are slow, I'll ask for more agents explicitly."
-
-- **Fresh workers from a handoff, never resumed** (superseded 2026-10-26; the
-  2026-09-17 rule was persistent workers resumed by message). Wrysk: "we dont
+- **Fresh workers from a handoff, never resumed.** Wrysk, 2026-10-26: "we dont
   want to waste cold cache reads resuming long context workers. almost no reason
   to every do that instead of a proper handoff". A finished worker's handback is
   the compaction; the next package goes to a fresh worker briefed from it.
-  Parallel workers on the same crate only when Wrysk asks.
 - **Briefs by pointer.** A brief names the review item or design section and states the decisions made; it
   does not restate them. Shared worker rules: `/build/cubarium-tools/brief-wave-common.md`.
 - **Returns capped at about 40 lines**: commits, the numbers that changed a decision, defects with evidence.
