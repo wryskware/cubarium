@@ -1,5 +1,5 @@
 //! **REMAINS-MODEL: a dead body is drawn as its lineage's own model, lying on its side**
-//! (`design/direction.md`, "Dead bodies are drawn as the animal's own model", 2026-12-03:
+//! (`design/art-direction/standing-picks.md`, "Dead bodies", 2026-12-03:
 //! "draw the dead animal as its own model lying on its side, apply this fade to it, and drop
 //! the white cube so the fade runs to the end" — "yah do your suggestion").
 //!

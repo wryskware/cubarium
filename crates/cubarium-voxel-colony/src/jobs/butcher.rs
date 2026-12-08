@@ -1,7 +1,7 @@
 //! **Butcher** (J-WOOD-MEAT; colony P1 §2.3.5, §7.6): a `Butcher` op on a dead body → meat
 //! loads, carried to a store.
 //!
-//! REMAINS (`design/direction.md`, "A dead body stays a body"): a death leaves the body as its
+//! REMAINS (`design/fauna.md`, "Dead bodies"): a death leaves the body as its
 //! remains record on the animal layer, holding its matter. A [`DesignationKind::Butcher`] names
 //! that record by id and is a claim on **taking from it**, never ownership of the carcass:
 //! scavengers eat from it meanwhile, a Veilhound may drag it, it rots. Wildlife eats first, in

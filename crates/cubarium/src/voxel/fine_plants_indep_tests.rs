@@ -1,5 +1,5 @@
 //! FINE-PLANTS-TESTS (independent pass): the fine plants checked against the owner's
-//! requirements (design/direction.md, "More plants on fine models with levels of detail", and
+//! requirements (design/art-direction/standing-picks.md, "Plants on fine models", and
 //! the FINE-PLANTS briefs), not against the code's own output.
 //!
 //! - A change's model marks each voxel with exactly the states that hold it, at every level

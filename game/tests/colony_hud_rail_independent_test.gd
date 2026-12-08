@@ -483,7 +483,7 @@ func test_inspect_mode() -> void:
 
 
 func test_tool_rows() -> void:
-	# PLAN-VIEW moved Hunter's rack and Latrine into the plan view's Build tab (direction.md:
+	# PLAN-VIEW moved Hunter's rack and Latrine into the plan view's Build tab (design/colony.md, "Jobs and orders":
 	# "all building i think should be from the cyber menu. same with like placing beacons."), so
 	# the HUD's rows are Brush, Plan view, Build and Beacon; the last three open the plan view.
 	var f := await setup()

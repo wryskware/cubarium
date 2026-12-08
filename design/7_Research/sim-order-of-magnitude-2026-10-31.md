@@ -7,7 +7,7 @@ last_reviewed: 2026-10-31
 
 This is a research note for the morning discussion. It is not a decision or a plan.
 
-Wrysk asked for it (2026-10-31, `design/direction.md` "Sim speed, an order of magnitude"): "we need
+Wrysk asked for it (2026-10-31, `design/sim-speed.md`, "The speed target and the budget"): "we need
 like an order of magnitude simulation improvement, whether than maybe means finding ways to cut
 fidelity or grouping things"; "the rain causing the whole map to update concerns me". Later the
 same night: "not just code improvements, like we need an order of magnitude change, or be able
@@ -255,7 +255,7 @@ on different costs:
 
 ### What's not here, and why
 
-- **Camera LoD for ecology:** ruled out. "The camera decides drawing only" (direction.md, Scale).
+- **Camera LoD for ecology:** ruled out. "The camera decides drawing only" (`design/sim-speed.md`, "What may change for speed").
 - **A 0.25 m sim voxel:** covered by `sim-voxel-2026-10-27.md`. At 512² it mostly saves off-path
   water, and idea 1 removes rain's share of that more cheaply.
 - **More worlds in parallel for studies:** labd slots and EC2 already give throughput. The ideas
@@ -274,7 +274,7 @@ comparable.
 | 3 | tiles that sleep, or GPU water, chosen on §6's scaling arms and the target world size | the large builds; only these reach 10× headless |
 | 4 | grouping small animals | only if 1–3 fall short; ecology and look call |
 
-## 5. Wrysk's calls (2026-10-31, recorded in `design/direction.md`, Sim speed)
+## 5. Wrysk's calls (2026-10-31, recorded in `design/sim-speed.md`, "The speed target and the budget", "What may change for speed")
 
 - "yeah definitely do the shared map fix": idea 2 goes ahead, rule by rule.
 - "your plan, 1-3, then 4 sounds good": stages 1–3 (rain into the ground, shared maps, slow

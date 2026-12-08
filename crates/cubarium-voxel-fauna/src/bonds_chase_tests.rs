@@ -1,5 +1,6 @@
 //! **BONDS-CHASE: the chase starts the moment the loser breaks off, at a knob's pace** (Wrysk
-//! 2026-12-06, in `design/direction.md`: offered "the chase starts the moment the loser breaks
+//! 2026-12-06, in `design/veilhound.md`, "Meetings between packs and the chase": offered
+//! "the chase starts the moment the loser breaks
 //! off, at a speed set by a knob that starts at walking pace", "1 is fine").
 //!
 //! Expectations are worked by hand from the meeting rules on knobs set here (never a run's

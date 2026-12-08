@@ -7,6 +7,9 @@ What the player sees and clicks outside the world itself. Format and rules: desi
   variant not picked; not built. Detail: design/demo-loop-checklist-2026-12-07.md row 3.
 
 ## Planned
+- A save whose animals cannot be read loads anyway: land, water, plants and colony kept, animals re-founded from
+  a plain summary, colonists by name; no migration code. Wrysk 2026-12-08. Status: handed off, not started.
+  Detail: design/handoffs/save-refound-handoff-2026-12-08.md.
 - UI scale setting. Wrysk (noted for later, 2026-12-07). Status: not started. Detail: this entry.
 - Click naming: cover plants and ripe bloomcrowns cannot be named by click; between a load and the first frame a
   click still says sky. Status: unverified, not started. Detail: this entry.

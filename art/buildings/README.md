@@ -2,7 +2,7 @@
 
 Voxel model **candidates** for what the colony builds: store, workbench, hunter's rack,
 latrine, beacon and the designation markers (dig, fell, gather). Three designs each. None
-is picked; the look is Wrysk's (`design/direction.md`, Colony: "Buildings and designations
+is picked; the look is Wrysk's (`design/colony.md`, "Buildings and materials"; "Buildings and designations
 as models in the world").
 
 - `voxlib.py`: the frame, the parts (each part maps onto a `.cvm` palette slot and carries
@@ -39,7 +39,7 @@ To edit a design, change its function in `designs.py` (or a part's colour in `vo
 
 Round 1 picked nothing. Wrysk: "we could do higher fidelity and LoD, the way we started for the
 frondgrazers", and "we might use various models depending on material it was built with"
-(`design/direction.md`, Colony). Round 2 is the same subjects as **fine voxel models with a level
+(`design/colony.md`, "Buildings and materials"). Round 2 is the same subjects as **fine voxel models with a level
 chain**, each building in three makes (ship tech, wood, stone), plus the beacon and the marker
 families. Still candidates: none is picked, every colour and size is an option.
 

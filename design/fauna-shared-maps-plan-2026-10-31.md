@@ -5,7 +5,7 @@ last_reviewed: 2026-10-31
 
 # Shared maps for the animals' searches: a staged plan (FAUNA-MAPS)
 
-Wrysk, 2026-10-31: "yeah definitely do the shared map fix" (`design/direction.md`, Sim speed, an
+Wrysk, 2026-10-31: "yeah definitely do the shared map fix" (`design/sim-speed.md`, "What may change for speed", Sim speed, an
 order of magnitude). This is the design for idea 2 of
 `design/7_Research/sim-order-of-magnitude-2026-10-31.md`: animals read shared, slowly refreshed
 world maps instead of each searching nearby faces. It is a plan for builders, in stages. Nothing

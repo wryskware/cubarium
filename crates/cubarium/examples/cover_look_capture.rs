@@ -1597,7 +1597,7 @@ fn main() -> Result<()> {
                     core.set_fine_models(gpu, d.models)?;
                     core.set_fine_instances(d.instances, lod, None);
                     core.forget_fine_levels();
-                    // Ground cover casts no sun shadow (direction.md 700-710): the fine pass's
+                    // Ground cover casts no sun shadow (design/renderer-look.md, "Shadows and the sun"): the fine pass's
                     // casting is off while the candidates draw.
                     core.set_fine_shadows(arm.looks().any(|l| l.meadow().is_some()));
                     let rgba = settle(gpu, r, core, &view, look, size, STILL_FRAMES)?;

@@ -14,7 +14,7 @@ extends PanelContainer
 ## and resumes. The frame takes the pointer over itself only (the world gets none through it).
 ##
 ## The player sees no season and no weather: the colony has no sensed weather yet (design/
-## direction.md, "Weather and season readout, earned by the colony", 2026-12-01: "definitely
+## ui/in-play.md, 2026-12-01: "definitely
 ## cant show what season it is without them doing more research into it"). The dev panel's
 ## Full weather row (`full_weather`) adds a second line with the simulation's whole truth: the
 ## wet/dry season and how far into it, the year and its day, the rain, the air and the sky.
@@ -27,7 +27,7 @@ const NeonButtonScript := preload("res://ui/neon/neon_button.gd")
 const NeonLabelScript := preload("res://ui/neon/neon_label.gd")
 
 ## The speeds the buttons offer (multiples of real time). Interim: 1× is what the app has
-## always run at, 2× and 3× the fast-forward Wrysk planned (design/direction.md 2026-12-02:
+## always run at, 2× and 3× the fast-forward Wrysk planned (design/ecology-balance.md, "Clocks and pace", 2026-12-02:
 ## "yes there will be 2x/3x"); the session takes any speed in 1/64..64.
 const SPEEDS := [1.0, 2.0, 3.0]
 ## Seconds between reads of the clock and the weather (`status()` is read every frame).

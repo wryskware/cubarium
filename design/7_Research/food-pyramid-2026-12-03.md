@@ -3,7 +3,7 @@ design_status: exploration
 ---
 # What a world can carry at each level (2026-12-03)
 
-This note works out how many animals of each lineage the plants of a world can feed, and how many hunters those animals can feed, for three world sizes. It sets today's founding roster against those numbers. It answers Wrysk's request of 2026-12-03 in `design/direction.md` ("Balance from the food pyramid down"). It is measurement and arithmetic, not a decision.
+This note works out how many animals of each lineage the plants of a world can feed, and how many hunters those animals can feed, for three world sizes. It sets today's founding roster against those numbers. It answers Wrysk's request of 2026-12-03 in `design/ecology-balance.md`, "Principles of balance" ("Balance from the food pyramid down"). It is measurement and arithmetic, not a decision.
 
 ## Table 1. The pyramid at three world sizes (production factor 18, plants one to two hours old)
 

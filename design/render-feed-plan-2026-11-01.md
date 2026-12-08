@@ -10,7 +10,7 @@ stage 1 plan (`/home/wrysk/wryskware/cubarium/design/render-feed-1-plan-2026-11-
 its sections where they still hold. Nothing was built or run for it. "Measured" always cites a
 run; every other number is an estimate and says so.
 
-**Wrysk's direction** (2026-10-31, `/home/wrysk/wryskware/cubarium/design/direction.md`,
+**Wrysk's direction** (2026-10-31, `design/renderer-look.md`, "The renderer's architecture",
 "Renderer and app look", last bullet): the GPU-resident world fed by change lists ("yeah lets do
 it"), reached without in-between steps: "idk id say not waste effort on inbetween steps. its not
 going to take that long and im not really that worried about the look. on the past youve stalled
@@ -104,7 +104,7 @@ outline where two stands' crowns meet.
     (`/tmp/claude-1000/-home-wrysk-wryskware-cubarium/56f0ddde-1404-4e20-9b6c-1aba0e4e77ad/scratchpad/render-audit/cubarium-render-audit.html`,
     its text, and the maps in that scratchpad's `audit/` folder). Problem numbers P-nn are its
     register;
-  - `design/direction.md`, "Renderer and app look".
+  - `design/renderer-look.md`, "The renderer's architecture".
 
 New tags:
 
@@ -589,7 +589,7 @@ reset are unchanged (stage 1 §4.5).
 
 ## 6. The LED cube and Tachyon (plan item 5)
 
-**Both keep the fixed renderer** (`direction.md`, "One app renderer"). It is a different process
+**Both keep the fixed renderer** (`design/archive/direction-2026-12-08.md`, "One app renderer"). It is a different process
 and a different sink:
 - `run_voxel --sink gpu` builds a non-hosted `VoxelGpuSink` with `pack_beside`
   (`crates/cubarium/src/voxel/mod.rs:2423-2441`);

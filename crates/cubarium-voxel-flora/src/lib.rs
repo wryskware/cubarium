@@ -3005,7 +3005,7 @@ impl SpeciesConfig {
     ///   face is habitat and a lit one is not.
     /// - **The sun dries caps, not mycelium** (GLOWCAP-3, 2026-10-27, replacing GLOWCAP-2's
     ///   rule). The red dwarf's light is red-shifted with little UV (Wrysk 2026-10-26,
-    ///   `design/direction.md` Flora), so the UV-B harm GLOWCAP-2 cited for Earth's sun does
+    ///   `design/flora.md`, "Glowcap and other fungi"), so the UV-B harm GLOWCAP-2 cited for Earth's sun does
     ///   not apply; what light does is dry. The mycelium lives in the litter and soil and
     ///   takes no harm from light (`sun_mycelium_loss_per_s` 0); it dies back only when its
     ///   ground dries, through its income (`∝ μ`) falling under its upkeep. The caps are what

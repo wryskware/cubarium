@@ -60,10 +60,9 @@ pub fn prune_voxel_snapshots(dir: &Path, keep: usize) {
     };
     for p in entries.flatten().map(|e| e.path()) {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let tick = ["flora-", "fauna-"]
+        let tick = [("flora-", ".bin"), ("fauna-", ".bin"), ("animals-", ".json")]
             .iter()
-            .find_map(|k| name.strip_prefix(k))
-            .and_then(|n| n.strip_suffix(".bin"))
+            .find_map(|(k, ext)| name.strip_prefix(k).and_then(|n| n.strip_suffix(ext)))
             .and_then(|n| n.parse::<u64>().ok());
         if tick.is_some_and(|t| !kept.contains(&t)) {
             let _ = std::fs::remove_file(p);
@@ -79,6 +78,13 @@ pub fn layer_files(dir: &Path, tick: u64) -> (PathBuf, PathBuf) {
         dir.join(format!("flora-{tick}.bin")),
         dir.join(format!("fauna-{tick}.bin")),
     )
+}
+
+/// The animal summary saved beside `world-N.voxel` (`animals-N.json`,
+/// [`cubarium_voxel_sim::refound::AnimalSummary`]): read only by a load that re-founds animals
+/// this build cannot read.
+pub fn summary_file(dir: &Path, tick: u64) -> PathBuf {
+    dir.join(format!("animals-{tick}.json"))
 }
 
 /// Write `bytes` to `path` through a synced `tmp-` file and a rename: whole or absent.
@@ -106,8 +112,9 @@ pub fn write_whole(dir: &Path, path: &Path, bytes: &[u8]) -> bool {
 /// The bytes reach the disk before the rename makes them the snapshot: a
 /// `world-N.voxel` is replaced whole, and a crash mid-write leaves only a `tmp-` file
 /// nothing reads. The containing directory is not synced after rename. The plant and
-/// animal layer writes (`flora-N.bin`, `fauna-N.bin`) are attempted first; their failure
-/// does not prevent the world write. `meta.json` is attempted last if the world landed.
+/// animal layer writes (`flora-N.bin`, `fauna-N.bin`) and the animal summary
+/// (`animals-N.json`, [`summary_file`]) are attempted first; their failure does not prevent
+/// the world write. `meta.json` is attempted last if the world landed.
 ///
 /// Returns whether the world file landed.
 pub fn save_voxel_snapshot(dir: &Path, world: &World, layers: Option<(&Flora, &Fauna)>) -> bool {
@@ -119,6 +126,8 @@ pub fn save_voxel_snapshot(dir: &Path, world: &World, layers: Option<(&Flora, &F
             &flora_file,
             &cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)),
         ) && write_whole(dir, &fauna_file, &cubarium_voxel::savefile::compress(&fauna.save()));
+        let summary = cubarium_voxel_sim::refound::AnimalSummary::of(fauna).to_json();
+        let _ = write_whole(dir, &summary_file(dir, tick), &summary);
     }
     let snap_file = dir.join(format!("world-{tick}.voxel"));
     let landed = write_whole(dir, &snap_file, &cubarium_voxel::savefile::compress(&world.save()));
@@ -217,12 +226,22 @@ impl SaveMeta {
     }
 
     /// Whether this build can load the save it describes: this build's schemas, or for the
-    /// world one its converters read ([`cubarium_voxel::snapshot::READS`]).
+    /// world and the animals one its loaders read ([`cubarium_voxel::snapshot::READS`],
+    /// [`cubarium_voxel_fauna::READS`]).
     pub fn loadable(&self) -> bool {
         let now = Schemas::current();
         cubarium_voxel::snapshot::reads(self.schema.world)
             && self.schema.flora == now.flora
-            && self.schema.fauna == now.fauna
+            && cubarium_voxel_fauna::reads(self.schema.fauna)
+    }
+
+    /// Whether this build loads the save only by re-founding its animals: world and plants
+    /// readable, the animal layer a schema it does not read ([`OnAnimals::Refound`]).
+    pub fn refounds(&self) -> bool {
+        let now = Schemas::current();
+        cubarium_voxel::snapshot::reads(self.schema.world)
+            && self.schema.flora == now.flora
+            && !cubarium_voxel_fauna::reads(self.schema.fauna)
     }
 }
 
@@ -244,6 +263,10 @@ pub struct SlotInfo {
     pub loadable: bool,
     /// Why not, in words, when it is not.
     pub problem: Option<String>,
+    /// Loadable only with its animals re-founded ([`SaveMeta::refounds`]): the session's load
+    /// takes it, putting fresh animals in.
+    #[serde(default)]
+    pub refound: bool,
 }
 
 /// Every save directory directly under `root`, newest metadata first, read without
@@ -258,16 +281,18 @@ pub fn list_saves(root: &Path) -> Vec<SlotInfo> {
         let has_world = std::fs::read_dir(&dir).is_ok_and(|mut it| {
             it.any(|e| e.is_ok_and(|e| parse_voxel_tick(&e.file_name().to_string_lossy()).is_some()))
         });
-        let (meta, loadable, problem) = match read_meta(&dir) {
-            Ok(meta) if meta.loadable() => (Some(meta), has_world, (!has_world).then(|| "no world file".to_string())),
+        let no_world = || (!has_world).then(|| "no world file".to_string());
+        let (meta, loadable, problem, refound) = match read_meta(&dir) {
+            Ok(meta) if meta.loadable() => (Some(meta), has_world, no_world(), false),
+            Ok(meta) if meta.refounds() => (Some(meta), has_world, no_world(), true),
             Ok(meta) => {
                 let p = other_version(&meta.schema);
-                (Some(meta), false, Some(p))
+                (Some(meta), false, Some(p), false)
             }
-            Err(_) if has_world => (None, false, Some("no metadata (saved by an older build)".to_string())),
+            Err(_) if has_world => (None, false, Some("no metadata (saved by an older build)".to_string()), false),
             Err(_) => continue,
         };
-        out.push(SlotInfo { path: dir, name, meta, loadable, problem });
+        out.push(SlotInfo { path: dir, name, meta, loadable, problem, refound });
     }
     out.sort_by(|a, b| {
         let t = |s: &SlotInfo| s.meta.as_ref().map_or(0, |m| m.saved_unix_s);
@@ -301,8 +326,10 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::OtherVersion { layer, found, expected } => write!(
                 f,
-                "this save is from another version of Cubarium ({layer} schema {found}, this \
-                 build reads {expected}) and can't be loaded; start a fresh world"
+                "this save's {} {} made by another version of Cubarium ({layer} schema {found}; \
+                 this build reads {expected}) and can't be read; start a fresh world",
+                layer_words(layer),
+                if *layer == "world" { "were" } else { "was" },
             ),
             LoadError::Missing(why) => write!(f, "no save to load: {why}"),
             LoadError::Damaged(why) => write!(f, "the save is damaged: {why}"),
@@ -312,6 +339,25 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
+/// A saved layer in a player's words.
+fn layer_words(layer: &str) -> &str {
+    match layer {
+        "world" => "land and water",
+        "flora" => "plant layer",
+        "fauna" => "animal layer",
+        other => other,
+    }
+}
+
+/// What a load does with an animal layer this build cannot read (another schema, or a head
+/// that does not read): refuse the save as another version, or load it with the animals
+/// re-founded on a fresh layer of the given config ([`cubarium_voxel_sim::refound`]).
+#[derive(Clone, Copy)]
+pub enum OnAnimals<'a> {
+    Refuse,
+    Refound(&'a cubarium_voxel_fauna::FaunaConfig),
+}
+
 /// A save read back whole.
 pub struct LoadedSave {
     pub world: World,
@@ -319,6 +365,8 @@ pub struct LoadedSave {
     pub fauna: Fauna,
     pub dir: PathBuf,
     pub world_file: PathBuf,
+    /// What a re-founding did, when the animals were re-founded ([`OnAnimals::Refound`]).
+    pub refounded: Option<cubarium_voxel_sim::refound::Refounded>,
 }
 
 /// The schema at the front of a saved plant or animal layer: a named envelope's, or the tag of
@@ -350,13 +398,20 @@ fn newest_world(dir: &Path) -> Option<(u64, PathBuf)> {
 /// A grown-world cache entry ([`is_grown_cache`]) loads too, through the colony quicks' own
 /// reader; it is only ever read.
 pub fn load_save(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
-    load_save_metered(dir, &LoadMeter::default())
+    load_save_metered(dir, &LoadMeter::default(), OnAnimals::Refuse)
 }
 
 /// [`load_save`], telling `meter` how far it has got (LOAD-PROGRESS): the save's files are
 /// read first, in chunks, counting bytes of their total; then the terrain, the plants and
 /// the animals are decoded, each a [`RebuildStep`].
-pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<LoadedSave, LoadError> {
+///
+/// `animals` says what to do with an animal layer this build cannot read. With
+/// [`OnAnimals::Refound`] such a save loads its land, water and plants as saved and its
+/// animals re-founded ([`cubarium_voxel_sim::refound`]) from `animals-N.json`
+/// ([`summary_file`]), else `meta.json`'s counts; the report is in
+/// [`LoadedSave::refounded`]. A save whose animal layer is this build's loads the same either
+/// way and never opens `animals-N.json`. Nothing is written into `dir`.
+pub fn load_save_metered(dir: &Path, meter: &LoadMeter, animals: OnAnimals) -> std::result::Result<LoadedSave, LoadError> {
     if !dir.is_dir() {
         return Err(LoadError::Missing(format!("{} is not a save directory", dir.display())));
     }
@@ -365,13 +420,22 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
         return load_grown(dir);
     }
     let now = Schemas::current();
-    if let Ok(meta) = read_meta(dir) {
+    let refound_with = match animals {
+        OnAnimals::Refuse => None,
+        OnAnimals::Refound(config) => Some(config),
+    };
+    let meta = read_meta(dir).ok();
+    if let Some(meta) = &meta {
         for (layer, found, expected) in [
             ("world", meta.schema.world, now.world),
             ("flora", meta.schema.flora, now.flora),
             ("fauna", meta.schema.fauna, now.fauna),
         ] {
-            let read = if layer == "world" { cubarium_voxel::snapshot::reads(found) } else { found == expected };
+            let read = match layer {
+                "world" => cubarium_voxel::snapshot::reads(found),
+                "fauna" => cubarium_voxel_fauna::reads(found) || refound_with.is_some(),
+                _ => found == expected,
+            };
             if !read {
                 return Err(LoadError::OtherVersion { layer, found, expected });
             }
@@ -420,15 +484,55 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
         return Err(LoadError::OtherVersion { layer: "flora", found: t, expected: now.flora });
     }
     let fauna_bytes = expand(&fauna_file, raw_fauna)?;
-    if let Some(t) = schema_tag(&fauna_bytes).filter(|t| *t != now.fauna) {
-        return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
+    let fauna_tag = schema_tag(&fauna_bytes);
+    // Re-found any head but one this build reads (another named schema, a positional file,
+    // none); refuse another schema without the switch, as before. SAVE-103: a schema in
+    // `cubarium_voxel_fauna::READS` loads its animals as saved.
+    let refound_with = refound_with.filter(|_| !fauna_tag.is_some_and(cubarium_voxel_fauna::reads));
+    if refound_with.is_none() {
+        if let Some(t) = fauna_tag.filter(|t| !cubarium_voxel_fauna::reads(*t)) {
+            return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
+        }
     }
-    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)
+    let mut flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", flora_file.display())))?;
     meter.rebuild(RebuildStep::Animals);
+    if let Some(config) = refound_with {
+        let (fauna, report) = refound_animals(dir, tick, &world, &mut flora, &fauna_bytes, meta.as_ref(), config);
+        return Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file, refounded: Some(report) });
+    }
     let fauna = cubarium_voxel_sim::saved::decode_fauna_in_world(&fauna_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", fauna_file.display())))?;
-    Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file })
+    Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file, refounded: None })
+}
+
+/// **Re-found the animals** of the save in `dir` at `tick` on a fresh layer of `config`: the
+/// counts and places from `animals-N.json` (a missing or unreadable one, said on stderr: none),
+/// else from `meta.json`'s counts; the colony read apart from `fauna_bytes` (decompressed).
+/// The drivers are put back by the caller, as for any load. Reads only.
+fn refound_animals(
+    dir: &Path,
+    tick: u64,
+    world: &World,
+    flora: &mut Flora,
+    fauna_bytes: &[u8],
+    meta: Option<&SaveMeta>,
+    config: &cubarium_voxel_fauna::FaunaConfig,
+) -> (Fauna, cubarium_voxel_sim::refound::Refounded) {
+    use cubarium_voxel_sim::refound::{AnimalSummary, Refounding, refound};
+    let path = summary_file(dir, tick);
+    let summary = std::fs::read(&path).ok().and_then(|bytes| match AnimalSummary::from_json(&bytes) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("cubarium: {}: {e}", path.display());
+            None
+        }
+    });
+    let counts = meta.map(|m| m.animals.as_slice());
+    let plan = Refounding::read(fauna_bytes, summary, counts, world.tick());
+    let mut fauna = Fauna::new(config.clone());
+    let report = refound(world, flora, &mut fauna, plan);
+    (fauna, report)
 }
 
 /// The bytes read per [`LoadMeter::read`]: small enough that a big save's bar moves often,
@@ -489,7 +593,7 @@ fn load_grown(dir: &Path) -> std::result::Result<LoadedSave, LoadError> {
         .ok_or_else(|| LoadError::Missing(format!("no world.bin in {}", dir.display())))?;
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cubarium_voxel_sim::saved::load(dir, &[])));
     match loaded {
-        Ok(Ok(s)) => Ok(LoadedSave { world: s.world, flora: s.flora, fauna: s.fauna, dir: dir.to_path_buf(), world_file }),
+        Ok(Ok(s)) => Ok(LoadedSave { world: s.world, flora: s.flora, fauna: s.fauna, dir: dir.to_path_buf(), world_file, refounded: None }),
         Ok(Err(why)) => Err(LoadError::Damaged(why)),
         Err(_) => Err(LoadError::Damaged(format!("{}: the load panicked", dir.display()))),
     }
@@ -655,4 +759,164 @@ pub fn resume(path: &Path) -> Result<Option<Resumed>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod refound_wiring_tests {
+    //! LOAD-WIRING: the save list and the load path for a save whose animals this build
+    //! cannot read (the animal layer one schema higher), on an empty 8 x 8 x 4 world.
+    use super::*;
+    use cubarium_voxel_sim::refound::{Refounded, Source};
+    use cubarium_voxel_fauna::Founder;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(label: &str) -> Scratch {
+            let p = std::env::temp_dir().join(format!("cubarium-load-wiring-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Scratch(p)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn saved_empty(dir: &Path) -> World {
+        let world = World::empty(cubarium_voxel::Config { width: 8, height: 8, depth: 4, ..Default::default() });
+        let flora = Flora::new(cubarium_voxel_flora::FloraConfig::for_voxel_size(world.config().voxel_m));
+        let fauna = Fauna::new(Default::default());
+        std::fs::create_dir_all(dir).unwrap();
+        save_whole(dir, &world, &flora, &fauna).unwrap();
+        world
+    }
+
+    fn set_meta(dir: &Path, layer: &str, schema: u32) {
+        let path = dir.join(META_FILE);
+        let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        meta["schema"][layer] = serde_json::json!(schema);
+        std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    }
+
+    /// The fauna file and `meta.json` say one schema past this build's.
+    fn fauna_one_higher(dir: &Path, tick: u64) {
+        let (_, fauna_file) = layer_files(dir, tick);
+        let raw = std::fs::read(&fauna_file).unwrap();
+        let bytes = cubarium_voxel::savefile::decompress(&raw).unwrap().into_owned();
+        let higher = cubarium_voxel::statecodec::retag(&bytes, cubarium_voxel_fauna::SCHEMA + 1).unwrap();
+        std::fs::write(&fauna_file, cubarium_voxel::savefile::compress(&higher)).unwrap();
+        set_meta(dir, "fauna", cubarium_voxel_fauna::SCHEMA + 1);
+    }
+
+    /// Every file in `dir` with its bytes.
+    fn folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn store_save_list_marks_animals_higher_refound_and_loadable_plants_higher_refused() {
+        let s = Scratch::new("list");
+        for name in ["same", "fauna", "flora"] {
+            saved_empty(&s.0.join(name));
+        }
+        fauna_one_higher(&s.0.join("fauna"), 0);
+        set_meta(&s.0.join("flora"), "flora", cubarium_voxel_flora::snapshot::SCHEMA + 1);
+        let listed = list_saves(&s.0);
+        let slot = |n: &str| listed.iter().find(|x| x.name == n).unwrap();
+        assert!(slot("same").loadable && !slot("same").refound && slot("same").problem.is_none());
+        assert!(slot("fauna").loadable && slot("fauna").refound && slot("fauna").problem.is_none(), "{:?}", slot("fauna"));
+        assert!(!slot("flora").loadable && !slot("flora").refound && slot("flora").problem.is_some());
+        // An older listing without the field still reads.
+        let mut v = serde_json::to_value(slot("same")).unwrap();
+        v.as_object_mut().unwrap().remove("refound");
+        assert!(!serde_json::from_value::<SlotInfo>(v).unwrap().refound);
+    }
+
+    #[test]
+    fn store_snapshot_writes_the_animal_summary_and_prune_takes_it_with_its_world() {
+        let s = Scratch::new("summary");
+        saved_empty(&s.0);
+        let summary = std::fs::read(summary_file(&s.0, 0)).expect("animals-0.json written");
+        assert!(cubarium_voxel_sim::refound::AnimalSummary::from_json(&summary).is_ok());
+        for t in 1..=6u64 {
+            std::fs::write(s.0.join(format!("world-{t}.voxel")), b"w").unwrap();
+            std::fs::write(summary_file(&s.0, t), b"{}").unwrap();
+        }
+        prune_voxel_snapshots(&s.0, 5);
+        for t in 0..=6u64 {
+            assert_eq!(summary_file(&s.0, t).is_file(), t >= 2, "animals-{t}.json");
+        }
+    }
+
+    #[test]
+    fn store_load_refounds_animals_higher_only_when_asked_and_writes_nothing() {
+        let s = Scratch::new("load");
+        let world = saved_empty(&s.0);
+        fauna_one_higher(&s.0, 0);
+        let before = folder(&s.0);
+        match load_save(&s.0) {
+            Err(e @ LoadError::OtherVersion { layer: "fauna", .. }) => {
+                assert!(e.to_string().contains("animal layer"), "{e}")
+            }
+            other => panic!("refused as the animal layer: {:?}", other.err()),
+        }
+        let config = cubarium_voxel_fauna::FaunaConfig::default();
+        let loaded = load_save_metered(&s.0, &LoadMeter::default(), OnAnimals::Refound(&config)).expect("re-founds");
+        assert!(loaded.world == world);
+        let r = loaded.refounded.expect("a report");
+        assert_eq!((r.source, r.found_schema), (Source::Summary, Some(cubarium_voxel_fauna::SCHEMA + 1)));
+        // Without its summary: counts from meta.json.
+        std::fs::remove_file(summary_file(&s.0, 0)).unwrap();
+        let before_meta = folder(&s.0);
+        let r = load_save_metered(&s.0, &LoadMeter::default(), OnAnimals::Refound(&config)).unwrap().refounded.unwrap();
+        assert_eq!(r.source, Source::MetaCounts);
+        assert_eq!(folder(&s.0), before_meta, "loading wrote nothing");
+        assert_ne!(before, before_meta);
+    }
+
+    #[test]
+    fn store_load_same_schema_ignores_the_summary_and_plants_higher_refuse_with_the_switch() {
+        let s = Scratch::new("same");
+        saved_empty(&s.0);
+        std::fs::write(summary_file(&s.0, 0), b"not json").unwrap();
+        let config = cubarium_voxel_fauna::FaunaConfig::default();
+        let a = load_save_metered(&s.0, &LoadMeter::default(), OnAnimals::Refound(&config)).expect("loads");
+        assert!(a.refounded.is_none());
+        assert_eq!(a.fauna.save(), load_save(&s.0).unwrap().fauna.save());
+        set_meta(&s.0, "flora", cubarium_voxel_flora::snapshot::SCHEMA + 1);
+        match load_save_metered(&s.0, &LoadMeter::default(), OnAnimals::Refound(&config)) {
+            Err(e @ LoadError::OtherVersion { layer: "flora", .. }) => assert!(e.to_string().contains("plant layer"), "{e}"),
+            other => panic!("refused as the plants: {:?}", other.err()),
+        }
+    }
+
+    #[test]
+    fn store_load_note_names_lineages_by_player_label() {
+        let r = Refounded {
+            source: Source::MetaCounts,
+            found_schema: Some(103),
+            lineages: vec![(Founder::Blind, 80, 80, 0), (Founder::Chorister, 4, 4, 1)],
+            skipped: vec!["oldbeast".into()],
+            colonists: vec![(419, Some(1203)), (420, Some(1204)), (421, None)],
+            landed: 0,
+            colony_lost: None,
+        };
+        let note = crate::load_note(&r);
+        assert!(note.contains("80 littershredder, 4 veilhound"), "{note}");
+        assert!(!note.to_lowercase().contains("chorister"), "{note}");
+        assert!(note.contains("Colonists 419, 420 are now 1203, 1204."), "{note}");
+        assert!(note.contains("421"), "{note}");
+        assert!(note.contains("left out: oldbeast"), "{note}");
+        assert!(note.contains("counts came from its metadata"), "{note}");
+        let lost = Refounded { colony_lost: Some("x".into()), landed: 3, colonists: vec![], ..r };
+        assert!(crate::load_note(&lost).contains("lost; a landing party of 3 came down."));
+    }
 }

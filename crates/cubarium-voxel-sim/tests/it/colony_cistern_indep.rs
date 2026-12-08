@@ -1,4 +1,5 @@
-//! CISTERN-TEST: the independent pass over the cistern (Wrysk, 2026-12-07, design/direction.md,
+//! CISTERN-TEST: the independent pass over the cistern (Wrysk, 2026-12-07, design/colony.md,
+//! "Water" and "The first demo";
 //! Colony: "real water in the tank yeah, and build thirst for colonists"). The expectations come
 //! from the requirement and the books, not from the branch's output:
 //! - the water is the world's own: a fetch, a pour and a drink under the closed budget leave the

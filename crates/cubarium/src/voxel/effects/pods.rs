@@ -19,17 +19,18 @@ use cubarium_voxel_fauna::FaunaView;
 use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
-/// The swarms' drawing knobs (`[particles.rimling]`). Presentation only. **The rimling's look
-/// is not chosen** (the owner is choosing from concept pictures): the dot colour is an interim
-/// neutral grey, named as such, and the dot is the sim rimling's own size.
+/// The swarms' drawing knobs (`[particles.rimling]`). Presentation only. The dot size and colour
+/// are Wrysk's (2026-12-08: a quarter voxel; concept C's magenta, "fine for now").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RimlingDots {
     /// The swarms are drawn.
     pub on: bool,
-    /// INTERIM: the dots' colour, sRGB `0xRRGGBB` (opaque, unlit, no glow): a neutral grey
-    /// that proposes no look.
-    pub interim_srgb: u32,
+    /// The dots' colour, sRGB `0xRRGGBB` (opaque, unlit, no glow): concept C (twin-sail)'s
+    /// magenta body, Wrysk 2026-12-08 "C is fine for now". Read from `interim_srgb` too, the
+    /// key's name while the colour was an interim grey.
+    #[serde(alias = "interim_srgb")]
+    pub srgb: u32,
     /// Dots a swarm at most (one a head up to it).
     pub dots_max: u32,
     /// Dots a frame at most, all swarms together (nearest first): the swarms' own budget,
@@ -38,8 +39,9 @@ pub struct RimlingDots {
     /// World voxels from the eye within which a swarm draws all its dots; beyond, fewer in
     /// proportion (at least one).
     pub full_vox: f32,
-    /// A dot's radius, world voxels: 0.06 is half the sim rimling's 1.5 cm length at the
-    /// 12.5 cm world voxel.
+    /// A dot's radius, world voxels: 0.25 (Wrysk 2026-12-08, "a quarter voxel": the swarm
+    /// reads as a speckle crawling over the plant and a cloud lifting off it), about 6 cm
+    /// across at the 12.5 cm world voxel; the sim rimling's true size is 0.06 (1.5 cm long).
     pub dot_vox: f32,
     /// A flying swarm's dots lie in a ball of this radius, world voxels.
     pub flying_spread_vox: f32,
@@ -52,11 +54,11 @@ impl Default for RimlingDots {
     fn default() -> Self {
         RimlingDots {
             on: true,
-            interim_srgb: 0x9A9A9A,
+            srgb: 0xE00090,
             dots_max: 24,
             budget: 4096,
             full_vox: 64.0,
-            dot_vox: 0.06,
+            dot_vox: 0.25,
             flying_spread_vox: 2.0,
             settled_spread_vox: 3.0,
         }
@@ -71,7 +73,7 @@ fn linear(c: u8) -> f32 {
 impl RimlingDots {
     /// The render core's knobs.
     pub fn look(&self) -> cubarium_gpu::wgpu_backend::render_core::pod_dots::PodLook {
-        let c = self.interim_srgb;
+        let c = self.srgb;
         cubarium_gpu::wgpu_backend::render_core::pod_dots::PodLook {
             on: self.on,
             dots_max: self.dots_max,
@@ -228,10 +230,16 @@ mod tests {
         assert!((out[0].at[0] - 0.0).abs() < 1e-4 || (out[0].at[0] - 100.0).abs() < 1e-4, "{:?}", out[0].at);
     }
 
+    /// A config written while the colour was interim (`interim_srgb`) reads as the colour, and
+    /// the colour reaches the renderer in linear light: sRGB 0xFF0000 is linear red 1, and
+    /// sRGB 0x80 (128/255) is about 0.2158 linear by the sRGB curve.
     #[test]
-    fn the_interim_colour_is_a_neutral_grey() {
-        let l = RimlingDots::default().look();
+    fn the_old_colour_key_reads_and_the_colour_goes_linear() {
+        let d: RimlingDots = toml::from_str("interim_srgb = 0xFF0080").expect("the old key reads");
+        assert_eq!(d.srgb, 0xFF0080);
+        let l = d.look();
         assert!(l.on);
-        assert!(l.rgb[0] == l.rgb[1] && l.rgb[1] == l.rgb[2], "{:?}", l.rgb);
+        assert!((l.rgb[0] - 1.0).abs() < 1e-6 && l.rgb[1].abs() < 1e-6, "{:?}", l.rgb);
+        assert!((l.rgb[2] - 0.2158).abs() < 1e-3, "{:?}", l.rgb);
     }
 }

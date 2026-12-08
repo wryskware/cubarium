@@ -1,4 +1,5 @@
-//! **REAL-LIGHT** (Wrysk, 2026-12-07, "do A"; `design/direction.md`, "Sunlight becomes real
+//! **REAL-LIGHT** (Wrysk, 2026-12-07, "do A"; `design/weather-and-year.md`, "How the season shows by day",
+//! "Sunlight becomes real
 //! light"): a surface's colour is its own (the palette colour is its albedo), lit by the sun
 //! (the sun's colour times its strength times N·L times the shadow), plus the sky's soft light
 //! (the sky's colour, with the ambient occlusion), plus the emitters' light. Built behind

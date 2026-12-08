@@ -1,4 +1,5 @@
-//! **Arrival by capacity** (Wrysk, 2026-12-03, `design/direction.md` "Arrival by capacity
+//! **Arrival by capacity** (Wrysk, 2026-12-03, `design/ecology-balance.md`,
+//! "Populations and carrying capacity": "Arrival by capacity
 //! is how the roster is set"): a lineage arrives when the level below it can carry its
 //! smallest viable group; a world too small to carry a lineage does not get it.
 //!
@@ -395,6 +396,70 @@ pub fn open(
     };
 }
 
+/// **SAVE-103: admit the lineages a loaded save predates** ([`Fauna::take_added_since_save`]:
+/// a schema-103 world has no roster record for the rimling and the skewgaze). Each goes on the
+/// roster pending, with the group and ceiling the founding of this world would give it
+/// (`habitat::seed_pre_rolled_reserved`: the founding count scaled by this world's land, the
+/// skewgaze's pair, the rimling's group at most its count), so it arrives when the world can
+/// carry it, as in a new world. Nothing is admitted to a world founded with every lineage at
+/// once (its roster holds no lineage at all), nor one the config leaves off the roster or at a
+/// founding count of 0. Returns the lineages put on the roster, or why none could be when
+/// the save predates some.
+pub fn admit_added(world: &World, fauna: &mut Fauna) -> Result<Vec<Founder>, &'static str> {
+    let added = fauna.take_added_since_save();
+    let cfg = fauna.config().founding.arrival;
+    if added.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cfg.by_capacity() {
+        return Err("its config founds every lineage at once, not by arrival");
+    }
+    if !fauna.arrivals().on() {
+        return Err("it was founded with every lineage at once (its arrival roster is empty)");
+    }
+    let clocks = world.config().ecology_clocks();
+    let scale = crate::habitat::land_scale(
+        &fauna.config().founding,
+        crate::habitat::land_m2(world, &crate::habitat::support_sites(world)),
+    );
+    let mut admitted = Vec::new();
+    for f in added {
+        let phys = fauna.config().founder(f);
+        if !on_roster(phys) || fauna.arrivals().of(f).state != ArrivalState::Off {
+            continue;
+        }
+        let wanted = if phys.founding_per_world {
+            phys.founding_count
+        } else {
+            crate::habitat::scaled_count(phys.founding_count, scale)
+        };
+        let group = match f {
+            Founder::Skewgaze if wanted < 2 => continue,
+            Founder::Skewgaze => 2,
+            _ if wanted == 0 => continue,
+            _ => {
+                let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted };
+                if f == Founder::Rimling { group.min(wanted) } else { group }
+            }
+        };
+        let b = budget(f, phys, &clocks, &cfg);
+        let record = ArrivalRecord {
+            state: ArrivalState::Pending,
+            group,
+            ceiling: wanted,
+            group_bodies: group_bodies(phys, &b, group),
+            ..ArrivalRecord::default()
+        };
+        let roster = fauna.arrivals_mut();
+        roster.lineages[f.index()] = record;
+        if roster.next_check_s.is_none() {
+            roster.next_check_s = Some(now_s(world) + cfg.check_days * clocks.day_s);
+        }
+        admitted.push(f);
+    }
+    Ok(admitted)
+}
+
 /// What one check did: each lineage it brought in and the bodies placed (eggs, for an egg
 /// bank).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -557,13 +622,7 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
     for (f, units) in arriving {
         let births_before = fauna.view().ledger.births;
         let placed = crate::habitat::arrive(world, flora, fauna, f, units);
-        // A nesting lineage arrives as pairs: its bodies female and male in turn, in id order.
-        if f != Founder::Skewgaze && fauna.config().founder(f).nest.is_some() && fauna.config().founder(f).active_hunter().is_none() {
-            let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
-            for (k, id) in ids.into_iter().enumerate() {
-                fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
-            }
-        }
+        pair_nesters(fauna, f, births_before);
         // A group with nowhere to stand has not arrived: it stays pending, ready, and is
         // tried again at the next check.
         if placed == 0 {
@@ -577,4 +636,18 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
         out.arrived.push((f, placed));
     }
     out
+}
+
+/// **An arrival's follow-up**: a nesting lineage (a flower nester, not the skewgaze and not a
+/// hunter) arrives as pairs, its bodies placed since `births_before` (the id allocator before
+/// the arrival) female and male in turn, in id order. Nothing for any other lineage. The
+/// readiness check and a re-founded save ([`crate::refound`]) both call it after
+/// [`crate::habitat::arrive`].
+pub(crate) fn pair_nesters(fauna: &mut Fauna, f: Founder, births_before: u64) {
+    if f != Founder::Skewgaze && fauna.config().founder(f).nest.is_some() && fauna.config().founder(f).active_hunter().is_none() {
+        let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
+        for (k, id) in ids.into_iter().enumerate() {
+            fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
+        }
+    }
 }

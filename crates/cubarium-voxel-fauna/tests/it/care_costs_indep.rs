@@ -3,7 +3,7 @@
 //! (`fauna.founders.<f>.heal_cost`), through the public driver and the parameter registry.
 //!
 //! Every expectation is worked by hand from the rule as Wrysk's call states it (design/
-//! direction.md, "Nursing, pup-feeding and healing"): healing pays `heal_cost · body` per unit
+//! ecology-balance.md, "Meals, reserves, growth and healing"): healing pays `heal_cost · body` per unit
 //! of wound, at most `wound_heal_per_s · DT` a tick, only from the reserve above
 //! `floor · reserve_cap · body`; floor 0 heals down to an empty reserve.
 //!

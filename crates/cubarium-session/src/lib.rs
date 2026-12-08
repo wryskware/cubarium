@@ -50,6 +50,8 @@ mod watch_tests;
 mod world_save_indep_tests;
 #[cfg(test)]
 mod save_law_indep_tests;
+#[cfg(test)]
+mod session_save103_indep_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};
@@ -58,7 +60,7 @@ pub use hook::{HookClock, LoopHook};
 pub use founding::FoundingInfo;
 pub use session::{
     CandidateInfo, CandidateSource, LoopStage, LoopStages, Notice, Prepared, Session, SessionOptions, SessionStop, Status, colony_edit_value,
-    prepare_loaded, prepare_loaded_metered, prepare_new,
+    load_note, prepare_loaded, prepare_loaded_metered, prepare_new,
 };
 pub use load_meter::{LoadMeter, LoadProgress, REBUILD_STEPS, RebuildStep};
 pub use replies::{Lost, Reply};

@@ -62,9 +62,20 @@ pub fn decode_fauna(bytes: &[u8]) -> anyhow::Result<Fauna> {
     install_colony(Fauna::load(bytes)?)
 }
 
-/// Read the animal and colony layers with scent ready to sample on the loaded terrain.
+/// Read the animal and colony layers with scent ready to sample on the loaded terrain. A
+/// layer saved before a lineage existed (SAVE-103) gets it on its arrival roster here
+/// ([`crate::arrival::admit_added`]), the one load path that has the world to size it.
 pub fn decode_fauna_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
-    install_colony(Fauna::load_in_world(bytes, world)?)
+    let mut fauna = install_colony(Fauna::load_in_world(bytes, world)?)?;
+    match crate::arrival::admit_added(world, &mut fauna) {
+        Ok(admitted) if !admitted.is_empty() => {
+            let names: Vec<&str> = admitted.iter().map(|f| f.name()).collect();
+            eprintln!("cubarium voxel: an older save; {} join its arrival roster", names.join(" and "));
+        }
+        Ok(_) => {}
+        Err(why) => eprintln!("cubarium voxel: an older save; no new lineage joins its arrival roster: {why}"),
+    }
+    Ok(fauna)
 }
 
 /// SenseField belongs to the coupled schedule. Like colony state it travels in
@@ -90,9 +101,19 @@ impl cubarium_voxel_fauna::SaveExt for AmbientCues {
 }
 
 fn install_colony(mut fauna: Fauna) -> anyhow::Result<Fauna> {
-    cubarium_voxel_colony::install(&mut fauna).map_err(|e| e.context("the animal layer's colony state"))?;
-    fauna.install_save_ext(std::sync::Arc::new(AmbientCues))?;
+    install_layers(&mut fauna)?;
     Ok(fauna)
+}
+
+/// The colony layer and the ambient cues' save extension on `fauna`, as a decoded layer gets
+/// them ([`decode_fauna`]); either already there is kept. A re-founded layer
+/// ([`crate::refound`]) gets them the same way.
+pub(crate) fn install_layers(fauna: &mut Fauna) -> anyhow::Result<()> {
+    cubarium_voxel_colony::install(fauna).map_err(|e| e.context("the animal layer's colony state"))?;
+    if !fauna.has_save_ext("ambient_cues") {
+        fauna.install_save_ext(std::sync::Arc::new(AmbientCues))?;
+    }
+    Ok(())
 }
 
 /// Decode three layers and [`restore`] the animals' drivers.
@@ -117,8 +138,50 @@ pub fn load(dir: &Path, policy: &[Founder]) -> Result<Saved, String> {
     Ok(Saved { world, flora, fauna, minute })
 }
 
-/// Write a save directory: the three layers and the minute, into `DIR.partial` first and
-/// renamed over `DIR`, so a run cut off mid-write never leaves half a save.
+/// **The animal summary's file** in the studies' layout ([`crate::refound::AnimalSummary`]):
+/// read only when the animal layer cannot be ([`load_refounding`]).
+pub const SUMMARY_FILE: &str = "animals.json";
+
+/// **[`load`], re-founding animals this build cannot read** ([`crate::refound`]): a save whose
+/// animal layer is this build's schema loads exactly as [`load`] loads it, and the report is
+/// none. Any other animal head (another named schema, a positional file, none) loads the land,
+/// water and plants as saved and re-founds the animals on a fresh layer of `fresh` (this
+/// build's animal config) from the save's [`SUMMARY_FILE`] (a missing or unreadable one: none),
+/// the colony read apart from the old file; then [`restore`] as [`load`] does. Land or plants
+/// that do not read still refuse. Reads only; the save is not written.
+pub fn load_refounding(dir: &Path, policy: &[Founder], fresh: &cubarium_voxel_fauna::FaunaConfig) -> Result<(Saved, Option<crate::refound::Refounded>), String> {
+    use cubarium_voxel::statecodec::{Head, head};
+    let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| format!("{}: {e}", dir.join(n).display()));
+    let fauna_file = read("fauna.bin")?;
+    let fauna_bytes = cubarium_voxel::savefile::decompress(&fauna_file).map_err(|e| format!("{}/fauna.bin: {e:#}", dir.display()))?;
+    if head(&fauna_bytes) == Some(Head::Named(cubarium_voxel_fauna::SCHEMA)) {
+        return load(dir, policy).map(|saved| (saved, None));
+    }
+    let world_file = if dir.join("world.bin").is_file() { "world.bin" } else { "world.voxel" };
+    let world = World::load(&read(world_file)?).map_err(|e| format!("{}: world: {e:#}", dir.display()))?;
+    let mut flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin")?, &world)
+        .map_err(|e| format!("{}: flora: {e:#}", dir.display()))?;
+    let summary = std::fs::read(dir.join(SUMMARY_FILE)).ok().and_then(|b| match crate::refound::AnimalSummary::from_json(&b) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("{}/{SUMMARY_FILE}: {e}", dir.display());
+            None
+        }
+    });
+    let mut fauna = Fauna::new(fresh.clone());
+    let plan = crate::refound::Refounding::read(&fauna_bytes, summary, None, world.tick());
+    let report = crate::refound::refound(&world, &mut flora, &mut fauna, plan);
+    restore(&mut fauna, policy)?;
+    let minute = match std::fs::read_to_string(dir.join("minute")) {
+        Ok(text) => text.trim().parse().map_err(|e| format!("{}/minute: {e}", dir.display()))?,
+        Err(_) => world.tick() / (60 * u64::from(TICK_HZ)),
+    };
+    Ok((Saved { world, flora, fauna, minute }, Some(report)))
+}
+
+/// Write a save directory: the three layers, the minute and the animal summary
+/// ([`SUMMARY_FILE`]), into `DIR.partial` first and renamed over `DIR`, so a run cut off
+/// mid-write never leaves half a save.
 pub fn save(dir: &Path, world: &World, flora: &Flora, fauna: &Fauna, minute: u64) -> Result<(), String> {
     let mut partial = dir.as_os_str().to_owned();
     partial.push(".partial");
@@ -130,6 +193,7 @@ pub fn save(dir: &Path, world: &World, flora: &Flora, fauna: &Fauna, minute: u64
     put("flora.bin", &cubarium_voxel::savefile::compress(&cubarium_voxel_flora::snapshot::encode(flora)))?;
     put("fauna.bin", &cubarium_voxel::savefile::compress(&fauna.save()))?;
     put("minute", minute.to_string().as_bytes())?;
+    put(SUMMARY_FILE, &crate::refound::AnimalSummary::of(fauna).to_json())?;
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

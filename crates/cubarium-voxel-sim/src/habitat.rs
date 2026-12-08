@@ -1020,6 +1020,46 @@ impl Reserved {
     }
 }
 
+/// **The roster a founding opens** (arrival by capacity, [`crate::arrival::open`]): for every
+/// lineage on the roster ([`crate::arrival::on_roster`]) with a count `wanted` (the founding
+/// table at this world's land), its group in `founding_count`'s units and its state:
+/// [`ArrivalState::Arrived`] when `present` (life authored onto the map before the founding,
+/// in the same units) is above zero, else [`ArrivalState::Pending`]. The group is the
+/// lineage's `arrival_group`, else its count (the rimling's no more than its count); the
+/// skewgaze's is one pair, and it stays off the roster when its count is below two. Every
+/// other lineage is [`ArrivalState::Off`]. The founding and the re-founding of a save
+/// ([`crate::refound`]) both read it.
+///
+/// [`ArrivalState::Arrived`]: cubarium_voxel_fauna::arrival::ArrivalState::Arrived
+/// [`ArrivalState::Pending`]: cubarium_voxel_fauna::arrival::ArrivalState::Pending
+/// [`ArrivalState::Off`]: cubarium_voxel_fauna::arrival::ArrivalState::Off
+pub(crate) fn roster_groups(
+    config: &cubarium_voxel_fauna::FaunaConfig,
+    wanted: &[usize; Founder::COUNT],
+    present: &[usize; Founder::COUNT],
+) -> [(cubarium_voxel_fauna::arrival::ArrivalState, usize); Founder::COUNT] {
+    use cubarium_voxel_fauna::arrival::ArrivalState;
+    let mut roster = [(ArrivalState::Off, 0usize); Founder::COUNT];
+    for f in Founder::ALL {
+        let i = f.index();
+        let phys = config.founder(f);
+        if wanted[i] == 0 || !crate::arrival::on_roster(phys) {
+            continue;
+        }
+        let group = if f == Founder::Skewgaze {
+            if wanted[i] < 2 {
+                continue;
+            }
+            2
+        } else {
+            let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
+            if f == Founder::Rimling { group.min(wanted[i]) } else { group }
+        };
+        roster[i] = if present[i] > 0 { (ArrivalState::Arrived, group) } else { (ArrivalState::Pending, group) };
+    }
+    roster
+}
+
 pub(crate) fn seed_pre_rolled_reserved(
     world: &mut World, flora: &mut Flora, fauna: &mut Fauna, pre: &PreRoll,
     founder_counts: [usize; Founder::COUNT], reserved: &Reserved, watcher: &dyn FoundingWatch,
@@ -1048,28 +1088,12 @@ pub(crate) fn seed_pre_rolled_reserved(
     let mut roster = [(cubarium_voxel_fauna::arrival::ArrivalState::Off, 0usize); Founder::COUNT];
     let by_capacity = fauna.config().founding.arrival.by_capacity();
     if by_capacity {
+        roster = roster_groups(fauna.config(), &wanted, &present);
         for f in Founder::ALL {
             let i = f.index();
-            let phys = fauna.config().founder(f);
-            if wanted[i] == 0 || !crate::arrival::on_roster(phys) {
+            if wanted[i] == 0 || !crate::arrival::on_roster(fauna.config().founder(f)) {
                 continue;
             }
-            let group = if f == Founder::Skewgaze {
-                if wanted[i] < 2 {
-                    founder_counts[i] = 0;
-                    accept_wanted[i] = present[i];
-                    continue;
-                }
-                2
-            } else {
-                let group = if phys.arrival_group > 0 { phys.arrival_group } else { wanted[i] };
-                if f == Founder::Rimling { group.min(wanted[i]) } else { group }
-            };
-            roster[i] = if present[i] > 0 {
-                (cubarium_voxel_fauna::arrival::ArrivalState::Arrived, group)
-            } else {
-                (cubarium_voxel_fauna::arrival::ArrivalState::Pending, group)
-            };
             founder_counts[i] = 0;
             accept_wanted[i] = present[i];
         }
@@ -1479,6 +1503,7 @@ pub(crate) fn seed_pre_rolled_reserved(
             usize::MAX,
             &mut routes,
             &reserved.faces,
+            None,
         );
         // CONTRACTS (behaviour-AI §11.6): founders placed together are one family, recorded
         // as sisters of a founding mother.
@@ -1745,14 +1770,18 @@ fn place_bodies_cached(
     max_attempts: usize,
     routes: &mut FoundingRoutes<'_>,
 ) -> BodyPlacement {
-    place_bodies_reserved(world, flora, fauna, founder, stores, sites, wettest, taken, max_attempts, routes, &FxHashSet::default())
+    place_bodies_reserved(world, flora, fauna, founder, stores, sites, wettest, taken, max_attempts, routes, &FxHashSet::default(), None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Founder,
     stores: &[StartingStores], sites: &[Site], wettest: &[f64], taken: &mut TakenSites,
     max_attempts: usize, routes: &mut FoundingRoutes<'_>, reserved: &FxHashSet<Site>,
+    near: Option<&FxHashSet<Site>>,
 ) -> BodyPlacement {
+    // A re-founding's narrowed pool ([`arrive_near`]): every rule below picks only among
+    // these faces when given.
+    let near_ok = |s: &Site| near.is_none_or(|n| n.contains(s));
     let _profile = cubarium_voxel::profile::founding::span("place_bodies");
     let want = stores.len();
     let mut out = BodyPlacement::default();
@@ -1781,6 +1810,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
                     // stood here during the completed pre-roll does not strand them,
                     // and a plant on the face is precisely the food they perch at.
                     !reserved.contains(s)
+                        && near_ok(s)
                         && view.water_depth_m(i64::from(s.x), s.y, s.z) <= 0.0
                         && has_headroom(&view, i64::from(s.x), s.y, s.z, room)
                         // Its span fits on the face, with room to take off: a fifth of
@@ -1870,6 +1900,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
                 .enumerate()
                 .filter(|(i, s)| {
                     !taken.contains(s)
+                        && near_ok(s)
                         && wettest[*i] <= drown
                         && view.water_depth_m(i64::from(s.x), s.y, s.z) <= 0.0
                         && has_headroom(&view, i64::from(s.x), s.y, s.z, room)
@@ -1938,6 +1969,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
                     .enumerate()
                     .filter(|(i, s)| {
                         !taken.contains(s)
+                            && near_ok(s)
                             && wettest[*i] <= phys.drown_depth_m(&phys.adult_body())
                             && view.material_at(i64::from(s.x), s.y, s.z) == Material::Soil
                             && view.water_depth_m(i64::from(s.x), s.y, s.z) <= 0.0
@@ -2016,7 +2048,7 @@ fn place_bodies_reserved(world: &World, flora: &mut Flora, fauna: &mut Fauna, fo
                 let first = first_site_indices(sites);
                 meadow.retain(|f| first.get(f).is_none_or(|&i| wettest[i] <= drown));
             }
-            meadow.retain(|f| found.contains(f) && !reserved.contains(f));
+            meadow.retain(|f| found.contains(f) && !reserved.contains(f) && near_ok(f));
             let (chosen, fallback) = place_at_food(&meadow, want, &graph, &phys, &food, need);
             out.region_fallback = fallback;
             if fallback {
@@ -3077,15 +3109,35 @@ fn arrive_rimlings(world: &World, flora: &Flora, fauna: &mut Fauna, heads: usize
 ///
 /// [`FoundingConfig::arrival_stomach`]: cubarium_voxel_fauna::FoundingConfig::arrival_stomach
 pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Founder, units: usize) -> usize {
+    arrive_near(world, flora, fauna, founder, units, &[]).0
+}
+
+/// **[`arrive`], near saved places** (a re-founded save, [`crate::refound`]): a body-founded
+/// lineage's bodies are first placed by its own site rule on only the support faces within
+/// [`crate::refound::NEAR_M`] of any point of `near` (metres, `[x, y, z]`, the face's top
+/// centre measured, `x` and a torus's `z` the short way round); the bodies that pool cannot
+/// take are then placed as [`arrive`] places them, over the whole world, off the faces the
+/// first pass took. Packs, egg banks, rimlings and the skewgaze keep their own site rules and
+/// ignore `near`. `(placed, elsewhere)`: every body placed, and how many of them the second
+/// pass placed. With `near` empty this is [`arrive`] exactly, and `elsewhere` is 0.
+pub fn arrive_near(
+    world: &World,
+    flora: &mut Flora,
+    fauna: &mut Fauna,
+    founder: Founder,
+    units: usize,
+    near: &[[f64; 3]],
+) -> (usize, usize) {
     use cubarium_voxel_fauna::Founding;
     if units == 0 {
-        return 0;
+        return (0, 0);
     }
     let phys = *fauna.config().founder(founder);
     // `ledger.births` is the id allocator (every body created takes it as its id, then it
     // rises; ids are never reused and a load refuses a save that breaks this), so the bodies
     // this call placed are exactly the lineage's living ids at or above its value now.
     let births_before = fauna.view().ledger.births;
+    let mut elsewhere = 0;
     let placed = match phys.founding {
         // VH-PAIR: each arriving group is the table's `arrival_size` adults (the Veilhound's
         // mated pair), not the founding `pack_size`.
@@ -3096,13 +3148,13 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
             fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
         }
         Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
-        Founding::Pods => return arrive_rimlings(world, flora, fauna, units),
+        Founding::Pods => return (arrive_rimlings(world, flora, fauna, units), 0),
         Founding::PerHost => 0,
         Founding::Bodies if founder == Founder::Skewgaze => {
             if units < 2 {
-                return 0;
+                return (0, 0);
             }
-            let Some(nest) = cubarium_voxel_fauna::skewgaze::arrival_site(fauna, world, flora) else { return 0 };
+            let Some(nest) = cubarium_voxel_fauna::skewgaze::arrival_site(fauna, world, flora) else { return (0, 0) };
             cubarium_voxel_fauna::skewgaze::found_pair(fauna, world, flora, nest.point[0], nest.point[2]).map_or(0, |pair| pair.len())
         }
         Founding::Bodies => {
@@ -3116,14 +3168,44 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
             taken.sort_unstable();
             taken.dedup();
             let stores = vec![founder_arrival(&fauna.config().founding); units];
-            let placed = place_bodies(world, flora, fauna, founder, &stores, &sites, &wettest, &mut taken, usize::MAX);
-            if phys.founding_together && !placed.ids.is_empty() {
-                fauna.record_founding_family(&placed.ids, placed.ids[0]);
+            let mut ids;
+            let mut placed = 0;
+            let mut rest = &stores[..];
+            if !near.is_empty() {
+                let pool = near_faces(world, near, crate::refound::NEAR_M);
+                let mut routes = FoundingRoutes::new(world);
+                let mut occupied = TakenSites::from(std::mem::take(&mut taken));
+                let first = place_bodies_reserved(world, flora, fauna, founder, &stores, &sites, &wettest,
+                    &mut occupied, usize::MAX, &mut routes, &FxHashSet::default(), Some(&pool));
+                taken = occupied.ordered;
+                placed += first.placed;
+                rest = &stores[first.placed.min(stores.len())..];
+                // The faces the first pass took stay clear for the rest (the at-food rule does
+                // not read `taken`).
+                let v = fauna.view();
+                let mine: FxHashSet<Site> = first.ids.iter().filter_map(|&id| v.animal(id).map(|a| a.site)).collect();
+                ids = first.ids;
+                if !rest.is_empty() {
+                    let mut routes = FoundingRoutes::new(world);
+                    let mut occupied = TakenSites::from(std::mem::take(&mut taken));
+                    let second = place_bodies_reserved(world, flora, fauna, founder, rest, &sites, &wettest,
+                        &mut occupied, usize::MAX, &mut routes, &mine, None);
+                    placed += second.placed;
+                    elsewhere = second.placed;
+                    ids.extend(second.ids);
+                }
+            } else {
+                let out = place_bodies(world, flora, fauna, founder, rest, &sites, &wettest, &mut taken, usize::MAX);
+                placed = out.placed;
+                ids = out.ids;
             }
-            if phys.larva.is_some() && placed.placed > 0 {
+            if phys.founding_together && !ids.is_empty() {
+                fauna.record_founding_family(&ids, ids[0]);
+            }
+            if phys.larva.is_some() && placed > 0 {
                 let _ = fauna.found_larvae(world, flora, founder);
             }
-            placed.placed
+            placed
         }
     };
     let share = fauna.config().founding.arrival_stomach;
@@ -3131,7 +3213,43 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
     for id in ids {
         fauna.set_arrival_stomach(id, share);
     }
-    placed
+    (placed, elsewhere)
+}
+
+/// Every support face whose top centre is within `radius_m` of any of `points` (metres, `x`
+/// and a torus's `z` measured the short way round). Columns are visited round each point, not
+/// the whole world.
+pub(crate) fn near_faces(world: &World, points: &[[f64; 3]], radius_m: f64) -> FxHashSet<Site> {
+    let view = world.view();
+    let c = world.config();
+    let v = c.voxel_m;
+    let (wrap, wm) = (c.wrap(), c.wrap_m());
+    let short = |d: f64, period: f64| if period > 0.0 { let d = d.rem_euclid(period); d.min(period - d) } else { d.abs() };
+    let reach = (radius_m / v).ceil() as i64 + 1;
+    let mut seen_points: FxHashSet<[u64; 3]> = FxHashSet::default();
+    let mut out = FxHashSet::default();
+    for p in points {
+        if !p.iter().all(|x| x.is_finite()) || !seen_points.insert(p.map(f64::to_bits)) {
+            continue;
+        }
+        let (cx, cz) = ((p[0] / v).floor() as i64, (p[2] / v).floor() as i64);
+        for dz in -reach..=reach {
+            let Some(z) = wrap.z(cz + dz) else { continue };
+            for dx in -reach..=reach {
+                let x = (cx + dx).rem_euclid(i64::from(c.width.max(1)));
+                for y in view.supports_in_column(x, z) {
+                    let s = Site { x: x as u32, y, z };
+                    let ddx = short((f64::from(s.x) + 0.5) * v - p[0], wm.x_m);
+                    let ddz = short((f64::from(s.z) + 0.5) * v - p[2], wm.z_m);
+                    let ddy = f64::from(s.y + 1) * v - p[1];
+                    if (ddx * ddx + ddy * ddy + ddz * ddz).sqrt() <= radius_m {
+                        out.insert(s);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// [`introduce_packs`] with every pack `size` adults instead of the table's `pack_size`

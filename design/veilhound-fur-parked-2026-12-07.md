@@ -12,4 +12,4 @@ The game uses round 5 (round 3's head on round 4's body), whose fur is not accep
   brief: `art/gen/runs/veilhound-model-2026-12-07/` (round-6).
 - Model build scripts: `art/gen/tools/veilhound-model/` (README). 3D model design goes to Astra xhigh with a
   measured fit to the artwork (Wrysk). The installed rigs are `assets/fine-rigs/veilhound/{young,old}`.
-- Wrysk's words on every round are in `design/direction.md`, "Art and models", the Veilhound entry.
+- Wrysk's words on every round are in `design/archive/direction-2026-12-08.md`, "Art and models", the Veilhound entry.

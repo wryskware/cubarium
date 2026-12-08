@@ -1,4 +1,5 @@
-//! **WAKE-SUN: plant growth keeps the life sun** (Wrysk 2026-12-07, `design/direction.md`
+//! **WAKE-SUN: plant growth keeps the life sun** (Wrysk 2026-12-07, `design/weather-and-year.md`,
+//! "The seasons are real",
 //! "Animals wake and sleep by the drawn sun"): the animals' waking moved to the drawn sun,
 //! while the amounts of light (photosynthesis, nectar and fruit making, the plant night rule)
 //! keep today's sun until the year's life effect is raised. Same inputs, same growth: a

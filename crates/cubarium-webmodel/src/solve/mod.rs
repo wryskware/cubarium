@@ -1,5 +1,5 @@
 //! **WEB-SOLVE**: the food web's rates solved as an optimisation problem (Wrysk,
-//! 2026-11-02, `design/direction.md` "Ecology targets and balance"; plan in
+//! 2026-11-02, `design/ecology-balance.md`, "Principles of balance"; plan in
 //! `runs/web-solve-2026-11-02/result.md`).
 //!
 //! - **Variables:** rates only, each a genome gene ([`cubarium_voxel::genome`]) boxed by its
