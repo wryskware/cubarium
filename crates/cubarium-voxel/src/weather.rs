@@ -916,7 +916,8 @@ pub struct Climate {
     /// **The season's warmth** (CORE-SEASON, Wrysk: the dry season "runs warmer"; the Core's
     /// cooling circulation is off): the air relaxes toward this much warmer inside a season,
     /// and back after, over `dry_season_warm_min` simulated minutes (not scaled by the weather
-    /// speed). Warmer air holds more (`cc_per_c`), so the clouds burn off, the skies read
+    /// speed). The target itself eases in over `dry_season_lead_days` and out over
+    /// `dry_season_lag_days` ([`Climate::dry_season_level`], WEATHER-TIMING). Warmer air holds more (`cc_per_c`), so the clouds burn off, the skies read
     /// clear and the ground dries faster; the convective modes read the moisture against the
     /// warmer air too ([`World::moisture`]).
     pub dry_season_warm_c: f64,
@@ -1771,7 +1772,8 @@ pub struct Weather {
     /// What the stream actually brought up last tick, cubic metres per second.
     pub(crate) stream_m3_s: f64,
     /// The season's warmth now, °C (CORE-SEASON): relaxes toward
-    /// [`Climate::dry_season_warm_c`] inside a dry season and back to zero after.
+    /// [`Climate::dry_season_warm_c`] times [`Climate::dry_season_level`]: eased in before a
+    /// dry season, full inside it, eased back to zero after.
     pub(crate) season_c: f64,
     /// The cloud stage's own rain (CORE-SEASON): the mode it reads as (`Clear` while none
     /// falls) and what fell last tick, metres per second over the sky-open cells.
@@ -1969,7 +1971,10 @@ pub(crate) fn step(w: &mut World, threads: usize) {
     w.weather.rain_cool_c += (cool_target - w.weather.rain_cool_c) * relax;
     // The season's warmth (CORE-SEASON): the Core's cooling is off while it rests. A smooth
     // term, so the season's end reads as cooling (`K`), which is when the storms return.
-    let warm_target = if c.in_dry_season(&clock, seed, tick) { c.dry_season_warm_c } else { 0.0 };
+    // WEATHER-TIMING (cubarium-8f: "nothing in the world should switch at once"): the
+    // target follows the dry-season level, so it eases in over the lead and out over the
+    // lag like the rain, and is the full warmth inside a season.
+    let warm_target = c.dry_season_warm_c * c.dry_season_level(&clock, seed, tick);
     let warm_relax = relax_share(c.dry_season_warm_min);
     w.weather.season_c += (warm_target - w.weather.season_c) * warm_relax;
     let smooth = diurnal_c(&w.config, &sun) + front_c + w.weather.rain_cool_c + w.weather.season_c;

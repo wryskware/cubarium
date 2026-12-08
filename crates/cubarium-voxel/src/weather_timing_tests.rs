@@ -282,3 +282,48 @@ fn storms_fit_a_twelve_minute_day_at_the_defaults() {
     }
     assert!(c.rain_draw_s <= k.day_s() / 24.0, "a draw every {} s is coarser than a world hour", c.rain_draw_s);
 }
+
+// ------------------------------------------------------------------ the season's warmth
+
+/// **The season's warmth eases in and out with the rain** (cubarium-8f: "nothing in the world
+/// should switch at once"). With the relaxation off (`dry_season_warm_min = 0`, so the warmth
+/// is its target each tick), a dry season over days [2, 3) with a 1-day lead and lag: no
+/// warmth a day and a half out, part of it and rising through the lead-in (half at its middle,
+/// the smoothstep's midpoint), all of it inside the season, part of it and falling through the
+/// lag, none after.
+#[test]
+fn the_seasons_warmth_follows_the_dry_season_level_through_the_lead_and_lag() {
+    let mut c = season(2.0, 6.0, 1.0);
+    c.dry_season_lead_days = 1.0;
+    c.dry_season_lag_days = 1.0;
+    c.dry_season_warm_c = 4.0;
+    c.dry_season_warm_min = 0.0;
+    let k = clock();
+    let mut w = World::empty(Config {
+        width: 8,
+        height: 6,
+        depth: 4,
+        closed_water_budget: true,
+        initial_atmosphere_m3: 0.5,
+        day: k,
+        climate: c,
+        ..Config::default()
+    });
+    let mut warmth_at = |days: f64| {
+        w.tick = tick_at(&k, days);
+        w.step_with(1);
+        w.weather().season_c()
+    };
+    assert_eq!(warmth_at(0.5), 0.0, "before the lead-in");
+    let lead: Vec<f64> = [1.1, 1.3, 1.5, 1.7, 1.9].iter().map(|&d| warmth_at(d)).collect();
+    assert!(lead.iter().all(|&x| x > 0.0 && x < 4.0), "part-warm through the lead-in: {lead:?}");
+    assert!(lead.windows(2).all(|p| p[1] > p[0]), "rising through the lead-in: {lead:?}");
+    assert!((lead[2] - 2.0).abs() < 0.05, "half at the lead-in's middle: {}", lead[2]);
+    for d in [2.05, 2.5, 2.95] {
+        assert!((warmth_at(d) - 4.0).abs() < 1e-9, "the full warmth inside the season at day {d}");
+    }
+    let lag: Vec<f64> = [3.1, 3.5, 3.9].iter().map(|&d| warmth_at(d)).collect();
+    assert!(lag.iter().all(|&x| x > 0.0 && x < 4.0), "part-warm through the lag: {lag:?}");
+    assert!(lag.windows(2).all(|p| p[1] < p[0]), "falling through the lag: {lag:?}");
+    assert_eq!(warmth_at(4.5), 0.0, "after the lag");
+}
