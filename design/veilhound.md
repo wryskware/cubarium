@@ -64,6 +64,7 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Dens and litters
 
+- **Cubs should be very expensive to birth and to rear.**
 - **One active den per litter**, and one litter per den, as in wolves. A pack with two carrying pairs can have two dens; otherwise the
   pack converges on one.
 - **A widowed breeder has no new litter** until it pairs again: a hound conceives only with a living mate it has

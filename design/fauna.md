@@ -74,7 +74,8 @@ are in `design/ecology-balance.md`.
 
 ## Food, water and thirst
 
-- **Animals get thirst: water from food plus drinking** (a leaning). Green plants, fruit, nectar and prey carry
+- **Animals get thirst: water from food plus drinking** (a leaning; Wrysk adds it will be good for the
+  marketing content). Green plants, fruit, nectar and prey carry
   water; cured turf carries little. Small animals and nectar feeders need never drink; large grazers drink more as
   the turf cures, so the dry season holds them near water without the lake having to shrink. It is to be balanced
   in one ecology pass together with the rimling and the skewgaze. Open: the numbers, and which species drink.
@@ -99,7 +100,8 @@ are in `design/ecology-balance.md`.
   - Young copy their mother plus a nudge (for now); about one birth in ten is fresh.
   - Traits are fixed for life.
   - They scale the rules' numbers by up to 40 % either way (80 % is far too strong).
-  - If two-parent mixing comes, never close kin.
+  - If two-parent mixing comes, close kin should not breed; the newer rule is a preference, not a ban ("Bonded
+    groups and territory").
   - *Ideas, parked:* experience shifting traits; an LLM "teacher".
 
 ## Bonded groups and territory
@@ -115,14 +117,14 @@ are in `design/ecology-balance.md`.
   recognised only by an animal that holds a bond to that individual (packmate, known neighbour or stranger).
   Nothing guesses "ours" by distance from home. The new bird and the bellwing call. For the Veilhound, marks and
   howls are read by the pack's odour instead: `design/veilhound.md`, "The pack and its odour".
-- **Grown young that leave stay in the world** as loners, and can form a new group of their own where there are
-  enough of them and room. None is removed from the world.
+- **Grown young that leave stay in the world** as loners, and can form their own pack where there are enough of
+  them and room (said of packs; other groups likewise is a reading). None is removed from the world.
 - **Relatedness is a preference, not a ban.** Because populations are small, an animal prefers a more distantly
   related mate and still pairs with a relative when there is no one else. The Veilhound is stricter with close
   kin: `design/veilhound.md`, "Kin, grown young and pairing".
 - **Territory fights wound** through the normal wound system, and can occasionally kill an adult. No special rule
   makes them deadly or safe.
-- **Young are not attacked**, and abandoned or orphaned young, related or not, can be taken in and raised, as
+- **Pups are not attacked** (said of pups; other young likewise is a reading), and abandoned or orphaned young, related or not, can be taken in and raised, as
   some wild carnivores do.
 - **A population that cannot breed may die out**, a leaning toward extinction as a real outcome of a regular
   game. If animals ever arrive again after the first arrival, it is only when the population present cannot
@@ -159,11 +161,11 @@ wanted for the rimling).
   bee or a hummingbird, is open.
 - **A hummingbird's life.** A female holds a patch of flowering plants, builds one small nest and raises one or
   two young at a time. There are no larvae on tree crowns. Bellwing numbers follow the count of flower patches.
-- **A patch is held by a pair**, the female and one male, and both chase other bellwings off its flowers. Other
+- **A patch is held by a pair**, the female and one male, and both chase other bellwings off its flowers (the male probably). Other
   males are floaters.
-- **Floaters stay, and starve where flowers are claimed.** No animal leaves the world (below), so a bellwing
-  without a patch stays as a non-breeding floater. It feeds only where no claim covers the flowers, and starves
-  where claims cover them; it ends only by the deaths the world has.
+- **Floaters stay, and probably starve where flowers are claimed.** No animal leaves the world (below), so a bellwing
+  without a patch stays as a non-breeding floater. It feeds only where no claim covers the flowers, and should
+  probably starve where claims cover them; it ends only by the deaths the world has.
 - **Food.** Nectar; the bellwing does not eat rimlings. A suggestion, with other proposals invited: bellwings may
   need to eat more nectar and so raise more young, so that they still feed the lanternjaws.
 - **Pollination with few bellwings.** The fruit set per visit is raised so a few dozen bellwings keep the
@@ -185,7 +187,7 @@ wanted for the rimling).
 - **Three stages**: eggs in damp soil that hatch after rain, young attached under a leaf, and flying adults.
 - **Food: any leaf may do**; it need not be tender leaves.
 - **Size**: about 1 g live, possibly up to 2 g depending on look and feel; about 0.3 g dry in the sim's units.
-- **Player-facing dossiers show real live weights**, not the sim's units.
+- **Player-facing dossiers would ideally show real live weights**, not the sim's units.
 - **Simulated as counts**: eggs and attached young counted per host, fliers as pods. Wrysk expects this new
   simulation approach to pay off in the long run. It is neither fine-grained individuals nor a colony like the
   tree-guard ants.
@@ -196,7 +198,8 @@ wanted for the rimling).
 - **The swarm.** Feeders that have eaten a plant down lift off together. In mixed wild growth a lifted group
   scatters and is hunted; on a dense bed of one crop it lands together on the next row and repeats. A swarm needs
   both enough surviving rimlings (fewer birds, or a hatch timed by rain) and dense planting. Nothing watches the
-  colony: naive farming itself makes the plants more attractive to pests.
+  colony: naive farming itself makes the plants more attractive to pests. The crops themselves are an idea:
+  `design/colony.md`, "Food and cooking".
 - **Pesticide.** Spraying makes the insects poisonous: they do not all die, or not at once, or are only weakened.
   The birds that eat them die off as they accumulate it. So a colony that sinks the birds lets the pest swarm and
   wipe out its crops.
