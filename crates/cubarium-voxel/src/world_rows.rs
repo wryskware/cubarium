@@ -320,7 +320,8 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")
-            .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)"),
+            .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)")
+            .retired(&[1.0]),
         p("climate.dry_season_lead_days", "world days", nonneg, "the rain hazards ease from the wet level to dry_season_rain over this many world days before a dry season starts (0: a step)")
             .search(0.0, 4.0)
             .grade("C")
