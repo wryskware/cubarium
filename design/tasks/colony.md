@@ -13,6 +13,7 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   less each cycle until the Core is repaired. Wrysk 2026-12-08. Status: planned, not built.
   Detail: design/lake-drawdown-plan-2026-12-08.md; design/water.md "The water cycle".
 - A leaning from the same answer, not decided: stagnant water once the Core's stream stops (bad water, sickness).
+  Not in the demo, where lake water stays ordinary; decided when sickness is designed (Wrysk 2026-12-08).
 - A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
   orders since 79b472d7a; the app has no control for them): one crafting panel for every crafting building,
   each with its own recipes; an order is either "make N" or "keep N in the store" (both, Wrysk 2026-12-08).

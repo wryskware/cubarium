@@ -118,7 +118,8 @@ Stages 2 and 3 touch different code (water; flora) and can be built side by side
 
 ## Choices still open (Wrysk's)
 
-- Standing water going bad as a second gate (asked).
+None. Standing water going bad is not in the demo; it stays a leaning, decided when sickness is designed
+(Wrysk 2026-12-08).
 
 ## Where Astra's plan differs
 
