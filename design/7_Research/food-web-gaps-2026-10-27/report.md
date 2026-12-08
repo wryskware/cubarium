@@ -9,7 +9,7 @@ decision_refs: []
 2026-10-27. Research and writing only: no code, runs or builds. This report decides nothing. Each topic in it is a
 proposal to bring to Wrysk one at a time. Looks and names are Wrysk's; the placeholder words below are only labels.
 
-**What Wrysk asked for** (`design/direction.md`, "Failure scenarios as design targets", 10-26/27):
+**What Wrysk asked for** (`design/ecology-balance.md`, "Failure scenarios", 10-26/27):
 - a failure "has to affect the colonists ... like its a lose-game scenario";
 - "think out of the box ... other animals or niches we should add";
 - one or two scenarios that play out in 24 h real, time-lapsed with eco stats, as pitch-deck slides.
@@ -18,7 +18,7 @@ proposal to bring to Wrysk one at a time. Looks and names are Wrysk's; the place
 1. "starving veilhounds should definitely be more bold and attack colonists for food." Over-hunting, or fencing off all
    the frondgrazers as livestock with none left for the hounds, makes them very aggressive toward colonists. Two things
    drive it: hunger, and a "disposition towards colonists" meter still to be added (the animals' sentiment line in
-   `design/direction.md` Colony). This is chain #1.
+   `design/colony.md`, "The game"). This is chain #1.
 2. Disease is "always a good route". Wrysk isn't sold on a snail-borne version, because it's unclear why colonists would
    kill snails. Wrysk prefers lanternjaws as the trigger:
    - colonists kill them out of fear;
@@ -139,7 +139,7 @@ waiting, and its numbers are capped by the hatch gate and by hound kills, not by
 5. **The lanternjaw and the small specialists can't build numbers in a closed world.**
    - The lanternjaw's egg gate keeps it at 0–12.
    - The capgnawer, loftstrider and snail sit near zero recruitment.
-   - Each asteroid is a closed web with no immigration (`design/direction.md` Setting; MacArthur & Wilson 1967), and at
+   - Each asteroid is a closed web with no immigration (`design/game-pillars.md`, "The setting"; MacArthur & Wilson 1967), and at
      2–15 bodies bad luck is extinction (Gilpin & Soulé 1986).
 
 ## 2. Gaps against real guild structure
@@ -261,7 +261,7 @@ waiting, and its numbers are capped by the hatch gate and by hound kills, not by
 3. Hunger raises boldness: a hungry pack accepts riskier targets (colonists, pens) — **needs building**.
    - The seat is the pack's prey choice (`body.rs:1027`) with a hunger term, beside the fixed bold–shy temperament.
 4. A disposition meter toward colonists, moved by what colonists do (killing hounds, taking their kills, penning their
-   prey, maybe feeding them) — **needs building** (direction Colony, "Animals' sentiment").
+   prey, maybe feeding them) — **needs building** (`design/colony.md`, "The game", "The animals' sentiment").
 5. Hounds strike colonists in their size window — **exists** (`body.rs:3205-3216`). Colonists defend by party odds
    (`design/hunt-odds-2026-10-25.md`).
 6. Colonists die — loss.

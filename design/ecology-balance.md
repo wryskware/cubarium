@@ -7,7 +7,7 @@ decision_refs: []
 # Ecology balance
 
 Wrysk's direction for the living world's targets, clocks and rates, and for how balance is done, moved from
-`design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
+`design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
 
 Related documents: the ecology model, `design/ecology.md`; the earlier time-scale and meal notes,
 `design/ecology-timescales-2026-10-02.md` and `design/metabolism-meals-2026-10-02.md`; the current rebalance plan,
@@ -160,5 +160,4 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 - Bellwings are few, like hummingbirds: `design/fauna.md`, "The bellwing".
 - The lanternjaw's place in the web, its lure, and the new bird eating hostless lanternjaw young: `design/fauna.md`,
   "The lanternjaw's place in the web".
-- The Core's dry and wet seasons over the game: `design/direction.md`, "Showing a year pass" (to move to
-  `design/weather-and-year.md`).
+- The Core's dry and wet seasons over the game: `design/weather-and-year.md`, "The Core's dry and wet cycle over the game".

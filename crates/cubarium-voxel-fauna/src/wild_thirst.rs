@@ -1,4 +1,5 @@
-//! **THIRST-B: a wild animal's thirst** (Wrysk, 2026-12-08, design/direction.md "Animals get
+//! **THIRST-B: a wild animal's thirst** (Wrysk, 2026-12-08, design/fauna.md, "Food, water and thirst":
+//! "Animals get
 //! thirst"; plan `design/thirst-plan-2026-12-08.md` package B). The clock, food water, weakening and
 //! death, and the walk to water and its measured sip (package D).
 //!

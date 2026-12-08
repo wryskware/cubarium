@@ -1,4 +1,4 @@
-//! REMAINS: a dead body stays a body (`design/direction.md`, "A dead body stays a body",
+//! REMAINS: a dead body stays a body (`design/fauna.md`, "Dead bodies",
 //! 2026-12-03). Every death that leaves a corpse leaves one remains record holding the whole
 //! corpse, whatever the cause; it rots on the ground carrion's rule, shedding its mineral to
 //! the faces under its footprint, and ends at its spent threshold with the rest landing on

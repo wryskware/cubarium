@@ -8,12 +8,13 @@ last_reviewed: 2026-10-27
 Wrysk's stated direction for what the game and the ambient piece should be, collected from
 conversations and dated, with Wrysk's words quoted where they carry the point. This is a
 **leaning**, not canon: only items citing an accepted ledger entry (D-NNNN in
-[0_Canon/DECISIONS.md](0_Canon/DECISIONS.md)) bind. Where two items disagree, the newer dated one
+[0_Canon/DECISIONS.md](../0_Canon/DECISIONS.md)) bind. Where two items disagree, the newer dated one
 supersedes the older. Items marked *idea* are not decided at all.
 
-**This file is frozen: add nothing to it.** A new design decision goes into the design document for
-its topic, as the decision in a few plain lines ([WORKING_POLICY.md](../WORKING_POLICY.md), "Notes").
-This log is to be split into those topic documents.
+**Archived 2026-12-08: add nothing to it.** This log was split into topic documents, listed in
+[design/README.md](../README.md), "Direction by topic"; they hold the direction now. This file is history.
+The full log as split (other sessions' uncommitted entries included) is
+`/archive/keep/cubarium/2026-12-08-rules/before/repo/design/direction.md.working-copy`.
 
 ## Principles
 

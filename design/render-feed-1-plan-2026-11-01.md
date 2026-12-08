@@ -2,14 +2,14 @@
 design_status: proposal
 last_reviewed: 2026-11-01
 ---
-> **Superseded 2026-10-31** by `/home/wrysk/wryskware/cubarium/design/render-feed-plan-2026-11-01.md`: straight to the end state, no stage 1 (Wrysk, `design/direction.md`, "Renderer and app look").
+> **Superseded 2026-10-31** by `/home/wrysk/wryskware/cubarium/design/render-feed-plan-2026-11-01.md`: straight to the end state, no stage 1 (Wrysk, `design/renderer-look.md`, "The renderer's architecture").
 
 # RENDER-FEED-1: the build plan for stage 1 of the GPU-resident world
 
 Plan for Wrysk and for the implementers, written 2026-10-31 for 2026-11-01. Nothing was built or
 run for it. "Measured" always cites a run; every other number is an estimate and says so.
 
-**Wrysk's decision** (2026-10-31, `design/direction.md`, "Renderer and app look", last bullet):
+**Wrysk's decision** (2026-10-31, `design/renderer-look.md`, "The renderer's architecture"):
 the GPU-resident world fed by change lists is the render plan, starting with stage 1. In stage 1
 the sim sends the cells whose on-screen value changed, and a compute pass writes them into the
 GPU's copy of the world. "yeah lets do it". CPU-pack tuning stops once RB-PACK-3 merges; the old
@@ -117,7 +117,7 @@ Read for this plan:
 - the measuring tool at `85e6cd99` (`crates/cubarium/examples/render_delta_count.rs`, `PackTap` in
   its `oracle.rs`) and its run
   `/home/wrysk/wryskware/cubarium/runs/lab/1031-214555-render-delta-count-w5-98f4/run/summary.log`;
-- D-0005 and `design/direction.md`, "Renderer and app look".
+- D-0005 and `design/renderer-look.md`, "The renderer's architecture".
 
 ---
 

@@ -1,5 +1,5 @@
 //! **WAKE-SUN-TESTS (independent pass): dusk and the drying clock follow the right sun**
-//! (Wrysk 2026-12-07, `design/direction.md` "Animals wake and sleep by the drawn sun"). With
+//! (Wrysk 2026-12-07, `design/weather-and-year.md`, "The seasons are real"). With
 //! the year's life effect at 0 the sky is drawn in the season while the amounts keep today's
 //! sun; the timing of behaviour follows the drawn sunrise and sunset. Two of the requirement's
 //! cases, through the tick's real start (`Fauna::begin_tick` on a world):

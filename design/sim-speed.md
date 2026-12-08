@@ -7,7 +7,7 @@ decision_refs: []
 # Sim speed
 
 Wrysk's direction for how fast the world steps, what may change to make it faster, and running the world at 3x,
-moved from `design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
+moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
 
 How the water itself is stepped lives in `design/water.md` ("Current voxel implementation", "How the water is
 stepped"); this page holds only what the water does for the tick budget. Frame-rate targets for the picture are
@@ -23,7 +23,7 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
   The order agreed: animals reading shared maps, a slow clock for slow systems, then tiles that use every core,
   or the water on the GPU, which might have a big payout even in game. The options: `design/7_Research/sim-order-of-magnitude-2026-10-31.md`; the first cost
   lookup: `design/7_Research/sim-cost-2026-10-27.md`.
-- **Three changes bring the 512² world cleanly within 20 Hz** (`SIM-SCOPE` §5): the half-size plant slices,
+- **Three changes were approved to bring the 512² world cleanly within 20 Hz** (`SIM-SCOPE` §5): the half-size plant slices,
   the re-phased water map and cue fields, and the wider still-water tolerance, all under "Plant and water
   stepping" below.
 - **Running the world at 3x** (a leaning; 2x and 3x speeds are planned: `design/ecology-balance.md`, "Clocks and
@@ -43,14 +43,14 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
 - **The camera decides drawing only.** Ecology runs the same watched or not, and there is no coarser simulation
   off camera, even for animals far from the camera and the colony on large worlds: "coarser sim off camera is not
   what this sim is about".
-- **Coarser simulation everywhere** is an idea, not chosen: a coarser sim voxel with the finer details made more
+- **A coarser sim voxel** is an idea, not chosen: a coarser sim voxel with the finer details made more
   cosmetic, or some level-of-detail system; water kept at local detail where it is at the surface or flowing,
   maybe reduced to larger block-level calculations elsewhere; minerals and roots coarser. The cheap steps that
   keep the same ecology came first, with a design note on a coarser voxel in parallel, to decide on with their
   numbers: `design/7_Research/sim-voxel-2026-10-27.md`.
-- **Slow clocks for slow systems.** Soil water once a second; lake seepage once a second, animal upkeep
-  (hunger, healing, births, deaths) once a second, smell fields every 2 s, and a single dig no longer rebuilding
-  whole-world tables, all four expected to show nothing on screen, have Wrysk's yes.
+- **Slow clocks for slow systems.** Soil water once a second has Wrysk's yes. So do four more, which the
+  study expects to show nothing on screen: lake seepage once a second, animal upkeep (hunger, healing, births,
+  deaths) once a second, smell fields every 2 s, and a single dig no longer rebuilding whole-world tables.
 - **Animals read shared maps** instead of each searching for itself.
 - **Bellwings keep deciding every tick** (0.05 s), not at the walkers' slower rate; keep an eye on them in future
   profile runs, especially if there is a bellwing swarm.
@@ -83,14 +83,14 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
   updates, "rather than having sections of the world that are out of sync with eachother". Slices are random
   tiles, laid out for memory; plants are stored in sized blocks, the block size from a spike (predicted from the
   L2 and L3 caches).
-- **The plant clock follows the play speed.** A slower plant clock is agreed in principle, mild at 1x and
-  ramping up at 2x and 3x, with the rates set from measurement. At 1x and 2x the plant clock is 40 ticks; at 3x
+- **The plant clock follows the play speed.** A slower plant clock is agreed in principle, mild at 1x, and it
+  may ramp up at faster speeds, with the rates set from measurement. At 1x and 2x the plant clock is 40 ticks; at 3x
   it is 120 ticks, so a plant is refreshed every 2 real seconds at 3x, as at 1x. The cost Wrysk names, that the
   world's outcome then depends on the speed the player chose, is accepted as probably a fair tradeoff.
 - **Plant neighbour lookups**: a per-column index (about 1 to 2 MB) with stable plant ids, so that adding or
   removing a plant needs no rebuild, is worth trying, on the slow phases first, in place of per-plant neighbour
   lists (plants hardly move, but the lists would cost about 100 MB).
-- **Animals are not sorted into blocks**, which is probably not worth it since they move; but each block should
+- **Sorting animals into blocks is probably not worth it**, since they move; but each block should
   probably keep who is in it, by ID, as Minecraft does.
 - **Grass and moss are a simulated carpet**, not stands: the conversion has Wrysk's go, and grass and moss
   should probably work more like the latticevine. The carpet stays a simulation container, not only a drawing
@@ -99,7 +99,8 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
   cover looks".
 - **The water steps on the GPU** to fit the budget: the full substep loop, with the CPU water kept as the
   fallback. An AMD compile check is a data point, not a gate: "if it doesnt work i dont necessarily want to stop
-  the effort"; older hardware might need support later.
+  the effort"; older hardware might need support later. CUDA first was acceptable to Wrysk, as was GPU code written in Rust;
+  the build went portable, with the AMD check.
 - **Rain.** Making rain soak in where the soil can take it, so only runoff moves, was to be dropped if rain
   cost within about 10 % of dry weather. With the water on the GPU, steady rain measured about 5 % over dry, so
   it is dropped (`runs/rain-gpu-2026-11-05/job/run/report.txt`).
@@ -110,8 +111,7 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
 ## Pointers to direction that lives elsewhere
 
 - The camera deciding drawing only, optimisations for things that are not visible, and bigger sim voxels with
-  organism graphics at today's resolution: `design/direction.md`, "Scale" (to move to
-  `design/world-and-terrain.md`).
+  organism graphics at today's resolution: `design/world-and-terrain.md`, "Scale".
 - Full sim speed (20 ticks a second) is required for play: `design/renderer-look.md`, "Frame rate and target
   cards".
 - No in-game loaders for stale world versions: `design/saves-and-app.md`, "No loaders for stale worlds".

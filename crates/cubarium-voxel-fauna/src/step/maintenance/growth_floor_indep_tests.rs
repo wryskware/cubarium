@@ -1,5 +1,6 @@
 //! **BW-STARVE-FIX, independent checks: the growth floor is a young body's** (Wrysk
-//! 2026-10-26, design/direction.md: juveniles keep a buffer). A body under `birth_body`
+//! 2026-10-26, design/ecology-balance.md, "Meals, reserves, growth and healing":
+//! juveniles keep a buffer). A body under `birth_body`
 //! and `body_max` holds `growth_reserve_floor` of its reserve back from growth, and that
 //! buffer does not sate it; any other body grows from its whole reserve at the rate its
 //! fullness gives, and its whole reserve sates it.

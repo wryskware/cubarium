@@ -34,7 +34,7 @@ const KEYS := {
 	"dots_down": [KEY_MINUS, KEY_KP_SUBTRACT],
 	# Esc is the shell's (main.gd shell_menu): it disarms or closes the ring first.
 	"disarm": [KEY_ESCAPE],
-	# Dev only. No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): the backquote
+	# Dev only. No F keys (Wrysk 2026-11-26, design/ui/design-language.md, "Layout notes"): the backquote
 	# opens the dev menu, Shift + backquote toggles dev colony mode (SHIFT tells them apart).
 	"dev_menu": [KEY_QUOTELEFT],
 	"dev_colony_mode": [KEY_QUOTELEFT],

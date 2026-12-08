@@ -1196,7 +1196,8 @@ pub struct LightConfig {
     /// sky's light (in the sky's hue): the sky's share rises as the sun sinks, so the shade
     /// at dusk keeps a soft light.
     pub real_sky_scatter: f32,
-    /// **The winter lever** (Wrysk, 2026-12-07, "sure do A"; `design/direction.md`, "The
+    /// **The winter lever** (Wrysk, 2026-12-07, "sure do A"; `design/weather-and-year.md`,
+    /// "How the season shows by day": "The
     /// noon sun is near-white"): at midwinter of the tilt season, how far the sun's colour
     /// moves toward `winter_sun_colour` and the sky's light toward `winter_sky_colour` (and
     /// up by `winter_sky_gain`). 0 is the physics alone. It grows from nothing at the

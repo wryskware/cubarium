@@ -46,7 +46,7 @@ The five gaps that stand between today and a demo someone can sit down and play:
 
 ## The demo's scope (settled with Wrysk, 2026-12-07)
 
-Every line is from Wrysk's answers at the check-in; the words are in `design/direction.md` (Colony,
+Every line is from Wrysk's answers at the check-in; the words are in `design/archive/direction-2026-12-08.md` (Colony,
 Water and weather, Principles). All are working choices for the demo.
 
 **In**
@@ -84,7 +84,7 @@ Water and weather, Principles). All are working choices for the demo.
 | --- | --- | --- | --- |
 | 1 | A finite scenario with a stated goal: bring the colony through its first dry season | Roadmap §8 Q7, 10-19 | **Not built.** No scenario, goal or progress state in `crates/cubarium-voxel-colony` or `game/ui` |
 | 2 | How the loop is judged: at least one colonist alive when the first dry season ends is coming through; the last colonist's death is the loss. Nothing is shown: "theres no \"ending\" to see. this is just a technical demo to showcase the game and test the core loop" | Direction, 12-07 | **In code.** Colonists die for real, and no ending screen is wanted |
-| 3 | The scenario is "more complex" than one squeeze, with Timberborn's progression as the model | Roadmap §8 Q7; direction 12-07 ("A and B for demo") | **Not built.** Decided 12-07: the colony's own harvesting sets the difficulty (rows 23, 24), plus a short list of staged goals before the dry season. No second dry season. No goal list or its UI exists. Goals (Wrysk 12-07, "that list works for now"), each shown once the one before is done: build a store and a cistern; build a grill; make spears at the workbench; fill the store and the cistern to a set amount; get through the dry season with at least one colonist alive. Look (Wrysk 12-07, "A is fine"): one line in a corner showing only the current goal, ticked when done and replaced by the next; no count or timer. HTML mock-up first |
+| 3 | The scenario is "more complex" than one squeeze, with Timberborn's progression as the model | Roadmap §8 Q7; direction 12-07 ("A and B for demo") | **Not built.** Decided 12-07: the colony's own harvesting sets the difficulty (rows 23, 24), plus a short list of staged goals before the dry season. No second dry season. No goal list or its UI exists. Goals (Wrysk 12-07, "that list works for now"), each shown once the one before is done: build a store and a cistern; build a grill; make spears at the workbench; fill the store and the cistern to a set amount; get through the dry season with at least one colonist alive. Look (Wrysk 12-07, "A is fine"): one line in a corner showing only the current goal, ticked when done and replaced by the next; no count or timer. HTML mock-up first (design/ui/round6-goal-line/). Placement (Wrysk 12-08): A, top left under the tools; the animal panel opens under it. Wording (12-08): S, the short one: "Build a store and a cistern", "Build a grill", "Make spears", "Fill the store and cistern", "Survive the dry season". After the last goal (12-08): E1, the line fades out; a leaning, not decided: in a tutorial or demo mode, a splash such as "congratulations, you may now continue" |
 | 4 | Play goes on after the scenario without "just becoming a sandbox" | Roadmap §8 Q7 | **Not decided.** May be out of the demo |
 
 ## B. Clocks and speed
@@ -128,6 +128,7 @@ Water and weather, Principles). All are working choices for the demo.
 | 24 | The other three test scenarios: felling too many trees, killing off the Veilhounds, hunting out the grazers | Direction, 12-02 | **Part.** The mechanisms are in the sim. Not run on the 12-minute day |
 | 25 | Farming. "agriculture needs to be super important for the colony"; "whether or not we use it for this pass" | Direction, 12-02 and 12-07 | **Not decided** for the demo. Wrysk 12-07: it "might make it in the demo, and would have the pest/pesticide poison effect as well if so". Not built; neither are the pests |
 | 26 | Progress by study | Roadmap §8 Q5; P1 leaves research out | **Out of the demo** (Wrysk 12-07, "A is fine"): every demo building is buildable from the start. Not built; not counted below |
+| 33 | The lake falls in the first dry season and comes back after, with a reed that lives through it | Direction, 12-08 (via the lake planning thread, cubarium-ec): "we arent in a rush for the demo. looking good is important for the marketing goal" | **Not built.** Decided 12-08: the lake falls about 0.6 m in the first dry season (58 % of its area left, the shore 3 to 12 m further from camp) and comes back in about two game days; the siphonreed gets a rootstock that lives through it. No builder yet. Detail: design/lake-drawdown-plan-2026-12-08.md; design/water.md "The water cycle". Feeds row 23 (everything comes to the water: a longer walk to a smaller lake) |
 
 ## F. Playing it
 
@@ -144,7 +145,7 @@ Water and weather, Principles). All are working choices for the demo.
 
 Kept out because the sources put them after the first slice: the Core and artifacts, the tech tree,
 ore, the terraforming mode, moods and society, pests and the new bird, prelanding. Art quality is
-also left out: direction says fine models are "demo assets", but no list of which ones the demo
+also left out: `design/art-direction/standing-picks.md`, "Fine models" says fine models are "demo assets", but no list of which ones the demo
 needs exists.
 
 ## Week by week

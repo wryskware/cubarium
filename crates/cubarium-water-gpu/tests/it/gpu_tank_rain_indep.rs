@@ -1,5 +1,5 @@
 //! CISTERN-TEST (independent): **a stone tank keeps the rain that falls into it, on the CPU and on
-//! the GPU water the game runs.** The requirement (design/direction.md, Colony; Wrysk,
+//! the GPU water the game runs.** The requirement (design/colony.md, "Water"; Wrysk,
 //! 2026-12-07: "real water in the tank yeah"): the tank's water is world water inside its walls,
 //! rain adds to it. A stone tank (a stone floor course on soil and a ring of stone walls round a
 //! 2 x 2 inside two cells deep) holds one cell layer of water, so it has a cell of room, under

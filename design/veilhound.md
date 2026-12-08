@@ -7,7 +7,7 @@ decision_refs: []
 # The Veilhound
 
 The Veilhound is the world's pack hunter. This page is Wrysk's direction for how it lives: its pack, kin, dens,
-litters, hunting and meetings with other packs. It was moved from `design/direction.md`; a leaning, like the rest
+litters, hunting and meetings with other packs. It was moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest
 of this page. Nothing here is decided by the ledger. Rules marked "the agent's call" were made by an agent on
 Wrysk's standing go ("just do your recommendation", 2026-12-06, and on 2026-12-07 "do the remaining veilhound
 tasks"); none was asked as a question.
@@ -112,6 +112,8 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Meetings between packs and the chase
 
+- **At a meeting a hound howls first, then displays** (a leaning). Whether it can howl while displaying was asked
+  about, not asked for.
 - **Meetings are decided the wolf way.** Resolve comes from numbers and from old, experienced hounds. Own ground
   does not count. The den and young nearby add resolve, and so does a hound's mouth on the meat (a knob), so that
   whichever hound gets back to a carcass first holds it and the other yields at the display.
@@ -188,6 +190,4 @@ drive their young out: that is tough parenting, not forgetting.
   groups and territory". For the Veilhound, the marks carrying the individual there are replaced by "Scent marks
   carry the pack's odour" above, calls carrying the individual by "A howl is read by the caller's odour", and
   "relatedness is a preference" for close kin by "Siblings and parent and young never pair".
-- The Veilhound's look and model, and the howl that opens a display at a meeting (howl first, then the display):
-  `design/direction.md`, "Veilhound: a little design rework before the high-detail rigged model" (to move to
-  `design/art-direction/standing-picks.md`). The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.
+- The Veilhound's look, model, rig and clips: `design/art-direction/standing-picks.md`, "The Veilhound". The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.

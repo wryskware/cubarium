@@ -6,7 +6,7 @@ decision_refs: []
 
 # Flora
 
-Wrysk's direction for the plants, moved from `design/direction.md`; a leaning, like the rest of this page. Nothing
+Wrysk's direction for the plants, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing
 here is decided by the ledger.
 
 Related plans: the succession proposal `design/plant-succession-2026-10-03.md`; ground cover as a density field, and
@@ -16,6 +16,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 
 ## Succession and the end state
 
+- **Night stops photosynthesis.**
 - **The order.** Velvetpad moss is the early colonizer. Springturf comes after it: like wild grasses (maybe
   wildflowers later), drought-resistant, with more foliage than moss. The world must not get leaner as it goes.
 - **Woody plants beat grass by shading.** That is intended. Seedlings should not simply colonize the grass and kill
@@ -94,6 +95,14 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   deep middle of a lake stays bare.
 - **It should definitely die when it dries out.**
 
+## Siphonreed
+
+- **A rootstock that outlives the water's coming and going** (Wrysk 2026-12-08, for the lake that falls in the dry
+  season): under each reed is a rootstock that survives both dry mud and deep water. Shoots die back when the
+  water leaves them and come up again wherever the water is right. Runners lay rootstock across the lake bed, so
+  over a few cycles a green fringe follows the waterline down and back. Not built; the plan is
+  `design/lake-drawdown-plan-2026-12-08.md`.
+
 ## Ground cover looks
 
 - **In general.** Tufts are placed whole, by each face's own density, with no blending window over neighbouring
@@ -156,12 +165,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   detail at a hard border, grass and vines not drawn from some angles, plant changes with no easing):
   `design/renderer-look.md`, "Faults Wrysk named on the first play with the new ground cover".
 - Exposed rock for the stonecushion (the crests-and-ledges trial, and the toned-down pale cap with some grain for
-  bare rock, strata only if it stops being uniform stripes): `design/direction.md`, "Stonecushion is an alien
-  succulent, redone denser", its sub-points of 2026-12-05 (to move to `design/world-and-terrain.md`).
+  bare rock, strata only if it stops being uniform stripes): `design/world-and-terrain.md`, "Exposed rock".
 - Grass and moss as a simulated carpet, and glowcaps, reeds and algae as candidate cover: `design/sim-speed.md`,
   "Plant and water stepping".
-- The vine as a rock-seep drinker, later: `design/direction.md`, "Scale" (to move to `design/world-and-terrain.md`).
+- The vine as a rock-seep drinker, later: `design/world-and-terrain.md`, "Exposed rock".
 - How strict pollination should be with few bellwings: `design/fauna.md`, "The bellwing".
 - Plants on fine models with levels of detail, the piecewise vaulttree canopy, and lanternberries as groves of
-  bushes: `design/direction.md`, "More plants on fine models with levels of detail" (to move to
-  `design/art-direction/standing-picks.md`).
+  bushes: `design/art-direction/standing-picks.md`, "Plants on fine models".

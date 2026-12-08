@@ -23,7 +23,7 @@ threads move the renderer.
 - FIGURE-SUN per-cube switch is OFF (look HELD; tests owed if adopted).
 - LATER (Codex): the rules crate without `par` fails to compile.
 
-## Wrysk's earlier answers (recorded in direction.md, uncommitted text there by other threads)
+## Wrysk's earlier answers (recorded in design/archive/direction-2026-12-08.md, earlier uncommitted text there)
 FULL 20 Hz REQUIRED; 60 pictures/s REQUIRED, wanted at 1440p on the 3070; exactness may be relaxed (a leaning).
 Kept: the 72 MB 5080 shader cache. Render scale 12-02: "yah that scale sounds fine"; then 12-03 the default
 became 100 %.

@@ -50,6 +50,8 @@ mod watch_tests;
 mod world_save_indep_tests;
 #[cfg(test)]
 mod save_law_indep_tests;
+#[cfg(test)]
+mod session_save103_indep_tests;
 
 pub use console::{COMMANDS, Console, MAX_SPEED, MIN_SPEED, Pacer, console_line};
 pub use feed::{ChunkData, Frame, View};

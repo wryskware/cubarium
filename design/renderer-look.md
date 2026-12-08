@@ -6,7 +6,7 @@ decision_refs: [D-0005]
 
 # How the world is drawn
 
-Wrysk's direction for the renderer, its look and its frame rate, moved from `design/direction.md`; a leaning,
+Wrysk's direction for the renderer, its look and its frame rate, moved from `design/archive/direction-2026-12-08.md`; a leaning,
 like the rest of this page, except where it cites D-0005. How the game looks is Wrysk's call.
 
 Plans and records this page rests on: `design/render-architecture-2026-10-20.md` (the free camera's
@@ -34,6 +34,10 @@ change-list feed), `design/render-followups-plan-2026-12-08.md` (open follow-ups
   A render change is judged by what is visible (captures, the bench); exact pack oracles are diagnostics, not
   merge gates. Wrysk: "pixel identical is not a requirement".
 - **The CPU renderer stays basic for good**, kept for PNG diagnostics.
+- **Fine plants are drawn into the coarse plants' target**, not the animals' multisampled layers: Wrysk accepted
+  it ("C is fine") while saying the question was unclear to them.
+- *Idea, not a ruling:* ordinary near-low-poly models turned into voxels by a geometry shader at the right level
+  of detail, in place of the fine format's one record per voxel face.
 
 ## Frame rate and target cards
 
@@ -160,14 +164,10 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
 - The camera's default, panning, zoom and anchor: `design/ui/in-play.md`, "The camera".
 - How plants and ground cover look: `design/flora.md`.
 - The haze distance fixed at 96 m from the eye on any map and at any voxel size, and nothing drawn beyond a
-  3x3 tile of map copies: `design/direction.md`, "Clouds as real volumes above the world", the bullets "How
-  far past the map anything is drawn" and "View distance is a fixed distance, not a share of the map" (to
-  move to `design/weather-and-year.md`).
+  3x3 tile of map copies: `design/weather-and-year.md`, "The horizon and how far the world is drawn".
 - Sun shadows not capped past the map, and shadows at sunset (no floor on the shadow sun's height; terrain
-  shades at long range at a low sun): `design/direction.md`, "Clouds as real volumes above the world", the
-  bullets "Sun shadows past the map" and "Shadows at sunset" (to move to `design/weather-and-year.md`).
-- The horizon (the land curves away, with haze) and how far the camera tilts up: `design/direction.md`,
-  "Showing a year pass" (to move to `design/weather-and-year.md`).
-- Clouds, the sky and how the year shows: `design/direction.md`, "Clouds as real volumes above the world" and
-  "Showing a year pass" (to move to `design/weather-and-year.md`).
+  shades at long range at a low sun): `design/weather-and-year.md`, "The horizon and how far the world is drawn".
+- The horizon (the land curves away, with haze) and how far the camera tilts up: `design/weather-and-year.md`, "The horizon and how far the world is drawn".
+- Clouds, the sky and how the year shows: `design/weather-and-year.md`, "Clouds" and "The year"; sunlight as
+  real light by default, the near-white noon sun and HDR output: the same, "How the season shows by day".
 

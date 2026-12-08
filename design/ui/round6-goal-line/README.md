@@ -4,7 +4,7 @@ Exploration only. Nothing here is built in the game, and every look is Wrysk's c
 
 What it is in the game: an objective tracker. One small line of text pinned in a screen corner over the colony
 HUD. It shows only the current goal, ticks it when the goal is done, and then the next goal replaces it.
-Wrysk's pick, 2026-12-07: "A is fine" (`design/direction.md`, Colony, the entry on the goal list). The five
+Wrysk's pick, 2026-12-07: "A is fine" (`design/colony.md`, "The first demo"). The five
 goals are the working list ("that list works for now").
 
 - Page: `index.html`, opened from disk with no server. The fonts come from the same web kits round 5 uses.
@@ -51,7 +51,7 @@ What happens when a goal is done:
 |---|---|
 | Placement | **A Top left, under the tools.** 30 px below the tools frame, the gap that keeps neighbouring brackets apart. The animal panel, which opens under the tools today, would open under the line. **B Top, beside the top bar.** The same row and height as the top bar, 30 px to its left. Its right edge stays fixed and it grows leftward with a longer goal. **C Bottom left, the notices' corner.** The line takes the corner, and notices stack above it and fade as they do now. |
 | Wording | **W Working.** The five goals as listed, with full stops. **S Shorter** (a proposal, no full stops): "Build a store and a cistern", "Build a grill", "Make spears", "Fill the store and cistern", "Survive the dry season". |
-| After the last goal | **E1 Nothing.** After the last tick the whole frame fades out in 0.6 s. **E2 A quiet line.** "The colony came through the dry season." in the labels colour, with no box and no "Goal" label (it is not a goal). This only covers what the line shows. What the player sees at either ending is still open (direction.md). |
+| After the last goal | **E1 Nothing.** After the last tick the whole frame fades out in 0.6 s. **E2 A quiet line.** "The colony came through the dry season." in the labels colour, with no box and no "Goal" label (it is not a goal). This only covers what the line shows. What the player sees at either ending is still open (design/archive/direction-2026-12-08.md). |
 
 ## Not matched, or worth knowing
 

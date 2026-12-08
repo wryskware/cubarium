@@ -360,8 +360,9 @@ fn eggs_and_pods_count_in_the_totals_and_survive_a_save_with_fresh_ids() {
     let fresh = back.pods_mut().add(flier(1, [0.0; 3])).expect("a new pod");
     assert!(fresh > a && fresh > b, "a loaded field reuses no id: {fresh} after {a}, {b}");
 
-    let older = cubarium_voxel::statecodec::retag(&bytes, 103).expect("a named envelope");
-    assert!(Fauna::load(&older).is_err(), "a schema-103 save is refused");
+    // SAVE-103: 103 now reads (Wrysk 2026-12-08); the schema before the oldest read is refused.
+    let older = cubarium_voxel::statecodec::retag(&bytes, crate::READS[0] - 1).expect("a named envelope");
+    assert!(Fauna::load(&older).is_err(), "a schema-102 save is refused");
 }
 
 // ------------------------------------------------------------------ the colony clock
