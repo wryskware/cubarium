@@ -268,7 +268,11 @@ mod colony_reader {
     pub fn detach(_bytes: &[u8], _tick: u64) -> anyhow::Result<Detached> {
         anyhow::bail!(NOT_YET)
     }
-    pub fn attach(_fauna: &mut cubarium_voxel_fauna::Fauna, _detached: Detached, _bodies: &[(u64, Option<u64>)]) -> anyhow::Result<()> {
+    pub struct Attached {
+        pub bound: u32,
+        pub set_down: u32,
+    }
+    pub fn attach(_fauna: &mut cubarium_voxel_fauna::Fauna, _detached: Detached, _bodies: &[(u64, Option<u64>)]) -> anyhow::Result<Attached> {
         anyhow::bail!(NOT_YET)
     }
 }
@@ -424,9 +428,28 @@ pub fn refound(world: &World, flora: &mut Flora, fauna: &mut Fauna, plan: Refoun
         ColonyPart::None => {}
         ColonyPart::Kept(detached) => {
             out.colonists = place_colonists(world, flora, fauna, &detached);
-            if let Err(e) = colony_reader::attach(fauna, detached, &out.colonists) {
+            let attached = colony_reader::attach(fauna, detached, &out.colonists);
+            if let Ok(a) = &attached
+                && a.set_down > 0
+            {
+                eprintln!("cubarium re-founding: {} of {} colonists bound; {} carried stocks set down", a.bound, out.colonists.len(), a.set_down);
+            }
+            if let Err(e) = attached {
+                // Refused before it wrote anything: the bodies placed for the records stand as
+                // colonists of a fresh colony, else a landing party comes down.
                 out.colony_lost = Some(format!("{e:#}"));
-                land_party(world, flora, fauna, &plan.summary, plan.saved_colonists, &mut out);
+                let placed: Vec<u64> = out.colonists.iter().filter_map(|c| c.1).collect();
+                out.colonists.clear();
+                for id in &placed {
+                    if let Err(e) = cubarium_voxel_colony::make_colonist(fauna, *id) {
+                        eprintln!("cubarium re-founding: body {id} could not join the colony: {e}");
+                    }
+                }
+                if placed.is_empty() {
+                    land_party(world, flora, fauna, &plan.summary, plan.saved_colonists, &mut out);
+                } else {
+                    out.landed = placed.len() as u32;
+                }
             }
         }
         ColonyPart::Lost(why) => {
@@ -437,32 +460,48 @@ pub fn refound(world: &World, flora: &mut Flora, fauna: &mut Fauna, plan: Refoun
     out
 }
 
-/// A new body for each colonist record of `detached`, at its saved place, as a landing places
-/// a colonist (young, full); `(old id, new id)` in record order.
+/// A new body for each colonist record of `detached`, at its saved place, with a landing's
+/// spec (young, its reserve and stomach full): the face nearest the place within [`NEAR_M`]
+/// that takes it, by the layer's own body placement ([`Fauna::place_body`], the call
+/// [`crate::edit::Edit::place_animal`] makes). It is not made a colonist here: the colony's
+/// [`colony_reader::attach`] binds each record onto its body. `(old id, new id)` in record
+/// order; `None` where no face near the place took a body.
 fn place_colonists(
     world: &World,
     flora: &mut Flora,
     fauna: &mut Fauna,
     detached: &colony_reader::Detached,
 ) -> Vec<(u64, Option<u64>)> {
+    detached.colonists.iter().map(|r| (r.id, place_colonist_body(world, flora, fauna, r.at))).collect()
+}
+
+/// One colonist-lineage body on the face nearest `at` (metres) within [`NEAR_M`] that takes it.
+fn place_colonist_body(world: &World, flora: &Flora, fauna: &mut Fauna, at: [f64; 3]) -> Option<u64> {
     let spec = cubarium_voxel_fauna::BodySpec {
         age: cubarium_voxel_fauna::ArrivalAge::Young,
         fullness: Some(1.0),
         stomach: Some(1.0),
         ..cubarium_voxel_fauna::BodySpec::default()
     };
-    detached
-        .colonists
-        .iter()
-        .map(|r| {
-            let at = crate::edit::At::Point { x_m: r.at[0], y_m: r.at[1], z_m: r.at[2], aloft: false };
-            let new = match crate::edit::Edit::new(world, flora, fauna).place_animal(Founder::Colonist, at, spec) {
-                Ok(cubarium_voxel_fauna::Placed::Body { id, .. }) => Some(id),
-                _ => None,
-            };
-            (r.id, new)
+    let c = world.config();
+    let (v, wm) = (c.voxel_m, c.wrap_m());
+    let short = |d: f64, period: f64| if period > 0.0 { let d = d.rem_euclid(period); d.min(period - d) } else { d.abs() };
+    let mut faces: Vec<(f64, crate::Site)> = habitat::near_faces(world, &[at], NEAR_M)
+        .into_iter()
+        .map(|s| {
+            let dx = short((f64::from(s.x) + 0.5) * v - at[0], wm.x_m);
+            let dz = short((f64::from(s.z) + 0.5) * v - at[2], wm.z_m);
+            let dy = f64::from(s.y + 1) * v - at[1];
+            ((dx * dx + dy * dy + dz * dz).sqrt(), s)
         })
-        .collect()
+        .collect();
+    faces.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    faces.into_iter().find_map(|(_, s)| {
+        match fauna.place_body(world, flora, Founder::Colonist, cubarium_voxel_fauna::Spot::Face(s), spec) {
+            Ok(cubarium_voxel_fauna::Placed::Body { id, .. }) => Some(id),
+            _ => None,
+        }
+    })
 }
 
 /// The landing party for a lost colony, when the save had colonists: the party knob's young
