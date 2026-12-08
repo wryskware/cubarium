@@ -118,6 +118,46 @@ pub struct CreationCounts {
     pub textures: u64,
 }
 
+/// PIC-COST: with `CUBARIUM_CREATION_LABELS` set, every buffer and bind group made through
+/// [`Gpu::buffer`] / [`Gpu::bind_group`] is counted by its label ([`take_creation_labels`]), so a
+/// frame's meter can say which ones are made again every picture.
+static CREATION_LABELS: std::sync::LazyLock<Option<std::sync::Mutex<std::collections::BTreeMap<String, u64>>>> =
+    std::sync::LazyLock::new(|| std::env::var_os("CUBARIUM_CREATION_LABELS").map(|_| Default::default()));
+
+fn tally_label(kind: &str, label: Option<&str>) {
+    if let Some(m) = CREATION_LABELS.as_ref()
+        && let Ok(mut m) = m.lock()
+    {
+        *m.entry(format!("{kind}:{}", label.unwrap_or("?"))).or_default() += 1;
+    }
+}
+
+/// The creations counted by label since the last call (empty unless `CUBARIUM_CREATION_LABELS`).
+pub fn take_creation_labels() -> std::collections::BTreeMap<String, u64> {
+    CREATION_LABELS.as_ref().and_then(|m| m.lock().ok().map(|mut m| std::mem::take(&mut *m))).unwrap_or_default()
+}
+
+/// RENDER-PAR (2026-12-07): the instance flags every device here opens with: `flags` without
+/// wgpu's `DEBUG` unless `WGPU_DEBUG` names it (`WGPU_DEBUG=1`, e.g. for RenderDoc).
+/// wgpu sets `DEBUG` by itself wherever its crates build with debug assertions (every test and
+/// dev build), and under it the SPIR-V writer puts a source line on every statement of every
+/// shader, each found by counting the newlines before it (naga `Span::location`): over our
+/// generated shaders that was three fifths of a warm render test's CPU time, half a second per
+/// water pipeline. It also adds ray-query debug prints and the debug-utils extension. A release
+/// build never has it, so test devices now compile the same SPIR-V the app does.
+pub fn instance_flags(flags: wgpu::InstanceFlags, wgpu_debug: Option<&str>) -> wgpu::InstanceFlags {
+    let mut flags = flags;
+    if wgpu_debug.is_none() {
+        flags.remove(wgpu::InstanceFlags::DEBUG);
+    }
+    flags
+}
+
+/// [`instance_flags`] with this process's `WGPU_DEBUG`.
+fn device_instance_flags(flags: wgpu::InstanceFlags) -> wgpu::InstanceFlags {
+    instance_flags(flags, std::env::var("WGPU_DEBUG").ok().as_deref())
+}
+
 #[derive(Default)]
 struct Creations {
     buffers: std::sync::atomic::AtomicU64,
@@ -242,8 +282,10 @@ impl Gpu {
     }
 
     pub fn open() -> Result<Self> {
+        // RENDER-FAST: this crate's own tests keep no cache file unless the run names one (the
+        // render check's setup script does: one file per adapter that every test seeds from).
         #[cfg(test)]
-        let directory = None;
+        let directory = std::env::var_os("CUBARIUM_PIPELINE_CACHE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         #[cfg(not(test))]
         let directory = {
             crate::pipeline_cache::init_default_dir();
@@ -263,12 +305,13 @@ impl Gpu {
     /// The owned display is essential for GLES presentation. The surface retains
     /// the window owner, so neither handle borrows the platform event loop.
     pub fn open_for_window<W>(
-        descriptor: wgpu::InstanceDescriptor,
+        mut descriptor: wgpu::InstanceDescriptor,
         window: Arc<W>,
     ) -> Result<(Self, wgpu::Surface<'static>)>
     where
         W: wgpu::DisplayAndWindowHandle + 'static,
     {
+        descriptor.flags = device_instance_flags(descriptor.flags);
         ensure!(
             descriptor.display.is_some(),
             "window GPU requires an owned display"
@@ -296,7 +339,8 @@ impl Gpu {
     }
 
     async fn open_async(directory: Option<std::path::PathBuf>) -> Result<Self> {
-        let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.flags = device_instance_flags(descriptor.flags);
         let backends = descriptor.backends;
         Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory, DeviceExtras::default()).await
     }
@@ -309,6 +353,7 @@ impl Gpu {
     #[cfg(feature = "rtx")]
     pub fn open_ray_query_trial() -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.flags = device_instance_flags(descriptor.flags);
         descriptor.backends = wgpu::Backends::VULKAN;
         let backends = descriptor.backends;
         let extras = DeviceExtras {
@@ -679,6 +724,7 @@ impl Gpu {
         self.creations
             .buffers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tally_label("buffer", d.label);
         if self.fails(d.label.unwrap_or(""), d.size) {
             // FREE-CAM-OOM's test hook: an invalid buffer (both map usages: refused).
             let usage = d.usage | wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE;
@@ -690,6 +736,7 @@ impl Gpu {
         self.creations
             .bind_groups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tally_label("group", d.label);
         self.device.create_bind_group(d)
     }
     pub(crate) fn query_set(&self, d: &wgpu::QuerySetDescriptor<'_>) -> wgpu::QuerySet {
@@ -1534,3 +1581,20 @@ mod ray_query_tests {
 #[cfg(test)]
 #[path = "wgpu_backend/present_drain_independent.rs"]
 mod present_drain_independent;
+
+/// RENDER-PAR: a device opens without wgpu's shader debug info unless `WGPU_DEBUG` asks.
+#[cfg(test)]
+mod instance_flags_tests {
+    use super::instance_flags;
+    use wgpu::InstanceFlags as F;
+
+    #[test]
+    fn debug_is_dropped_unless_wgpu_debug_names_it_and_the_rest_is_kept() {
+        let debugging = F::DEBUG | F::VALIDATION | F::VALIDATION_INDIRECT_CALL;
+        assert_eq!(instance_flags(debugging, None), F::VALIDATION | F::VALIDATION_INDIRECT_CALL);
+        assert_eq!(instance_flags(F::VALIDATION_INDIRECT_CALL, None), F::VALIDATION_INDIRECT_CALL);
+        // WGPU_DEBUG set: wgpu's own `with_env` already applied it; the flags stand as given.
+        assert_eq!(instance_flags(debugging, Some("1")), debugging);
+        assert_eq!(instance_flags(F::VALIDATION, Some("0")), F::VALIDATION);
+    }
+}

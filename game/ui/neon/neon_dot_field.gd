@@ -247,6 +247,7 @@ static func draw_glyph_zones(ci: CanvasItem, font: Font, font_size: int, glyphs:
 	var spec := Gridlite.field_spec(font)
 	var base: Font = (font as FontVariation).base_font
 	var p := Gridlite.pitch_px(font_size)
+	var org := Gridlite.origin_px(font_size)
 	var pi := maxi(1, int(roundf(p)))
 	var light_scale: float = knobs.light / 100.0
 	var dots := {}
@@ -281,14 +282,14 @@ static func draw_glyph_zones(ci: CanvasItem, font: Font, font_size: int, glyphs:
 			if fill_spacing and zone == Gridlite.Zone.RECT:
 				cols = maxi(cols, int(roundf(g.advance / p)))
 			for r in Gridlite.ROWS:
-				var y: float = g.pen.y - (r + Gridlite.ROW_LOW) * p
+				var y: float = g.pen.y + org.y - (r + Gridlite.ROW_LOW) * p
 				for k in cols:
 					var z: int = cells[r * Gridlite.COLUMNS + k] if k < Gridlite.COLUMNS else Gridlite.Zone.RECT
 					if z != zone:
 						continue
 					# a centre on a pixel corner takes the n × n pixels around it (n even), or
 					# sits half a pixel right and below (n odd): whole canvas pixels either way
-					var at: Vector2 = o + off + Vector2(g.pen.x + k * p, y) - half + Vector2(0.501, 0.501)
+					var at: Vector2 = o + off + Vector2(g.pen.x + org.x + k * p, y) - half + Vector2(0.501, 0.501)
 					var dot_at := at.floor() - o
 					ci.draw_rect(Rect2(dot_at, rect_size), col)
 					for r2 in gap_rects:
@@ -309,6 +310,7 @@ static func draw_glyph_cells_solid(ci: CanvasItem, font: Font, font_size: int, g
 	var spec := Gridlite.field_spec(font)
 	var base: Font = (font as FontVariation).base_font
 	var p := Gridlite.pitch_px(font_size)
+	var org := Gridlite.origin_px(font_size)
 	var fill_spacing: bool = knobs.fill_spacing or spec.uniform >= 0.0
 	var ts := TextServerManager.get_primary_interface()
 	for g in glyphs:
@@ -322,7 +324,7 @@ static func draw_glyph_cells_solid(ci: CanvasItem, font: Font, font_size: int, g
 			# whole cells only: a cell past the advance would overlap the next glyph's
 			cols = maxi(cols, int(floorf(g.advance / p + 0.01)))
 		for r in Gridlite.ROWS:
-			var top: float = g.pen.y - (r + Gridlite.ROW_LOW) * p - p / 2.0 + off.y
+			var top: float = g.pen.y + org.y - (r + Gridlite.ROW_LOW) * p - p / 2.0 + off.y
 			var k := 0
 			while k < cols:
 				var z: int = cells[r * Gridlite.COLUMNS + k] if k < Gridlite.COLUMNS else Gridlite.Zone.RECT
@@ -334,7 +336,7 @@ static func draw_glyph_cells_solid(ci: CanvasItem, font: Font, font_size: int, g
 					run += 1
 				var a: float = alpha[z]
 				if a > 0.0:
-					var left: float = g.pen.x + k * p - p / 2.0 + off.x
+					var left: float = g.pen.x + org.x + k * p - p / 2.0 + off.x
 					ci.draw_rect(Rect2(left, top, run * p, p), Color(c, c.a * a))
 				k += run
 
@@ -348,6 +350,7 @@ static func cell_alphas(font: Font, font_size: int, knobs: Dictionary) -> Dictio
 		return {}
 	var base: Font = (font as FontVariation).base_font
 	var p := Gridlite.pitch_px(font_size)
+	var org := Gridlite.origin_px(font_size)
 	var pi := maxi(1, int(roundf(p)))
 	var area := p * p
 	var res := {}
@@ -390,7 +393,7 @@ static func _gap_rects(pitch: int, n: int) -> Array[Rect2]:
 ## Where the font really draws a glyph whose pen position is `pen` (in `ci`'s px): on the
 ## whole canvas pixel at or left of and above it. With subpixel positioning off the glyph
 ## lands on whole pixels, and FreeType draws it on a whole-pixel baseline, so a fractional
-## baseline (FontVariation.baseline_offset: -1.99 px at 26 px) rounds down.
+## baseline (FontVariation.baseline_offset: -0.99 px at 26 px) rounds down.
 static func _pen(pen: Vector2, ci: CanvasItem) -> Vector2:
 	var o := ci.get_global_transform_with_canvas().origin
 	return (o + pen).floor() - o

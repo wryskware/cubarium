@@ -75,8 +75,8 @@ the task itself, every pass, so queued tasks follow the rules too:
     the scheduler as transient Task.l3_classes; Host.l3_mb, sysfs on a local host).
 Host names stay a rare explicit pin; `pin_note` says when a spec names hosts its needs don't require.
 
-Idle overcommit is a separate, per-host opt-in for short GPU tasks when charged CPU
-capacity is full. It borrows cpus minus measured busy cores (loadavg fallback), less
+Idle overcommit is a separate, per-host opt-in for short tasks (GPU ones, and CPU ones outside the
+build lane; LAB-IDLE 2026-12-07) when charged CPU capacity is full, never beside a quiet task. It borrows cpus minus measured busy cores (loadavg fallback), less
 new launches and a configured margin. Memory, GPU guards and L3 placement stay in
 force. The scheduler requires completion before every existing reservation, and caps
 runtime at the estimate; it never freezes another task to make this lane fit.
@@ -112,7 +112,7 @@ class Host:
     reserve_mem_gb: float = 0
     idle: bool = True
     external_load: bool = False
-    idle_overcommit: bool = False   # small GPU tasks may borrow measured idle cycles
+    idle_overcommit: bool = False   # short tasks may borrow measured idle cycles
     cpu_busy: float | None = None   # same whole-host sample used for external_load
     cpu_sample_at: float | None = None
     launcher: str = "systemd"        # systemd | setsid | auto | darwin (an os = "darwin" host)
@@ -142,6 +142,15 @@ class Host:
     caffeinate: bool = False         # darwin only: tasks run under `caffeinate -i` (no idle sleep while they run)
     auto_place: bool = True          # False: only a spec naming this host lands here
     timing_named_only: bool = False  # timing / same-host jobs (`same_host`) land here only when they name it
+    # Remote disk (daemon.py prune_remotes, labkit/remote_prune.py). disk_budget_gb bounds labd's whole
+    # root there (trees, shared target, artifacts...): the janitor prunes oldest first to stay under it;
+    # None = trees are still kept to [build] remote_keep_trees, nothing else is pruned. A task that
+    # builds in a tree there (snaprun) needs tree_disk_gb free on the root's filesystem, any other
+    # min_free_gb, or the host is skipped with a reason (labd's last probe of free space).
+    disk_budget_gb: float | None = None
+    tree_disk_gb: float = 40
+    min_free_gb: float = 5
+    disk_free_gb: float | None = None   # measured: the probe's and the janitor's free space at root
 
     @property
     def gpu_names(self):
@@ -220,10 +229,69 @@ def lane(task):
 
 
 def prefers_local(task):
-    """Try local hosts first: quick tasks, and tasks whose kind marked local inputs
-    (meta.local_inputs: the command kind sets it when argv names files in the local checkout or
-    home, or the spec gives a literal cwd). Everything else keeps the most-free-threads order."""
-    return bool(task.quick or task.meta.get("local_inputs"))
+    """Try local hosts first: tasks whose kind marked local inputs (meta.local_inputs: the command
+    kind sets it when argv names files in the local checkout or home, or the spec gives a literal cwd),
+    and quick GPU tasks. A quick CPU-only task that may run anywhere follows cpu_host_order (eidolon
+    first; LAB-PORTABLE 2026-12-07)."""
+    return bool(task.meta.get("local_inputs") or task.local_only or (task.quick and task.gpu))
+
+
+def timing_task(task):
+    """A task of a timing job (both phases of a `timing` spec, a timing kind): it measures, so CPU
+    filler keeps off its host where it can (cpu_host_order)."""
+    meta = getattr(task, "meta", None) or {}
+    return bool(meta.get("timing") or meta.get("timing_for") or "timing" in str(meta.get("kind") or ""))
+
+
+def quiet_task(task):
+    """A task that needs a quiet machine: a timing task, or one whose threads are a hard need (meta
+    threads_hard, set by the scheduler from `threads_hard`). CPU filler keeps off its host where it can
+    (cpu_host_order), idle overcommit never lends threads beside it, and its threads are never learned
+    down (LAB-IDLE, 2026-12-07: "Timing jobs (benches on eidolon) must keep a quiet machine")."""
+    meta = getattr(task, "meta", None) or {}
+    return timing_task(task) or bool(meta.get("threads_hard"))
+
+
+def threads_hard(task, job_spec, hosts):
+    """Why a task's threads are a hard need (booked as asked, a quiet machine), or None: its spec says
+    `threads_hard = true`; it is a timing task; it is in a same-host comparison (`same_host`); or it
+    asks for every thread of each host it names (a CPU bench owning eidolon). `hosts`: name -> Host."""
+    if (job_spec or {}).get("threads_hard") is True:
+        return "threads_hard"
+    if timing_task(task):
+        return "a timing"
+    if same_host(task, job_spec or {}):
+        return "a same-host comparison"
+    named = [hosts[name] for name in task.hosts or () if name in hosts]
+    if named and all(task.threads >= host.cpus for host in named):
+        return "every thread of the host it names"
+    return None
+
+
+def card_rank(host):
+    """0: an owned host with no card for labd's GPU work (eidolon: its 5600 XT is for basic renders
+    only); 1: another host with a card (vesper, wardian) or EC2; 2: a local host (the desktop's cards)."""
+    from .core import basic_lane
+    if host.kind == "local":
+        return 2
+    if host.kind == "ec2" or [lane for lane in host.gpu_names if not basic_lane(lane)]:
+        return 1   # EC2 (only when a spec names it) by free threads beside vesper and wardian
+    return 0
+
+
+def cpu_host_order(task, hosts, free, usage):
+    """The order a task tries hosts in (Daemon.schedule). Wrysk, 2026-12-07: "we really need to
+    prioritize eidolon for any compute that doesnt require gpu so that the desktop gpus stay available
+    with cpu cores". A CPU-only task that may run anywhere tries the hosts without a card first
+    (eidolon), then the other hosts with a card, then the desktop; a host running a timing task comes
+    last of all, so filler never lands beside a measurement while another host has room. Within a
+    rank, most free threads first. A task with local inputs (or a quick GPU task) tries local hosts
+    first, and a GPU task keeps the most-free-threads order (its card decides; labkit/gpuguard.py)."""
+    if prefers_local(task):
+        return sorted(hosts, key=lambda h: (h.kind != "local", -free(h)))
+    if task.gpu:
+        return sorted(hosts, key=lambda h: -free(h))
+    return sorted(hosts, key=lambda h: (usage[h.name].timing > 0, card_rank(h), -free(h)))
 
 
 def quick_timeout_h(task, limit_min):
@@ -242,9 +310,15 @@ class Usage:
     quick: float = 0                 # threads of running quick-lane tasks
     gpu: int = 0                     # GPU slots held (running, frozen or paused GPU tasks)
     gpu_tasks: list = field(default_factory=list)   # [(task, group)] holding them (the GPU lane check)
+    timing: int = 0                  # running quiet tasks: timings, hard thread asks (cpu_host_order keeps filler off)
+    # Exclusive holders among gpu_tasks whose card has sat idle long enough that shared tasks may start
+    # beside them (labkit/gpuguard.py idle_tick; Daemon.usage marks them each pass).
+    gpu_joinable: list = field(default_factory=list)
 
     def add(self, task, group, mem=True):
         self._threads(task, group, 1)
+        if mem and quiet_task(task):
+            self.timing += 1
         if mem:
             self.mem += task.mem_gb
             if getattr(task, "gpu", False):
@@ -259,6 +333,8 @@ class Usage:
         """Undo `add` for a task projected to have ended: its threads, memory and GPU slot are free."""
         self._threads(task, group, -1)
         self.mem -= task.mem_gb
+        if quiet_task(task):
+            self.timing = max(0, self.timing - 1)
         if getattr(task, "gpu", False):
             for index, (held, held_group) in enumerate(self.gpu_tasks):
                 if held == task and held_group == group:
@@ -281,7 +357,7 @@ class Usage:
                 self.l3[index] = self.l3.get(index, 0) + sign * threads
 
     def copy(self):
-        return replace(self, l3=dict(self.l3), gpu_tasks=list(self.gpu_tasks))
+        return replace(self, l3=dict(self.l3), gpu_tasks=list(self.gpu_tasks), gpu_joinable=list(self.gpu_joinable))
 
 
 def decode_group(group):
@@ -432,12 +508,21 @@ def local_tools():
     found = []
     if shutil.which("cargo-nextest") or Path("~/.cargo/bin/cargo-nextest").expanduser().exists():
         found.append("nextest")
+    if shutil.which("godot") or shutil.which("godot4"):
+        found.append(toolchain.GODOT_TOOL)
     return tuple(found)
+
+
+# Tools a local host always reports from what it has, even when hosts.toml lists its `tools`: Godot
+# (LAB-PORTABLE 2026-12-07), which the remote probe reports the same way (toolchain.probe_lines).
+DETECTED_TOOLS = frozenset({toolchain.GODOT_TOOL})
 
 
 def host_tools(host):
     if host.tools is not None:
         tools = set(host.tools)
+        if host.kind == "local":
+            tools |= set(local_tools()) & DETECTED_TOOLS
     else:
         tools = set(local_tools()) if host.kind == "local" else set()
     return tools | set(host.probed_tools or ())
@@ -703,7 +788,9 @@ def shares_lane(host, lane):
 
 
 def gpu_waiting(task, host, usage):
-    """Is a GPU task kept off this host by its GPU slots alone being taken?"""
+    """Is a GPU task kept off this host by its GPU slots alone being taken? An exclusive holder blocks
+    every other task on its card, except that shared tasks may join one whose card sits idle
+    (Usage.gpu_joinable, labkit/gpuguard.py idle_tick); it counts toward gpu_share_max then."""
     from .core import gpu_lane, remote_lane
     name = gpu_lane(task.gpu)
     if not task.gpu:
@@ -714,7 +801,7 @@ def gpu_waiting(task, host, usage):
     if task.gpu_share and (name == "5090" or remote_lane(name)):
         return (not shares_lane(host, name)
                 or len(held) >= host.gpu_share_max
-                or any(not t.gpu_share for t in held))
+                or any(not t.gpu_share and t not in usage.gpu_joinable for t in held))
     return bool(held)
 
 
@@ -743,10 +830,15 @@ def idle_overcommit_fit(task, host, usage, live_mem, *, max_threads, max_h, marg
     Returns (placement, admission/wait reason); None reason means not in this lane.
     """
     hours = task.est_h if hours is None else hours
-    if (not host.idle_overcommit or not task.gpu or task.threads > max_threads
-            or not hours or not math.isfinite(hours) or not 0 < hours <= max_h):
+    # Any short task may borrow (LAB-IDLE 2026-12-07: hosts showed "N idle threads measured, 0 borrowed
+    # threads" while CPU work queued; only GPU tasks could). Build-lane CPU work keeps its own overcommit
+    # pool (its length hinges on cache state); a quiet task neither borrows nor has borrowers beside it.
+    if (not host.idle_overcommit or task.threads > max_threads or (not task.gpu and lane(task) == "build")
+            or quiet_task(task) or not hours or not math.isfinite(hours) or not 0 < hours <= max_h):
         return None, None
     prefix = "idle overcommit"
+    if usage.timing:
+        return None, f"{prefix}: never beside a timing or hard-thread task"
     if (host.cpu_busy is None or not math.isfinite(host.cpu_busy) or host.cpu_busy < 0
             or host.cpu_sample_at is None or not 0 <= now - host.cpu_sample_at <= max_age):
         return None, f"{prefix}: waiting for a fresh CPU sample"
@@ -755,7 +847,7 @@ def idle_overcommit_fit(task, host, usage, live_mem, *, max_threads, max_h, marg
     if room < task.threads + margin:
         return None, f"{prefix}: {room:.1f} idle threads; need {task.threads:g} + {margin:g} margin"
     # Reuse all static, live-memory and GPU occupancy checks, with CPU charges removed.
-    empty_cpu = Usage(mem=usage.mem, gpu=usage.gpu, gpu_tasks=usage.gpu_tasks)
+    empty_cpu = Usage(mem=usage.mem, gpu=usage.gpu, gpu_tasks=usage.gpu_tasks, gpu_joinable=usage.gpu_joinable)
     group = fits(task, replace(host, external_load=False), empty_cpu, live_mem)
     if group is None:
         return None, f"{prefix}: memory, GPU slot or host constraint"

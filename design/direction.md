@@ -1100,6 +1100,121 @@ ambient piece stays a mode.
   display representative of the actual simulation." So a drawn body is the simulation's body's size at
   every level of detail; legibility of small animals is a known cost that may be revisited. (My reading:
   the principle covers the frondgrazer, which has the same gap, and later animals.)
+- **Veilhound: a little design rework before the high-detail rigged model** (Wrysk, 2026-12-06, asked whether
+  the accepted picture `art/gen/artbook/chorister.png` goes straight to a model): "what if we change the design
+  more like circular mouth with a muzzle like in the picture. i want the veilhound to still like come off as
+  kindof cute/cool if you have one up close. like the way humans are like "omg lion tiger; is fren??". so yeah
+  i think theres a little design rework first. also, the actual veilhound model we currently use has shorter
+  legs and they are more evenly sized. idk what makes the most sense; will ahve to see". A leaning: a round
+  mouth on a muzzle like the picture's; appealing up close the way big cats are. Leg length and evenness are
+  open, to be picked from pictures (the picture's long legs against the game model's shorter even ones).
+  - On round 1 (`art/gen/runs/veilhound-art-2026-12-06/r1/veilhound-r1-mouth-sheet.png`, `…-legs-sheet.png`; M3 = a round
+    mouth with a ring of small teeth, L2 = short sturdy legs, L3 = intermediate), same day: "was expecting M3,
+    yeah. although we need to rework it still like maybe theres more rows of teeth that work as like a
+    grinder/macerator for raw flesh. prefer the stubby legs, but maybe actually keep the front ones a bit longer
+    like intermediate and the middle in between? im also wondering like biologically whats the point of the 6
+    legs? and how to they make kills? cuz rn they dont really have anything that can do damage. i had two ideas
+    like maybe the fore arms have weapons and can strike so are less like legs, or maybe even their body type
+    is more centuar? but idk about that one its a little too far maybe". Picked: the toothed round mouth, to be
+    reworked toward several rows of teeth that grind flesh. Leaning: stubby hind legs, front pair a bit longer,
+    middle pair in between. Open: what the hound kills with (striking forearms an idea; a centaur body an idea
+    Wrysk thinks may be too far).
+  - On round 2 (`art/gen/runs/veilhound-art-2026-12-06/r2/veilhound-r2-weapon-sheet.png`, `…-mouth-sheet.png`; W3 =
+    grasping forearms set down like knuckles, W4 = forebody raised upright on the middle and hind pairs, T2 =
+    teeth spiralling down the throat), same day: "okay so what i think is that all its feet should be big paws
+    with claws like W3(a)(side). BUT, it can stand upright like a meerkat when alert or to look in the distance
+    and while fighting or showing aggression just like W4(a)(left). also i would keep the way w3 and w4 have
+    like shading on the hind feet but the front feet are the same purple all the way down. in fact, i htink
+    they should have like a flare of fur that matches the underbelly color on the outer sides of their front
+    limbs. this grows in only on the older individuals and is a sign of health/dominance." And: "i guess
+    spiral teeth actually makes the most sense. probably wont really see it ever but just in case it does or
+    ever comes up, they should have like a fibonacci spiral. and theyre like small grinding teeth that grow
+    larger and outwards into attack / slicing teeth on the rim that are constantly being replaced. possibly
+    some fangs should stick out but idk." And: "graded legs is moot now that ive decided on a body plan from
+    W3/4." Decided body plan: W3 a's side view on all six big clawed paws, rearing upright like a meerkat (W4
+    a's left view) when alert, looking far, fighting or showing aggression. Front limbs violet to the paw;
+    darker lower legs behind them as pictured. Older individuals grow a flare of belly-coloured fur on the
+    outer sides of the front limbs, a sign of health and dominance. Mouth: a Fibonacci spiral of small grinding
+    teeth growing outward into larger slicing teeth at the rim, constantly replaced. Open: fangs showing.
+  - The elder's fur flare (same day, correcting the assistant's "elbow toward wrist"): "id put the flare from
+    mid way shoulder to wrist, and it should be floofy and like slightly tapered so its longer towards the
+    wrists."
+  - On round 3 (`art/gen/runs/veilhound-art-2026-12-06/r3/veilhound-r3-turnaround-sheet.png`,
+    `…-upright-elder-sheet.png`, and the second flare sheet
+    `art/gen/runs/veilhound-art-2026-12-06/r3-elder/veilhound-r3-elder-flare-sheet.png`), same day, asked two veil lobes or
+    three: "two lobes. i think.. idk maybe 3 is okay but leaning on two. i think when we make the model itll
+    look better either way just because the generated images are sloppy. i actually prefer the arm fur from the
+    first batch better. also i would consider it like a beard or possibly a mane -- it gets more pronounced
+    throughout adulthood, but is maybe absent in adolescence and young adulthood. i think there should also be
+    some like actual beard-like hair under the chin and upper chest too that also gets more pronounced as they
+    get older. also i think they could have some subtle color variation; i kinda liked how the second flare
+    sheet had inconsistent body color which would make individuals more recognizable. the intensity of the
+    flare-hair could also be genetically variant. id also make it a "male" trait if we do end up having sexes
+    ever but idk if we really need them for now. also i am fine with the slightly smaller back paws as shown in
+    the first sheet; that actually kinda makes sense to me. the back paws arent really the fighting limbs."
+    Leaning: a two-lobed veil. Picked: the arm fur as in round 3's own elder cells (not the second sheet's);
+    the fur is a beard or mane that grows through adulthood, with beard-like hair under the chin and on the
+    upper chest too; back paws a little smaller than the front. Ideas: subtle body-colour variation between
+    individuals; mane intensity varying by inheritance; a male trait if sexes ever exist ("idk if we really
+    need them for now").
+  - Fangs (same day, on the pictures with fang tips showing past the closed lip): "oh and i dont like the
+    fangs. drop them". No fangs showing.
+  - On the first voxel model (`art/gen/runs/veilhound-model-2026-12-07/round-1/per-world-16/veilhound-model-sheet.png`,
+    `…/veilhound-face-sheet.png`), same day: "the arms are also like way too jacked lol. and the upright
+    stance just looks awkward. what did work out was the teeth." Slimmer front limbs; the upright stance to be
+    reworked; the Fibonacci teeth as built are good.
+  - Detail and height (same day, asked whether 125 mm / 16 = 7.8 mm voxels is the level to aim for, the fine
+    pass holding a model to 256 voxels an axis): "yeah lets aim for ÷16 and widen the limit. if really needed,
+    it doesnt have to be every direction thats widended either cuz i imagine a lot of models will be longer in
+    one dimension. also i didnt mention but i prefer the height of the pictures, not the shorter one here
+    which i agree is giving "lizard"". The Veilhound model aims at 7.8 mm voxels and the fine pass's size
+    limit is widened (one axis is enough if all three are costly). The animal stands as tall as the pictures
+    draw it (back about 0.70 m at this length), not the simulation's present 0.6 m.
+  - On the third voxel model, fitted to the artwork by measurement
+    (`art/gen/runs/veilhound-model-2026-12-07/round-3/veilhound-round-3-compare-sheet.png`), same day: "astra's is way better. do
+    another fitting round on the head. also for the standing pose, i prefered the (a) (left seed) version of
+    the two variants. this kinda looks like it mighta used the (b) variant? the neck/chest mane is too light
+    now. also i think maybe lets put back the darker front paws. i like how this did the dark closer to the
+    paws and not as far up the legs btw." The standing body follows the (a) picture of the two side variants
+    (my reading: "Right side A" of round 3's turnaround sheet, `veilhound-r3-side-a.png`). The neck and chest
+    mane is to be fuller. The front paws are dark again like the others ("maybe"), and on every limb the dark
+    sits low, close to the paw, not far up the leg. This replaces "front feet are the same purple all the way
+    down" above.
+  - On the fourth model's head (`art/gen/runs/veilhound-model-2026-12-07/round-4/veilhound-round-4-compare-sheet.png`), same
+    day: "prefer round 3 head.. round 4 seems maybe lopsided? i like more of the mouth muzzel in 3 and also
+    the smaller veil. and i dont like the black outline around the eyes." The head is round 3's: its muzzle
+    showing as much as there, its smaller veil, and no dark outline round the eyes. (Nothing was said against
+    round 4's body or paws.)
+  - On the model's fur, same day: "also a lot of the fur looks weird, particularly the chest / beard. not
+    sure how to do it better. the concept art was decent though but this looks stringy and doest really read
+    well, especialyl the shorter versions, and the way it spreads/grows doesnt make sense. maybe do a round
+    in text to get solid descriptions before we make more models?" The fur is described in words and agreed
+    before it is modelled again.
+  - Asked whether the fur lies against the body as a thick coat or hangs free and long (2026-12-07): "thick
+    coat against the body, but floofy at the edges". The draft description this answered: each patch (chin
+    beard, chest ruff, front-limb fringe) is one solid belly-coloured mass growing out of the pale underside,
+    thicker and longer with age and never sparse strands; Wrysk has not yet gone through the rest of that
+    draft, so only the coat-with-floofy-edges answer is theirs.
+  - On the fur round built from that description as solid masses
+    (`art/gen/runs/veilhound-model-2026-12-07/round-6/veilhound-fur-sheet.png`), same day: "nah this didnt help at all.
+    lets move on i guess and leave round 5 for now." The model stays round 5 (round 3's head on round 4's
+    body, with round 4's fur) for now; the fur is unsolved and parked by Wrysk, not accepted.
+  - On the rig and its clips (rest, walk, run, graze, asleep, lie-down, get-up, upright, rise, settle,
+    display, howl), 2026-12-07: "commit the rig folders to git. the poses are fine from the clips to include
+    in the game." and, when they were first added from under the ignored run-output folder: "wait wtf dont
+    add stuff from under an ignored folder! i assumed the final rigs live in some actual folder for game
+    files.." The final rigs are game files in `assets/fine-rigs/veilhound/` (young, old), tracked; nothing
+    the game loads lives under an ignored folder. The clips' poses are accepted for the game as they are.
+  - As webpage material (2026-12-07, said in passing while the transitions were being wired; a leaning,
+    nothing made or chosen): "btw, some of this veilhound clip stuff might be good marketing content for
+    the webpage". Candidates on disk: the transitions, walk and upright films under
+    `art/gen/runs/veilhound-fine-2026-12-06/` and the rig's clip previews under
+    `art/gen/runs/veilhound-rig-2026-12-06/`.
+  - Howl and display at a pack meeting (2026-12-07, a leaning; asked whether a hound goes straight into its
+    display, dropping the howl the simulation makes as the display opens, or howls first): "uh can they howl
+    while displaying? but yah probably howl first i guess". Howl first, then the display. Howling while
+    displaying was asked about, not asked for: the rig has no such pose today (howl is a standing clip,
+    display a reared one).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
@@ -1122,6 +1237,16 @@ ambient piece stays a mode.
   everything together to keep a consistent design language."
 - **Plan view layout** (2026-11-23, round 5's first pick): the cyber-native frames, not a side panel or a bottom
   bar. "yeah i really like the cyber-frames". Spec in `design/ui/design-language.md`, Layout notes.
+- **A top bar is always shown with a world; the dev panel shows the tick; a dev switch shows full weather**
+  (2026-12-07, after opening a new world and finding no panels: the colony HUD, which holds the clock,
+  shows only with colonists): "we should at least show like the top right bar with sim speed controls
+  and time of day and other info like seasons etc (to the extent that we have the information). also
+  the dev panel is missign sim tick speed + ms. and we probably want a dev setting to show full
+  season/weather info as opposed to the limited colony \"sensed\" information". A leaning; wording,
+  icons and which facts sit in the bar are still theirs to pick.
+  The game had no speed controls before; offered (1) 1x, 2x, 3x, (2) 1x, 2x, 4x, (3) pause and 1x
+  only, with (1) recommended: "1". No sensed weather exists yet, so by the 12-01 line on seasons the
+  player's bar shows day, time and speed, and season and weather sit behind the dev switch.
 - **Colony HUD** (2026-11-23, a leaning, not a pick): of round 5's edge strips (A), bottom dock (B) and instrument
   corners (C), "i like both B and C and im leaning towards the cyber look but like its definitely a little too
   busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C

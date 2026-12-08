@@ -225,20 +225,43 @@ groups. Account for other running jobs.
 
 Once `labd.service` runs (`scripts/lab/lab install`; design/lab-daemon.md), every sim, test
 and build job goes through `scripts/lab/lab submit SPEC`.
-- **What the daemon owns:** it pins commits at submit, builds each (commit, arch) once in a
-  snapshot tree (never the live checkout), places tasks across all jobs on the desktop,
-  eidolon and approved EC2, and runs preflight, tripwires, liveness and `DONE`.
-- **Workers:** they write the spec and hand it back, or submit it when their brief says so,
-  instead of launching. They don't start `systemd-run`, `setsid`, `run-study.py` batches or
-  `ab.py` runs themselves.
-- **The parent:** it keeps one `lab wait --any-new` waiter for all jobs.
-- **Needs, not hosts (Wrysk, 2026-10-28):** "jobs should be pinned by resource requirements, not by
-  hostname ... pinning to machine explicitly should be rare." Leave `hosts` out of specs; labd places by
-  needs (`scripts/lab/README.md`, Needs, not hosts) and `lab unpin JOB` widens a queued pin.
+- **The one rule for a job (2026-12-07).** Copy `scripts/lab/templates/job.toml` (or `capture-job.toml`,
+  `timing-job.toml`), fill `tree` (a committed worktree), `files` (inputs outside the tree), `argv`,
+  `threads`, `mem_gb`, `est_h`, and `gpu = true` + `vram_gb` if it opens a device. Run `lab submit job.toml`.
+  It prints the job id on the first line, then where and when the job will start, or it refuses and says
+  what to change: change that and submit again (`lab submit --dry-run` asks without submitting). Put the
+  job id and the placement line in your hand-back.
+- **labd refuses a job only one machine can run** (`local_only`, a literal `cwd` or local paths, `hosts`,
+  a named card, a memory ask only the desktop meets), and a cache-pinned (`l3`) task too wide to ever start.
+  Only a timing job (`timing`, `same_host`) names a host or card. Anything else that truly needs one machine
+  says `confine = "allow"` and `why = "<reason>"`; never add that just to get past the refusal. Wrysk,
+  2026-10-28: "jobs should be pinned by resource requirements, not by hostname"; 2026-12-07: "STOP
+  CONFINING JOBS TO A SINGLE MACHINE".
+- **What the daemon owns:** it pins commits at submit, builds each (commit, arch) once in a snapshot tree
+  (never the live checkout), places tasks across the desktop, eidolon, wardian, vesper, space-puter and
+  approved EC2, and runs preflight, tripwires, liveness and `DONE`. A task that waits gets a `stuck` event
+  at `[lab] stuck_after_min` (30, 120, 360 minutes); at the first one labd lifts a named card or host pin
+  from a non-timing job by itself (`widened`).
+- **A running job is watched too (2026-12-07).** labd writes `overrun` when a running task passes 2x and 5x
+  its expected time, `idle` when it uses almost no CPU or holds a card it is not using (15 and 60 minutes),
+  and `test-failed` the first time a running test job logs a failure; `lab status` shows them and
+  `lab wait --job` returns on them. Whoever submitted the job reads its log then and cancels it if the rest
+  no longer matters. A test job never holds a card for a whole-workspace suite or for more than an hour:
+  `lab submit` refuses both; device tests go in their own job (`-p <crate> --lib --tests`, or
+  `scripts/merge-checks/submit.py`), the rest with `gpu = false`.
+- **Workers:** they write the spec and hand it back, or submit it when their brief says so, instead of
+  launching. They don't start `systemd-run`, `setsid`, `run-study.py` batches or `ab.py` runs themselves.
+  Codex and Gemini workers submit builds only (Wrysk, 2026-12-07).
+- **Knowing a job is stuck or done:** in a Claude session the `labd-watch` mod records each submitted job
+  and tells the submitting agent, or its parent session, when the job is stuck or has ended (`/labd` lists
+  them). A waiter is `lab wait --job ID` (it rejects an unknown id, takes a unique prefix, and returns
+  with exit 3 on a `stuck` event) or `lab wait --any-new --no-quick`. `lab status` shows whole ids, each
+  pending task's waited time and its reason.
 - **Quick jobs (Wrysk, 2026-10-11):** a short check (minutes) goes through
   `lab quick [--name N] [--threads T] [--mem-gb G] [--out DIR] -- CMD...`, or `quick = true`
   on a spec or task. It runs in its own overcommit pool, never waits behind a big task's
-  reservation, prefers the desktop, and is killed at `[lab] quick_timeout_min` (15) with a
+  reservation, runs in the caller's own tree (so on this machine; builds and tests that should go to eidolon
+  first use `/build/cubarium-tools/cargo-slot.sh`, which syncs a mirror), and is killed at `[lab] quick_timeout_min` (15) with a
   reason saying it was not quick. Don't mark long work quick.
 - **Preempting short checks (Wrysk, 2026-10-18):** a short check (est_h at most 2) that would
   wait hours behind long studies may run with `preempt = true` and a higher `priority`, or
@@ -271,9 +294,8 @@ This lane waits while the Godot app is running, or until free VRAM minus the dec
 leaves at least 3 GiB. While running, a task-local watchdog samples every 2 s and kills the
 job's systemd unit below 1.5 GiB free (or if monitoring fails); it continues across labd restarts.
 The daemon also checks running 5080 tasks and recovers the watchdog's saved failure reason. vLLM, ComfyUI and other GPU processes are never stopped by labd.
-A kernel Xid holds the affected lane until `lab gpu resume desktop-5080` or
-`lab gpu resume desktop-5090`; CPU tasks and the other lane continue. `lab gpu status` and
-`lab status` show both lanes. Holds persist over daemon restarts.
+A kernel GPU fault (Xid) is logged and holds nothing (Wrysk, 2026-12-06); `lab gpu status` shows the
+fault watch and `lab status` every lane.
 
 Running tasks are separate units. Restarting `labd.service` leaves them running; startup polls
 stored units and their `rc.json` results to reattach. Restart after labd code/config changes,

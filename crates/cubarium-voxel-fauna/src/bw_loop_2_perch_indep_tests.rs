@@ -50,7 +50,7 @@ fn two_stands(world: &World, top: Plant, under: Plant, under_frac: f64) -> (Flor
 
 /// A real bellwing (its body and height are what the hold reads).
 fn bellwing(world: &World) -> (Animal, Shape) {
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(X as u32, Z);
     let id = aloft(&mut fauna, world, x, z, 3.0, EAST, StartingStores::FULL);
     let a = animal(&fauna, id);
@@ -228,7 +228,7 @@ fn hanging_under_an_understorey_crown_pays_no_takeoff() {
     let (mut flora, site) = two_stands(&world, Plant::Vaulttree, Plant::Lanternberry, 1.0);
     let under = leafy(&flora.view(), site, FaceLayer::Under);
     let (u0, u1) = (under[0], under[1]);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(crate::larva::insect_config());
     let (x, z) = centre(X as u32, Z);
     let start = 0.5 * (top_of(&u0) + u1.cell as f64 * V) - 0.05;
     let id = aloft(&mut fauna, &world, x, z, start, EAST, StartingStores::FULL);

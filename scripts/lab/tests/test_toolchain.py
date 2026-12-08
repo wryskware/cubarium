@@ -194,7 +194,9 @@ echo 'export PATH="$CARGO_HOME/bin:$PATH"' > "$CARGO_HOME/env"
         self.assertEqual(sum(c.startswith("installer") for c in self.calls.read_text().splitlines()), 1)
         info = parse_probe(subprocess.run(["bash", "-s"], input=toolchain.probe_lines("~/cubarium-train/lab"),
                                           capture_output=True, text=True, timeout=30, env=self.env).stdout)
-        self.assertEqual(set(toolchain.probe_tools(info)), {"rust-1.2.3", "rust-1.2.4"})
+        # The probe also reports this machine's own Godot when it has one (toolchain.GODOT_TOOL): not
+        # what this test is about.
+        self.assertEqual(set(toolchain.probe_tools(info)) - {toolchain.GODOT_TOOL}, {"rust-1.2.3", "rust-1.2.4"})
 
 
 class BootstrapCommandTests(unittest.TestCase):

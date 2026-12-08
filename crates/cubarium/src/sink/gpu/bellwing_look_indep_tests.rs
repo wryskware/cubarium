@@ -14,9 +14,8 @@
 //!   `i / S` magenta and `j / S` amber; a body's palette starts at `row * stride`.
 //! - **The sim's pigment slots**: `Pigment::ALL`'s order (`magenta`, `amber`).
 //!
-//! Every test that reads the bellwing's rig is ignored by default, as the implementer's are: the
-//! rig lives in `art/gen/runs/` (not in git). Run them with `--run-ignored all` in a tree that has
-//! it (`CUBARIUM_RIG_ROOT` overrides the root). Nothing here pins a tuned default: the gain,
+//! The tests that read the bellwing's rig read the tracked game folder
+//! `assets/fine-rigs/bellwing` (`CUBARIUM_RIG_ROOT` overrides the root). Nothing here pins a tuned default: the gain,
 //! half-life and every config number are left alone; the colours checked are the owner's picks.
 use super::{FineAnimal, FineRigged, fine_animals, fine_tints};
 use crate::voxel::FineRig;
@@ -140,7 +139,6 @@ const NEVER: [u32; 6] = [0x2C2693, 0x2F34B7, 0x2A4BD1, 0x23086B, 0xFF9044, 0xFFA
 /// lip moving under amber but the bell near the mouth too, rows offset by one step, the file's
 /// pigments in the other order from the sim's (a bloomcrown-fed body drawn amber).
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn each_pigments_rows_are_the_owners_picked_scale_at_every_quarter() {
     let d = doc();
     let sim: Vec<&str> = cubarium_voxel_flora::Pigment::ALL.iter().map(|p| p.name()).collect();
@@ -167,7 +165,6 @@ fn each_pigments_rows_are_the_owners_picked_scale_at_every_quarter() {
 /// colour, by the owner's flag. The flag is checked to bite first: the plain sRGB halfway of the
 /// cyan lip and the amber lip (what a straight blend would draw at amber 1/2) is green.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn no_pigment_amount_alone_or_mixed_draws_green() {
     let (cyan, amber) = (rgb(0x40F6FF), rgb(0xFFB341));
     let halfway = std::array::from_fn(|c| ((u16::from(cyan[c]) + u16::from(amber[c])) / 2) as u8);
@@ -191,7 +188,6 @@ fn no_pigment_amount_alone_or_mixed_draws_green() {
 /// and the full row is the farthest within that. Rejects rows in the wrong order (a step drawn
 /// back toward cyan) or a ramp that runs out and back.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn more_of_either_pigment_never_draws_the_lip_band_less_changed() {
     let d = doc();
     for (part, hex) in [("lip", 0x40F6FF), ("underside by the rim", 0x00E8FB)] {
@@ -227,7 +223,6 @@ impl Drop for Scratch {
 /// is that same colour in all rows. Rejects a ramp touching the bell, row 0 not the model's
 /// own colours (a body without pigment drawn tinted), or rows laid out with another stride.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn row_zero_is_the_models_own_palette_and_the_bell_is_cobalt_in_every_row() {
     let e = entry();
     let tinted = crate::voxel::fine::load_rig("bellwing", &e, 0.125).expect("the rig loads");
@@ -291,7 +286,6 @@ fn turn(a: &cubarium_gpu::frig::Rows, b: &cubarium_gpu::frig::Rows) -> f32 {
 /// 0), the feed clip missing (a sipping bellwing drawn hovering), or a clip whose vanes never
 /// move.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn a_bellwing_beats_its_vanes_hovering_still_and_sipping_and_sips_in_its_own_pose() {
     let l = crate::voxel::fine::load_rig("bellwing", &entry(), 0.125).expect("the rig loads");
     assert_eq!(l.founder, Founder::Bellwing);
@@ -341,7 +335,6 @@ fn a_bellwing_beats_its_vanes_hovering_still_and_sipping_and_sips_in_its_own_pos
 /// the two pigments swapped between the sim and the rows, a body's pigment lost on the way
 /// (every bellwing cyan), an override applied when unset, or the config key not read.
 #[test]
-#[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
 fn a_real_bellwings_own_pigment_picks_its_drawn_lip_and_the_override_only_when_set() {
     use cubarium_voxel::{Command, Config, Material, World};
     use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Pose, StartingStores};

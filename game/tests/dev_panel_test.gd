@@ -87,7 +87,7 @@ class RendererDouble:
 		"render.meadow.strength_calm": 0.4, "render.meadow.strength_breezy": 1.0,
 		"render.meadow.strength_lively": 2.0, "render.meadow.sheen": 0.8, "render.meadow.cover_looks": true,
 		"light.torus_haze_enabled": true, "light.torus_haze_start_worlds": 1.25, "light.horizon": "curve",
-		"light.horizon_worlds": 1.5, "drape.cords": false}
+		"light.horizon_distance_m": 96.0, "drape.cords": false}
 	var cap := 60.0
 	var buildings := true
 
@@ -529,6 +529,8 @@ func run() -> void:
 		var reached: bool = not renderer.calls.is_empty()
 		if row["name"] == "Falling water":
 			reached = main.world_view.free_stream == next  # the view's, sent on when its free camera is on
+		if row["name"] == "Full weather":
+			reached = main.top_bar.full_weather == next  # TOP-BAR: the shell's top bar's, no renderer's
 		if row.has("key"):
 			reached = renderer.calls.size() == 1 and renderer.calls[0][0] == "set_render_option" \
 				and renderer.calls[0][1] == row["key"] and _same(renderer.calls[0][2], next)

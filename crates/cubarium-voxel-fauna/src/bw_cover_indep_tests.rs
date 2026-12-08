@@ -89,9 +89,9 @@ fn tree(flora: &mut Flora, world: &World, x: i64) -> (Site, u64) {
 /// Larvae that neither die, crowd, starve nor emerge, with the cover knobs given; a colony
 /// whose only flow is its kill, at no handling time (`linear`) or the table's own.
 fn config(cover_full: f64, shape: f64, linear: bool) -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     let f = &mut c.founders[BW.index()];
-    let mut t = f.larva.expect("the bellwing has a larva table");
+    let mut t = crate::larva::insect_life(f);
     t.death_per_s = 0.0;
     t.crowd_death_per_s = 0.0;
     t.period_s = 1.0e9;

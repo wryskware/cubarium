@@ -294,7 +294,7 @@ class RestartTests(LabCase):
         try:
             out = subprocess.run([sys.executable, str(HERE / "lab"), "--state", str(self.paths.state), "--hosts",
                                   str(self.root / "hosts.toml"), "submit", str(spec)], capture_output=True, text=True)
-            job = out.stdout.strip()
+            job = (out.stdout.splitlines() or [""])[0]   # the id alone on the first line (LAB-GATE)
             self.assertTrue(job, out.stderr)
             wait_for(lambda: self.events("started", job))
         finally:

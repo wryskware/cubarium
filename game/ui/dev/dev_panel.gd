@@ -13,6 +13,11 @@ extends PanelContainer
 ## GPU's time per picture (its `free_gpu_ms` over them), the pictures the view put on screen a
 ## second (its `frames_shown`) and Godot's loop.
 ##
+## Under it, what the simulation costs (TOP-BAR, Wrysk 2026-12-07: "the dev panel is missign sim
+## tick speed + ms"): the ticks it stepped a second over about the last second, the rate the
+## speed in force asks for (20 ticks a second at 1×), and the milliseconds a tick took, the mean
+## and the slowest over that second (the session's `tick_costs()`).
+##
 ## The rows come from one list, `declare_rows()`: a row is one Dictionary, so adding one is
 ## one entry there. Keys:
 ##   section  "Settings" (mirrors a Settings tab row) or "Dev" (no Settings counterpart)
@@ -43,6 +48,7 @@ extends PanelContainer
 ## "restart"). Nothing is written to any file; a choice lasts the run.
 
 const SettingsPage := preload("res://ui/settings.gd")
+const TopBarScript := preload("res://ui/top_bar.gd")
 
 ## The strip's width and its gap to the screen's edges, in UI pixels (the UI is 1:1 at
 ## 1920×1080 and above, `ui/window_fit.gd`).
@@ -50,6 +56,10 @@ const WIDTH := 340.0
 const EDGE := 12.0
 ## Seconds between readouts, and between re-reading the rows while open.
 const READOUT_S := 0.5
+## TOP-BAR: the span the simulation's readout averages over, seconds, and the sim's ticks a
+## second at 1× (cubarium_voxel::TICK_HZ).
+const SIM_S := 1.0
+const TICK_HZ := 20.0
 
 ## The shell (main.gd).
 var shell
@@ -71,6 +81,10 @@ var _readout_left := 0.0
 var _stats_prev := {}
 var _stats_at := 0
 var _shown_prev := -1
+var _sim: Label
+var _sim_left := 0.0
+var _sim_prev := {}
+var _sim_at := 0
 
 
 func _ready() -> void:
@@ -91,6 +105,10 @@ func _ready() -> void:
 	_readout = Label.new()
 	_readout.theme_type_variation = &"Small"
 	box.add_child(_readout)
+	_sim = Label.new()
+	_sim.name = "Sim"
+	_sim.theme_type_variation = &"Small"
+	box.add_child(_sim)
 	_scroll = ScrollContainer.new()
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.follow_focus = false
@@ -171,6 +189,11 @@ func declare_rows() -> Array:
 		{"section": "Settings", "name": "Fixed Camera", "type": "toggle", "mode": "live",
 			"get": shell.current_fixed_camera, "set": shell._on_fixed_camera_changed},
 
+		{"section": "Dev", "group": "World", "name": "Full weather", "type": "toggle", "mode": "live",
+			"get": func(): return shell.top_bar.full_weather if shell != null and shell.get("top_bar") != null else null,
+			"set": func(v): shell.top_bar.set_full_weather(v),
+			"enabled": func(): return shell != null and shell.get("top_bar") != null,
+			"tip": "The top bar shows the simulation's whole season and weather (the wet or dry season and how far into it, the year and its day, rain, air and sky) in place of what the colony knows (today: nothing). This run only."},
 		{"section": "Dev", "group": "Water and edges", "name": "Falling water", "type": "options", "mode": "live",
 			"options": [["sheet", "Sheet"], ["flat", "Flat"], ["noedges", "No edges"], ["smooth", "Smooth"]],
 			"get": func(): return view.free_stream if view != null and "free_stream" in view else null,
@@ -255,8 +278,8 @@ func declare_rows() -> Array:
 		_option_row("Haze and horizon", "Horizon", "light.horizon", "options", "live", {"options": [
 			["today", "Today"], ["haze", "Haze"], ["curve", "Curve"], ["curve-deep", "Curve deep"], ["curve-haze", "Curve haze"]]},
 			"How a wrapping world's land ends at the draw distance ([light] horizon)."),
-		_option_row("Haze and horizon", "Draw distance", "light.horizon_worlds", "slider", "live", {"range": [0.5, 4.0, 0.25]},
-			"The horizon's draw distance, map widths ([light] horizon_worlds)."),
+		_option_row("Haze and horizon", "Draw distance", "light.horizon_distance_m", "slider", "live", {"range": [32.0, 256.0, 8.0]},
+			"How far you see before the haze is full, metres ([light] horizon_distance_m)."),
 
 		_option_row("Plants", "Drape cords", "drape.cords", "toggle", "restart", {},
 			"The vaulttree's drapes as thin cords ([drape] cords). The next world loaded."),
@@ -466,6 +489,9 @@ func open() -> void:
 	_shown_prev = -1
 	_readout_left = 0.0
 	_update_readout()
+	_sim_prev = {}
+	_sim_left = 0.0
+	_update_sim()
 	visible = true
 	_fit()
 	# Sizes settle once the rows are laid out in the tree.
@@ -554,6 +580,13 @@ func _fit() -> void:
 func _process(delta: float) -> void:
 	if not visible:
 		return
+	_sim_left -= delta
+	if _sim_left <= 0.0:
+		_sim_left = SIM_S
+		var sim_lines := _sim.get_line_count()
+		_update_sim()
+		if _sim.get_line_count() != sim_lines:
+			_fit()
 	_readout_left -= delta
 	if _readout_left > 0.0:
 		return
@@ -593,3 +626,43 @@ func _update_readout() -> void:
 	text += "\nGPU %s" % [("%.2f ms a picture" % (d.call("free_gpu_ms") / d.call("free_frames"))) if pictures > 0.0 else "idle"]
 	text += "\nShown %.1f/s  Godot loop %d fps" % [(shown - shown_prev) / seconds, loop]
 	_readout.text = text
+
+
+## TOP-BAR: the simulation's ticks a second, the rate asked for, and its milliseconds a tick
+## (the mean and the slowest) over the last SIM_S, from the session's `tick_costs()`.
+func _update_sim() -> void:
+	var session = shell.session if shell != null else null
+	if session == null or not session.has_method("tick_costs"):
+		_sim.text = "Sim: no tick costs"
+		return
+	var st = session.status()
+	st = st if st is Dictionary else {}
+	if not bool(st.get("running", false)):
+		_sim.text = "Sim: no world"
+		_sim_prev = {}
+		return
+	var costs: Dictionary = session.tick_costs()
+	var now := Time.get_ticks_msec()
+	var prev := _sim_prev
+	_sim_prev = costs
+	var seconds := (now - _sim_at) / 1000.0
+	_sim_at = now
+	var held := bool(st.get("paused", false)) or bool(st.get("view_held", false))
+	var target := 0.0 if held else float(st.get("speed", 1.0)) * TICK_HZ
+	var asked := ("paused" if bool(st.get("paused", false)) else "held") if held else "target %.0f at %s×" % [target, TopBarScript._num(float(st.get("speed", 1.0)))]
+	var ticks := float(costs.get("stepped", 0)) - float(prev.get("stepped", 0))
+	if prev.is_empty() or seconds <= 0.0 or ticks < 0.0:
+		_sim.text = "Sim measuring…  (%s)" % asked
+		return
+	var line := "Sim %.1f ticks/s  (%s)" % [ticks / seconds, asked]
+	if ticks > 0.0:
+		var mean := (float(costs.get("step_ns", 0)) - float(prev.get("step_ns", 0))) / ticks / 1e6
+		line += "\nTick %.2f ms mean, %.2f ms worst" % [mean, float(costs.get("worst_ms", 0.0))]
+	else:
+		line += "\nTick: none stepped"
+	_sim.text = line
+
+
+## TOP-BAR: the simulation readout's text (tests read it).
+func sim_text() -> String:
+	return _sim.text if _sim != null else ""

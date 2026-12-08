@@ -1,0 +1,254 @@
+{
+ "wood": {
+  "srgb": "#8A5A3C",
+  "glows": false
+ },
+ "wood_b": {
+  "srgb": "#9A6846",
+  "glows": false
+ },
+ "wood_c": {
+  "srgb": "#7C4E36",
+  "glows": false
+ },
+ "wood_light": {
+  "srgb": "#B48052",
+  "glows": false
+ },
+ "wood_pale": {
+  "srgb": "#CC9C6A",
+  "glows": false
+ },
+ "wood_dark": {
+  "srgb": "#5E3A2A",
+  "glows": false
+ },
+ "wood_seam": {
+  "srgb": "#3C2622",
+  "glows": false
+ },
+ "bark": {
+  "srgb": "#5F36A9",
+  "glows": false
+ },
+ "bark_b": {
+  "srgb": "#6C3EB9",
+  "glows": false
+ },
+ "bark_dark": {
+  "srgb": "#4A2D8E",
+  "glows": false
+ },
+ "stone": {
+  "srgb": "#9892A8",
+  "glows": false
+ },
+ "stone_b": {
+  "srgb": "#8882A0",
+  "glows": false
+ },
+ "stone_c": {
+  "srgb": "#A9A3B9",
+  "glows": false
+ },
+ "stone_d": {
+  "srgb": "#777196",
+  "glows": false
+ },
+ "stone_light": {
+  "srgb": "#BAB5C8",
+  "glows": false
+ },
+ "stone_gap": {
+  "srgb": "#40376E",
+  "glows": false
+ },
+ "rock": {
+  "srgb": "#4A3F8C",
+  "glows": false
+ },
+ "earth": {
+  "srgb": "#A87A40",
+  "glows": false
+ },
+ "earth_b": {
+  "srgb": "#9A6C3A",
+  "glows": false
+ },
+ "earth_c": {
+  "srgb": "#B6884A",
+  "glows": false
+ },
+ "earth_dark": {
+  "srgb": "#7E5836",
+  "glows": false
+ },
+ "soil": {
+  "srgb": "#6B2C7E",
+  "glows": false
+ },
+ "soil_dark": {
+  "srgb": "#59206B",
+  "glows": false
+ },
+ "hull": {
+  "srgb": "#D6D2EA",
+  "glows": false
+ },
+ "hull_b": {
+  "srgb": "#C4C0DC",
+  "glows": false
+ },
+ "hull_shade": {
+  "srgb": "#A6A2C6",
+  "glows": false
+ },
+ "frame": {
+  "srgb": "#3C3866",
+  "glows": false
+ },
+ "frame_b": {
+  "srgb": "#4C487C",
+  "glows": false
+ },
+ "frame_dark": {
+  "srgb": "#26224C",
+  "glows": false
+ },
+ "metal": {
+  "srgb": "#6E7C9A",
+  "glows": false
+ },
+ "metal_light": {
+  "srgb": "#93A0BC",
+  "glows": false
+ },
+ "metal_dark": {
+  "srgb": "#4A5674",
+  "glows": false
+ },
+ "rubber": {
+  "srgb": "#1C1836",
+  "glows": false
+ },
+ "decal": {
+  "srgb": "#B42A9E",
+  "glows": false
+ },
+ "decal_warm": {
+  "srgb": "#E08A3C",
+  "glows": false
+ },
+ "hide": {
+  "srgb": "#C89A72",
+  "glows": false
+ },
+ "hide_b": {
+  "srgb": "#B88A64",
+  "glows": false
+ },
+ "hide_dark": {
+  "srgb": "#9A7052",
+  "glows": false
+ },
+ "rope": {
+  "srgb": "#D8BC8C",
+  "glows": false
+ },
+ "rope_dark": {
+  "srgb": "#B09468",
+  "glows": false
+ },
+ "cloth": {
+  "srgb": "#9C3A7E",
+  "glows": false
+ },
+ "cloth_b": {
+  "srgb": "#8A3070",
+  "glows": false
+ },
+ "cloth_light": {
+  "srgb": "#C8A6E0",
+  "glows": false
+ },
+ "cloth_pale": {
+  "srgb": "#DCC6EE",
+  "glows": false
+ },
+ "sack": {
+  "srgb": "#B8A07A",
+  "glows": false
+ },
+ "sack_dark": {
+  "srgb": "#9A8462",
+  "glows": false
+ },
+ "wattle": {
+  "srgb": "#8A6E4A",
+  "glows": false
+ },
+ "wattle_b": {
+  "srgb": "#7A6040",
+  "glows": false
+ },
+ "wattle_dark": {
+  "srgb": "#5E4832",
+  "glows": false
+ },
+ "thatch": {
+  "srgb": "#C2A868",
+  "glows": false
+ },
+ "thatch_b": {
+  "srgb": "#AE9458",
+  "glows": false
+ },
+ "thatch_dark": {
+  "srgb": "#8E7646",
+  "glows": false
+ },
+ "fruit": {
+  "srgb": "#FDA243",
+  "glows": false
+ },
+ "leaf": {
+  "srgb": "#029894",
+  "glows": false
+ },
+ "leaf_dark": {
+  "srgb": "#01696E",
+  "glows": false
+ },
+ "meat": {
+  "srgb": "#B8506A",
+  "glows": false
+ },
+ "pit": {
+  "srgb": "#241038",
+  "glows": false
+ },
+ "glow_cyan": {
+  "srgb": "#48ECFF",
+  "glows": true
+ },
+ "glow_magenta": {
+  "srgb": "#FF3AE8",
+  "glows": true
+ },
+ "glow_warm": {
+  "srgb": "#FFA250",
+  "glows": true
+ },
+ "glow_violet": {
+  "srgb": "#9A6CFF",
+  "glows": true
+ },
+ "bar_light": {
+  "srgb": "#E8E6F4",
+  "glows": false
+ },
+ "bar_dark": {
+  "srgb": "#24204A",
+  "glows": false
+ }
+}

@@ -97,7 +97,8 @@ class FairTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             cli.main(["--state", str(self.paths.state), "--cache", str(self.paths.cache),
                       "--runs", str(self.paths.runs), "--hosts", str(self.paths.hosts), "status"])
-        self.assertIn("build/build: waiting for 8 threads on desktop (reserved)", output.getvalue())
+        line = next(l for l in output.getvalue().splitlines() if l.strip().startswith("build/build"))
+        self.assertIn("waiting for 8 threads on desktop (reserved)", line)   # after the task's waited time
 
     def test_backfill_requires_finish_before_start(self):
         self.task("busy", "busy", state="running", threads=6, est_h=1)

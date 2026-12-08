@@ -45,6 +45,15 @@ Writes `DIR/<name>.fvx` (little-endian):
 
 x right (Blender x), y up (Blender z), z away (Blender y), as `cells_of` maps them; tags as
 the `.cvm`'s. And `DIR/<name>.json`: what was built (sizes, t, cell counts, seconds).
+
+**Install.** The game loads nothing from art/ (AGENTS.md): it reads `bloomcrown.fvx` from the
+tracked game folder `assets/fine-models` (`FineConfig::models_dir`). Bake into a run folder,
+then copy the model the game reads and commit it with the change:
+
+    cp DIR/bloomcrown.fvx assets/fine-models/
+
+(the frondgrazer's `.fvx` is not read by the game, which draws the frondgrazer from its rig in
+`assets/fine-rigs/frondgrazer`; the `.json` is the bake's record.)
 """
 
 import json

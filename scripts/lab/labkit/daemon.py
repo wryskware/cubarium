@@ -32,11 +32,11 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_adapter, gpu_lane, validate_gpu
-from .core import gpu_device_id, gpu_vendor
+from .core import asked_threads, gpu_device_id, gpu_vendor
 from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
-                    instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
+                    instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, cpu_host_order, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, timing_host_ok,
-                    toolchain_note, unprobed_benefit)
+                    quiet_task, threads_hard, timing_task, toolchain_note, unprobed_benefit)
 from . import hostos
 from . import reserve
 from . import toolchain
@@ -44,12 +44,15 @@ from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works,
 from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_threads, paused_info
 from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
+from .kinds.command import FILES_DIR
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
 from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
 from .history import History
+from .runwatch import RunWatch
+from .stuck import WaitClock, no_host_reason
 from .kinds.cargo_test import resume_skip
-from .learn import Learner, task_out
+from .learn import Learner, booked_threads, task_out
 from . import providers
 from . import transfer
 from .stops import band_decisions, evaluate, run_hook, validate_rules
@@ -103,6 +106,14 @@ def gpu_watch_card(task, host):
     return dict(path=amd_sysfs(host, lane), device=":".join(gpu_device_id(lane)))
 
 
+TIMEOUT_LIMIT = "exceeded its time limit"
+
+
+def timeout_limit_reason(task, elapsed_s):
+    return (f"{TIMEOUT_LIMIT}: ran {elapsed_s / 60:.1f} min against its {task.timeout_h * 60:g} min cap "
+            f"(the task's timeout_h; systemd RuntimeMaxSec stopped it): raise timeout_h or split the job")
+
+
 def timing_limit_reason(task):
     return f"timing phase exceeded its {task.timeout_h * 60:g} min cap (timing_max_min / timeout_h)"
 
@@ -122,8 +133,11 @@ def parse_probe(text):
                 a, _, b = part.partition("-")
                 cpus.update(range(int(a), int(b or a) + 1))
             info["groups"].append(sorted(cpus))
-        elif word in ("nproc", "mem"):
-            info[word] = int(value or 0)
+        elif word in ("nproc", "mem", "disk_free_kb"):
+            try:
+                info[word] = int(value or 0)
+            except ValueError:   # df printed nothing usable: no disk figure this probe
+                pass
         elif word == "load":
             info[word] = float(value or 0)
         elif word == "toolchain":
@@ -157,6 +171,33 @@ def current_row(store, row):
 
 def safe_key(key):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:180]
+
+
+def disk_probe_line(root):
+    """Probe line `disk_free_kb N`: free space on the filesystem that holds (or will hold) root."""
+    path = ('"$HOME"' + shlex.quote(root[1:])) if root.startswith("~") else shlex.quote(root)
+    return (f'labd_r={path}; while [ ! -d "$labd_r" ] && [ "$labd_r" != / ]; do labd_r=$(dirname "$labd_r"); done; '
+            'echo "disk_free_kb $(df -Pk "$labd_r" | awk \'NR==2 {print $4}\')"; ')
+
+
+def task_trees(spec):
+    """Tree names (commit[:16]) a task spec's snaprun command builds in or leases."""
+    names = set()
+    for argv in (spec.get("argv") or [], spec.get("remote_argv") or []):
+        argv = [str(a) for a in argv]
+        for flag, value in zip(argv, argv[1:]):
+            if flag in ("--commit", "--lease-tree") and value:
+                names.add(value[:16])
+    tree = (spec.get("meta") or {}).get("tree")
+    if tree:
+        names.add(Path(str(tree)).name)
+    return names
+
+
+def builds_in_tree(task):
+    """Does this task run snaprun in a per-commit tree on a remote host (a cargo-test or tree command)?"""
+    argv = task.remote_argv or task.argv or []
+    return any(str(a).endswith("snaprun.py") for a in argv) and "--trees" in [str(a) for a in argv]
 
 
 @dataclass
@@ -208,6 +249,7 @@ class Daemon:
         self.preflights = {}
         self.stop_hooks = {}
         self.probes = {}
+        self.disk_at = {}   # remote host -> when disk_free_gb was measured (disk_claims_now)
         self.timers = {}
         self.transports = {}
         self.launchers = {}
@@ -218,6 +260,9 @@ class Daemon:
         self.preempt = Preemption(self)
         self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
+        self.wait_clock = WaitClock(self)   # per-task wait clock, `stuck` and `widened` (labkit/stuck.py)
+        self.run_watch = RunWatch(self)   # running tasks: `overrun`, `idle`, `test-failed` (labkit/runwatch.py)
+        self.stopped_tries = {}   # (job, task) -> failed final fetches of a stopped remote task (finish_jobs)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
         self.learner = Learner(self.store, lambda key, default: self.inv.get(key, default), clock=lambda: self.clock())
         self.job_facts_cache = {}
@@ -248,6 +293,15 @@ class Daemon:
         extra = dict(caffeinate=host.caffeinate) if choice == "darwin" else {}
         self.launchers[host.name] = LAUNCHERS[choice](transport, python, **extra)
 
+    def remote_poll_interval(self, rows):
+        """How often a remote host's running tasks are polled: [lab] remote_poll_s, or the shorter
+        quick_remote_poll_s while any of them is a quick task (LAB-SLOT, 2026-12-07: a cargo-slot run on
+        eidolon finished in 0.2 s and its caller waited ~25 s more for the 30 s poll)."""
+        interval = float(self.inv.get("remote_poll_s", 30))
+        if any(json.loads(r["spec"] or "{}").get("quick") for r in rows):
+            interval = min(interval, float(self.inv.get("quick_remote_poll_s", 3)))
+        return interval
+
     def _due(self, name, interval):
         now = self.clock()
         if now - self.timers.get(name, -1e18) >= interval:
@@ -260,8 +314,9 @@ class Daemon:
         labd's own toolchain under the host's root (labkit/toolchain.py probe_lines)."""
         transport = self.transports[host.name]
         # Linux reads /proc and sysfs, a Darwin host sysctl, vm_stat and top (labkit/hostos.py).
+        root = getattr(host, "root", None)
         script = hostos.probe_script(host, self.PROBE_CPU_S,
-                                     toolchain.probe_lines(host.root) if getattr(host, "root", None) else "")
+                                     (toolchain.probe_lines(root) + disk_probe_line(root)) if root else "")
         sampled_at = time.time()
         done = transport.run(script, timeout=20)
         if done.returncode:
@@ -284,6 +339,9 @@ class Daemon:
             if host.root and host.root.startswith("~") and info.get("home"):
                 host.root = info["home"] + host.root[1:]
             host.probed_tools = toolchain.probe_tools(info)
+            if info.get("disk_free_kb") is not None:
+                host.disk_free_gb = info["disk_free_kb"] * 1024 / 1e9
+                self.disk_at[host.name] = self.clock()
             mine = own_threads(self.store.q("SELECT spec, live FROM tasks WHERE state='running' AND host=?",
                                             host.name), self.clock())
             host.external_threads = outside_threads(info, mine)
@@ -350,7 +408,9 @@ class Daemon:
                     cgroup = f.read()
             except (OSError, IndexError):
                 continue
-            seen[scope] = bool(re.search(r"/lab-[^/\s]*\.service(/|$)", cgroup, re.M))
+            # The verdict is the owning unit's name (lab-JOB-TASK), or "" when no labd task owns it.
+            owner = re.search(r"/(lab-[^/\s]*)\.service(/|$)", cgroup, re.M)
+            seen[scope] = owner[1] if owner else ""
         for gone in set(seen) - found:
             del seen[gone]
         return sorted(s for s in found if seen.get(s))
@@ -360,6 +420,7 @@ class Daemon:
             if host.kind == "local" and (host.external_load or host.idle_overcommit):
                 self._cpu_busy = None
                 external = self.external_cpu()
+                self.note_unit_cpu()
                 if external is None:
                     # No CPU sample yet (or no cgroups): loadavg minus labd's declared threads
                     # (a frozen unit uses no CPU, so the cgroup measure above needs no correction).
@@ -374,6 +435,27 @@ class Daemon:
                 if host.idle_overcommit:
                     self.store.kv_set(f"idle-cpu:{host.name}", dict(busy=host.cpu_busy, sampled_at=host.cpu_sample_at))
                 host.external_threads = external
+
+    def note_unit_cpu(self):
+        """Each local task unit's CPU time so far (usage_usec of its `lab-*` unit plus the scopes it
+        started), from the cgroup reads external_cpu just made: `unit_cpu` = (when, {unit: usec}),
+        set only by a new sample (labkit/runwatch.py reads it for `idle` events; no read of its own)."""
+        try:
+            sample = getattr(self, "_cpu_sample", None)
+            if sample is None or sample is getattr(self, "_unit_cpu_from", None):
+                return
+            self._unit_cpu_from = sample
+            scopes = getattr(self, "_task_scope", None) or {}
+            units = {}
+            for path, usec in sample[2].items():
+                folder = os.path.dirname(path)
+                name = os.path.basename(folder)
+                unit = name[:-len(".service")] if name.endswith(".service") else scopes.get(folder)
+                if unit:
+                    units[unit] = units.get(unit, 0) + usec
+            self.unit_cpu = (self.clock(), units)
+        except Exception as error:  # noqa: BLE001 - only a note for the run watch
+            self.log(f"unit cpu: {type(error).__name__}: {error}")
 
     def external_cpu(self):
         """Cores busy outside labd's task units, smoothed: total busy CPU (/proc/stat) minus the CPU
@@ -1015,7 +1097,7 @@ class Daemon:
             host = self.host(name)
             if host is None or not host.up:
                 continue
-            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.inv.get("remote_poll_s", 30))):
+            if host.kind != "local" and not (force or self._due(f"poll:{name}", self.remote_poll_interval(items))):
                 continue
             launcher = self.launchers[name]
             try:
@@ -1145,12 +1227,17 @@ class Daemon:
         elif task.quick and state != "done" and task.timeout_h \
                 and elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
             state, reason = "failed", quick_limit_reason(task, elapsed)  # systemd's RuntimeMaxSec got there first
+        elif row["launcher"] == "systemd" and state == "cancelled" and task.timeout_h \
+                and timing_elapsed >= task.timeout_h * 3600 - QUICK_SLACK_S:
+            # RuntimeMaxSec's SIGTERM reaches taskwrap as a cancel; nobody cancelled it (RENDER-OFFDESK:
+            # two render checks read "cancelled" at exactly their 90 min cap).
+            state, reason = "failed", timeout_limit_reason(task, timing_elapsed)
         if reason is None and state != "done":
             reason = f"exit {code}"
         self.store.update("tasks", dict(job=row["job"], name=row["name"]), state=state, rc=code,
                           finished=rc.get("ended", self.clock()), reason=reason)
         outcome = state if state in ("done", "cancelled") else (
-            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded")) else "failed")
+            "limit" if (reason or "").startswith((QUICK_LIMIT, "timing phase exceeded", TIMEOUT_LIMIT)) else "failed")
         self.history.close(row["job"], row["name"], outcome, reason, rc=rc, state=state)
         if host and host.kind != "local":
             self.cleanup_task(row)
@@ -1661,6 +1748,19 @@ class Daemon:
         del self.fetched[key]
         return (result[1] is None, result[1])
 
+    def abandon_fetch(self, row, rc, why):
+        """A stopped remote task finishes without its final output (finish_jobs): any fetch still in
+        flight is fenced off, its rc recorded (1 when the host left none), its remote folder removed."""
+        key = (row["job"], row["name"])
+        self.fence_fetch(row)
+        self.stopped_tries.pop(key, None)
+        code = (rc or {}).get("rc", 1)
+        self.store.update("tasks", dict(job=row["job"], name=row["name"]), rc=code)
+        self.history.late_rc(row["job"], row["name"], code)
+        self.cleanup_task(row)
+        self.log(f"stopped task {row['job']}/{row['name']}: final output not fetched ({why})")
+        self.events.emit("fetch-abandoned", job=row["job"], task=row["name"], host=row["host"], why=why)
+
     def cleanup_task(self, row):
         host = self.host(row["host"])
         job = self.job(row["job"])
@@ -1695,11 +1795,15 @@ class Daemon:
         """Charges per host: running and start-uncertain tasks, staging tasks and EC2 tail-move
         claims (labkit/ec2.py) not yet charged otherwise; `skip_claim` (job, name) leaves one out."""
         usage = {h.name: Usage() for h in self.hosts()}
+        guard = getattr(self, "gpu", None)
+        joinable = guard.joinable() if guard is not None else set()   # idle exclusive holders (gpuguard idle_tick)
         for row in self.store.q("SELECT job, name, state, host, grp, spec, live FROM tasks WHERE state='running' OR "
                                 "(state='pending' AND reason LIKE 'start uncertain:%')"):
             if row["host"] in usage:
                 task = self.running_task(row)
                 usage[row["host"]].add(task, row["grp"])
+                if (row["job"], row["name"]) in joinable and row["state"] == "running":
+                    usage[row["host"]].gpu_joinable.append(task)
                 if paused_info(row):   # paused: its threads are free for everyone; memory and GPU stay
                     usage[row["host"]].release(task, row["grp"])
         for stage in self.staging.values():  # a staging task holds its place
@@ -1707,6 +1811,39 @@ class Daemon:
                 usage[stage.host].add(stage.task, stage.group)
         self.ec2.charge_claims(usage, skip=skip_claim)  # a tail move's room, from decision to start
         return usage
+
+    def book_threads(self, row, task, job_spec):
+        """Book a pending task at the threads it was measured to use (LAB-IDLE, 2026-12-07: eidolon showed
+        24/24 threads booked at load 8, wardian 8/12 at load ~2). Task.threads becomes the booking, the ask
+        stays in meta threads_asked (labkit/learn.py booked_threads: repeated clean runs of its key used
+        far fewer). A quiet task (a timing, a hard thread need: hosts.threads_hard) and an A/B arm keep
+        their ask, and say why in meta threads_hard. Each pass starts again from the ask, so a retry or a
+        changed history books afresh. The spec is written only when the booking changes."""
+        if (row["job"], row["name"]) in self.staging or (row["reason"] or "").startswith(UNCERTAIN_START):
+            return
+        before = (task.threads, task.meta.get("threads_asked"), task.meta.get("threads_learned"),
+                  task.meta.get("threads_hard"))
+        asked = asked_threads(task)
+        task.threads = asked
+        for key in ("threads_asked", "threads_learned", "threads_hard"):
+            task.meta.pop(key, None)
+        hard = threads_hard(task, job_spec, self.inv.hosts)
+        if hard:
+            task.meta["threads_hard"] = hard
+        elif task.meta.get("kind") != "ab":
+            kind, job_name, _, _ = self.job_facts(row["job"])
+            if self.learner.version is None:
+                self.learner.refresh()
+            keys = self.learner.keys(task, job_spec, job_name, kind)
+            booked, note = booked_threads(self.learner.model, keys, asked, task.instances, task)
+            if booked < asked:
+                task.threads = booked
+                task.meta["threads_asked"] = asked
+                task.meta["threads_learned"] = note
+        after = (task.threads, task.meta.get("threads_asked"), task.meta.get("threads_learned"),
+                 task.meta.get("threads_hard"))
+        if after != before:
+            self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
 
     def idle_unmeasured(self, host):
         """Debit every new launch since the CPU sample began, plus uploads not yet running.
@@ -1754,6 +1891,16 @@ class Daemon:
                               or any(key.startswith("source:") for key in task.produces or {}))
             if task.quick:
                 task.timeout_h = quick_timeout_h(task, quick_min)
+            # LAB-IDLE (2026-12-07): a task that asks for any card shares whichever card it gets, as it
+            # already did off the desktop (moved_task: a remote card is always shared) under the default
+            # budget when it declared none. Only a timing job, a task naming its card and gpu_fallback =
+            # false (none of them any-card) hold a card alone; the 5080 stays one task by its own rule.
+            if any_card(task, job_spec) and not task.gpu_share and (row["job"], row["name"]) not in self.staging \
+                    and not (row["reason"] or "").startswith(UNCERTAIN_START):
+                task.gpu_share = True
+                task.vram_gb = task.vram_gb or self.gpu.default_vram()
+                self.store.update("tasks", dict(job=row["job"], name=row["name"]), spec=json.dumps(task.to_dict()))
+            self.book_threads(row, task, job_spec)
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
         # job/task of each reserved task, for a wait reason naming what holds a backfill back.
         owners = {id(task): f"{row['job']}/{row['name']}" for row, task in rows}
@@ -1761,6 +1908,7 @@ class Daemon:
         reservations = {}
         ends = {}  # host -> running_ends, read once per pass for the backfill rule
         exclusive_waiters = set()  # (host, lane); priority/FIFO order above governs each pass
+        disk_claims = self.disk_claims_now()   # remote host -> GB its tasks may write since free space was read
         now = self.clock()
         idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
         idle_factor = float(self.inv.get("idle_overcommit_timeout_factor", 1.5))
@@ -1792,12 +1940,18 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"timing phase: waiting for {task.meta['timing_for']}")
                 elif task.meta.get("prebuild"):
                     self.store.update("tasks", key, reason=f"prebuild phase: waiting for {task.meta['prebuild']}")
+                else:
+                    running = [d for d in task.deps if states[row["job"]].get(d) != "done"]
+                    self.store.update("tasks", key, reason=f"waiting for {', '.join(running)} to finish (dependency)")
                 continue
-            # Most free threads first; quick tasks and tasks with local inputs try local hosts first.
-            local_first = prefers_local(task)
-            candidates = sorted(self.hosts(), key=lambda h: (
-                local_first and h.kind != "local",
-                -(h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))))
+            # Tasks with local inputs try local hosts first; CPU-only work tries eidolon first and the
+            # desktop last (labkit/hosts.py cpu_host_order); otherwise most free threads first.
+            free_now = lambda h: (  # noqa: E731
+                h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0))
+            candidates = cpu_host_order(task, self.hosts(), free_now, usage)
+            # The order before the policy, for the reserve's "sent to" note: it names a move only
+            # where most-free order would have put the reserve host first.
+            most_free = [h.name for h in sorted(self.hosts(), key=lambda h: -free_now(h))]
             if task.meta.get("prebuild_for"):
                 target = self.store.one("SELECT spec FROM tasks WHERE job=? AND name=?",
                                         row["job"], task.meta["prebuild_for"])
@@ -1817,6 +1971,11 @@ class Daemon:
                     candidates = [h for h in candidates if h.name == bound]
                 # A timing job lands on a reference host (hosts.toml timing_named_only) only by name.
                 candidates = [h for h in candidates if timing_host_ok(task, h)]
+            # Remote disk (disk_refusal): a host short of free space at its labd root is skipped.
+            disk_notes = {h.name: why for h in candidates
+                          for why in [self.disk_refusal(task, h, disk_claims.get(h.name, 0.0))] if why}
+            if disk_notes:
+                candidates = [h for h in candidates if h.name not in disk_notes]
             closed = []
             guard_reasons = {}
             idle_reasons = {}
@@ -1827,6 +1986,10 @@ class Daemon:
                 # LAB-ANY-GPU: a task that asked for any card (gpu = true) takes the 5090 only while it is
                 # really free; otherwise the first other card that can run it now (labkit/gpuguard.py).
                 anywhere = any_card(task, specs[row["job"]])
+                # Can a lane's host start the moved task now: threads, memory, L3, its upload slot, its
+                # disk and the reservations there. A lane refused here passes to the next one (LAB-SCHED).
+                room = lambda option, target: self.fallback_room(  # noqa: E731
+                    option, target, usage, live_mem, disk_claims, reservations, ends, now, row["job"])
                 for h in candidates:
                     if could_ever_fit(task, h):
                         lane_key = (h.name, gpu_lane(task.gpu))
@@ -1836,15 +1999,27 @@ class Daemon:
                                   else self.gpu.admission(task, h, usage[h.name]))
                         if reason and moved is None:
                             # The 5090 refused it for VRAM: another open lane may take it (labkit/gpuguard.py).
-                            room = lambda option, target: fits(  # noqa: E731
-                                option, target, usage[target.name],
-                                live_mem if target.kind == "local" else None) is not None
                             option, target, note = self.gpu.fallback(task, h, usage, reason, specs[row["job"]], room,
                                                                      owner=f"{row['job']}/{row['name']}")
                             if option is not None:
                                 moved, moved_host, moved_from = option, target, h
                             elif note:
                                 reason = f"{reason}; {note}"
+                        elif not reason and anywhere and moved is None and not room(task, h):
+                            # LAB-SCHED: the 5090 is free but its host has no room for the task now (threads,
+                            # memory, L3 or a reservation): the other open cards are tried in this pass. None
+                            # can take it: it stays a candidate here and waits (or reserves) as before.
+                            try:
+                                crowded = misfit(task, h, usage[h.name], live_mem if h.kind == "local" else None)
+                                crowded = f"waiting: {h.name} has no room for it now ({crowded or 'behind a reservation'})"
+                                option, target, _ = self.gpu.fallback(task, h, usage, crowded, specs[row["job"]], room,
+                                                                      owner=f"{row['job']}/{row['name']}")
+                            except Exception as error:  # noqa: BLE001 - never stops the pass
+                                self.log(f"any-card fallback {row['job']}/{row['name']}: {type(error).__name__}: {error}")
+                                option = None
+                            if option is not None:
+                                moved, moved_host, moved_from = option, target, h
+                                guard_reasons[h.name] = crowded
                         if not task.gpu_share and moved is None:
                             exclusive_waiters.add(lane_key)   # a moved exclusive task waits on no 5090
                         if reason:
@@ -1853,6 +2028,10 @@ class Daemon:
                 candidates = [h for h in candidates if h not in closed]
                 if moved is not None:
                     task, candidates = moved, [moved_host]
+                    why = self.disk_refusal(moved, moved_host, disk_claims.get(moved_host.name, 0.0))
+                    if why:
+                        disk_notes[moved_host.name] = why
+                        candidates = []
                 elif anywhere and candidates:
                     task.meta["gpu_given"] = gpu_lane(task.gpu)   # the 5090, free: shown as given
             # A local build or test needs a build slot: one per distinct commit (jobs at one commit share
@@ -1883,7 +2062,7 @@ class Daemon:
                                               reserve.running_gpu(h, usage[h.name]),
                                               any(o in l3_waiters for o in waiters[h.name]))
                     if why:
-                        away = (h, why, [c.name for c in candidates])
+                        away = (h, why, most_free if not task.gpu else [c.name for c in candidates])
                         candidates = [c for c in candidates if c.name != h.name] + [h]
             held_on = {h.name for h in reserve_hosts if waiters[h.name] and h.name in mobile}
             for host in candidates:
@@ -1898,10 +2077,10 @@ class Daemon:
                     # This path sees full charges, never the preemptor's discounted view.
                     idle_max_h = float(self.inv.get("idle_overcommit_max_h", 1))
                     idle_h = (self.idle_h(task, host, row["job"], idle_max_h)
-                              if task.gpu and host.idle_overcommit else task.est_h)
+                              if host.idle_overcommit else task.est_h)
                     group, idle_reason = idle_overcommit_fit(
                         task, host, usage[host.name], live_mem if host.kind == "local" else None,
-                        max_threads=int(self.inv.get("gpu_lane_max_threads", 8)),
+                        max_threads=int(self.inv.get("idle_overcommit_max_threads", 8)),
                         max_h=idle_max_h, hours=idle_h,
                         margin=float(self.inv.get("idle_overcommit_margin_threads", 1)),
                         now=now, max_age=float(self.inv.get("probe_s", 300)),
@@ -1961,6 +2140,8 @@ class Daemon:
                     task.meta["placement_note"] = f"sent to {host.name}: {away[1]}"
                 if self.launch(row, task, host, group):
                     usage[host.name].add(task, group)
+                    if host.kind != "local":
+                        disk_claims[host.name] = disk_claims.get(host.name, 0.0) + self.disk_need_gb(task, host)
                     idle_spent[host.name] += task.threads
                     if idle_reason or barred or sent or had_note:
                         self.store.update("tasks", key, spec=json.dumps(task.to_dict()))
@@ -1986,6 +2167,8 @@ class Daemon:
                         row, requested, moved_from, usage[moved_from.name], live_mem, reason))
                     continue
                 note = refusal or None
+                if disk_notes:
+                    note = "; ".join(n for n in (note, *disk_notes.values()) if n)
                 if idle_reasons:
                     note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
                     if refusal:
@@ -2008,6 +2191,15 @@ class Daemon:
                         continue
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
+                if not eligible and not any(h.up and could_ever_fit(task, h) for h in closed) \
+                        and not barred and not disk_notes:
+                    # No host can take it now (a pinned host down, every host out of reach): say why.
+                    try:
+                        why = no_host_reason(self, task)
+                    except Exception as error:  # noqa: BLE001 - never stops the pass
+                        why = f"waiting: no host can take it now ({type(error).__name__}: {error})"
+                    self.store.update("tasks", key, reason=why + (f"; {note}" if note else ""))
+                    continue
                 # While a GPU task waits on a reserve host, a CPU task neither waits in line there nor
                 # reserves it (its reservation would hold the GPU task's start back): it is held.
                 held = [h for h in eligible if h.name in held_on]
@@ -2022,6 +2214,8 @@ class Daemon:
                 elif not eligible and barred:
                     # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
+                elif not eligible and disk_notes:
+                    self.store.update("tasks", key, reason="waiting for disk space: " + note)
                 elif held:
                     host = held[0]
                     self.store.update("tasks", key, reason=reserve.hold_reason(host, waiters[host.name])
@@ -2079,17 +2273,56 @@ class Daemon:
                      "timing phase" if task.meta.get("timing_for") else "GPU phase")
             self.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=f"{phase}: {reason}")
         self.reservations = reservations
+        # Wait clocks, `stuck` and safe widening (labkit/stuck.py); it never raises into the pass.
+        self.wait_clock.pass_end(usage, live_mem, set(self.staging) | set(claimed))
+        self.run_watch.pass_end()   # overrun, idle and failed-test alarms of running tasks; never raises
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
+
+    def fallback_room(self, option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id):
+        """May GPU fallback option `option` start on `target` now: it fits there, and the start is not
+        held back by the host's upload slot, transport backoff, disk or an earlier task's reservation
+        (the checks the placement loop below makes once a host is chosen). `ends` is the pass's cache.
+        A failure here refuses the lane and is logged: it never stops the pass."""
+        try:
+            return self._fallback_room(option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id)
+        except Exception as error:  # noqa: BLE001
+            self.log(f"fallback room on {target.name}: {type(error).__name__}: {error}")
+            return False
+
+    def _fallback_room(self, option, target, usage, live_mem, disk_claims, reservations, ends, now, job_id):
+        memory = live_mem if target.kind == "local" else None
+        group = fits(option, target, usage[target.name], memory)
+        if group is None:
+            return False
+        if target.kind != "local" and (self.backing_off(target.name) or self.stage_busy(target.name)):
+            return False
+        if self.disk_refusal(option, target, disk_claims.get(target.name, 0.0)):
+            return False
+        if target.name in reservations and not option.quick:
+            late = late_reservations(reservations[target.name], self.admission_h(option, target, job_id), now)
+            if late:
+                if target.name not in ends:
+                    ends[target.name] = self.running_ends(target, now)
+                group, blockers = self.backfill_group(option, target, usage[target.name], group, late,
+                                                      usage[target.name], ends[target.name], memory)
+                if blockers and not gpu_lane_ok(option, target, group, usage[target.name], blockers,
+                                                int(self.inv.get("gpu_lane_max_threads", 8))):
+                    return False
+        return True
 
     def gpu_evict_note(self, row, task, host, usage, live_mem, reason):
         lane = gpu_lane(task.gpu)
         if host.kind != "local" or not any(config.gpu == lane for config in host.evict):
             return ""
         # Fault holds, probe errors and the display's Godot guard cannot be helped by an unload.
+        # Live memory is not asked to fit: an idle ComfyUI holding the card holds RAM too, and the
+        # unload is what frees both (LAB-SCHED: asking only when RAM already fit never asked then; a
+        # render waited 2.4 h). Threads, labd's memory budget and L3 room must fit, as an unload
+        # cannot help those. A ComfyUI with work in its queue is never asked (evict.py, release).
         if (reason.startswith((f"waiting for {lane} VRAM:", "waiting for the GPU on ",
                                "waiting for an earlier exclusive GPU task on ", "waiting behind exclusive "))
-                and fits(replace(task, gpu=False, gpu_share=False), host, usage, live_mem) is not None):
+                and fits(replace(task, gpu=False, gpu_share=False), host, usage) is not None):
             return self.evictions.ask(host, row["job"], task.name, "gpu-wait", lane, task.vram_gb)
         return ""
 
@@ -2613,6 +2846,18 @@ class Daemon:
                 else:
                     transport.put(source, remote)
         port = task.meta.get("portable")
+        if port and host.kind == "local":
+            # LAB_FILES here too (kinds/command.py FILES_DIR): each file of the list form of `files`,
+            # used in place, is linked under the job's folder by its name, where a run elsewhere has it.
+            for source, destination in task.files.items():
+                if not destination.startswith(FILES_DIR + "/"):
+                    continue
+                place = Path(subst(destination))
+                if place.is_symlink() and os.readlink(place) != str(source):
+                    place.unlink()
+                if not place.is_symlink() and not place.exists():
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.symlink_to(source)
         if port and host.kind != "local":
             # A tree job elsewhere (kinds/command.py, labkit/portrun.py): its outputs folder is the
             # remote out, and portrun gets every local path it must rewrite in the job's scripts.
@@ -2758,13 +3003,26 @@ class Daemon:
                     if rc is None and alive:
                         fetching = True
                         continue
+                    # LAB-SCHED: a stopped task finishes aborting in a bounded number of tries, its
+                    # output fetched or not. A caller that deleted the outputs folder after `lab
+                    # cancel` (cargo-slot.sh) made every fetch fail: seven jobs sat in `aborting` up to 5 h.
+                    tries = self.stopped_tries.get((job.id, view.name), 0)
+                    limit = max(1, int(self.inv.get("stopped_fetch_tries", 3)))
+                    if not view.out.parent.exists():
+                        self.abandon_fetch(stopped, rc, "its outputs folder was removed")
+                        continue
                     fetched = self.fetch_result(stopped, final=True)
                     if fetched is None or not fetched[0]:
                         if fetched:
                             self.log(f"stopped task fetch {job.id}/{view.name}: {fetched[1]}")
+                            tries = self.stopped_tries[(job.id, view.name)] = tries + 1
+                            if tries >= limit:
+                                self.abandon_fetch(stopped, rc, f"{tries} final fetches failed: {fetched[1]}")
+                                continue
                         self.fetch_async(stopped, final=True)
                         fetching = True
                         continue
+                    self.stopped_tries.pop((job.id, view.name), None)
                     self.store.update("tasks", dict(job=job.id, name=view.name), rc=(rc or {}).get("rc", 1))
                     self.history.late_rc(job.id, view.name, (rc or {}).get("rc", 1))
                     self.cleanup_task(stopped)
@@ -2957,9 +3215,126 @@ class Daemon:
         return min(len(doomed), max(per_tick, 0))
 
     def janitor(self):
+        self.collect_remote_prunes()
         if self._due("janitor", 600):
             self.prune_trees(paced=True)
             self.prune_artifacts()
+            self.prune_remotes()
+
+    # ------------------------------------------------------------------ remote disk
+    # Remote hosts keep per-commit trees (<root>/trees/<commit16>: a cargo-test or tree command's source
+    # snapshot), one shared cargo target (<root>/target) and staged artifacts (<root>/artifacts). Before
+    # 2026-12-07 nothing pruned them (vesper: 68 trees; eidolon: 260 trees, a 251 GB target, 65 GB of
+    # artifacts). Each janitor tick runs labkit/remote_prune.py once per up remote host, in the pool:
+    #   - trees: the newest [build] remote_keep_trees (default 2) stay; of the rest, the oldest that no
+    #     running or pending task names goes, at most one a tick, under snaprun's tree locks;
+    #   - over the host's disk_budget_gb (hosts.toml; none = no budget pruning): artifacts no running or
+    #     pending task stages and older than remote_artifact_min_age_h (6) go oldest first, then, only
+    #     while no labd task runs on the host, whole cargo units of the shared target, oldest first; at
+    #     most remote_prune_max_gb (50) a tick. A deleted artifact's upload mark is cleared (re-staged).
+    # Nothing is pruned on a host while it runs a timing task or an upload is staging there. While a
+    # prune that may touch the shared target runs, no task starts on that host. Placement keeps a task
+    # off a remote host whose free space at its root is under the task's need (disk_refusal).
+    def prune_remotes(self):
+        build = self.inv.build
+        self._remote_prunes = futures = getattr(self, "_remote_prunes", {})
+        protect, protect_art, running = set(), set(), {}
+        for row in self.store.q("SELECT host, state, spec FROM tasks WHERE state IN ('running', 'pending')"):
+            spec = json.loads(row["spec"] or "{}")
+            protect |= task_trees(spec)
+            protect_art |= {safe_key(key) for key in spec.get("inputs") or ()}
+            if row["state"] == "running" and row["host"]:
+                running.setdefault(row["host"], []).append(Task.from_dict(spec))
+        for host in self.inv.hosts.values():
+            if host.kind in ("local", "ec2") or not host.enabled or not host.up or not host.root:
+                continue
+            if host.root.startswith("~") or host.name in futures or self.backing_off(host.name):
+                continue
+            if any(quiet_task(task) for task in running.get(host.name, ())):
+                self.log(f"remote prune {host.name}: deferred (a timing task runs there)")
+                continue
+            if self.stage_busy(host.name):
+                continue
+            request = dict(root=host.root, keep=int(build.get("remote_keep_trees", 2)), protect=sorted(protect),
+                           protect_art=sorted(protect_art), budget_gb=host.disk_budget_gb,
+                           allow_target=not running.get(host.name),
+                           max_gb=float(build.get("remote_prune_max_gb", 50)),
+                           art_min_age_s=float(build.get("remote_artifact_min_age_h", 6)) * 3600)
+            futures[host.name] = (self.pool.submit(self.run_remote_prune, host, request), request)
+
+    def run_remote_prune(self, host, request):
+        """Seconds to minutes (it walks the root to size it): run remote_prune.py on the host."""
+        source = (Path(__file__).parent / "remote_prune.py").read_text()
+        python = self.launchers[host.name].python
+        low = ("" if hostos.is_darwin(host) else "command -v ionice >/dev/null && labd_low='ionice -c3'; ")
+        script = (f"{low}$labd_low nice -n 19 {python} - {shlex.quote(json.dumps(request))} <<'LABD_PRUNE_EOF'\n"
+                  f"{source}\nLABD_PRUNE_EOF\n")
+        done = self.transports[host.name].run(script, timeout=float(self.inv.build.get("remote_prune_timeout_s", 240)))
+        for line in done.stdout.splitlines():
+            if line.startswith("LABPRUNE "):
+                return json.loads(line[len("LABPRUNE "):])
+        raise RuntimeError(f"rc {done.returncode}: {done.stderr.strip()[-300:]}")
+
+    def collect_remote_prunes(self):
+        futures = getattr(self, "_remote_prunes", {})
+        for name, (future, request) in list(futures.items()):
+            if not future.done():
+                continue
+            del futures[name]
+            try:
+                report = future.result()
+            except Exception as error:  # noqa: BLE001 - a prune never crashes the daemon
+                self.log(f"remote prune {name}: {error}")
+                continue
+            self.apply_remote_prune(self.host(name), report)
+
+    def apply_remote_prune(self, host, report):
+        if report.get("free") is not None:
+            host.disk_free_gb = report["free"] / 1e9
+            self.disk_at[host.name] = self.clock()
+        gone = set(report.get("deleted_artifacts") or ())
+        if gone:
+            for row in self.store.q("SELECT key FROM kv WHERE key LIKE ?", f"uploaded:{host.name}:%"):
+                if safe_key(row["key"][len(f"uploaded:{host.name}:"):]) in gone:
+                    self.store.x("DELETE FROM kv WHERE key=?", row["key"])
+        if report.get("deleted_tree") or gone or report.get("target_units"):
+            self.events.emit("remote-pruned", host=host.name, tree=report.get("deleted_tree"),
+                             artifacts=len(gone), target_units=report.get("target_units", 0),
+                             freed_gb=round(report.get("freed", 0) / 1e9, 2),
+                             free_gb=round(host.disk_free_gb or 0, 1),
+                             over_gb=round(report.get("over", 0) / 1e9, 1), trees_left=report.get("trees_left"))
+
+    def disk_claims_now(self):
+        """GB that tasks started on each remote host since its free space was read may still write."""
+        claims = {}
+        for row in self.store.q("SELECT host, started, spec FROM tasks WHERE state='running' AND host IS NOT NULL"):
+            host = self.host(row["host"])
+            if host is None or host.kind in ("local", "ec2"):
+                continue
+            if (row["started"] or 0) >= self.disk_at.get(host.name, float("inf")):
+                claims[host.name] = claims.get(host.name, 0.0) + self.disk_need_gb(
+                    Task.from_dict(json.loads(row["spec"])), host)
+        return claims
+
+    def disk_need_gb(self, task, host):
+        return host.tree_disk_gb if builds_in_tree(task) else host.min_free_gb
+
+    def disk_refusal(self, task, host, claimed=0.0):
+        """Why `task` may not start on remote `host` for disk, or None."""
+        if host.kind in ("local", "ec2"):
+            return None
+        pending = getattr(self, "_remote_prunes", {}).get(host.name)
+        if pending and not pending[0].done() and pending[1].get("allow_target"):
+            return f"{host.name}: labd is pruning its cargo target there"
+        if host.disk_free_gb is None:
+            return None
+        free, need = host.disk_free_gb - claimed, self.disk_need_gb(task, host)
+        if free < need:
+            what = "a job that builds in a tree" if builds_in_tree(task) else "a job"
+            key = "tree_disk_gb" if builds_in_tree(task) else "min_free_gb"
+            return (f"{host.name}: {max(free, 0):.0f} GB free at its labd root, {what} needs {need:g} GB "
+                    f"(hosts.toml {key})")
+        return None
 
     # ------------------------------------------------------------------ loop
     def step(self):

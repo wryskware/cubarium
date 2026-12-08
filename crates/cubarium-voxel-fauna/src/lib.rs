@@ -245,6 +245,8 @@ mod flight_tests;
 #[cfg(test)]
 mod seedporter_tests;
 #[cfg(test)]
+mod vine_bunch_indep_tests;
+#[cfg(test)]
 mod maps_catch_independent_tests;
 #[cfg(test)]
 mod sp_shredder_tests;
@@ -252,6 +254,9 @@ mod sp_shredder_tests;
 mod roost_rain_tests;
 mod flight;
 pub mod larva;
+pub mod nesting;
+#[cfg(test)]
+mod nesting_indep_tests;
 #[cfg(test)]
 mod larva_tests;
 #[cfg(test)]
@@ -1497,6 +1502,12 @@ pub struct Animal {
     /// each tick. All 0 for every other body. Saved as a map by the pigment's name.
     #[serde(default, with = "cubarium_voxel_flora::keys::by_pigment")]
     pub pigment: pigment::Pigments,
+    /// **Its nesting life** (BELLWING-LIFE, [`nesting`]): its patch (a holding female's), its
+    /// seat (a patch's male), its nest with the eggs or nestlings it holds (counted in the
+    /// stored totals, failed to the litter at the nest when she dies), its shun and its
+    /// fledging. Default for every body of a lineage with no nesting table.
+    #[serde(default)]
+    pub nesting: nesting::NestState,
 }
 
 /// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
@@ -1800,6 +1811,7 @@ impl Animal {
             + self.gut_seeds.total().organic
             + self.stomach.organic()
             + self.colony.total().organic
+            + self.nesting.nest_total().organic
     }
 
     /// Mineral in this body, its gut and the escrowed offspring's included.
@@ -1812,6 +1824,7 @@ impl Animal {
             + self.gut_seeds.total().mineral
             + self.stomach.total().mineral
             + self.colony.total().mineral
+            + self.nesting.nest_total().mineral
     }
 
     /// Energy in this body, its gut and the escrowed offspring's included.
@@ -1824,6 +1837,7 @@ impl Animal {
             + self.gut_seeds.total().energy
             + self.stomach.total().energy
             + self.colony.total().energy
+            + self.nesting.nest_total().energy
     }
 }
 
@@ -3755,6 +3769,9 @@ pub struct FaunaLedger {
     /// Their matter is counted in `deposited_*_out`, never `removed_*_out` or deaths.
     #[serde(default, with = "crate::keys::by_founder")]
     pub dispersed_by_founder: [u64; Founder::COUNT],
+    /// BELLWING-LIFE: the nesting life's books ([`nesting::NestBooks`]).
+    #[serde(default)]
+    pub nesting: nesting::NestBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
@@ -4707,9 +4724,60 @@ pub struct FaunaView<'a> {
     /// The most recent colony moments (COLONY-SHOW), oldest first, at most
     /// [`colony::COLONY_EVENT_CAP`]; presentation only, never saved (empty after a load).
     pub colony_events: &'a [colony::ColonyEvent],
+    /// VEILHOUND-DISPLAY: which Veilhounds stand at a meeting's display now
+    /// ([`FaunaView::displaying`]); presentation only, read from the tactical memory, never
+    /// saved.
+    pub displays: Displays<'a>,
+}
+
+/// **VEILHOUND-DISPLAY: who stands at a meeting's display** ([`Meeting::displaying`]), as a view
+/// carries it: read straight from the hounds' tactical memory, or the ids a presenter copied
+/// out of that. Read only; nothing of it is saved; no rule reads it (the layer's own views
+/// inside a tick carry [`Displays::None`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Displays<'a> {
+    /// Not carried by this view (the layer's own views inside a tick, a hand-built view).
+    None,
+    /// The hounds' tactical memory as the last frozen point left it ([`Fauna::view`]).
+    Memory(&'a side::SideMap<Hound>),
+    /// The ids already read out of it, ascending ([`FaunaView::displaying_ids`]).
+    Ids(&'a [u64]),
+}
+
+impl Displays<'_> {
+    /// Whether body `id` stands at a meeting's display.
+    pub fn of(&self, id: u64) -> bool {
+        match self {
+            Displays::None => false,
+            Displays::Memory(m) => m.get(&id).is_some_and(|h| h.meet.displaying()),
+            Displays::Ids(ids) => ids.binary_search(&id).is_ok(),
+        }
+    }
 }
 
 impl<'a> FaunaView<'a> {
+    /// **VEILHOUND-DISPLAY:** whether body `id` stands at a meeting's display now (its tactical
+    /// memory names a rival at [`MeetPhase::Display`]): what the presenter shows as its
+    /// display. False where the view does not carry it ([`Displays::None`]).
+    pub fn displaying(&self, id: u64) -> bool {
+        self.displays.of(id)
+    }
+
+    /// **VEILHOUND-DISPLAY:** every body [`FaunaView::displaying`] names, ascending, into `out`
+    /// (cleared first): what a presenter's copy of the view carries ([`Displays::Ids`]). One
+    /// pass over the hounds' memory.
+    pub fn displaying_ids(&self, out: &mut Vec<u64>) {
+        out.clear();
+        match self.displays {
+            Displays::None => {}
+            Displays::Memory(m) => {
+                out.extend(m.iter().filter(|(_, h)| h.meet.displaying()).map(|(&id, _)| id));
+                out.sort_unstable();
+            }
+            Displays::Ids(ids) => out.extend_from_slice(ids),
+        }
+    }
+
     /// The animal with this identity, if it is still alive.
     pub fn animal(&self, id: u64) -> Option<&'a Animal> {
         self.animals
@@ -5766,6 +5834,10 @@ pub struct FaunaCore {
     /// saved: the first stage after a load or a copy reads the layer whole.
     #[serde(skip)]
     pub(crate) blooms: flight::BloomCache,
+    /// BELLWING-LIFE: the flower patches held now ([`nesting::ClaimMap`]): rebuilt from the
+    /// holders' own patches at each nesting step and after a load; not saved.
+    #[serde(skip)]
+    pub(crate) claims: nesting::ClaimMap,
     /// The terrain sky visibility of the faces dark-active bodies stand on
     /// ([`Activity::DarkActive`]), keyed by face, and the `terrain_version` it was read
     /// against: pure terrain geometry, so derived and not saved.
@@ -6654,6 +6726,8 @@ impl FaunaCore {
             remains: &self.remains,
             ledger: &self.ledger,
             colony_events: &self.colony_events,
+            // VEILHOUND-DISPLAY: the layer's own views carry none ([`Fauna::view`] does).
+            displays: Displays::None,
         }
     }
 
@@ -7550,6 +7624,7 @@ impl FaunaCore {
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
+            claims: nesting::ClaimMap::default(),
             arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
@@ -8403,6 +8478,7 @@ impl Fauna {
             anchor: Some(Anchor { host }),
             colony: colony::ColonyStores { pool, ..colony::ColonyStores::default() },
             pigment: Default::default(),
+            nesting: Default::default(),
             // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
             temperament: crate::Temperament::NEUTRAL,
         };
@@ -8841,7 +8917,8 @@ impl Fauna {
     }
 
     pub fn view(&self) -> FaunaView<'_> {
-        self.core().view_of(self.roster())
+        // VEILHOUND-DISPLAY: with the hounds' tactical memory, for the presenter.
+        FaunaView { displays: Displays::Memory(&self.side().hounds), ..self.core().view_of(self.roster()) }
     }
 
     /// Apply a command now, between ticks, the way the plant layer's are applied. Returns
@@ -9371,6 +9448,7 @@ impl live::Apply<'_> {
             anchor: None,
             colony: colony::ColonyStores::default(),
             pigment: Default::default(),
+            nesting: Default::default(),
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own

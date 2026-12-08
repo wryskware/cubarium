@@ -222,7 +222,7 @@ impl FineSun {
     pub(crate) fn new(gpu: &Gpu, world: [u32; 3]) -> FineSun {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun"),
-            size: super::meadow::WORDS_AT,
+            size: super::meadow::words_at(),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -243,7 +243,7 @@ impl FineSun {
 
     pub(super) fn set_meadow(&mut self, gpu: &Gpu, words: &[u32], wind: f32, layered: bool) -> anyhow::Result<bool> {
         if words.is_empty() && self.header[26] == 0 { return Ok(false); }
-        let base = super::meadow::WORDS_AT;
+        let base = super::meadow::words_at();
         let bytes = std::mem::size_of_val(words) as u64;
         let resize = base + bytes > self.buffer.size();
         if resize {

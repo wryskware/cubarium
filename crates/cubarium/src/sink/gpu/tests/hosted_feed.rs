@@ -621,3 +621,78 @@ fn the_first_frame_after_a_fed_install_draws_the_whole_world() {
     assert!(colours > 16, "fixture: the settled frame draws a world ({colours} colours)");
     assert!(off < FIRST_FRAME_OFF, "the first frame differs from the settled one in {:.1} % of its pixels", off * 100.0);
 }
+
+/// POSE-DIFF: **a capture waits out the hardware sun.** A paused still made on a cold shader
+/// cache was the sun march's picture, on a warm one the traced sun's (865 pixels of the game
+/// view apart), because a capture's warm-up ran out before the hardware sun's pipelines were
+/// compiled. [`Hosted::hardware_sun_pending`] is what hosted_pace waits on: with the map
+/// shadows asked it is never pending; with the traced sun asked on a device with ray queries
+/// it clears within a bounded wait, and once clear the last mesh frame traced its sun in
+/// hardware (the picture is the traced one) and it stays clear on a still camera. Rejects an
+/// answer that clears while frames still march the sun, or that never clears.
+#[test]
+fn a_capture_waits_until_the_traced_sun_is_drawn() {
+    // As the app and hosted_pace ask (nextest runs each test in its own process).
+    #[cfg(feature = "rtx")]
+    cubarium_gpu::wgpu_backend::allow_ray_queries(true);
+    let _queues = super::super::super::light::preview_queues();
+    let gpu = match crate::sink::gpu::open_device() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipped: no GPU device: {e:#}");
+            return;
+        }
+    };
+    let mut world = Rig::new(&cubarium_voxel::Config { width: 32, depth: 16, ..config(Topology::Ring) });
+    for t in 0..4 {
+        script(&mut world, t);
+    }
+    let traced_drawn = |host: &Hosted| {
+        host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| st.sink.core.as_ref().is_some_and(|(c, _)| c.hardware_sun_drawn()))
+    };
+    for (name, shadows) in [("map", cubarium_voxel::registry::SunShadows::Map), ("traced", cubarium_voxel::registry::SunShadows::Traced)] {
+        let host = host(&format!("sun-wait-{name}"));
+        host.set_core_only(true);
+        host.set_sun_shadows(shadows);
+        assert!(!host.hardware_sun_pending(), "{name}: pending before any world or camera");
+        let mut hook = host.hook();
+        hook.installed(&world.world, &world.flora, &world.fauna, clock(&world, 0));
+        let traces = shadows == cubarium_voxel::registry::SunShadows::Traced
+            && gpu.ray_queries()
+            && cubarium_gpu::wgpu_backend::ray_queries_allowed();
+        let mut deadline = Deadline::after(Duration::from_secs(240));
+        let mut frames = 0u32;
+        let mut clear_frames = 0u32;
+        loop {
+            host.free_set_size((160, 96));
+            hook.period(&world.world, &world.flora, &world.fauna, false, clock(&world, 0));
+            while let Some(f) = host.take_frame() {
+                frames += u32::from(f.free);
+            }
+            if let Some(e) = host.error() {
+                panic!("{name}: the renderer failed: {e}");
+            }
+            let pending = host.hardware_sun_pending();
+            if !traces {
+                assert!(!pending, "{name}: pending with no hardware sun asked or possible");
+            }
+            if frames > 0 && !pending {
+                // Clear: the last mesh frame traced the sun when it is asked and possible.
+                assert_eq!(traced_drawn(&host), traces, "{name}: clear, but the last frame's sun is not the one asked");
+                clear_frames += 1;
+                if clear_frames >= 30 {
+                    break;
+                }
+            } else if clear_frames > 0 {
+                panic!("{name}: pending again on a still camera over a paused world after {clear_frames} clear looks");
+            }
+            assert!(!deadline.passed(), "{name}: the sun asked not drawn in 240 s ({frames} free frames)");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("{name}: clear after {frames} free frames (hardware sun traced: {traces})");
+        #[cfg(feature = "rtx")]
+        if shadows == cubarium_voxel::registry::SunShadows::Traced {
+            assert!(traces || !gpu.ray_queries(), "the fixture: a ray-query device traces the sun asked");
+        }
+    }
+}

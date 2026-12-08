@@ -24,10 +24,13 @@ RECIPES = {
     "cubarium": dict(package="cubarium", bin="cubarium"),
     "cubarium-search": dict(package="cubarium-search", bin="cubarium-search"),
 }
-# Tests read assets/atelier (the 60 KB baked art pack: `-p cubarium --lib`), so it ships (2026-10-28);
+# Tests read assets/atelier (the 60 KB baked art pack: `-p cubarium --lib`), so it ships (2026-10-28).
+# Every tracked file under assets/ ships too: the render check's device tests read the voxel textures
+# (6 MB; the vine tiles among them), and without them a remote run drew plain vine cells and failed
+# three vine tests that pass on the desktop (RENDER-OFFDESK, 2026-12-07).
 # SOURCE_VERSION names archives made with this list, so an older cached archive is never reused.
-SOURCE_EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes", "assets/voxel-textures")
-SOURCE_VERSION = 2
+SOURCE_EXCLUDES = ("art", "design", "captures", "runs", "graft", "docs", "spikes")
+SOURCE_VERSION = 3
 
 
 def pin(spec, ctx, field="commit"):

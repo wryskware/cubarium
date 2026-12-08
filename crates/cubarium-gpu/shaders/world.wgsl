@@ -42,7 +42,8 @@ struct VoxelScene {
     dayK: vec4<f32>,          // lit: the sun's share of a rung (ladder, smooth) over the ambient
                               // level, that level (ambientC is already times it); the twilight band
     dayL: vec4<f32>,          // lit: the unlit water's level (1 by day), the sun's strength, the
-                              // sun disc's light (YEAR-SUN), -
+                              // sun disc's light (YEAR-SUN), the sine of the sun's own height
+                              // (CLOUD-VOXELS-LOOK; under the horizon negative)
     sunLean: vec4<f32>,       // lit: what a sunlit texel leans toward; which side the sun is on (-1..1)
     cloudK: vec4<f32>,        // lit sky: cloud cover, drift (voxels), storm, twinkle clock (seconds)
     cloudBody: vec4<f32>,     // lit sky: the clouds' body colour; the stars' brightness

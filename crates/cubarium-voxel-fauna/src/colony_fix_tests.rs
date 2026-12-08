@@ -3,7 +3,7 @@ use super::*;
 use crate::colony::{self, ColonyStart};
 use crate::edit::Spot;
 use crate::larva::LarvaHost;
-use crate::{FaunaConfig, StartingStores};
+use crate::StartingStores;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material};
 use cubarium_voxel_flora::{Command as FloraCommand, FaceLayer, FloraConfig, Species as Plant};
 
@@ -42,7 +42,7 @@ fn fixture() -> (World, Flora, Fauna, u64) {
         }
     ));
     let host = LarvaHost::Stand(flora.view().stands[0].id);
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     config.colony.attack_m2_per_h = 0.0;
     config.colony.worker_death_per_s = 0.0;
     config.colony.sap_workers_per_m2 = 0.0;
@@ -62,7 +62,7 @@ fn fixture() -> (World, Flora, Fauna, u64) {
 
 #[test]
 fn colony_config_refuses_host_slot_mismatch() {
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     let slots = Founder::Colony
         .manifest()
         .modules

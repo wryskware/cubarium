@@ -34,12 +34,14 @@ struct SkyCam {
                        // horizon; z: the camera's yaw (radians, from +z toward +x); w: weather
     v: vec4<f32>,      // x: voxels a pixel (parallel rays); y: weather anchor; z, w: -
     // CLOUDS (`render_core/clouds.rs` `Clouds::rows`, `rcore_clouds.wgsl`):
-    c0: vec4<f32>,     // the slab's floor and top (world y), a cell's side, the look (1 soft,
-                       // 2 blocky, 3 decks; 0 the painted sky's)
-    c1: vec4<f32>,     // the field's largest feature (voxels), the view (0 solid, 1 clear-view,
+    c0: vec4<f32>,     // the slab's floor and top (world y), a cell's height, the look (2
+                       // blocky, 3 decks; 0 the painted sky's)
+    c1: vec4<f32>,     // the cells' faces drawn this frame (1; 0: none in view, set by the
+                       // sky pass), the view (0 solid, 1 clear-view,
                        // 2 off, 3 under), the shadow's strength, the far deck (1 on)
     c2: vec4<f32>,     // clear-view's cone (a share of the half-height), the focus's view
-                       // depth, the shadows' source (0 smooth, 1 cells), the reach (map widths)
+                       // depth, the shadows' source (0 smooth, 1 cells), the reach (ground voxels)
+    c3: vec4<f32>,     // CLOUD-VOXELS: a cell's x and z sides, the columns in x and z
 }
 
 // The colour and the surface (its depth's bits and the emission packed in: the world's
@@ -565,11 +567,11 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
 
 // --- the pass ----------------------------------------------------------------------------
 
-@compute @workgroup_size(8, 8)
-fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
-    rcSetup();
+// The pass's work at pixel `gid`. CLOUD-VOXELS: `shadow` darkens what was drawn here (the
+// cloud cells' shadow at its point) and `cloud` (premultiplied) is the cells' faces laid over it,
+// both from `atmosClouds`; the plain `atmos` passes none, so it binds none of their inputs.
+fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
     let size = rcSize();
-    if (gid.x >= size.x || gid.y >= size.y) { return; }
     let p = vec2<i32>(gid.xy);
     let q = vec2<f32>(gid.xy) + 0.5;
     let c = textureLoad(atColour, p, 0);
@@ -591,9 +593,9 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Reconstruct the drawn surface position; copies keep their own coordinates.
     let depth = bitcast<f32>(surface.z);
     let point = o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6));
-    // CLOUDS: the shadow on whatever was drawn here, from the same field along the sun.
+    // CLOUDS: the shadow on whatever was drawn here.
     if (CLOUD_VOLUME && c.a > 0.0 && depth < 0.5 * SKY_DEPTH) {
-        rgb *= 1.0 - clamp(c.a, 0.0, 1.0) * clShadowAt(point);
+        rgb *= 1.0 - clamp(c.a, 0.0, 1.0) * shadow;
     }
     let fullHaze = rcFullHaze(rcGroundDistance(point, sk.eye.xyz));
     if (fullHaze > 0.0 && c.a > 0.0) {
@@ -601,28 +603,18 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
         rgb = mix(rgb, horizon.rgb, fullHaze);
         emit = mix(emit, vec3(horizon.a), fullHaze);
     }
-    // CLOUDS: the far deck behind, then the volumes in front of what the ray met.
+    // CLOUDS: the far deck behind (over the sky, and over land as it fades into the sky), then
+    // the cloud cells' faces in front of what the ray met (their own pass kept only what is in
+    // front of it, or behind land as much as the land fades into the sky).
     if (CLOUD_VOLUME) {
         let sky = depth >= 0.5 * SKY_DEPTH || c.a <= 0.0;
-        // Over the sky, and over land as it fades into the sky (the same colour as the sky
-        // beside it, so the land's fade has no seam).
-        // CLOUDS-R2: how much of the pixel is sky behind what it met: its sky share, and of
-        // its land the share faded into the sky at the draw distance. Clouds past the surface
-        // show there (round 1 left a cloudless rim round land against a cloudy sky).
         let behind = select((1.0 - clamp(c.a, 0.0, 1.0)) + clamp(c.a, 0.0, 1.0) * fullHaze, 1.0, sky);
         let far = clFar(d);
         let k = far.a * behind;
         rgb = mix(rgb, far.rgb, k);
         emit *= 1.0 - k;
-        let tSurface = select(depth / max(dot(d, cam.fwd.xyz), 1e-6), SKY_DEPTH, sky);
-        if (!sky && behind > 0.0) {
-            let past = clVolume(o, d, tSurface, SKY_DEPTH, gid.xy);
-            rgb = rgb * (1.0 - behind * past.a) + behind * past.rgb;
-            emit *= 1.0 - behind * past.a;
-        }
-        let cl = clVolume(o, d, 0.0, tSurface, gid.xy);
-        rgb = rgb * (1.0 - cl.a) + cl.rgb;
-        emit *= 1.0 - cl.a;
+        rgb = rgb * (1.0 - cloud.a) + cloud.rgb;
+        emit *= 1.0 - cloud.a;
     }
     if (sk.k.w > 0.5) {
         let depth = bitcast<f32>(surface.z);
@@ -631,4 +623,34 @@ fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     textureStore(outLit, p, vec4(rgb, 1.0));
     textureStore(outBloom, p, vec4(min(emit, vec3(1.0)), 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn atmos(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let size = rcSize();
+    if (gid.x < size.x && gid.y < size.y) {
+        skAtmosAt(gid, 0.0, vec4(0.0));
+    }
+}
+
+// CLOUD-VOXELS: the atmosphere with the cloud cells (`CLOUD_VOLUME`; any look but the painted
+// sky's): their shadow at what the pixel met, and their faces over it.
+@compute @workgroup_size(8, 8)
+fn atmosClouds(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let size = rcSize();
+    if (gid.x < size.x && gid.y < size.y) {
+        let p = vec2<i32>(gid.xy);
+        let q = vec2<f32>(gid.xy) + 0.5;
+        let surface = textureLoad(atSurface, rcScenePixel(p, size, textureDimensions(atSurface), sk.v.zw), 0);
+        let depth = bitcast<f32>(surface.z);
+        let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
+        let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
+        var shadow = 0.0;
+        if (depth < 0.5 * SKY_DEPTH) {
+            shadow = clShadowAt(o + d * (depth / max(dot(d, cam.fwd.xyz), 1e-6)));
+        }
+        skAtmosAt(gid, shadow, clComposite(p));
+    }
 }

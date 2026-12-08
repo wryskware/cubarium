@@ -562,7 +562,7 @@ fn animal_crosses_fine_vine_depth_in_both_directions() {
     let mut core = rig.core();
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let view = CoreCamera::orthographic([11.5,5.5,6.5], 0., 0., 4.).view(PIC);
-    let fine = || CopyDraw {
+    let fine = || CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin: [8,0,0], lap: (0,0), ranges: None, weight_b: 0.,
         layers: [Some(std::sync::Arc::new(vec![[26 | 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23, 0]])), None],
     };
@@ -1521,7 +1521,7 @@ fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
     // The spur's quarter-cell front is at z=6.5, just across the x=8 brick edge.
     // Its signed three-bit x offset points one cell left to the plain source.
     let front = 42 << 6 | 52 << 12 | 1 << 21;
-    core.set_vine_draws(&rig.gpu, vec![CopyDraw {
+    core.set_vine_draws(&rig.gpu, vec![CopyDraw { sides: crate::wgpu_backend::render_core::vine::ALL_SIDES,
         origin: [8, 0, 0], lap: (0, 0), ranges: None, weight_b: 0.,
         layers: [Some(std::sync::Arc::new(vec![[front, 7]])), None],
     }]).unwrap();

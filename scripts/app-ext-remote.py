@@ -77,12 +77,13 @@ def submit(args):
     lab = HERE / "lab" / "lab"
     r = subprocess.run([str(lab), "submit", str(path)], capture_output=True, text=True)
     sys.stderr.write(r.stderr)
-    job = (r.stdout.strip().splitlines() or [""])[-1]
+    job = (r.stdout.strip().splitlines() or [""])[0]   # the id is the first line; where it starts follows
     if r.returncode or not job:
         print(f"not submitted (spec {path})", file=sys.stderr)
         return r.returncode or 1
     print(job)
     print(out)
+    sys.stderr.write("".join(line + "\n" for line in r.stdout.strip().splitlines()[1:]))
     return 0
 
 
@@ -129,7 +130,8 @@ def parse(argv=None):
     s.add_argument("ref", nargs="?", default="HEAD", help="commit to build (resolved in the main checkout)")
     s.add_argument("--priority", type=int, default=20)
     s.add_argument("--threads", type=int, default=8)
-    s.add_argument("--mem-gb", type=float, default=16)
+    # Measured: labd's peak for these builds is 7.2 GB (42 runs to 2026-12-07); 16 kept wardian (14) out.
+    s.add_argument("--mem-gb", type=float, default=10)
     s.add_argument("--dry-run", action="store_true", help="write the spec and print its path, submit nothing")
     i = sub.add_parser("install", help="install a finished build into game/bin on this host")
     i.add_argument("out", help="the out dir `submit` printed")

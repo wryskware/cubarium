@@ -32,6 +32,7 @@ import time
 
 RUST_PREFIX = "rust-"
 NEXTEST_TOOL = "nextest"
+GODOT_TOOL = "godot"           # Godot on PATH (the merge checks' Godot job; LAB-PORTABLE 2026-12-07)
 TOOLCHAIN_MISSING_RC = 78      # EX_CONFIG: the host needs `lab bootstrap`
 REFRESH_S = 300                # re-read the local versions this often: a rustup update here re-gates hosts
 
@@ -180,12 +181,15 @@ echo "result: cargo-nextest ${{n:-not on PATH (nextest jobs stay off this host)}
 
 
 def probe_lines(root):
-    """Probe script lines: `toolchain <dir>` per toolchain under <root>/rustup, and `nextest <version>`
-    for the first cargo-nextest in labd's cargo/bin or on the host's PATH. Reads only; never starts rustup."""
+    """Probe script lines: `toolchain <dir>` per toolchain under <root>/rustup, `nextest <version>`
+    for the first cargo-nextest in labd's cargo/bin or on the host's PATH, and `godot <path>` when Godot
+    is on PATH. Reads only; never starts rustup."""
     r = root_expr(root)
     return (f'for t in {r}/rustup/toolchains/*; do [ -d "$t" ] && echo "toolchain ${{t##*/}}"; done; '
             f'for n in {r}/cargo/bin/cargo-nextest "$(command -v cargo-nextest)"; do [ -x "$n" ] && '
-            'echo "nextest $("$n" nextest --version 2>/dev/null | sed -n \'s/^cargo-nextest \\([0-9.]*\\).*/\\1/p\')" && break; done; ')
+            'echo "nextest $("$n" nextest --version 2>/dev/null | sed -n \'s/^cargo-nextest \\([0-9.]*\\).*/\\1/p\')" && break; done; '
+            # Godot on PATH: a job running the app's headless tests goes only to hosts that have it.
+            'g=$(command -v godot || command -v godot4 || true); if [ -n "$g" ]; then echo "godot $g"; fi; ')
 
 
 def probe_tools(info):
@@ -197,6 +201,8 @@ def probe_tools(info):
             tools.append(RUST_PREFIX + match.group(1))
     if info.get("nextest"):
         tools.append(NEXTEST_TOOL)
+    if info.get("godot"):
+        tools.append(GODOT_TOOL)
     return sorted(set(tools))
 
 

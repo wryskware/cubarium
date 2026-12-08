@@ -157,7 +157,7 @@ fn the_cloud_view_limits_only_under_drawn_volumes_and_switches_at_run_time() {
 /// Requirement 8: every `[render] clouds*` setting reads from the config file, reaches the
 /// renderer's clouds as written, and writes back out to the same settings; an unknown mode
 /// name and a number outside its range (the registry rows' own ranges: shadow a fraction,
-/// sizes positive, the floor and the reach not negative) are refused when the config loads.
+/// sizes positive, the floor not negative) are refused when the config loads.
 #[test]
 fn cloud_settings_round_trip_through_the_config_and_bad_values_are_refused() {
     use cubarium_gpu::wgpu_backend::render_core::clouds as core;
@@ -170,18 +170,18 @@ fn cloud_settings_round_trip_through_the_config_and_bad_values_are_refused() {
     };
     let text = "[render]\nclouds = \"decks\"\nclouds_view = \"clear-view\"\nclouds_shadow_from = \"cells\"\n\
         clouds_weather = \"storm\"\nclouds_base = 12.5\nclouds_thickness = 30.0\nclouds_size = 96.0\nclouds_cell = 6.0\n\
-        clouds_shadow = 0.25\nclouds_clear_share = 0.4\nclouds_far = false\nclouds_reach = 1.5\n";
+        clouds_shadow = 0.25\nclouds_clear_share = 0.4\nclouds_far = false\nclouds_opacity = 0.45\nclouds_glow = 0.6\nclouds_glow_reach = 2.0\n";
     let cfg = load(text).expect("the cloud settings load");
     let r = &cfg.render;
     assert_eq!((r.clouds, r.clouds_view, r.clouds_shadow_from, r.clouds_weather),
         (Clouds::Decks, CloudView::ClearView, CloudShadowFrom::Cells, CloudWeather::Storm));
     assert_eq!((r.clouds_base, r.clouds_thickness, r.clouds_size, r.clouds_cell), (12.5, 30.0, 96.0, 6.0));
-    assert_eq!((r.clouds_shadow, r.clouds_clear_share, r.clouds_far, r.clouds_reach), (0.25, 0.4, false, 1.5));
+    assert_eq!((r.clouds_shadow, r.clouds_clear_share, r.clouds_far), (0.25, 0.4, false));
     // As the renderer gets them.
     let drawn = crate::sink::gpu::voxel::clouds_of(r);
     assert_eq!(drawn, core::Clouds {
-        look: core::CloudLook::Decks, base: 12.5, thickness: 30.0, size: 96.0, cell: 6.0, shadow: 0.25,
-        shadow_from: core::ShadowFrom::Cells, view: core::CloudView::ClearView, clear_share: 0.4, far: false, reach: 1.5,
+        look: core::CloudLook::Decks, base: 12.5, thickness: 30.0, size: 96.0, cell: 6.0, opacity: 0.45, glow: 0.6, glow_reach: 2.0, shadow: 0.25,
+        shadow_from: core::ShadowFrom::Cells, view: core::CloudView::ClearView, clear_share: 0.4, far: false,
     });
     // Written out and read back: the same settings.
     let written = toml::to_string(&cfg).expect("the config writes as TOML");
@@ -191,8 +191,8 @@ fn cloud_settings_round_trip_through_the_config_and_bad_values_are_refused() {
     for bad in [
         "clouds = \"fog\"", "clouds_view = \"above\"", "clouds_shadow_from = \"hard\"", "clouds_weather = \"rainy\"",
         "clouds_shadow = 1.5", "clouds_shadow = -0.2", "clouds_thickness = 0.0", "clouds_thickness = -10.0",
-        "clouds_base = -4.0", "clouds_size = 0.0", "clouds_cell = -1.0", "clouds_reach = -1.0", "clouds_clear_share = 0.0",
-        "clouds_base = nan",
+        "clouds_base = -4.0", "clouds_size = 0.0", "clouds_cell = -1.0", "clouds_clear_share = 0.0",
+        "clouds_base = nan", "clouds = \"soft\"", "clouds_opacity = 1.5", "clouds_opacity = -0.1",
     ] {
         if load(&format!("[render]\n{bad}\n")).is_ok() {
             taken.push(bad);

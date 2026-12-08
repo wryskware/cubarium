@@ -360,7 +360,7 @@ fn plant_image_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
             count: None,
         },
         // FINE-PLANTS-3: the fine pass's entries, faces and palette (`rcore_plant_fine.wgsl`;
-        // FINE-PLANTS-6: its one arena, `fine::ENTRY_SLOTS`).
+        // FINE-PLANTS-6: its one arena, `fine::entry_slots`).
         fine_entry(40, rw),
     ]
 }
@@ -1425,8 +1425,8 @@ impl Life {
         let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts, extra);
         let sizes = [
             figures::MAX_TILES * 144,
-            // The animals' figures, then the fine pass's own (COVER-FAULTS: `fine::FINE_FIGS`).
-            (figures::MAX_FIGS + super::fine::FINE_FIGS) * 48,
+            // The animals' figures, then the fine pass's own (COVER-FAULTS: `fine::fine_figs`).
+            (figures::MAX_FIGS + super::fine::fine_figs()) * 48,
             figures::MAX_PALETTE * 32,
             figures::MAX_BONES * 48,
         ];

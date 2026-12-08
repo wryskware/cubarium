@@ -670,6 +670,11 @@ pub struct Look {
     /// radius (radians; 0: no disc), and its light (linear, before the palette's colours).
     pub sun_disc: [f32; 4],
     pub sun_disc_light: f32,
+    /// CLOUD-VOXELS-LOOK: the sine of the sun's height in the day clock (negative under the
+    /// horizon; what the day sky's share follows too). The light's direction, `sun`, never
+    /// goes under [`MIN_SHADOW_DEG`] and is the moon's at night: the clouds' sunset glow and
+    /// dusk shade follow this instead.
+    pub sun_height: f32,
     /// What a sunlit texel leans toward (`[light] sun_tint`): the palette's light by day,
     /// warm near the horizon, the moon's at night. The light itself stays the ambient's
     /// hue: its colour is this lean (a colour of its own in the walk costs occupancy).
@@ -1051,6 +1056,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         sun_strength,
         sun_disc,
         sun_disc_light,
+        sun_height: e.sun_elevation.sin(),
         sun_lean,
         sun_tint,
         sun_side,

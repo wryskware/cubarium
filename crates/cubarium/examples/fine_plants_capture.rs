@@ -1161,7 +1161,7 @@ fn main() -> Result<()> {
     let config = PathBuf::from(flag("--config").context(usage)?);
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
     let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
-    // The art lives in the main checkout's ignored art/gen/runs/: relative paths from `--root`.
+    // The game files are tracked under the checkout's assets/: relative paths from `--root`.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
     let rooted = |p: &Path| if p.is_relative() { root.join(p) } else { p.to_path_buf() };
     cfg.figures.plants = PlantDraw::Models;

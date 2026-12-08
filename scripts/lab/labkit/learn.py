@@ -48,6 +48,7 @@ import re
 import statistics
 
 from .census_resume import latest_checkpoint
+from .core import asked_threads
 from .history import number, status_minute, stem, workload
 
 # Config values ([lab] in hosts.toml), with these defaults; nothing else in labd repeats them.
@@ -59,6 +60,14 @@ DEFAULTS = dict(
     learn_bound_min_samples=5,     # clean live samples on one key and host before a bound
     learn_bound_margin=1.25,       # bound = max(samples) * margin; a raise = observed * margin
     learn_window_days=90,          # executions older than this are not read
+    # Learned thread bookings (LAB-IDLE, `booked_threads`): a task is booked at the threads it was
+    # measured to use (cpu_s / active wall time of clean live runs, its key on any host) once it has
+    # learn_threads_min_samples of them, at the newest learn_threads_window's maximum times
+    # learn_threads_margin, rounded up; only when that is at most learn_threads_fraction of its ask.
+    learn_threads_min_samples=3,
+    learn_threads_window=10,
+    learn_threads_margin=1.25,
+    learn_threads_fraction=0.75,
 )
 NO_BOUND_KINDS = ("build", "cargo-test")
 NO_BOUND_PROGRAMS = ("cargo", "snaprun.py")   # build work under another kind's name
@@ -115,7 +124,7 @@ def task_keys(task, job_spec, job_name, job_kind, cwd=None):
     w = workload(task, job_spec or {}, cwd)
     kind = task.meta.get("kind") or job_kind
     return keys_of(kind, w["program"], w["args"], w["config"], w["config_sha"], w["overrides_sha"], w["world_size"],
-                   task.threads, job_name, task.name)
+                   asked_threads(task), job_name, task.name)
 
 
 def boundable(keys, task=None):
@@ -185,6 +194,37 @@ def sample_of(row):
     return Sample(t=row["ended"] if row["ended"] is not None else row["recorded"], source=row["source"],
                   host=row["host"], hours=hours, minutes=minutes, planned=row["progress_total"],
                   est_h=row["est_h"], outcome=outcome, clean=clean, censored=censored)
+
+
+def threads_of(row, sample):
+    """Mean busy threads of one execution: its CPU seconds (taskwrap: the child and every descendant
+    it reaped) over its active wall seconds; None without both."""
+    cpu = number(row["cpu_s"]) if "cpu_s" in row.keys() else None
+    if cpu is None or cpu < 0 or not sample.hours or sample.hours <= 0:
+        return None
+    return cpu / (sample.hours * 3600)
+
+
+def booked_threads(model, keys, asked, instances=1, task=None):
+    """(threads to book, note) for work with these keys that asks for `asked` threads: its measured use
+    (Model.threads_used) times learn_threads_margin, rounded up to whole threads and to a multiple of
+    `instances`, once there are learn_threads_min_samples clean live runs, and only when that is at
+    most learn_threads_fraction of the ask ("far fewer"). Work whose length and CPU use hinge on cache
+    state (`boundable`: builds, cargo tests, prebuilds) keeps its ask. (asked, None) otherwise."""
+    cfg = model.cfg
+    if not boundable(keys, task)[0]:
+        return asked, None
+    samples = model.threads_used.get(keys.full, ())[-int(cfg["learn_threads_window"]):]
+    if len(samples) < int(cfg["learn_threads_min_samples"]) or asked <= 1:
+        return asked, None
+    peak = max(samples)
+    want = max(1, math.ceil(peak * cfg["learn_threads_margin"] - 1e-9))
+    step = max(1, int(instances or 1))
+    want = -(-want // step) * step
+    if want >= asked or want > asked * cfg["learn_threads_fraction"]:
+        return asked, None
+    return want, (f"booked {want:g} of {asked:g} threads: measured at most {peak:.1f} busy over its last "
+                  f"{len(samples)} runs, x{cfg['learn_threads_margin']:g} margin")
 
 
 def nearest_rank(values, q):
@@ -294,6 +334,7 @@ class Model:
         self.bounds = {}                      # ("dur", full, host) / ("speed", speed, host) -> Bound
         self.counts = defaultdict(lambda: [0, 0])   # (full, host) -> [live, replay] closed rows
         self.keys = {}                        # full -> Keys (for reports)
+        self.threads_used = defaultdict(list)   # full -> mean busy threads of clean live runs (cpu_s / wall)
         self.rows = 0
 
     @staticmethod
@@ -321,6 +362,9 @@ class Model:
             if unit is not None and sample.source == "live":
                 self.speed_host[(keys.speed, host)].append(unit)
                 self.speed[keys.speed].append(unit)
+            used = threads_of(row, sample)
+            if used is not None and sample.source == "live":
+                self.threads_used[keys.full].append(used)
         if sample.source != "live" or not (sample.clean or sample.censored) or not boundable(keys)[0]:
             return
         why = f"{sample.outcome} {sample.hours:.2f} h"
@@ -498,7 +542,7 @@ class Learner:
         return self.model
 
     def keys(self, task, job_spec, job_name, job_kind, cwd=None):
-        cache = (job_name, task.name, task.threads, tuple(task.argv), tuple(task.inputs or ()),
+        cache = (job_name, task.name, asked_threads(task), tuple(task.argv), tuple(task.inputs or ()),
                  task.meta.get("kind"), json.dumps(job_spec or {}, sort_keys=True, default=str)[:4000])
         found = self.task_keys.get(cache)
         if found is None:

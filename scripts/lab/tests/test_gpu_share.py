@@ -34,7 +34,8 @@ class SharedGpuTests(guard.GuardCase):
         return subprocess.CompletedProcess(argv, 0, str(self.free_gb * 1024), "")
 
     def queued(self, job, shared=True, vram=4, submitted=2, **kwargs):
-        return self.pending(job, "t", 1, preempt=False, l3=False, gpu=True,
+        # An exclusive task names the 5090: gpu = true asks for any card, and that shares (LAB-IDLE).
+        return self.pending(job, "t", 1, preempt=False, l3=False, gpu=True if shared else "5090",
                             gpu_share=shared, vram_gb=vram, submitted=submitted, **kwargs)
 
     def args(self):

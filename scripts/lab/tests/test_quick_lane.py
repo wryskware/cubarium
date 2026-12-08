@@ -131,6 +131,9 @@ class QuickLaneTests(unittest.TestCase):
 
     # (c) ------------------------------------------------------------------
     def test_quick_prefers_local_and_normal_keeps_most_free(self):
+        # LAB-PORTABLE (Wrysk 2026-12-07: "prioritize eidolon for any compute that doesnt require gpu"):
+        # a quick CPU command that may run anywhere goes off the desktop like other CPU work; one in a
+        # local tree (local inputs, as cargo-slot.sh's are) still goes home first.
         host = self.pools()
         self.remote()                       # same size as the desktop, kind ssh
         self.task("busy", "sim", state="running", threads=2)   # far now has more free threads
@@ -138,7 +141,7 @@ class QuickLaneTests(unittest.TestCase):
         self.task("normal", "sim", submitted=2, threads=1)
         self.task("localin", "sim", submitted=3, threads=1, meta=dict(local_inputs=True))
         self.d.schedule()
-        self.assertEqual(self.launched, [("quick", "q", "desktop"), ("normal", "sim", "far"),
+        self.assertEqual(self.launched, [("quick", "q", "far"), ("normal", "sim", "far"),
                                          ("localin", "sim", "desktop")])
         self.assertLess(self.d.usage()["far"].threads, self.d.usage()[host.name].threads)
 

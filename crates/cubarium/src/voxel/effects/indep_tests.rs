@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, Material, World};
 use cubarium_voxel_fauna::colony::{ColonyEvent, ColonyStart};
-use cubarium_voxel_fauna::larva::{Cohort, LarvaHost};
+use cubarium_voxel_fauna::larva::{Cohort, Larva, LarvaHost};
 use cubarium_voxel_fauna::{Animal, Command, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species};
 
@@ -420,6 +420,8 @@ fn ground_world() -> (World, Flora, Fauna) {
     }
     let mut cfg = FaunaConfig::default();
     cfg.colony.forage_m = 4.0;
+    // The fixture gives the bellwing its larvae itself: no lineage lays them by default.
+    cfg.founders[Founder::Bellwing.index()].larva = Some(Larva::BELLWING);
     let mut fauna = Fauna::new(cfg);
     fauna
         .introduce_colony(&world, &flora, trees[0].1, ColonyStart { workers: 100.0, pool_workers: 0.0 })

@@ -429,8 +429,21 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         ("run_clip", &entry.run_clip),
         ("asleep_clip", &entry.asleep_clip),
         ("upright_clip", &entry.upright_clip),
+        ("display_clip", &entry.display_clip),
+        ("howl_clip", &entry.howl_clip),
     ] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
+    }
+    ensure!(entry.howl_loops >= 1, "render.fine.rigs.{name}.howl_loops must be at least 1");
+    // VEILHOUND-CLIPS: a lead names one of the entry's state clips and two one-shot clips of
+    // the rig (each played over its own length).
+    let states = [&entry.asleep_clip, &entry.upright_clip, &entry.display_clip, &entry.howl_clip, &entry.eat_clip];
+    for l in &entry.leads {
+        ensure!(!l.state.is_empty() && states.contains(&&l.state), "render.fine.rigs.{name}.leads: {:?} is not one of the entry's state clips (asleep, upright, display, howl or eat)", l.state);
+        for clip in [&l.lead_in, &l.lead_out] {
+            let c = rig.clip(clip).with_context(|| format!("render.fine.rigs.{name}.leads ({:?}): the rig has no clip {clip:?}", l.state))?;
+            ensure!(!c.looped, "render.fine.rigs.{name}.leads ({:?}): {clip:?} loops; a lead plays once", l.state);
+        }
     }
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
@@ -465,6 +478,11 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         run_min_bl_s: entry.run_min_bl_s,
         asleep: entry.asleep_clip.clone(),
         upright: entry.upright_clip.clone(),
+        display: entry.display_clip.clone(),
+        howl: entry.howl_clip.clone(),
+        howl_loops: entry.howl_loops,
+        howl_when: entry.howl_calls.clone(),
+        leads: entry.leads.iter().map(|l| cubarium_gpu::fine_pose::LeadClips { state: l.state.clone(), into: l.lead_in.clone(), out: l.lead_out.clone() }).collect(),
         perch: None,
     };
     Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
@@ -797,8 +815,8 @@ mod tests {
         assert_eq!([0, 1, 2].map(|a| hi[a] - lo[a]), sim, "{name}: the world-voxel level is the sim's body");
     }
 
-    /// SIZE-TRUE on the littershredder's own rig (not in git: run with the rig at
-    /// `<root>/art/gen/runs/shredder-rig-2026-11-27/rig`, `<root>` the checkout or
+    /// SIZE-TRUE on the littershredder's own rig (tracked at
+    /// `<root>/assets/fine-rigs/littershredder`, `<root>` the checkout or
     /// `CUBARIUM_RIG_ROOT`): its fine body is the sim adult's 0.375 m, 3 world voxels long, at
     /// every level, the world-voxel level 3 x 1 x 1 (before: 4 long there), centred on its
     /// coarse model (cells x -1.5..1.5 round the anchor); every claw at rest meets the ground
@@ -807,7 +825,6 @@ mod tests {
     /// (up 0.016 world voxels, the entry before SHREDDER-SIZE) is not that height: it lets the
     /// walk's planted claw sink 1.2 to 2.2 mm, printed here, not held.
     #[test]
-    #[ignore = "needs the littershredder's rig folder (art/gen/runs, not in git)"]
     fn the_littershredders_fine_body_is_the_sims_size_at_every_level_and_stands_on_its_claws() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::littershredder());
@@ -851,23 +868,21 @@ mod tests {
         }
     }
 
-    /// SIZE-TRUE on the frondgrazer's own rig (not in git, as above, at
-    /// `art/gen/runs/frondgrazer-rig-2026-10-24/rig`): the sim adult's 0.75 m, 6 world voxels
+    /// SIZE-TRUE on the frondgrazer's own rig (tracked, as above, at
+    /// `assets/fine-rigs/frondgrazer`): the sim adult's 0.75 m, 6 world voxels
     /// long, at every level, the world-voxel level 6 x 3 x 3 (before: 6 x 5 x 4).
     #[test]
-    #[ignore = "needs the frondgrazer's rig folder (art/gen/runs, not in git)"]
     fn the_frondgrazers_fine_body_is_the_sims_size_at_every_level() {
         assert_true_size("frondgrazer", real_rig(super::super::FineRig::frondgrazer()), [6.0, 3.0, 3.0]);
     }
 
-    /// BELLWING-LOOK on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`
-    /// writes it to `<root>/art/gen/runs/bellwing-rig-2026-12-06/rig`): with no pigment its lip
+    /// BELLWING-LOOK on the bellwing's own rig (made by `art/gen/tools/bellwing_rig.py`,
+    /// installed at `<root>/assets/fine-rigs/bellwing`): with no pigment its lip
     /// is the picked cyan (#40F6FF, cobalt-cyan), full bloomcrown pigment draws it magenta
     /// (#FF19CE, mix-cobalt-magenta-lip) and full lanternberry pigment amber (#FFB341, "amber
     /// 2a"); the bell's crown and middle (#2C2693, #2F34B7, #2A4BD1) are the same at every
     /// pigment; both clips and seven levels load.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwings_lip_follows_its_pigment_and_its_bell_stays_cobalt() {
         let entry = real_rig(super::super::FineRig::bellwing());
         let l = super::load_rig("bellwing", &entry, 0.125).expect("the rig loads");
@@ -933,7 +948,7 @@ mod tests {
         a.iter().zip(b).flat_map(|(x, y)| (0..3).flat_map(move |r| (0..4).map(move |c| (x[r][c] - y[r][c]).abs()))).fold(0.0, f32::max)
     }
 
-    /// BELLWING-PERCH on the bellwing's own rig (not in git: `art/gen/tools/bellwing_rig.py`):
+    /// BELLWING-PERCH on the bellwing's own rig (`assets/fine-rigs/bellwing`):
     /// - `hover` landed is the hovering pose, still, the bell standing well clear of what it
     ///   is perched on (on its siphon);
     /// - `folded` and `idle` landed set the bell's lip on it (within a fine voxel, nothing
@@ -947,7 +962,6 @@ mod tests {
     ///   the same;
     /// - a flying bellwing's rows are the same, frame for frame, under all three.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwings_landed_looks_settle_fold_and_drift_and_leave_flight_alone() {
         use super::super::BellwingPerch as P;
         let fine = 1.0 / 64.0;
@@ -1006,7 +1020,6 @@ mod tests {
     /// times even; the short fades between the beat and the fold's ends add the rest), and
     /// that is a small part of the way.
     #[test]
-    #[ignore = "needs the bellwing's rig folder (art/gen/runs, not in git)"]
     fn the_bellwing_lands_and_takes_off_without_a_jump() {
         use super::super::BellwingPerch as P;
         for perch in [P::Folded, P::Idle] {
@@ -1177,14 +1190,13 @@ mod tests {
         assert!(super::founder_named("chorister") == Some(cubarium_voxel_fauna::Founder::Chorister));
     }
 
-    /// VEILHOUND-FINE on the Veilhound's own rigs (not in git: `art/gen/tools/veilhound_rig.py`
-    /// writes them to `<root>/art/gen/runs/veilhound-rig-2026-12-06/{young,old}/rig`, `<root>`
+    /// VEILHOUND-FINE on the Veilhound's own rigs (made by `art/gen/tools/veilhound_rig.py`,
+    /// installed at `<root>/assets/fine-rigs/veilhound/{young,old}`, `<root>`
     /// the checkout or `CUBARIUM_RIG_ROOT`): both load with every clip the entry names, the
     /// same skeleton, the levels down to the world voxel, at most `MAX_BONES` bones; and the
     /// counts for the record (per level voxels, faces and device bytes; the skin's bytes; bone
     /// rows a frame a hound), beside the littershredder's.
     #[test]
-    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
     fn the_veilhounds_rigs_load_and_their_counts() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());
@@ -1247,7 +1259,7 @@ mod tests {
     /// printed; at the finest level a planted clip's lowest point is within a fine voxel of the
     /// ground in every frame.
     #[test]
-    #[ignore = "needs the Veilhound's rig folders (art/gen/runs, not in git)"]
+    #[ignore = "slow (about 19 s): every frame of every planted clip; run with --run-ignored all"]
     fn the_veilhounds_feet_against_the_ground() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());

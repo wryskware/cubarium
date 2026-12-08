@@ -816,6 +816,13 @@ impl Meeting {
         Meeting { keep_off: self.keep_off, keep_off_seen: self.keep_off_seen, keep_off_earlier: self.keep_off_earlier, ran_off: self.ran_off, ..Meeting::default() }
     }
 
+    /// **VEILHOUND-DISPLAY:** it stands at this meeting's display now: a rival named and the
+    /// phase [`MeetPhase::Display`] (the reading [`meeting_holds_mouth`] makes of it). A readout
+    /// for the presenter ([`crate::FaunaView::displaying`]); no rule reads it.
+    pub fn displaying(&self) -> bool {
+        self.rival.is_some() && self.phase == MeetPhase::Display
+    }
+
     /// **VH-POINTS:** its yield records, newest first (the latest, then the earlier ones), packed
     /// to the front.
     pub fn kept(&self) -> [Option<KeepOff>; KEEP_OFF_CAP] {
@@ -1839,6 +1846,14 @@ fn holds_off(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, tac: &Tactics
 fn lying(fauna: &(impl crate::live::AsSee + ?Sized), c: u64) -> Option<(Site, f64)> {
     let see = fauna.see();
     crate::remains::find(&see.remains, c).filter(|r| r.edible()).map(|r| (r.site, r.held.organic))
+}
+
+/// **DEAD-RIVAL: whether hound `a` sees body `rv` lying dead**: `rv`'s remains are on the frozen
+/// view within `reach` of where `a` stands. Not the carcass percept: that lists the meals a body
+/// knows, and a Veilhound's own lineage's dead are no meal to it (`hunter.leaves_own_dead`),
+/// so a rival hound's body never shows there. Eaten or not, a body lying there is dead.
+fn sees_dead(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, rv: u64, reach: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {
+    crate::remains::find(&fauna.see().remains, rv).is_some_and(|r| gap(a.pose.x, a.pose.z, r.pose.x, r.pose.z, ring).2 <= reach)
 }
 
 /// The face dead body `c` lies on, while it holds organic matter ([`lying`]).
@@ -3296,7 +3311,7 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         // other is run off (BONDS-RIVAL-END: it chased, the chase is over, and the other was last
         // seen turned away or keeps off it by its own yield record): nothing is left to settle.
         None if matches!(mem.meet.phase, MeetPhase::Display | MeetPhase::Chase | MeetPhase::Fight)
-            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv) && !fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv)))
+            && mem.meet.rival.is_some_and(|rv| !opp.iter().any(|(_, t, ..)| t.id == rv) && !sees_dead(&*fauna, &a, rv, tac.meet_m, ring))
             && !mem.meet.rival.is_some_and(|rv| mem.meet.chased && mem.meet.phase != MeetPhase::Chase && (mem.meet.away || keeps_off_from(fauna, rv, id, now, tac)))
             && now.saturating_sub(mem.meet.seen_tick) as f64 * DT < tac.rival_keep_s =>
         {
@@ -3306,10 +3321,12 @@ fn meeting(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, tac:
         }
         None => {
             // Over: the other went, seen turned away or dead, and it did not yield: a rival it
-            // beat.
+            // beat. DEAD-RIVAL: one dead is not written down: the kill made the survivors forget
+            // it (`bonded::forget_dead`, BONDS stage 1), and a tie to a body gone would read as
+            // a stranger's slot.
             if let Some(rv) = mem.meet.rival {
-                let dead = fauna.percept(id).is_some_and(|p| p.carcass_ids().any(|c| c == rv));
-                if mem.meet.phase != MeetPhase::Yield && (mem.meet.away || dead) {
+                let alive = fauna.animal_by_id(rv).is_some();
+                if alive && mem.meet.phase != MeetPhase::Yield && mem.meet.away {
                     fauna.side.bonds.entry(id).or_default().note(rv, crate::bonds::BondKind::Rival { won: true }, r.social.familiar_level, now, &r, 0);
                 }
             }

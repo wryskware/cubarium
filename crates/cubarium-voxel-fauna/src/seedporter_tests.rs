@@ -621,6 +621,9 @@ fn vine_wall_in_fruit() -> (World, Flora, Vec<Face>) {
         fruit_per_face_s: 0.02 / 61.5,
         spread_cost: 1e12,
         sister_cost: 1e12,
+        // FRUIT-BUNCH: every face a bunch of its own (a square of one face): these tests are
+        // about an eater at a fruiting wall, not where bunches hang (flora's `vine_bunch.rs` is).
+        bunch_square: 1,
         ..c.latticevine
     };
     let mut sky = plain(16, 20, 5);

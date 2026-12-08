@@ -62,17 +62,17 @@ fn the_curve_is_flat_round_the_focus_grows_past_it_and_unbends_under_every_curve
         let focus = [rng.range(-4096.0, 4096.0), rng.range(-4096.0, 4096.0)];
         let h = Horizon {
             end: ends[case % 3],
-            distance_worlds: rng.range(0.5, 4.0),
-            band_worlds: rng.range(0.0, 0.5),
-            limb_worlds: rng.range(0.0, 0.5),
-            curve_worlds: rng.range(0.1, 6.0),
-            deep_curve_worlds: rng.range(0.1, 6.0),
-            flat_worlds: rng.range(0.0, 1.0),
+            distance_vox: rng.range(0.5, 4.0) * side,
+            band_vox: rng.range(0.0, 0.5) * side,
+            limb_vox: rng.range(0.0, 0.5) * side,
+            curve_vox: rng.range(0.1, 6.0) * side,
+            deep_curve_vox: rng.range(0.1, 6.0) * side,
+            flat_vox: rng.range(0.0, 1.0) * side,
         };
         let at = format!("case {case}: side {side}, focus {focus:?}, {h:?}");
-        let radius = if h.end == LandEnd::CurveDeep { h.deep_curve_worlds } else { h.curve_worlds } * side;
-        let flat = h.flat_worlds * side;
-        let b = h.bend(side, focus);
+        let radius = if h.end == LandEnd::CurveDeep { h.deep_curve_vox } else { h.curve_vox };
+        let flat = h.flat_vox;
+        let b = h.bend(focus);
         assert_eq!(b.at, focus, "{at}: measured from the focus");
         assert!(!b.is_flat(), "{at}: a curve option must bend");
         let point = |d: f32, theta: f32, y: f32| [focus[0] + d * theta.cos(), y, focus[1] + d * theta.sin()];
@@ -112,12 +112,12 @@ fn the_curve_is_flat_round_the_focus_grows_past_it_and_unbends_under_every_curve
 
         // Today and haze, with the same knobs: flat everywhere; today keeps the configured fade.
         for end in [LandEnd::Today, LandEnd::Haze] {
-            let flat_end = Horizon { end, ..h }.bend(side, focus);
+            let flat_end = Horizon { end, ..h }.bend(focus);
             let far = point(flat + 3.0 * side, 1.0, 7.0);
             assert_eq!(flat_end.bent(far), far, "{at}: {end:?} never bends");
         }
         let configured = (rng.range(0.0, 3.0) * side, rng.range(3.0, 5.0) * side);
-        assert_eq!(Horizon { end: LandEnd::Today, ..h }.haze_depths(side, configured), configured, "{at}: today keeps the configured fade");
+        assert_eq!(Horizon { end: LandEnd::Today, ..h }.haze_depths(configured), configured, "{at}: today keeps the configured fade");
     }
 }
 
@@ -171,15 +171,7 @@ fn culled_but_in_view(view: &CoreView, kept: &[(i32, i32)]) -> (Vec<String>, usi
 /// at least one view: a cull that ignored the bend fails.
 #[test]
 fn no_lap_drawn_in_view_within_the_draw_distance_is_culled_under_a_curve() {
-    let h = |end| Horizon {
-        end,
-        distance_worlds: 1.5,
-        band_worlds: 0.5,
-        limb_worlds: 0.15,
-        curve_worlds: 2.0,
-        deep_curve_worlds: 0.75,
-        flat_worlds: 0.25,
-    };
+    let h = |end| Horizon { end, ..Horizon::TODAY };
     let mut views = Vec::new();
     for zoom in [28.0, 200.0, 600.0] {
         for yaw in [0.0, 33.0, 135.0, 250.0] {
@@ -195,8 +187,8 @@ fn no_lap_drawn_in_view_within_the_draw_distance_is_culled_under_a_curve() {
     let mut flat_failures = 0;
     for (h, cam) in views {
         let mut view = cam.view(CULL_SIZE);
-        view.haze_full = h.haze_depths(DIMS[0], (640.0, 1152.0)).1;
-        view.bend = h.bend(DIMS[0], view.bend.at);
+        view.haze_full = h.haze_depths((640.0, 1152.0)).1;
+        view.bend = h.bend(view.bend.at);
         let what = format!("{:?} pitch {} yaw {} zoom {}", h.end, cam.pitch_deg, cam.yaw_deg, cam.zoom);
         let kept: Vec<_> = laps_2d(&view, DIMS, true, 0.0).in_view(&view, DIMS, 0.0).collect();
         let (culled, seen) = culled_but_in_view(&view, &kept);
@@ -221,24 +213,16 @@ fn no_lap_drawn_in_view_within_the_draw_distance_is_culled_under_a_curve() {
 /// at all and a band longer than the distance silently becomes a fade from the eye.
 #[test]
 fn the_renderer_refuses_horizon_ranges_that_make_no_sense() {
-    let sane = Horizon {
-        end: LandEnd::CurveHaze,
-        distance_worlds: 1.5,
-        band_worlds: 0.5,
-        limb_worlds: 0.15,
-        curve_worlds: 2.0,
-        deep_curve_worlds: 0.75,
-        flat_worlds: 0.25,
-    };
+    let sane = Horizon { end: LandEnd::CurveHaze, ..Horizon::TODAY };
     let with = |horizon: Horizon| VoxelParams { horizon, wrap_z: true, ..params() };
     assert!(with(sane).validate().is_ok(), "a sane horizon is refused: {:?}", with(sane).validate());
     let bad = [
-        ("a negative draw distance", Horizon { distance_worlds: -1.0, ..sane }),
-        ("a zero draw distance", Horizon { distance_worlds: 0.0, ..sane }),
-        ("a draw distance that is not a number", Horizon { distance_worlds: f32::NAN, ..sane }),
-        ("a negative curve radius", Horizon { curve_worlds: -2.0, ..sane }),
-        ("a haze band longer than the draw distance", Horizon { end: LandEnd::Haze, distance_worlds: 1.0, band_worlds: 2.0, ..sane }),
-        ("a limb fade longer than the draw distance", Horizon { end: LandEnd::CurveHaze, distance_worlds: 1.0, limb_worlds: 1.5, ..sane }),
+        ("a negative draw distance", Horizon { distance_vox: -512.0, ..sane }),
+        ("a zero draw distance", Horizon { distance_vox: 0.0, ..sane }),
+        ("a draw distance that is not a number", Horizon { distance_vox: f32::NAN, ..sane }),
+        ("a negative curve radius", Horizon { curve_vox: -1024.0, ..sane }),
+        ("a haze band longer than the draw distance", Horizon { end: LandEnd::Haze, distance_vox: 512.0, band_vox: 1024.0, ..sane }),
+        ("a limb fade longer than the draw distance", Horizon { end: LandEnd::CurveHaze, distance_vox: 512.0, limb_vox: 768.0, ..sane }),
     ];
     let taken: Vec<_> = bad.iter().filter(|(_, h)| with(*h).validate().is_ok()).map(|(what, h)| format!("{what}: {h:?}")).collect();
     assert!(taken.is_empty(), "the renderer took {} nonsense horizons:\n{}", taken.len(), taken.join("\n"));
@@ -383,20 +367,21 @@ fn past_the_draw_distance_an_animal_and_its_light_change_no_pixel_under_any_land
         core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame").0
     };
     for end in [LandEnd::Haze, LandEnd::Curve, LandEnd::CurveDeep, LandEnd::CurveHaze] {
+        // VIEW-DISTANCE: the old map-width numbers on the 64-voxel torus, in voxels.
         let h = Horizon {
             end,
-            distance_worlds: 0.5,
-            band_worlds: 0.25,
-            limb_worlds: 0.1,
-            curve_worlds: 8.0,
-            deep_curve_worlds: 4.0,
-            flat_worlds: 0.125,
+            distance_vox: 0.5 * 64.0,
+            band_vox: 0.25 * 64.0,
+            limb_vox: 0.1 * 64.0,
+            curve_vox: 8.0 * 64.0,
+            deep_curve_vox: 4.0 * 64.0,
+            flat_vox: 0.125 * 64.0,
         };
         let before = frame(&mut rig, &mut core, h, false);
         let with = frame(&mut rig, &mut core, h, true);
         let without = frame(&mut rig, &mut core, h, false);
         assert_eq!(differing(&before, &without), 0, "{end:?}: fixture: the same frame drawn twice differs");
-        let near = Horizon { distance_worlds: 3.0, ..h };
+        let near = Horizon { distance_vox: 3.0 * 64.0, ..h };
         let near_with = frame(&mut rig, &mut core, near, true);
         let near_without = frame(&mut rig, &mut core, near, false);
         let shown = differing(&near_with, &near_without);
@@ -453,7 +438,9 @@ fn far_out_across_the_seam_an_animal_is_named_where_the_curve_draws_it_and_a_wal
     };
     let within = |fp: [f32; 4], px: f32, py: f32| px >= fp[0] - 1.0 && px <= fp[2] + 1.0 && py >= fp[1] - 1.0 && py <= fp[3] + 1.0;
     for (end, curve_worlds, deep_curve_worlds) in [(LandEnd::Today, 4.0, 2.0), (LandEnd::Curve, 4.0, 2.0), (LandEnd::CurveDeep, 4.0, 3.0)] {
-        let h = Horizon { end, distance_worlds: 3.0, band_worlds: 0.5, limb_worlds: 0.1, curve_worlds, deep_curve_worlds, flat_worlds: 0.125 };
+        let w = 64.0;
+        let h = Horizon { end, distance_vox: 3.0 * w, band_vox: 0.5 * w, limb_vox: 0.1 * w, curve_vox: curve_worlds * w,
+            deep_curve_vox: deep_curve_worlds * w, flat_vox: 0.125 * w };
         let look = CoreLook { primary: Primary::Mesh { samples: 1 }, aa: Antialias::None, life: true, water: false, horizon: h, ..CoreLook::default() };
         let (_, _) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
         let surface = core.read_surface(&rig.gpu).expect("surface");

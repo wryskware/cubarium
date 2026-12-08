@@ -58,6 +58,8 @@ pub mod screen_water;
 pub mod sky;
 pub mod horizon;
 pub mod clouds;
+pub mod cloud_cells;
+pub mod cloud_layer;
 pub mod skycut;
 
 use anyhow::{Context, Result, ensure};
@@ -471,6 +473,16 @@ pub struct MeshInstalled {
     pub staging: bool,
     /// The pool had no room for a group even grown: it was not written; whole meshes owed.
     pub no_room: bool,
+}
+
+/// VIEW-DISTANCE: what the last recorded frame iterated over map copies, counted
+/// ([`RenderCore::view_counts`]): the sun raster's lap pairs (one terrain, plant and figure
+/// draw round each) and the terrain quads it drew, and the particle evaluation's counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewCounts {
+    pub sun_laps: u32,
+    pub sun_terrain_quads: u64,
+    pub particles: particles::Counts,
 }
 
 /// Reprojection events for one recorded frame. Edits to the current projection are separate work.
@@ -901,11 +913,16 @@ pub struct RenderCore {
     fine_pipes: fine::FinePipelines,
     /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
     fine: Option<fine::FinePass>,
+    /// FINE-MOVE: the presenter's helpers the fine pass walks its cover on ([`Self::set_helpers`]).
+    fine_helpers: Option<std::sync::Arc<rayon::ThreadPool>>,
     targets: Option<Targets>,
     /// The last [`Targets::generation`] handed out; it only grows.
     target_generation: u64,
     head_read: wgpu::Buffer,
     timing: super::timing::Timing,
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps, microseconds
+    /// from its start (0: not reached), whether or not the GPU stamps.
+    record_cpu_us: [u32; STAMPS as usize],
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
@@ -942,6 +959,8 @@ pub struct RenderCore {
     cull_haze_laps: bool,
     /// PARTICLE-CORE: the particle pass, between the sky pass and the bloom.
     particles: particles::CoreParticles,
+    /// CLOUD-VOXELS: the stored cloud cells and their pass, before the sky pass.
+    cloud_layer: cloud_layer::CloudLayer,
     /// MESH-PRIMARY: the mesh primary's pipelines, its meshes once a frame asked for them,
     /// and what changed in the volume since they were last brought up to date.
     mesh_pipes: super::mesh_core::MeshPipelines,
@@ -971,6 +990,8 @@ pub struct RenderCore {
     fine_sun: fine_sun::FineSun,
     shadow_cache: Option<life::shadow_tiles::Cache>,
     shadow_rebuild: ShadowRebuild,
+    /// VIEW-DISTANCE: the sun raster's laps and terrain quads, last recorded frame.
+    sun_counts: (u32, u64),
     map_pipelines: SharedMapPipelines,
     map_failed: bool,
     raster_cull: Option<life::raster_sun::PlantCull>,
@@ -1290,6 +1311,7 @@ pub struct CorePipelines {
     pick_layout: wgpu::BindGroupLayout,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     life: life::LifePipelines,
     fine: fine::FinePipelines,
     /// MESH-PRIMARY's, at [`super::mesh_core::MeshPipelines::WARM_SAMPLES`], with the water
@@ -1440,7 +1462,7 @@ impl CorePipelines {
             (primary, refine, pick, life, mesh)
         });
         let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
-        let Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1466,6 +1488,7 @@ impl CorePipelines {
             pick_layout,
             sky,
             particles,
+            clouds,
             life,
             fine,
             temporal,
@@ -1546,6 +1569,7 @@ struct Rest {
     flag: wgpu::ComputePipeline,
     sky: sky::SkyPipelines,
     particles: particles::ParticlePipelines,
+    clouds: cloud_layer::CloudPipelines,
     sky_cut: skycut::SkyCutPipelines,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
@@ -1679,6 +1703,7 @@ impl Shared {
         let flag = compute(gpu, "core flag", &self.post_module, "flag", &[Some(&self.flag_layout)], &[]);
         let sky = sky::SkyPipelines::build(gpu, self.core_module.wgsl(), world_layout, &self.cam_layout, constants);
         let particles = gpu.validated("core particles", || particles::ParticlePipelines::build(gpu, world_layout, constants))?;
+        let clouds = gpu.validated("core cloud cells", || cloud_layer::CloudPipelines::build(gpu, world_layout, constants))?;
         let sky_cut = gpu.validated("core sky cut", || skycut::SkyCutPipelines::build(gpu, world_layout, &self.source, constants))?;
         let level1 = compute(gpu, "core bricks 1", &self.bricks_module, "level1",
             &[Some(&self.build1_layout), None, Some(&self.region_layout)], &[]);
@@ -1721,7 +1746,7 @@ impl Shared {
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
         let temporal = temporal::Pipelines::build(gpu);
         let image_aa = image_aa::Pipelines::build(gpu);
-        Ok(Rest { flag, sky, particles, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
+        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
     }
 }
 
@@ -1880,6 +1905,7 @@ impl RenderCore {
         });
         let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut, &fine_sun.buffer)?;
         let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
+        let cloud_layer = cloud_layer::CloudLayer::new(gpu, &pipes.clouds, &cam_buffer);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
@@ -1917,10 +1943,12 @@ impl RenderCore {
             life,
             fine_pipes,
             fine: None,
+            fine_helpers: None,
             targets: None,
             target_generation: 0,
             head_read,
             timing: super::timing::Timing::default(),
+            record_cpu_us: [0; STAMPS as usize],
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             prev_bend: None,
@@ -1944,6 +1972,7 @@ impl RenderCore {
             sky,
             sky_look: SkyLook::default(),
             particles,
+            cloud_layer,
             mesh_pipes,
             mesh: None,
             sample_offer: None,
@@ -1970,6 +1999,7 @@ impl RenderCore {
             fine_sun,
             shadow_cache: None,
             shadow_rebuild: ShadowRebuild::default(),
+            sun_counts: (0, 0),
             map_pipelines: pipes.map_pipelines.clone(),
             map_failed: false,
             raster_cull: None,
@@ -2285,6 +2315,11 @@ impl RenderCore {
         self.wrap_z
     }
 
+    /// The world's size in voxels (x, y, z).
+    pub fn world_dims(&self) -> (u32, u32, u32) {
+        self.world_size
+    }
+
     /// WRAP-RENDER: the copies of this world `view` meets ([`super::mesh_core::laps_2d`]: on a
     /// ring one row in x, on a torus both ways), widened by `margin` voxels: what the passes
     /// draw, for the app's picks and camera follow (WRAP-APP) to ask the same.
@@ -2323,21 +2358,43 @@ impl RenderCore {
         if !self.wrap_z {
             return today;
         }
-        horizon.haze_depths(self.world_size.0.max(self.world_size.2) as f32, today)
+        horizon.haze_depths(today)
     }
 
     /// HORIZON's bend under `horizon`, measured from the ground point `at` (x, z: the
     /// camera's focus, `CoreView::bend`'s): a torus only (flat on a ring).
     pub fn bend(&self, horizon: horizon::Horizon, at: [f32; 2]) -> horizon::Bend {
         if self.wrap_z {
-            horizon.bend(self.world_size.0.max(self.world_size.2) as f32, at)
+            horizon.bend(at)
         } else {
             horizon::Bend { at, ..horizon::Bend::default() }
         }
     }
 
+    /// PIC-COST: `view` as a frame under `look` draws with it: its haze's lap cut (the full
+    /// haze's distance, when the haze and the sky are on) and HORIZON's bend measured from
+    /// `view.bend.at`. What the presenter culls the animals it poses by.
+    pub fn drawn_view(&self, view: &CoreView, look: &CoreLook) -> CoreView {
+        let full_haze = if look.haze && self.sky_look.on { self.torus_depths(look.horizon).1 } else { 0.0 };
+        CoreView {
+            haze_full: haze_cull_depth(*look, self.cull_haze_laps, full_haze),
+            bend: self.bend(look.horizon, view.bend.at),
+            ..*view
+        }
+    }
+
     fn haze_full(&self, look: &CoreLook) -> f32 {
         self.torus_depths(look.horizon).1
+    }
+
+    /// VIEW-DISTANCE: how far from the eye the clouds are drawn over the sky, ground voxels:
+    /// the land's full haze distance under `look.horizon` (`light.horizon_distance_m`; under
+    /// `today` that mode's torus haze), the same on any map. No margin past it: the layer's
+    /// points are faded by their own ground distance as the land is (the far half of it), so
+    /// cloud and land are gone at the same distance (on World 5 this is 768 voxels, main's 1.5
+    /// map widths, which Wrysk set on 2026-12-07). 0 (no limit) on a ring or with no haze.
+    pub fn cloud_reach(&self, look: &CoreLook) -> f32 {
+        self.haze_full(look)
     }
 
     /// Terrain lap pairs in view before and after full-haze culling (CPU only).
@@ -2544,6 +2601,11 @@ impl RenderCore {
     /// What the sky passes draw from the next frame on ([`sky`]).
     pub fn set_sky(&mut self, look: SkyLook) {
         self.sky_look = look;
+    }
+
+    /// CLOUD-VOXELS: the stored cloud cells, and what their pass did last frame.
+    pub fn cloud_cells(&self) -> (&cloud_cells::CloudCells, cloud_layer::CloudStats) {
+        (self.cloud_layer.cells(), self.cloud_layer.stats)
     }
 
     pub fn sky_look(&self) -> SkyLook {
@@ -2807,11 +2869,23 @@ impl RenderCore {
     pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
         self.fine = if let Some(scene) = scene {
             ensure!(self.fine_pipes.fits(renderer), "the fine pipelines were built for another world layout or effect set");
-            Some(fine::FinePass::new(gpu, &self.fine_pipes, scene)?)
+            let mut f = fine::FinePass::new(gpu, &self.fine_pipes, scene)?;
+            f.set_helpers(self.fine_helpers.clone());
+            Some(f)
         } else {
             None
         };
         Ok(())
+    }
+
+    /// FINE-MOVE: **the presenter's helper threads** (the app's `[figures] pose_threads` pool,
+    /// on the presenter's own CPUs) the fine pass walks its cover bricks on; `None`: the
+    /// calling thread alone. What is drawn is the same either way.
+    pub fn set_helpers(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
+        if let Some(f) = &mut self.fine {
+            f.set_helpers(pool.clone());
+        }
+        self.fine_helpers = pool;
     }
 
     /// MODELS-WORLD: the fine pass's models replaced by `models` (uploaded afresh; the pipeline,
@@ -2939,6 +3013,13 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.style())
     }
 
+    /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps (microseconds
+    /// from its start; 0 where a stamp was not reached): the CPU each pass's recording took,
+    /// as [`CoreTimes`] maps the GPU's stamps to passes.
+    pub fn record_cpu_us(&self) -> [u32; STAMPS as usize] {
+        self.record_cpu_us
+    }
+
     /// LIVE-WARM-2: the fine pass's CPU wall of its last frame (`None` without a fine pass).
     pub fn fine_cpu(&self) -> Option<FineCpu> {
         self.fine.as_ref().map(|f| f.cpu)
@@ -3050,6 +3131,11 @@ impl RenderCore {
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
     pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
+
+    /// VIEW-DISTANCE: what the last recorded frame iterated over map copies ([`ViewCounts`]).
+    pub fn view_counts(&self) -> ViewCounts {
+        ViewCounts { sun_laps: self.sun_counts.0, sun_terrain_quads: self.sun_counts.1, particles: self.particles.stats.counts }
+    }
 
     pub fn sync_shadow_feed(&mut self, feed: &super::life_feed::LifeFeed, look: CoreLook) {
         // FAR-COVER-2: the far level keeps up with the feed once a look has asked for it.
@@ -3173,6 +3259,7 @@ impl RenderCore {
         }
         self.water_layer.release_targets();
         self.particles.release_targets();
+        self.cloud_layer.release_targets();
     }
 
     /// FREE-CAM-OOM: the plants' visibility drawn at no more than `cap` samples an axis
@@ -3402,11 +3489,7 @@ impl RenderCore {
         } else {
             0.0
         };
-        let haze_view = CoreView {
-            haze_full: haze_cull_depth(look, self.cull_haze_laps, full_haze),
-            bend: self.bend(look.horizon, view.bend.at),
-            ..*view
-        };
+        let haze_view = self.drawn_view(view, &look);
         let view = &haze_view;
         let (_, world) = renderer
             .world_inputs()
@@ -3539,7 +3622,11 @@ impl RenderCore {
         self.prev_view_proj = Some(view.view_proj);
         self.prev_bend = Some(view.bend);
 
+        // VINE-PREP: the CPU's clock at each stamp too ([`Self::record_cpu_us`]).
+        let cpu_at = std::time::Instant::now();
+        let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = Default::default();
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
+            cpu_us[i as usize].set(cpu_at.elapsed().as_micros().max(1) as u32);
             if let Some(f) = timing {
                 f.stamp(encoder, i);
             }
@@ -3588,7 +3675,8 @@ impl RenderCore {
             // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
             // keeps the old pick on the render target, for the bench alone).
             let lod_size = if self.levels_by_render_px { size } else { output_size };
-            let frame = f.prepare(gpu, renderer, view, size, lod_size, life_tips, raster.as_ref(),
+            let centred = temporal.as_ref().map_or(*view, |t| *t.1);
+            let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);
@@ -3603,9 +3691,11 @@ impl RenderCore {
             if let Some(map) = &cached {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
-            pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+            let quads = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
                 self.mesh.as_ref(), renderer, world, top, &stamp)?;
+            self.sun_counts = (r.laps.len() as u32, quads);
         } else {
+            self.sun_counts = (0, 0);
             stamp(encoder, 23);
             stamp(encoder, 24);
             if window.is_some() && let Some(frame) = &self.life.fine {
@@ -3867,8 +3957,18 @@ impl RenderCore {
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, &params, look.water, jitter,
-                resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view)));
+            let atmos_in = resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view));
+            let core_views = (&t.final_colour(look.water).view, &t.final_surface(look.water).view);
+            // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
+            let weather = renderer.look();
+            let (colour, surface) = atmos_in.unwrap_or(core_views);
+            // VIEW-DISTANCE: the clouds end where the land's haze is full, as everything does.
+            let cloud_reach = self.cloud_reach(&look);
+            let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds, cloud_reach,
+                [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
+                self.wrap_z, colour, surface, &self.sky.sky_buffer);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach, cloud_inputs, core_views, &params,
+                look.water, jitter, atmos_in);
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -3956,6 +4056,7 @@ impl RenderCore {
             self.image_aa = Some(f);
         }
         stamp(encoder, 10);
+        self.record_cpu_us = cpu_us.each_ref().map(std::cell::Cell::get);
         if let Some(ray) = &t.ray {
             encoder.copy_buffer_to_buffer(&ray.list, 0, &self.head_read, 0, 16);
         }
@@ -4426,11 +4527,13 @@ mod tests {
         }
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         validate(&super::particles::source().unwrap());
+        validate(&super::cloud_layer::source().unwrap());
         // WRAP-RENDER: each module the core's constants go to resolves on a torus and a ring.
         use crate::wgpu_backend::shader::assert_wrap_specialises;
         assert_wrap_specialises(&super::source().unwrap());
         assert_wrap_specialises(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
         assert_wrap_specialises(&super::particles::source().unwrap());
+        assert_wrap_specialises(&super::cloud_layer::source().unwrap());
     }
 
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a

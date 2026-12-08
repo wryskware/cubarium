@@ -704,6 +704,10 @@ pub(crate) struct Disk {
     pub uses: AtomicUsize,
     /// [`Self::uses`] as of the last save started ([`save_soon`]).
     claim: Claim,
+    /// RENDER-FAST: the checksum field of the file as this start read it at open, or as it last
+    /// wrote it (None: no file). A file whose checksum differs at a save was written by another
+    /// process meanwhile ([`superseded`]).
+    known: Mutex<Option<[u8; 32]>>,
 }
 impl Disk {
     pub fn open(
@@ -732,6 +736,7 @@ impl Disk {
         let name = file_name(&key, empty_blob.as_deref().and_then(driver_uuid));
         let path = directory.map(|d| d.join(&name));
         let bytes = path.as_ref().and_then(|p| std::fs::read(p).ok());
+        let known = bytes.as_deref().and_then(checksum_field);
         let data = bytes.as_deref().and_then(|b| seed(&name, b, MAX_SEED_BYTES));
         if let (Some(bytes), None) = (&bytes, data) {
             if payload(&name, bytes).is_some() {
@@ -776,6 +781,7 @@ impl Disk {
             loaded: data.is_some(),
             uses: AtomicUsize::new(0),
             claim: Default::default(),
+            known: Mutex::new(known),
         })
     }
     /// Bytes the driver's cache held after import, or at the last save that wrote.
@@ -787,12 +793,64 @@ impl Disk {
         self.claim.take(self.uses.load(Ordering::Acquire));
         save_grown(&self.held, self.cache.get_data(), |data| match &self.path {
             Some(path) => {
-                atomic_write(path, &envelope(&self.name, data, self.fresh))?;
+                let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+                if superseded(&read_head(path, &self.name), &self.name, *known, data.len()) {
+                    return Ok(false);
+                }
+                let sealed = envelope(&self.name, data, self.fresh);
+                atomic_write(path, &sealed)?;
+                *known = checksum_field(&sealed);
                 Ok(true)
             }
             None => Ok(false),
         })
     }
+}
+
+/// The checksum field of an envelope's fixed part (bytes 20..52), whatever the rest holds.
+fn checksum_field(bytes: &[u8]) -> Option<[u8; 32]> {
+    (bytes.get(..8)? == MAGIC).then_some(())?;
+    bytes.get(20..52)?.try_into().ok()
+}
+
+/// The first bytes of the file at `path`: the envelope's fixed part and `name`'s key, or fewer
+/// (empty when there is no file).
+fn read_head(path: &std::path::Path, name: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok(file) = std::fs::File::open(path) {
+        let _ = file.take((ENVELOPE + name.len()) as u64).read_to_end(&mut head);
+    }
+    head
+}
+
+/// RENDER-FAST: **whether a save of `ours` bytes should leave the file alone because another
+/// process saved at least as much there since this start read it.** `head` is the file's
+/// first bytes now ([`read_head`]), `known` the checksum field this start read or wrote
+/// ([`Disk::known`]). Every device test of a render check opens the same file (one per adapter
+/// and driver under the tests' own directory), several processes at once, each seeded with it
+/// and adding the pipelines it builds; with nothing to merge two blobs, the longer one is kept
+/// rather than whichever save came last. A file this start read itself (unchanged), one that
+/// would not be imported (another name, damaged, gathered over the bound) and a shorter one are
+/// replaced as before.
+fn superseded(head: &[u8], name: &str, known: Option<[u8; 32]>, ours: usize) -> bool {
+    let Some(sum) = checksum_field(head) else {
+        return false;
+    };
+    if Some(sum) == known {
+        return false;
+    }
+    let field = |range: std::ops::Range<usize>| head.get(range);
+    let (Some(key_len), Some(blob_len), Some(flags)) = (field(8..12), field(12..20), field(52..56)) else {
+        return false;
+    };
+    let key_len = u32::from_le_bytes(key_len.try_into().unwrap_or_default()) as usize;
+    let blob_len = u64::from_le_bytes(blob_len.try_into().unwrap_or_default()) as usize;
+    let fresh = u32::from_le_bytes(flags.try_into().unwrap_or_default()) & FRESH != 0;
+    key_len == name.len()
+        && field(ENVELOPE..ENVELOPE + key_len) == Some(name.as_bytes())
+        && blob_len >= ours
+        && (fresh || blob_len <= MAX_SEED_BYTES)
 }
 
 /// PIPE-CACHE: **a save's rule, apart from the driver**: `data` (the driver's `get_data`) is
@@ -1163,9 +1221,16 @@ mod tests {
     /// PIPE-CACHE: **a seed the driver refuses does not keep the start's pipelines off
     /// disk.** The file's driver UUID is changed (as one written by a process on the other
     /// side of NVIDIA's display split would carry), so the driver refuses the whole seed;
-    /// the same pipelines then make a blob exactly the seed's length, which the old rule
-    /// (longer than the seed) never wrote. The save must write it, flagged [`FRESH`], and the
-    /// next start must import it.
+    /// the seed is also made longer than the start's own pipelines can be, so the save is of a
+    /// blob shorter than the seed, which the old rule (longer than the seed) never wrote. The
+    /// save must write it, flagged [`FRESH`], and the next start must import it.
+    ///
+    /// RENDER-FAST: the seed used to be the same pipelines unpadded, and the test asked for a
+    /// blob of exactly its length. NVIDIA's blob for one pipeline is not the same length every
+    /// time while other processes use the driver: eight of these renders side by side gave
+    /// 22,150 to 22,155 bytes, alone always 22,151 (the 5090, 615.71.09, 2026-12-07). So the
+    /// test failed in the render check's parallel runs. Padding the refused seed by 4 KiB (wgpu's
+    /// header told the new length, so it still reaches the driver) keeps the case exact.
     #[test]
     fn a_seed_the_driver_refuses_is_replaced_by_the_starts_own_pipelines() {
         let directory = CacheDir::new();
@@ -1179,6 +1244,11 @@ mod tests {
         let mut foreign = payload(&name, &valid).unwrap().blob.to_vec();
         assert!(driver_uuid(&foreign).is_some(), "a Vulkan header follows wgpu's");
         foreign[WGPU_HEADER + 31] ^= 0x5a;
+        foreign.extend_from_slice(&[0x5a; 4096]);
+        // wgpu's header (wgpu-core `PipelineCacheHeader`): the driver data's length, a
+        // big-endian u64 at byte 48.
+        let driver_bytes = (foreign.len() - WGPU_HEADER) as u64;
+        foreign[48..56].copy_from_slice(&driver_bytes.to_be_bytes());
         std::fs::write(&path, envelope(&name, &foreign, false)).unwrap();
 
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
@@ -1186,7 +1256,7 @@ mod tests {
         assert_eq!(render(&gpu), expected);
         let saved = save(&gpu).unwrap();
         assert!(saved.written, "the start's own pipelines are saved: {saved:?}");
-        assert_eq!(saved.bytes, foreign.len(), "the same pipelines, the same length");
+        assert!(saved.bytes < foreign.len(), "the precondition: a blob shorter than the refused seed ({} of {})", saved.bytes, foreign.len());
         drop(gpu);
         let rewritten = std::fs::read(&path).unwrap();
         let sealed = payload(&name, &rewritten).unwrap();
@@ -1229,6 +1299,39 @@ mod tests {
         assert_eq!(held.load(Ordering::Relaxed), 150);
         let saved = save_grown(&held, None, |_| panic!("no data")).unwrap();
         assert!(!saved.grew && !saved.written && saved.bytes == 0);
+    }
+
+    /// RENDER-FAST: **a save leaves a file another process wrote meanwhile when that file holds
+    /// at least as much, and replaces anything else.** CPU only, explicit envelopes. Rejects
+    /// a save that overwrites a longer newer file (the last writer used to win), one that
+    /// skips over the file this start read itself (no save would ever replace it), and one
+    /// that defers to a file which would not be imported (another name, damaged, gathered past
+    /// the bound).
+    #[test]
+    fn a_save_keeps_a_newer_file_of_another_process_that_holds_at_least_as_much() {
+        let name = "wgpu_pipeline_cache_vulkan_test-00ff";
+        let head = |bytes: &[u8]| bytes[..ENVELOPE + name.len()].to_vec();
+        let read = envelope(name, &[1u8; 100], false);
+        let known = checksum_field(&read);
+        assert!(known.is_some());
+        assert!(!superseded(&head(&read), name, known, 50), "the file this start read: replaced");
+        assert!(!superseded(&[], name, known, 50), "no file: written");
+        let theirs = envelope(name, &[2u8; 120], false);
+        assert!(superseded(&head(&theirs), name, known, 120), "another's, as long: kept");
+        assert!(superseded(&head(&theirs), name, known, 80), "another's, longer: kept");
+        assert!(!superseded(&head(&theirs), name, known, 121), "another's, shorter: replaced");
+        assert!(superseded(&head(&theirs), name, None, 100), "no file at open, one now: kept");
+        let other = envelope("wgpu_pipeline_cache_vulkan_test-00fe", &[2u8; 120], false);
+        assert!(!superseded(&other[..ENVELOPE + name.len()], name, known, 10), "another name's: replaced");
+        let mut damaged = head(&theirs);
+        damaged[0] ^= 1;
+        assert!(!superseded(&damaged, name, known, 10), "not an envelope: replaced");
+        // Past the bound only a fresh file counts (a gathered one would not be imported).
+        let mut gathered = head(&theirs);
+        gathered[12..20].copy_from_slice(&((MAX_SEED_BYTES + 1) as u64).to_le_bytes());
+        assert!(!superseded(&gathered, name, known, 10), "gathered past the bound: replaced");
+        gathered[52..56].copy_from_slice(&FRESH.to_le_bytes());
+        assert!(superseded(&gathered, name, known, 10), "fresh past the bound: kept");
     }
 
     /// PIPE-CACHE: what a start imports. An intact envelope for its own name only; one over
@@ -1670,7 +1773,12 @@ mod tests {
         let replaced = std::fs::read(&path).unwrap();
         let sealed = payload(&name, &replaced).unwrap();
         assert!(sealed.fresh, "marked fresh");
-        assert_eq!(sealed.blob.len(), own.bytes, "only this start's pipelines (the same as a cold start's)");
+        assert_eq!(sealed.blob.len(), saved.bytes, "the file holds what this start's driver held");
+        // Only this start's pipelines: a cold start's length. RENDER-FAST: not to the byte, as
+        // the driver's blob for the same pipeline varies by a few bytes while other processes
+        // use it (22,150 to 22,155 for this one; see the refused-seed test above); 64 bytes is
+        // far under one more pipeline and 2^28 under the file it replaces.
+        assert!(sealed.blob.len().abs_diff(own.bytes) <= 64, "only this start's pipelines (a cold start's {} bytes, saved {})", own.bytes, sealed.blob.len());
 
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
         assert!(gpu.disk_cache_stats().unwrap().0, "the fresh replacement is imported");

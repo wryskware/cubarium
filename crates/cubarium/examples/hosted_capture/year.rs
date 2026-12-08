@@ -21,7 +21,7 @@ use super::*;
 use cubarium_voxel::year::{Season, YearSky};
 
 /// The renderer's two capture switches for `s` at day `phase`.
-fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phase: f64) -> ([f32; 3], [f32; 3]) {
+pub(super) fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phase: f64) -> ([f32; 3], [f32; 3]) {
     let sun = s.sun_at_phase(day, phase);
     (
         [sun.phase as f32, sun.daylight as f32, sun.elevation as f32],
@@ -31,7 +31,7 @@ fn switches(day: &cubarium_voxel::weather::DayClock, s: &Season, phase: f64) -> 
 
 /// The afternoon phase at which `s`'s sun stands `deg` above the horizon in the simulation
 /// (sunset when it never climbs that high).
-fn afternoon_at(s: &Season, deg: f64) -> f64 {
+pub(super) fn afternoon_at(s: &Season, deg: f64) -> f64 {
     let (rise, day) = (0.5 - s.daylight / 2.0, s.daylight);
     let k = (deg / s.noon_elevation_deg).clamp(0.0, 1.0);
     rise + day * (1.0 - k.asin() / core::f64::consts::PI)

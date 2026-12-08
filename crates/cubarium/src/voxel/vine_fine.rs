@@ -65,6 +65,11 @@ impl Tone {
     pub fn foliage(k: usize) -> Tone {
         Self::RAMP[k.min(FOLIAGE_STEPS - 1)]
     }
+    /// FRUIT-BUNCH: whether this is a flower's or a bunch's own colour (its bells and beads),
+    /// which a coarser level draws only where it fills at least half a cell ([`levels`]).
+    pub fn is_accent(self) -> bool {
+        matches!(self, Tone::Bell | Tone::Bead)
+    }
     /// Whether this is a leaf tone (on the foliage ramp) rather than a stem or an accent.
     pub fn is_foliage(self) -> bool {
         (self as usize) < FOLIAGE_STEPS
@@ -396,8 +401,9 @@ impl<'a> Wall<'a> {
             }
         }
         let mut accents = Layer::default();
-        for (f, spot) in spurs {
-            growth::accent(self, self.faces[&f], spot, &stems, &solid, &mut accents);
+        // FRUIT-BUNCH: the sim's spurs hang only on its bunches, and each is drawn as one.
+        for (f, _) in spurs {
+            growth::bunch(self, self.faces[&f], &stems, &solid, &mut accents);
         }
         stems.extend(accents);
         stems
@@ -421,6 +427,16 @@ pub struct VineLevel {
     pub drawn: Vec<bool>,
 }
 
+/// FRUIT-BUNCH: by level, the share of a cell's finest cells that must be set for it to be
+/// drawn in a bell's or a bead's colour (the finest level draws every set cell). About the
+/// share a twice-size bunch fills of the cells it spans, so it keeps about its size.
+pub(crate) const ACCENT_FILL: [f32; 3] = [0.0, 0.5, 0.25];
+
+/// Whether palette index `c` is an accent tone ([`Tone::is_accent`]).
+pub(crate) fn accent_colour(c: u16) -> bool {
+    c == Tone::Bell as u16 || c == Tone::Bead as u16
+}
+
 /// Downsample one contiguous output brick in world-aligned coordinates.
 /// At a seam, use one brick per canonical interval (or unwrap its cells
 /// together first). The fourth level is Wall::plain, on the same world cells.
@@ -428,10 +444,21 @@ pub fn levels(cubes: impl IntoIterator<Item = (Cell, Tone)>) -> [VineLevel; 3] {
     let finest = Grid::from_cells(cubes.into_iter().map(|(p, t)| (p, t as u16, 0)));
     let quarter = finest.downsample();
     let half = quarter.downsample();
+    // FRUIT-BUNCH: a cell whose colour is a bell's or a bead's is drawn at a coarser level only
+    // where it is full enough ([`ACCENT_FILL`]), so a bunch keeps about its size instead of
+    // every corner of it filling a whole coarse cell (the chunky bright squares).
+    let keep = |grid: &Grid, level: usize, mut drawn: Vec<bool>| {
+        for (i, d) in drawn.iter_mut().enumerate() {
+            if *d && accent_colour(grid.colour[i]) && grid.cover[i] < ACCENT_FILL[level] {
+                *d = false;
+            }
+        }
+        drawn
+    };
     let masks = [
         finest.mask(1.0),
-        quarter.ball(&finest, 1),
-        half.ball(&finest, 2),
+        keep(&quarter, 1, quarter.ball(&finest, 1)),
+        keep(&half, 2, half.ball(&finest, 2)),
     ];
     let mut masks = masks.into_iter();
     [finest, quarter, half].map(|grid| VineLevel {

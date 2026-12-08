@@ -118,6 +118,8 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     fauna.nest.close();
     cubarium_voxel::voxel_seq_next!(spots, "births.after_parents");
     timed!(BirthHatch, hatch(fauna, view, &mut newborns));
+    // BELLWING-LIFE: the nesting lineages' patches, nests and fledglings.
+    crate::nesting::step(fauna, view, flora, &mut newborns);
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
     // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
@@ -654,6 +656,7 @@ pub(crate) fn newborn(
         colony: crate::colony::ColonyStores::default(),
         // BELLWING-PIGMENT (Wrysk 2026-12-04, "diet only"): no colour from its parents.
         pigment: Default::default(),
+        nesting: Default::default(),
     }
 }
 

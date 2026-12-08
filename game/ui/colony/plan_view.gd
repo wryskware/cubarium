@@ -1323,15 +1323,13 @@ func _sync_telemetry(counts: bool) -> void:
 	($Telemetry/Margin/Rows/Plan/Value as Label).text = Words.PLAN["plan_pending_one"] if pending == 1 else Words.PLAN["plan_pending"].format({"n": pending})
 
 
+## The time line: the shell's top bar's (TOP-BAR), which the shell hides while this view is open.
 func _sync_clock_line() -> void:
 	var time_row := $Telemetry/Margin/Rows/Time
-	var clock_text: String = hud._clock_text if hud != null else ""
-	time_row.visible = clock_text != ""
-	if clock_text != "" and hud != null:
-		var row: Node = hud.clock.get_node("Margin/Row")
-		var v: String = Words.PLAN["time_value"].format({"day": (row.get_node("Day") as Label).text.trim_prefix("Day ").strip_edges(), "time": clock_text, "speed": (row.get_node("Speed") as Label).text})
-		if row.get_node("Paused").visible:
-			v += " · " + Words.PLAN["paused"]
+	var bar = hud.clock if hud != null else null
+	var v: String = bar.line_text() if bar != null and is_instance_valid(bar) and bar.has_method("line_text") else ""
+	time_row.visible = v != ""
+	if v != "":
 		(time_row.get_node("Value") as Label).text = v
 
 

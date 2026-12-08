@@ -9,6 +9,7 @@ tick_s = 2            # daemon loop period
 progress_s = 60       # kind progress cadence and liveness checks
 probe_s = 300         # remote host probes (reachability, load, L3 groups, linger)
 remote_poll_s = 30    # remote task polls
+quick_remote_poll_s = 3 # ... while a host runs a quick task (cargo-slot.sh runs elsewhere; LAB-SLOT)
 quick_timeout_min = 15 # quick tasks (quick = true, `lab quick`) are killed past this; a larger timeout_h is capped
 # Preemption (design/lab-daemon.md, Preemption): a job with preempt = true freezes running tasks of
 # strictly lower priority while its short tasks run.
@@ -32,6 +33,12 @@ upload_base_s = 60          # fixed allowance per upload (ssh setup, small files
 transport_backoff_s = 30    # a host whose staging failed waits this long, doubling per failure in a row
 transport_backoff_max_s = 900 # the longest such wait
 fetch_workers = 3           # output mirrors (rsync home) in flight at once, all hosts together
+stopped_fetch_tries = 3     # a cancelled remote task's failed final fetches before it finishes without
+                            # its output (LAB-SCHED: a caller that deleted the folder held jobs in `aborting` 5 h)
+# Wait alarm (labkit/stuck.py, LAB-SCHED 2026-12-07): a task eligible to run that has waited past each
+# of these minutes raises one `stuck` event (timing tasks only those of 120 and above); at the first,
+# labd widens what it safely can (a named card to any card, a host pin when another host has room).
+stuck_after_min = [30, 120, 360]
 # kind_paths = ["~/lab-kinds"]   # extra kind plugin dirs (also $LAB_KIND_PATH)
 
 [build]
@@ -48,6 +55,16 @@ slot_wait_s = 900     # how long a build waits inside snaprun for a slot before 
                       # already holds tasks back when every slot is taken, so this only covers outside holders
 keep_trees = 3        # only with slots = 0: per-commit trees kept (newest first) under $LABD_CACHE/trees as seeds.
                       # With slots on, every old tree drains through the paced janitor.
+# Remote disk (daemon.py prune_remotes, labkit/remote_prune.py; LAB-PRUNE 2026-12-07: before it nothing
+# pruned a remote root). Each janitor tick (600 s) per remote host: the newest remote_keep_trees per-commit
+# trees stay, the oldest other tree no running or pending task names goes (one a tick); over the host's
+# disk_budget_gb, artifacts (older than remote_artifact_min_age_h) then, while no labd task runs there,
+# the shared target's oldest cargo units go, at most remote_prune_max_gb a tick. Never on a host running a
+# timing task.
+remote_keep_trees = 2
+remote_prune_max_gb = 50
+remote_artifact_min_age_h = 6
+remote_prune_timeout_s = 240 # one prune call (it walks the root to size it)
 # Seed candidates for target/<profile>, relative to the built tree and to this checkout. A new slot is
 # seeded once from the newest: a snapshot when it is a subvolume, else a reflink copy
 # (cp -a --reflink=always); failure means a cold build.
@@ -134,7 +151,14 @@ reserve_cpus = 0
 idle = true
 external_load = true        # other eidolon jobs are respected via its busy CPU (probe sample)
 launcher = "auto"
-root = "~/cubarium-train/lab"   # labd writes only here
+root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 12-07)
+# Disk (LAB-PRUNE): labd keeps its root under disk_budget_gb, oldest first (trees, artifacts, then the
+# shared target's cargo units); a task that builds in a tree needs tree_disk_gb free there (a cold debug
+# build of the workspace into the shared target), any other min_free_gb, or the host is skipped.
+# /build here is 932 GB, mostly labd's (2026-12-07: 37 GB used). The old root held a 251 GB target.
+disk_budget_gb = 800   # the whole /build drive (932 GB) less room for worker mirrors; Wrysk 12-07: no budget on /build
+tree_disk_gb = 40
+min_free_gb = 5
 python = "python3"
 speed = 1.0
 enabled = true
@@ -167,6 +191,10 @@ idle = true
 external_load = true
 launcher = "auto"           # setsid until linger is enabled there
 root = "~/cubarium-train/lab"   # labd writes only here
+# Disk (LAB-PRUNE; see eidolon): /home is 950 GB, 126 GB used (2026-12-07; labd's target 89 GB, artifacts 23).
+disk_budget_gb = 700   # the drive is 950 GB, shared with the system; Wrysk 12-07: no budget on /build
+tree_disk_gb = 40
+min_free_gb = 5
 python = "python3"
 speed = 1.0
 enabled = true
@@ -198,7 +226,13 @@ reserve_cpus = 0
 idle = true
 external_load = true
 launcher = "auto"           # setsid until linger is enabled there
-root = "~/cubarium-train/lab"   # labd writes only here
+root = "/build/cubarium-lab"   # labd writes only here (the /build drive; Wrysk 12-07)
+# Disk (LAB-PRUNE; see eidolon): /build is 477 GB and also holds worker slot mirrors (/build/targets,
+# /build/cubarium-worktrees: 13 GB on 2026-12-07). The old root's real footprint was ~90 GB on btrfs
+# (its target 118 GB apparent; trees 214 GB apparent but mostly reflinks of one another).
+disk_budget_gb = 400   # the whole /build drive (477 GB) less room for worker mirrors; Wrysk 12-07: no budget on /build
+tree_disk_gb = 40
+min_free_gb = 5
 python = "python3"
 speed = 1.0
 enabled = true

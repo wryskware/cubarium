@@ -5,7 +5,7 @@ The neon UI (`game/ui/neon/`) uses two fonts. The font files are never committed
 | File | Font | Source | Import |
 |---|---|---|---|
 | `PixelifySans[wght].ttf` | Pixelify Sans (variable weight), OFL | https://github.com/google/fonts/tree/main/ofl/pixelifysans | antialiasing gray, hinting light |
-| `GridlitePEVFTRIAL-All.ttf` | Gridlite PE variable, Rosetta Type | Rosetta's trial download, copied from `~/Downloads/` | antialiasing gray, hinting light (matches the browser mockups; none renders dimmer and blurrier), subpixel positioning off, no mipmaps, no MSDF |
+| `gridlite-pe-vf-all.ttf` | Gridlite PE variable (the full font, v1.004), Rosetta Type | Wrysk's copy from their Adobe Fonts subscription (2026-12-07), put here by hand; `scripts/fetch-ui-fonts.sh` only reports whether it is present | antialiasing gray, hinting light (matches the browser mockups; none renders dimmer and blurrier), subpixel positioning off, no mipmaps, no MSDF |
 
 Trial fonts for the chrome-dots comparison (2026-10-11, `game/tests/font_trial_shots.gd`). Nothing in the game uses them; `scripts/fetch-ui-fonts.sh` doesn't fetch them. The trial loads each file directly with gray antialiasing, hinting none and subpixel positioning off, so they need no `.import` file.
 
@@ -17,7 +17,7 @@ Trial fonts for the chrome-dots comparison (2026-10-11, `game/tests/font_trial_s
 
 Gridlite PE:
 - The game needs a Rosetta Type licence before it ships (design/ui/design-language.md, "Gridlite licensing").
-- The trial is licensed for testing only.
-- The trial replaces 2, Q, X, q and x with a placeholder box, so sample numbers like 42 and keycap X show a box until the bought font replaces it.
+- Until 2026-12-07 the game used Rosetta's trial file (`GridlitePEVFTRIAL-All.ttf`, v1.007), which replaces 2, Q, X, q and x with a placeholder box. The full font has them.
+- The full font's dot lattice sits half a cell right of the pen and above the baseline (the trial's sat on them); `game/ui/neon/gridlite.gd` `ORIGIN` and the theme fonts' `baseline_offset` are set for the full font.
 
 After fetching, run `godot --headless --path game --import`.

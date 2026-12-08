@@ -435,13 +435,15 @@ pub struct Instance {
 }
 
 /// What [`evaluate`] did: base slots (admitted emitters' counts), particles alive, submitted
-/// instances (lap copies in view, after the cap) and how many the cap dropped.
+/// instances (lap copies in view, after the cap) and how many the cap dropped; VIEW-DISTANCE:
+/// the (particle, lap) pairs the per-particle loop visited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub base: u32,
     pub alive: u32,
     pub submitted: u32,
     pub capped: u32,
+    pub lap_visits: u32,
 }
 
 fn planes(m: &Mat4) -> [([f32; 3], f32); 6] {
@@ -489,9 +491,10 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
     let mut order: Vec<&Entry> = book.entries.iter().filter(|e| e.admitted && e.budget > 0.0 && look.draws(e.e.kind)).collect();
     order.sort_by_key(|e| e.keep_key());
     let w = dims[0];
+    let d = dims[2];
     for e in order {
         counts.base += u32::from(e.e.count);
-        let laps: Vec<(i32, i32)> = if wrap_z {
+        let rect: Vec<(i32, i32)> = if wrap_z {
             let l = super::super::mesh_core::laps_2d(view, dims, true, e.e.bound_vox.max(0.0));
             let (xs, zs) = ((l.x.start - 1)..(l.x.end + 1), (l.z.start - 1)..(l.z.end + 1));
             zs.flat_map(|kz| xs.clone().map(move |kx| (kx, kz))).collect()
@@ -499,28 +502,28 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
             let laps = super::super::mesh_core::laps(view, dims, e.e.bound_vox.max(0.0));
             ((laps.start - 1)..(laps.end + 1)).map(|lap| (lap, 0)).collect()
         };
-        let d = dims[2];
+        // VIEW-DISTANCE: the emitter's laps kept once, before its particles: those whose copy
+        // of its bound is in the frustum and, on a torus, inside the haze and still a pixel
+        // across (what each particle used to test again, lap by lap).
+        let r = e.e.bound_vox.max(0.0);
+        let laps: Vec<(i32, i32)> = rect
+            .into_iter()
+            .filter(|&(lap, lap_z)| {
+                let ac = [e.e.anchor[0] + lap as f32 * w, e.e.anchor[1], e.e.anchor[2] + lap_z as f32 * d];
+                sphere_in(&pl, ac, e.e.bound_vox)
+                    && (!wrap_z
+                        || super::super::mesh_core::haze_reach(view, ac.map(|v| v - r), ac.map(|v| v + r))
+                            && super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)))
+            })
+            .collect();
         let births_end = e.births_end();
         let path = e.e.path.and_then(|id| book.paths.get(&id));
         for k in 0..u32::from(e.e.count) {
             let Some(p) = particle(&e.e, k, now, births_end, e.budget, path) else { continue };
             counts.alive += 1;
             for &(lap, lap_z) in &laps {
+                counts.lap_visits += 1;
                 let (dx, dz) = (lap as f32 * w, lap_z as f32 * d);
-                let ac = [e.e.anchor[0] + dx, e.e.anchor[1], e.e.anchor[2] + dz];
-                if !sphere_in(&pl, ac, e.e.bound_vox) {
-                    continue;
-                }
-                if wrap_z {
-                    let r = e.e.bound_vox.max(0.0);
-                    if !super::super::mesh_core::haze_reach(
-                        view,
-                        ac.map(|v| v - r),
-                        ac.map(|v| v + r),
-                    ) || !super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)) {
-                        continue;
-                    }
-                }
                 let c = [p.pos[0] + dx, p.pos[1], p.pos[2] + dz];
                 if !sphere_in(&pl, c, p.radius) {
                     continue;

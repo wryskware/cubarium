@@ -8,13 +8,13 @@
 // the sample's place on it (`rcFinePlantVis` puts it in the depth word). Composed after
 // `rcore_plant.wgsl`.
 
-// FINE-PLANTS-6: the fine pass's arena (`fine.rs`'s `ENTRY_SLOTS`), one binding so the plant
+// FINE-PLANTS-6: the fine pass's arena (`fine.rs`'s `entry_slots`), one binding so the plant
 // jobs and shade stay within the shared device's 13 storage buffers a stage: the frame's
 // entries first (PF_ENTRY_WORDS vec4s each, `rcore_fine.wgsl`'s `FineEntry`), then the models'
 // faces (two to a vec4) and palette rows (two vec4s each: base, emit), at their absolute slots.
 @group(3) @binding(40) var<storage, read> pfArena: array<vec4<u32>>;
 const PF_ENTRY_WORDS = 20u;
-const PF_MAX_ENTRIES = 16384u;
+const PF_MAX_ENTRIES = 16384u; // `fine.rs`'s PLANT_ENTRIES: a sample keeps 14 bits of its entry
 // `FineEntry`'s vec4s: its place (pos, ax, ay, az, origin), sway, then `grown` from PF_GROWN,
 // then `face`.
 const PF_GROWN = 8u;

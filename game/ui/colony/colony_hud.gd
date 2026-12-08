@@ -2,7 +2,8 @@ class_name ColonyHud
 extends Control
 ## **The colony HUD** (ORDERS-UI-SHELL; its look is Wrysk's pick of 2026-11-23, round 5's
 ## option F, "the rail layout, in cyber frames": design/ui/design-language.md). Bracket frames
-## over the world: the tools top left, the clock top right, a narrow rail down the right with
+## over the world: the tools top left, a narrow rail down the right (under the shell's top bar,
+## ui/top_bar.gd, TOP-BAR: the clock this HUD once had, now on screen with every world) with
 ## every colonist's id, job and mark that slides out to the full table when a colonist is
 ## picked, and the AI log as one line at the bottom right that opens to its last lines. The
 ## order card shows only while an order is hovered or pinned. Under the frames: the brush and
@@ -20,8 +21,7 @@ extends Control
 ##
 ## Polling: `query("colony")` every REFRESH_S on main.gd's refresh pattern (inspect panel,
 ## `_on_show_in_world`): a timer in `_process`, one query per tick of it, nothing waits. The
-## clock reads the published snapshot (`query("clock")`, as the tabbed page's) and
-## `session.status()`, which never wait on the sim.
+## log's time stamps come from the shell's top bar (`set_top_bar`), which reads the clock.
 ##
 ## Nothing waits on the sim (HUD-NONBLOCK): the colony read and every edit go out with the
 ## session's `query_send` / `edit_send` and their replies are taken on later frames
@@ -59,6 +59,8 @@ const COLONIST_MARK_LIFT := 26.0
 ## a row's height, and how long the slide takes.
 const EDGE := 24.0
 const RAIL_TOP_GAP := 34.0
+## TOP-BAR: the top bar's height (ui/top_bar.tscn's row), for a HUD without one.
+const BAR_H := 58.0
 const FRAME_GAP := 30.0
 const RAIL_W := 290.0
 const TABLE_W := 600.0
@@ -115,7 +117,7 @@ var _log_scroll_frames := 0
 ## The rail's slide, 0 (rail) to 1 (table), and the mode its rows are drawn in.
 var _rail_t := 0.0
 var _table_mode := false
-## The game clock as the log stamps it ("06:24"; "" before the first read).
+## The game clock as the log stamps it ("06:24"; "" before the first read): the top bar's.
 var _clock_text := ""
 
 var overlay: Control
@@ -128,6 +130,8 @@ var brush_button: BaseButton
 var plan: PlanView
 var plan_rows := {}
 var radius_label: Label
+## TOP-BAR: the shell's top bar (`set_top_bar`; null in a fixture without one). The rail sits
+## under it; the HUD neither shows nor hides it.
 var clock: Control
 var rail: Control
 var rail_rows: VBoxContainer
@@ -457,7 +461,7 @@ func plan_open() -> bool:
 ## The HUD's own frames show only outside the plan view (the drones' paths and the hint stay).
 func _sync_hud_frames() -> void:
 	var out := not plan_open()
-	for f in [tools, clock, marks, ring]:
+	for f in [tools, marks, ring]:
 		f.visible = out and (f != ring or brush.state == Brush.State.RING)
 	# SHADE-LIVE: inside the plan view the dev menu (opened there) keeps only its plan shading
 	# row, under the plan view's menu; the pointer is the plan view's, so its world tools hide.
@@ -766,7 +770,6 @@ func _bind() -> void:
 	dev_menu = $DevMenu
 	_build_dev_menu()
 
-	clock = $Clock
 	rail = $Rail
 	rail_rows = $Rail/Margin/Clip/Table/Scroll/Rows
 	var title: Control = $Rail/Margin/Clip/Table/Title
@@ -978,7 +981,7 @@ func _layout() -> void:
 			margin.add_theme_constant_override(side, m[i])
 	var t := smoothstep(0.0, 1.0, _rail_t)
 	var w := roundf(lerpf(RAIL_W, TABLE_W, t))
-	var top := clock.position.y + clock.size.y + RAIL_TOP_GAP
+	var top := _bar_bottom() + RAIL_TOP_GAP
 	var low: Control = log_box if log_box.visible else log_line
 	var bottom := (low.position.y if low.visible else size.y - EDGE) - FRAME_GAP
 	var table: Control = rail.get_node("Margin/Clip/Table")
@@ -1605,27 +1608,26 @@ func _sync_controls() -> void:
 	_sync_ring()
 
 
-## The clock frame: the day and time from the published snapshot (hidden with none), the
-## speed and Paused from the session's status.
+## TOP-BAR: the shell's top bar, whose foot the rail keeps under.
+func set_top_bar(bar: Control) -> void:
+	clock = bar
+	_sync_clock()
+	if is_inside_tree():
+		_layout()
+
+
+## The log's time stamp from the top bar's clock (kept when it has none yet).
 func _sync_clock() -> void:
-	if clock == null or session == null:
-		return
-	var s = session.status()
-	var st: Dictionary = s if s is Dictionary else {}
-	var row := clock.get_node("Margin/Row")
-	row.get_node("Paused").visible = bool(st.get("paused", false))
-	var speed := float(st.get("speed", 1.0))
-	(row.get_node("Speed") as Label).text = Words.HUD["speed"].format(
-		{"x": str(int(speed)) if is_equal_approx(speed, roundf(speed)) else "%.1f" % speed})
-	var c = session.query("clock", null)
-	var known: bool = c is Dictionary and not c.has("error") and c.has("hour")
-	row.get_node("Day").visible = known
-	row.get_node("Time").visible = known
-	if known:
-		var hour := float(c.get("hour", 0.0))
-		_clock_text = "%02d:%02d" % [int(hour) % 24, int(fmod(hour, 1.0) * 60.0)]
-		(row.get_node("Day") as Label).text = Words.HUD["day"].format({"day": int(c.get("day", 0))})
-		(row.get_node("Time") as Label).text = _clock_text
+	if clock != null and is_instance_valid(clock) and str(clock.get("clock_text")) != "":
+		_clock_text = clock.get("clock_text")
+
+
+## The top bar's foot in HUD pixels; with no bar, where the bar's foot sits (EDGE + BAR_H).
+func _bar_bottom() -> float:
+	if clock == null or not is_instance_valid(clock) or not clock.is_inside_tree():
+		return EDGE + BAR_H
+	var r := clock.get_global_rect()
+	return (get_global_transform().affine_inverse() * Vector2(r.position.x, r.end.y)).y
 
 
 # --- coordinates ---------------------------------------------------------------------------

@@ -56,6 +56,7 @@ const BusyPanel := preload("res://ui/busy_panel.tscn")
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
+const TopBarScene := preload("res://ui/top_bar.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## The animal panel in colony mode (round 5 option F): its left edge and width, and the room
 ## kept under it for the notices.
@@ -145,6 +146,9 @@ var _loading := {}
 ## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
 var load_bar = LoadBar.new()
 var paused_label: Control
+## TOP-BAR: the top bar (ui/top_bar.gd): the day, the time and the speed buttons, on screen
+## whenever a world is shown and nothing full-screen covers it (`_sync_top_bar`).
+var top_bar
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
 var colony
@@ -381,6 +385,13 @@ func _build_ui() -> void:
 	ui.add_child(colony)
 	colony.setup(session, world_view)
 
+	# TOP-BAR: over the HUD (whose rail sits under it), under every panel and screen.
+	top_bar = TopBarScene.instantiate()
+	top_bar.visible = false
+	ui.add_child(top_bar)
+	top_bar.setup(session, self)
+	colony.set_top_bar(top_bar)
+
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
@@ -504,6 +515,13 @@ func _place_inspect() -> void:
 	notices.offset_top = -margin
 	notices.offset_bottom = -margin
 	if not framed:
+		# TOP-BAR: on the right, under the top bar when it shows (its authored top otherwise).
+		var top := maxf(0.0, (ui.size.y - WindowFit.DESIGN_SIZE.y) * 0.5) + 40.0
+		if top_bar != null and top_bar.visible:
+			top = maxf(top, top_bar.offset_top + top_bar.size.y + COLONY_EDGE)
+		if inspect.offset_top != top:
+			inspect.offset_top = top
+			inspect.offset_bottom = minf(top + 1000.0, ui.size.y - 40.0)
 		return
 	# Each frame: an anchor set redraws the panel even unchanged (offsets don't), so only on change.
 	if inspect.anchor_left != 0.0 or inspect.anchor_right != 0.0 or inspect.anchor_top != 0.0 or inspect.anchor_bottom != 0.0:
@@ -964,8 +982,9 @@ func _process(delta: float) -> void:
 		else:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
-	# In colony mode Paused is the HUD clock's (round 5 option F); elsewhere the badge shows.
-	paused_label.visible = player_paused and not overlay_open() and not colony.active
+	_sync_top_bar()
+	# TOP-BAR: Paused is the top bar's wherever it shows; the badge only where it does not.
+	paused_label.visible = player_paused and not overlay_open() and not top_bar.visible
 	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
@@ -999,6 +1018,18 @@ func _rest_cursor() -> void:
 	var want := Input.MOUSE_MODE_HIDDEN if resting and not overlay_open() else Input.MOUSE_MODE_VISIBLE
 	if Input.mouse_mode != want:
 		Input.mouse_mode = want
+
+
+# --- The top bar (TOP-BAR) ----------------------------------------------------------
+
+## Shown with a world and nothing full-screen over it; hidden in the colony's plan view, whose
+## time line stands in for it. Kept left of the dev panel when that is docked on the right.
+func _sync_top_bar() -> void:
+	var want: bool = has_world() and not overlay_open() and not (colony.active and colony.plan_open())
+	if want and not top_bar.visible:
+		top_bar.sync()
+	top_bar.visible = want
+	top_bar.right_inset = DevPanel.WIDTH + DevPanel.EDGE if dev_panel.visible and dev_panel.dock == "right" else 0.0
 
 
 # --- Colony mode --------------------------------------------------------------------

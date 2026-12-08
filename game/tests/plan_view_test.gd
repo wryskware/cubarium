@@ -131,10 +131,10 @@ func test_enter_and_leave() -> void:
 	check(not hud.plan_open() and not view.plan_mode, "enter: closed at first, normal picture")
 	check(hud.tool_key(key(KEY_TAB)) and hud.plan_open() and view.plan_mode and view.treatment == hud.plan.treatment,
 		"enter: Tab opens it, plan mode on in the set treatment")
-	check(hud.plan.visible and not hud.tools.visible and not hud.clock.visible and not hud.log_line.visible,
+	check(hud.plan.visible and not hud.tools.visible and not hud.log_line.visible,
 		"enter: the plan view's frames replace the HUD's")
 	check(hud.tool_key(key(KEY_TAB)) and not hud.plan_open() and not view.plan_mode, "leave: Tab leaves, normal picture back")
-	check(not hud.plan.visible and hud.tools.visible and hud.clock.visible and hud.log_line.visible, "leave: the HUD's frames are back")
+	check(not hud.plan.visible and hud.tools.visible and hud.log_line.visible, "leave: the HUD's frames are back")
 	check(hud.tool_key(key(KEY_2)) and hud.plan_open() and hud.plan.tab == "beacons", "enter: 2 opens it on Beacons")
 	hud.set_plan_open(false)
 	hud.tools.get_node("Margin/List/Build").button_pressed = true

@@ -21,7 +21,7 @@ use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, Site, VineSeed};
 /// A config whose loftstriders call: both kinds ranged, neither sensed, a cooldown of many
 /// ticks (so only the per-decision bit can refuse a repeat inside one tick).
 fn calling_config() -> FaunaConfig {
-    let mut c = FaunaConfig::default();
+    let mut c = crate::larva::insect_config();
     let t = &mut c.founders[Founder::Loftstrider.index()].calls;
     t.range_m = 20.0;
     t.cooldown_s[0] = 30.0;
@@ -309,7 +309,7 @@ fn stage_scene() -> (World, Flora, Fauna) {
             }
         }
     }
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     for f in Founder::ALL {
         config.founders[f.index()].active = crate::Activity::Always;
     }

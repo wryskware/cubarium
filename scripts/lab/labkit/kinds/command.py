@@ -30,7 +30,7 @@ cards too!!! stop depending on local files! we can copy them!"): a job that name
     outputs = "/build/scratch/CLOUDS"           # where it writes; a run elsewhere comes home here
     files = ["/build/scratch/HORIZON/world5"]   # what it reads outside the tree (saves, configs)
     tree_files = [...]   # ignored or archive-excluded files the tree needs (default: the voxel
-                         # textures and the fine models, PORTABLE_TREE_FILES)
+                         # textures, PORTABLE_TREE_FILES)
     home = ["bash", "/build/scratch/CLOUDS/sheet.sh"]   # optional: CPU-only, on the desktop, after
                          # the run's outputs are home (sheets, films: tools every host need not have)
     gpu = true           vram_gb = 6
@@ -40,8 +40,10 @@ cargo-test kind's), unpacks it under the host's labd root with its shared target
 --link-target), stages `files`, `tree_files` and the scripts in `outputs`, and labkit/portrun.py
 rewrites each literal local path (tree, outputs, staged files) in those scripts to its copy there; the
 outputs are mirrored home into `outputs`. A literal /build or /home path the job's scripts name that
-none of these cover keeps it on the desktop (`lab submit` says which). Both get LAB_TREE, LAB_OUT and
-LAB_COMMIT. Template: scripts/lab/templates/capture-job.toml.
+none of these cover keeps it on the desktop (`lab submit` refuses it and says which). Both get LAB_TREE, LAB_OUT,
+LAB_COMMIT and LAB_FILES (each file of the list form of `files` as $LAB_FILES/NAME, here and there). A
+script that runs Godot needs a host with Godot (needs "godot": the desktop's PATH, the remote probe).
+Templates: scripts/lab/templates/job.toml (any job), capture-job.toml (tests, capture, sheet).
 
 Placeholders: {out} task outputs, {job} job dir, {bin} the requested binary,
 {input:KEY} any artifact, {python}, {lab}. Display variables are scrubbed for every
@@ -62,15 +64,17 @@ FIELDS = ("threads", "mem_gb", "l3", "instances", "arch", "hosts", "local_only",
           "needs", "gpu_fallback", "outputs")
 WINDOWED = ("window",)
 # What a capture needs in its tree that the source archive (kinds/build.py SOURCE_EXCLUDES) or git
-# leaves out: the voxel textures (crates/cubarium/src/voxel/mod.rs textures_dir) and the fine models in
-# the main checkout's ignored art/gen/runs (crates/cubarium-voxel/src/registry.rs models_dir and the
-# rigs' dir, crates/cubarium/src/voxel/buildings.rs). [lab] tree_files overrides; a job's own too.
-PORTABLE_TREE_FILES = ("assets/voxel-textures", "art/gen/runs/fine-voxel-2026-10-23/models",
-                       "art/gen/runs/frondgrazer-rig-2026-10-24/rig", "art/gen/runs/shredder-rig-2026-11-27/rig",
-                       "art/gen/runs/building-models/models")
+# leaves out. The fine models, the rigs, the building models and (archive v3, RENDER-OFFDESK) the voxel
+# textures are tracked game files under assets/ (ASSETS-HOME, 2026-12-07), so the commit carries them;
+# the textures stay listed for a commit that has none (portrun links a listed path only where the
+# commit lacks it). [lab] tree_files overrides; a job's own too.
+PORTABLE_TREE_FILES = ("assets/voxel-textures",)
 SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".toml")
 LOCAL_PATH = re.compile(r"(?<![\w.~-])(/(?:build|home)/[^\s'\"`;|&<>()$,\]]+)")
 SYSTEM_ROOTS = ("/usr", "/bin", "/etc", "/dev", "/proc", "/opt", "/lib")
+# Godot run as a command: `godot ...`, `godot4 ...`, `"$godot_bin" ...` / `$GODOT_BIN ...`.
+GODOT_RUN = re.compile(r"(?:^|[\s;&|(`])(?:godot4?|\"?\$\{?(?:godot_bin|GODOT_BIN)\}?\"?)\s+-", re.MULTILINE)
+FILES_DIR = "{job}/inputs/files"   # where the list form of `files` stages each file: $LAB_FILES/NAME
 
 
 def headless_check(argv, hidden):
@@ -88,7 +92,7 @@ def stage_files(spec, ctx):
         return
     if isinstance(files, list):
         listed = files
-        files = {source: "{job}/inputs/files/" + Path(str(source)).name for source in listed}
+        files = {source: FILES_DIR + "/" + Path(str(source)).name for source in listed}
         names = [Path(str(source)).name for source in listed]
         if len(set(names)) != len(names):
             raise SpecError("files: two listed files share a name and would stage to one copy; "
@@ -141,8 +145,10 @@ def portable(spec, ctx):
     if under(outputs, tree):
         raise SpecError("outputs must lie outside the tree (the tree is rebuilt from the commit elsewhere)")
     notes = []
-    untracked = [line[3:] for line in subprocess_lines(["git", "-C", str(tree), "status", "--porcelain",
-                                                         "--untracked-files=normal"]) if line.startswith("?? ")]
+    # A spec naming its commit runs that commit, not the tree's working state: the note is for the latter.
+    untracked = [] if spec.get("commit") not in (None, "working") else [
+        line[3:] for line in subprocess_lines(["git", "-C", str(tree), "status", "--porcelain",
+                                               "--untracked-files=normal"]) if line.startswith("?? ")]
     if untracked:
         notes.append("untracked files are not in the commit a run elsewhere builds (add or commit them): "
                      + ", ".join(untracked[:5]) + (" ..." if len(untracked) > 5 else ""))
@@ -209,8 +215,12 @@ def portable(spec, ctx):
         needs.append("nextest")
     if needs:
         spec["needs"] = needs
+    # A script that runs Godot (the merge checks' Godot job) goes only to hosts that have it. Recorded
+    # here and made a need when labd plans the task (plan_portable), so a daemon that does not yet probe
+    # hosts for Godot never sees a need it cannot place.
+    godot = bool(GODOT_RUN.search(text + "\n" + " ".join(spec["argv"])))
     spec["portable"] = dict(tree=str(tree), commit=pinned["commit"], dirty=pinned["dirty"], outputs=str(outputs),
-                            links=links, scripts=scripts, stray=stray)
+                            links=links, scripts=scripts, stray=stray, godot=godot)
     spec["portable_notes"] = notes
     spec["cwd"] = str(tree)
     spec["outputs"] = str(outputs)
@@ -422,8 +432,14 @@ class Command(Kind):
         fields.pop("outputs", None)
         commit = port["commit"]
         source = source_key(ctx, port["tree"], commit)
-        env = dict(fields.pop("env", {}) or {}, LAB_COMMIT=commit, LAB_TREE=port["tree"], LAB_OUT="{out}")
+        # LAB_FILES: the folder holding each file the list form of `files` names, as NAME (on the desktop
+        # labd links them there; elsewhere they are staged there), so a script reads "$LAB_FILES/world5"
+        # instead of naming a desktop path.
+        env = dict(fields.pop("env", {}) or {}, LAB_COMMIT=commit, LAB_TREE=port["tree"], LAB_OUT="{out}",
+                   LAB_FILES=FILES_DIR)
         meta = dict(fields.pop("meta", {}) or {}, portable=port)
+        if port.get("godot"):
+            fields["needs"] = sorted(set(fields.get("needs") or ()) | {"godot"})
         if port["stray"]:
             meta["local_inputs"] = True   # its scripts name local paths nothing stages
         name = spec.get("task", "run")

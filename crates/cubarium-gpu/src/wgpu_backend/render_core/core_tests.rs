@@ -22,6 +22,8 @@ use crate::wgpu_backend::Gpu;
 mod plant_dispatch;
 mod temporal;
 mod vine_detail;
+/// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
+mod vine_sides_indep;
 mod image_aa;
 mod taa_independent;
 mod plant_face_coverage;
@@ -1674,6 +1676,9 @@ mod clouds;
 // CLOUDS-TESTS: the cloud layer's laws on a map no cell or feature size divides (independent pass).
 mod clouds_indep;
 
+// CLOUD-VOXELS-TESTS: the stored cloud cells, their faces, drift, thickness, shadows and glow (independent pass).
+mod cloud_voxels_indep;
+
 // HORIZON-TESTS: the horizon's law, culling, refusals and draw distance (independent pass).
 mod horizon_indep;
 
@@ -2170,6 +2175,15 @@ mod torus_haze;
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
 
+// FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
+mod fine_prep;
+// FINE-MOVE: the cover walk, its kept rows and its helpers.
+mod fine_move;
+// FINE-TESTS: an independent pass over the fine pass's kept frames.
+mod fine_prep_indep;
+// MOVE-TESTS: an independent pass over the kept cover rows, the helpers, the cap and the upload.
+mod fine_move_indep;
+
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
@@ -2193,3 +2207,9 @@ mod night_light_independent;
 
 // FINE-PLANTS-TESTS: the plant slots give their room back on the device, checked independently.
 mod fine_plants_indep;
+
+// VIEW-DISTANCE: the view a fixed distance in metres; laps, the particle loop.
+mod view_distance;
+
+// VIEW-DISTANCE-TESTS: the drawn copies against a point-sampled oracle, checked independently.
+mod view_distance_indep;

@@ -75,6 +75,8 @@ pub mod sparse;
 /// R3-PACKER-TESTS: the sparse grid against a dense `Vec` model.
 #[cfg(test)]
 mod sparse_model_tests;
+#[cfg(test)]
+mod assets_home_tests;
 pub mod stand;
 pub mod textures;
 pub mod tufts;
@@ -562,12 +564,12 @@ impl WaterConfig {
 /// enabled = false   # free camera only; trial adult frondgrazer / full ripe bloomcrown
 /// detail = "normal" # normal_px (4) or fine_px (2): pixels a fine voxel at 1080 rows, scaled
 ///                   # with the frame's height (8 or 4 at 4K)
-/// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
-/// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
+/// models_dir = "assets/fine-models"
+/// rig_dir = "assets/fine-rigs/frondgrazer"  # the frondgrazer's rig ("": static)
 /// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
 /// [render.buildings]  # MODELS-WORLD: the colony's buildings as fine models (`buildings`)
 /// enabled = true
-/// models_dir = "art/gen/runs/building-models/models"  # scripts/make-building-models.sh
+/// models_dir = "assets/building-models"  # tracked; scripts/make-building-models.sh remakes them
 /// store = "store-tech-a"   # each subject's candidate (info.json's names); working defaults
 /// workbench = "bench-tech-a"
 /// rack = "rack-tech-a"
@@ -596,8 +598,8 @@ pub struct RenderConfig {
     /// GRASS-5: the painted meadow's weather-driven wind and its light sheen
     /// (`[render.meadow]`, [`cubarium_voxel::registry::meadow_wind`]).
     pub meadow: cubarium_voxel::registry::MeadowWindConfig,
-    /// CLOUDS: how clouds are drawn (`blocky`, the default, `soft` and `decks` volumes in a
-    /// slab over the map; `sky` the painted clouds, as before;
+    /// CLOUDS: how clouds are drawn (`blocky`, the default, and `decks`: stored cloud cells in
+    /// a slab over the map, drawn as translucent cubes; `sky` the painted clouds, as before;
     /// [`cubarium_voxel::registry::clouds`]).
     pub clouds: cubarium_voxel::registry::Clouds,
     /// CLOUDS: the slab's floor, voxels above the map's top.
@@ -608,6 +610,12 @@ pub struct RenderConfig {
     pub clouds_size: f32,
     /// CLOUDS `blocky`, `decks`: a cloud cell's side, voxels.
     pub clouds_cell: f32,
+    /// CLOUD-VOXELS: how much each drawn cloud face covers.
+    pub clouds_opacity: f32,
+    /// CLOUD-VOXELS: the low sun's glow on the cloud faces.
+    pub clouds_glow: f32,
+    /// CLOUD-VOXELS: how far the glow reaches into a cloud, cells.
+    pub clouds_glow_reach: f32,
     /// CLOUDS: how dark a cloud's shadow makes the ground at full day (0: none).
     pub clouds_shadow: f32,
     /// CLOUDS-R2: what the shadows are cast from (`smooth`, `cells`).
@@ -616,10 +624,9 @@ pub struct RenderConfig {
     pub clouds_view: cubarium_voxel::registry::CloudView,
     /// CLOUDS `clear-view`: the clear cone's radius, a share of the picture's half-height.
     pub clouds_clear_share: f32,
-    /// CLOUDS: the field goes on past the reach as a far deck (flat land ends).
+    /// CLOUDS: the field goes on past the reach (the land's full haze distance) as a far deck
+    /// (flat land ends).
     pub clouds_far: bool,
-    /// CLOUDS-R2: how far from the eye clouds are drawn over the sky, map widths.
-    pub clouds_reach: f32,
     /// CLOUDS: the weather the clouds and sky are drawn for (`live`, or a preset).
     pub clouds_weather: cubarium_voxel::registry::CloudWeather,
     /// ROCK-LOOK: how bare rock is drawn in the free camera: `rock_look = "cap-grain"`, the
@@ -681,12 +688,14 @@ impl RenderConfig {
             clouds_thickness: self.clouds_thickness,
             clouds_size: self.clouds_size,
             clouds_cell: self.clouds_cell,
+            clouds_opacity: self.clouds_opacity,
+            clouds_glow: self.clouds_glow,
+            clouds_glow_reach: self.clouds_glow_reach,
             clouds_shadow: self.clouds_shadow,
             clouds_shadow_from: self.clouds_shadow_from,
             clouds_view: self.clouds_view,
             clouds_clear_share: self.clouds_clear_share,
             clouds_far: self.clouds_far,
-            clouds_reach: self.clouds_reach,
             clouds_weather: self.clouds_weather,
         }
     }
@@ -706,12 +715,14 @@ impl Default for RenderConfig {
             clouds_thickness: cubarium_voxel::registry::CloudsConfig::default().clouds_thickness,
             clouds_size: cubarium_voxel::registry::CloudsConfig::default().clouds_size,
             clouds_cell: cubarium_voxel::registry::CloudsConfig::default().clouds_cell,
+            clouds_opacity: cubarium_voxel::registry::CloudsConfig::default().clouds_opacity,
+            clouds_glow: cubarium_voxel::registry::CloudsConfig::default().clouds_glow,
+            clouds_glow_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_glow_reach,
             clouds_shadow: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow,
             clouds_shadow_from: cubarium_voxel::registry::CloudsConfig::default().clouds_shadow_from,
             clouds_view: cubarium_voxel::registry::CloudsConfig::default().clouds_view,
             clouds_clear_share: cubarium_voxel::registry::CloudsConfig::default().clouds_clear_share,
             clouds_far: cubarium_voxel::registry::CloudsConfig::default().clouds_far,
-            clouds_reach: cubarium_voxel::registry::CloudsConfig::default().clouds_reach,
             clouds_weather: cubarium_voxel::registry::CloudsConfig::default().clouds_weather,
             rock_look: Default::default(),
             rock_strata: Default::default(),
@@ -941,18 +952,18 @@ pub struct LightConfig {
     /// HORIZON: how a torus's land ends at the draw distance (`today`, `haze`, `curve`,
     /// `curve-deep`, `curve-haze`; `today` is the picture before it).
     pub horizon: cubarium_voxel::registry::Horizon,
-    /// HORIZON: the draw distance from the eye, larger map widths.
-    pub horizon_worlds: f32,
-    /// HORIZON `haze`: the fade's width before the draw distance, map widths.
-    pub horizon_band_worlds: f32,
-    /// HORIZON `curve-haze`: the thin fade's width, map widths.
-    pub horizon_limb_worlds: f32,
-    /// HORIZON `curve`, `curve-haze`: the small world's radius, map widths.
-    pub horizon_curve_worlds: f32,
-    /// HORIZON `curve-deep`: the smaller world's radius, map widths.
-    pub horizon_deep_curve_worlds: f32,
-    /// HORIZON curves: the play area round the camera's focus left unbent, map widths.
-    pub horizon_flat_worlds: f32,
+    /// HORIZON: the draw distance from the eye, where the haze is full, metres.
+    pub horizon_distance_m: f32,
+    /// HORIZON `haze`: the fade's width before the draw distance, metres.
+    pub horizon_band_m: f32,
+    /// HORIZON `curve-haze`: the thin fade's width, metres.
+    pub horizon_limb_m: f32,
+    /// HORIZON `curve`, `curve-haze`: the small world's radius, metres.
+    pub horizon_curve_m: f32,
+    /// HORIZON `curve-deep`: the smaller world's radius, metres.
+    pub horizon_deep_curve_m: f32,
+    /// HORIZON curves: the play area round the camera's focus left unbent, metres.
+    pub horizon_flat_m: f32,
     /// HORIZON: the free camera's lowest tilt, degrees below the horizon (negative: above
     /// it; 5 before).
     pub camera_pitch_min_deg: f32,
@@ -1250,12 +1261,12 @@ impl LightConfig {
     pub fn horizon_config(&self) -> cubarium_voxel::registry::HorizonConfig {
         cubarium_voxel::registry::HorizonConfig {
             horizon: self.horizon,
-            horizon_worlds: self.horizon_worlds,
-            horizon_band_worlds: self.horizon_band_worlds,
-            horizon_limb_worlds: self.horizon_limb_worlds,
-            horizon_curve_worlds: self.horizon_curve_worlds,
-            horizon_deep_curve_worlds: self.horizon_deep_curve_worlds,
-            horizon_flat_worlds: self.horizon_flat_worlds,
+            horizon_distance_m: self.horizon_distance_m,
+            horizon_band_m: self.horizon_band_m,
+            horizon_limb_m: self.horizon_limb_m,
+            horizon_curve_m: self.horizon_curve_m,
+            horizon_deep_curve_m: self.horizon_deep_curve_m,
+            horizon_flat_m: self.horizon_flat_m,
             camera_pitch_min_deg: self.camera_pitch_min_deg,
         }
     }
@@ -1328,12 +1339,12 @@ impl Default for LightConfig {
             torus_zoom_haze_fraction: cubarium_voxel::registry::TorusZoomConfig::default().torus_zoom_haze_fraction,
             torus_haze_enabled: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_enabled,
             horizon: cubarium_voxel::registry::HorizonConfig::default().horizon,
-            horizon_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_worlds,
-            horizon_band_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_band_worlds,
-            horizon_limb_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_worlds,
-            horizon_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_worlds,
-            horizon_deep_curve_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_worlds,
-            horizon_flat_worlds: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_worlds,
+            horizon_distance_m: cubarium_voxel::registry::HorizonConfig::default().horizon_distance_m,
+            horizon_band_m: cubarium_voxel::registry::HorizonConfig::default().horizon_band_m,
+            horizon_limb_m: cubarium_voxel::registry::HorizonConfig::default().horizon_limb_m,
+            horizon_curve_m: cubarium_voxel::registry::HorizonConfig::default().horizon_curve_m,
+            horizon_deep_curve_m: cubarium_voxel::registry::HorizonConfig::default().horizon_deep_curve_m,
+            horizon_flat_m: cubarium_voxel::registry::HorizonConfig::default().horizon_flat_m,
             camera_pitch_min_deg: cubarium_voxel::registry::HorizonConfig::default().camera_pitch_min_deg,
             shade_cap_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_under_px,
             shade_cap_texels: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_texels,

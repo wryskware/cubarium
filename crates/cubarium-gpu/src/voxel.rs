@@ -1265,22 +1265,21 @@ impl VoxelParams {
     pub(crate) fn validate(&self) -> Result<()> {
         use crate::wgpu_backend::render_core::camera::{PITCH_FLOOR, PITCH_MAX};
         let h = &self.horizon;
-        if ![h.distance_worlds, h.band_worlds, h.limb_worlds, h.curve_worlds, h.deep_curve_worlds, h.flat_worlds]
-            .iter().all(|v| v.is_finite() && *v >= 0.0) || h.distance_worlds <= 0.0 {
+        if ![h.distance_vox, h.band_vox, h.limb_vox, h.curve_vox, h.deep_curve_vox, h.flat_vox]
+            .iter().all(|v| v.is_finite() && *v >= 0.0) || h.distance_vox <= 0.0 {
             bail!("the horizon's distances must be finite and nonnegative, its draw distance positive");
         }
         // A fade wider than the draw distance would start behind the eye
         // (`Horizon::haze_depths` clamps its start to 0): the land would fade from the eye out.
         use crate::wgpu_backend::render_core::horizon::LandEnd;
         let fade = match h.end {
-            LandEnd::Haze => Some(("haze band", h.band_worlds)),
-            LandEnd::CurveHaze => Some(("limb fade", h.limb_worlds)),
+            LandEnd::Haze => Some(("haze band", h.band_vox)),
+            LandEnd::CurveHaze => Some(("limb fade", h.limb_vox)),
             LandEnd::Today | LandEnd::Curve | LandEnd::CurveDeep => None,
         };
-        if let Some((what, worlds)) = fade {
-            if worlds > h.distance_worlds {
-                bail!("the horizon's {what} ({worlds} map widths) is longer than its draw distance ({} map widths)",
-                    h.distance_worlds);
+        if let Some((what, vox)) = fade {
+            if vox > h.distance_vox {
+                bail!("the horizon's {what} ({vox} voxels) is longer than its draw distance ({} voxels)", h.distance_vox);
             }
         }
         if !self.camera_pitch_min_deg.is_finite() || !(PITCH_FLOOR..PITCH_MAX).contains(&self.camera_pitch_min_deg) {
@@ -1514,7 +1513,7 @@ impl VoxelParams {
                 look.ambient_level.max(crate::weather::AMBIENT_LEVEL_MIN),
                 look.band,
             ],
-            day_l: [look.unlit, look.sun_strength, look.sun_disc_light, 0.0],
+            day_l: [look.unlit, look.sun_strength, look.sun_disc_light, look.sun_height],
             sun_lean: [
                 look.sun_lean[0],
                 look.sun_lean[1],

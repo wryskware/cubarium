@@ -66,11 +66,14 @@ mod window_host;
 mod window_target;
 pub use target::{GpuTarget, GpuTargetKind};
 
-/// Unit tests never save caches to the application's user directory.
+/// Unit tests never save caches to the application's user directory. RENDER-FAST: they use the
+/// tests' own pipeline cache folder when the run names one (the nextest setup script does,
+/// `scripts/nextest/gpu-shader-cache.sh`), so a pipeline another test compiled is a hit here.
 fn open_device() -> anyhow::Result<cubarium_gpu::Gpu> {
     #[cfg(test)]
     {
-        cubarium_gpu::Gpu::open_with_cache_dir(None)
+        let tests_own = std::env::var_os("CUBARIUM_PIPELINE_CACHE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        cubarium_gpu::Gpu::open_with_cache_dir(tests_own)
     }
     #[cfg(not(test))]
     {

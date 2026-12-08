@@ -37,7 +37,7 @@ fn pocket_world() -> World {
 }
 
 fn bellwing_fauna() -> Fauna {
-    let mut config = FaunaConfig::default();
+    let mut config = crate::larva::insect_config();
     let p = &mut config.founders[BW.index()];
     p.adult_height_m = H;
     p.flight.as_mut().expect("a flyer").band_max_m = 1.5;

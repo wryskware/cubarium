@@ -97,7 +97,7 @@ mod grove {
     /// Every lineage awake, no ground response, no troop pull, no bellwing catching; the
     /// seedporter's senses live and all-round at 16 m, sensed every tick.
     pub fn config() -> FaunaConfig {
-        let mut c = FaunaConfig::default();
+        let mut c = crate::larva::insect_config();
         for p in &mut c.founders {
             p.active = Activity::Always;
             p.vigilance = crate::Vigilance::default();
@@ -324,7 +324,7 @@ mod moat {
     /// Every lineage awake; a short drop wait; no glide (its start height out of reach), as
     /// on s5 where the glide off the hollow was refused for landing in the water.
     pub fn config() -> FaunaConfig {
-        let mut c = FaunaConfig::default();
+        let mut c = crate::larva::insect_config();
         for f in Founder::ALL {
             c.founders[f.index()].active = Activity::Always;
             c.founders[f.index()].vigilance = crate::Vigilance::default();

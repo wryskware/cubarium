@@ -24,6 +24,16 @@
 //! - A bloom is named by its least face (`Face`'s order): a covered face, so names are
 //!   distinct, and an uncovered face, never a member, is a bloom of its own.
 //!
+//! **FRUIT-BUNCH** (Wrysk 2026-12-07: the vine's flowers and berries "just form like a grid";
+//! "lets do 3", fewer and bigger, and "we can totally change the sim to match the new visual"):
+//! a bloom flowers and fruits as a few big **bunches**, not on every face. Its bunches hang on
+//! its **bunch spots** ([`bunch_spot`]: the wall's plane cut into squares of
+//! [`BloomShape::bunch`] faces a side, one face of each picked by a hash of the square), and on
+//! its name face when none of its faces is a spot, so every bloom has at least one. Each bunch
+//! carries an equal share of the bloom's faces ([`BloomTree::carry`]: the bloom's faces over
+//! its bunches), so the bloom's nectar and fruit are what its faces would have made one by one.
+//! With blooms off every face is a bloom and a bunch of its own.
+//!
 //! The grouping is a function of the cover alone, so it is never saved and needs no draw. It
 //! is kept up to date face by face: covering or clearing a face re-groups its own root cube's
 //! faces of its direction (a few hundred at most), and only the patches touching the face can
@@ -43,11 +53,14 @@ pub struct BloomShape {
     pub target: f64,
     /// The root cube's side in voxels, a power of two.
     pub root: u32,
+    /// FRUIT-BUNCH: the side, in faces, of the squares of a wall that hold one bunch spot each
+    /// ([`bunch_spot`]); 0: no spots, one bunch a bloom (on its name face).
+    pub bunch: u32,
 }
 
 impl BloomShape {
     /// Every face its own bloom.
-    pub const OFF: BloomShape = BloomShape { target: 0.0, root: 1 };
+    pub const OFF: BloomShape = BloomShape { target: 0.0, root: 1, bunch: 0 };
 
     /// Whether faces group at all.
     pub fn on(self) -> bool {
@@ -79,6 +92,34 @@ fn dir_byte(d: FaceDir) -> u8 {
     }
 }
 
+/// **FRUIT-BUNCH: whether `f` is a bunch spot** for squares of `side` faces: the plane of its
+/// wall (the two axes along the face: `z` and `y` for a face looking along `x`, `x` and `y` for
+/// one looking along `z`, `x` and `z` for an underside) cut into squares of `side` from the
+/// origin, and of each square the one face a hash of the square picks (its direction, the
+/// plane's depth and the square's place): about one spot a square, scattered, never in rows.
+/// Every face at a side of 1; none at 0. A function of the face alone, so it needs no state.
+pub fn bunch_spot(f: Face, side: u32) -> bool {
+    if side == 0 {
+        return false;
+    }
+    let (u, v, depth) = match f.dir {
+        FaceDir::PosX | FaceDir::NegX => (f.z, f.y, f.x),
+        FaceDir::PosZ | FaceDir::NegZ => (f.x, f.y, f.z),
+        FaceDir::Down => (f.x, f.z, f.y),
+    };
+    let key = (u64::from(dir_byte(f.dir)) << 56) ^ (u64::from(depth) << 40) ^ (u64::from(u / side) << 20) ^ u64::from(v / side);
+    let h = splitmix(key ^ 0xB0_4C4E);
+    u64::from(u % side) == (h & 0xFFFF_FFFF) % u64::from(side) && u64::from(v % side) == (h >> 32) % u64::from(side)
+}
+
+/// SplitMix64's finaliser: a well-mixed 64-bit hash of `x`.
+fn splitmix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
 /// Reused buffers of a re-grouping (no meaning; never compared).
 #[derive(Clone, Debug, Default)]
 struct Scratch {
@@ -95,6 +136,8 @@ struct Scratch {
     parts: Vec<Vec<u32>>,
     part_names: Vec<Face>,
     votes: Vec<usize>,
+    /// FRUIT-BUNCH: per bloom name, its faces and its bunch spots.
+    blooms: FxHashMap<Face, (u32, u32)>,
 }
 
 impl Scratch {
@@ -192,6 +235,9 @@ pub(crate) struct BloomTree {
     members: FxHashMap<Cell, Vec<u32>>,
     /// The bloom of the face in each slot.
     names: Vec<Face>,
+    /// FRUIT-BUNCH: the faces whose share the bunch on each slot's face carries; 0 where
+    /// no bunch hangs ([`BloomTree::carry`]).
+    carry: Vec<f64>,
     changed_slots: Vec<u32>,
     scratch: Scratch,
 }
@@ -204,7 +250,7 @@ impl Default for BloomTree {
 
 impl BloomTree {
     fn new(shape: BloomShape) -> BloomTree {
-        BloomTree { shape, members: FxHashMap::default(), names: Vec::new(), changed_slots: Vec::new(), scratch: Scratch::default() }
+        BloomTree { shape, members: FxHashMap::default(), names: Vec::new(), carry: Vec::new(), changed_slots: Vec::new(), scratch: Scratch::default() }
     }
 
     pub(crate) fn shape(&self) -> BloomShape {
@@ -214,6 +260,14 @@ impl BloomTree {
     /// The bloom of the face in `slot`.
     pub(crate) fn name(&self, slot: usize) -> Option<Face> {
         self.names.get(slot).copied()
+    }
+
+    /// **FRUIT-BUNCH: the faces the bunch on `slot`'s face carries** (the module doc): its
+    /// bloom's faces over the bloom's bunches when a bunch hangs there, so a bloom's bunches
+    /// carry its faces between them; 0 on a face with none (or past the end). 1 for every face
+    /// with blooms off.
+    pub(crate) fn carry(&self, slot: usize) -> f64 {
+        self.carry.get(slot).copied().unwrap_or(0.0)
     }
 
     /// **The bloom an uncovered face falls in**: its own (no covered face is named by it).
@@ -238,6 +292,7 @@ impl BloomTree {
     pub(crate) fn rebuild(&mut self, shape: BloomShape, faces: &[Face]) {
         *self = BloomTree::new(shape);
         self.names = faces.to_vec();
+        self.carry = vec![1.0; faces.len()];
         if !shape.on() {
             return;
         }
@@ -258,6 +313,7 @@ impl BloomTree {
         self.changed_slots.clear();
         self.changed_slots.push(slot);
         self.names.push(f);
+        self.carry.push(1.0);
         if !self.shape.on() {
             return;
         }
@@ -274,6 +330,7 @@ impl BloomTree {
         self.changed_slots.push(slot);
         if last != slot { self.changed_slots.push(last); }
         self.names.swap_remove(slot as usize);
+        self.carry.swap_remove(slot as usize);
         if !self.shape.on() {
             return;
         }
@@ -385,6 +442,25 @@ impl BloomTree {
                 }
             }
         }
+        // FRUIT-BUNCH: the cell's bunches afresh, bloom by bloom (every bloom lies in one cell).
+        let side = self.shape.bunch;
+        sc.blooms.clear();
+        for &(s, f) in &sc.faces {
+            let e = sc.blooms.entry(self.names[s as usize]).or_insert((0, 0));
+            e.0 += 1;
+            e.1 += u32::from(bunch_spot(f, side));
+        }
+        for &(s, f) in &sc.faces {
+            let name = self.names[s as usize];
+            let (n, spots) = sc.blooms[&name];
+            self.carry[s as usize] = if spots > 0 {
+                if bunch_spot(f, side) { f64::from(n) / f64::from(spots) } else { 0.0 }
+            } else if f == name {
+                f64::from(n)
+            } else {
+                0.0
+            };
+        }
         self.scratch = sc;
     }
 }
@@ -482,7 +558,7 @@ mod tests {
             )
         }));
         for target in [10.0, 10.5] {
-            let shape = BloomShape { target, root: 16 };
+            let shape = BloomShape { target, root: 16, bunch: 0 };
             let mut tree = BloomTree::default();
             tree.rebuild(shape, &faces);
             let mut groups: FxHashMap<Face, Vec<Face>> = FxHashMap::default();
@@ -516,6 +592,7 @@ mod tests {
         let shape = BloomShape {
             target: 10.0,
             root: 16,
+            bunch: 0,
         };
         let mut faces: Vec<_> = (0..16)
             .flat_map(|y| (0..16).map(move |z| Face::new(3, y, z, FaceDir::NegX)))
@@ -544,7 +621,7 @@ mod tests {
     /// names it, after every step; and the root cubes' members are the faces in them.
     #[test]
     fn kept_face_by_face_the_blooms_match_a_fresh_cut() {
-        let shape = BloomShape { target: 6.0, root: 8 };
+        let shape = BloomShape { target: 6.0, root: 8, bunch: 0 };
         let mut tree = BloomTree::new(shape);
         let mut faces: Vec<Face> = Vec::new();
         let mut state = 0x9e37_79b9_7f4a_7c15u64;

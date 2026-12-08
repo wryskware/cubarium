@@ -54,3 +54,4 @@ mod vine_stair_mask;
 mod voxel_model_source;
 mod voxel_models;
 mod wind_field;
+mod vine_bunch_indep;

@@ -14,12 +14,49 @@
 //!   when one was still fading) to the new clip's, over the look's fade, on the frame clock.
 //! - **VEILHOUND-FINE: more looping clips**, each used only when the rig's entry names it
 //!   ([`PoseClips`]): asleep plays its sleep; moving above a speed runs; still and alert stands
-//!   upright; at rest it may play its rest clip rather than hold one pose. The order: asleep,
-//!   then moving (run or walk), eating, alert, rest. A body's states ride in [`States`].
-//! - **Landing** (BELLWING-PERCH, [`PerchClips`]): a species with a landing clip plays it
-//!   forward as it comes to rest and backward before it does anything else, so its landed pose
-//!   (folded, settled on what it stands on) is reached and left by the clip's own path, not a
-//!   blend of two far poses; once landed it may play a slow looped clip.
+//!   upright; at rest it may play its rest clip rather than hold one pose. A body's states ride
+//!   in [`States`].
+//! - **VEILHOUND-CLIPS: the shows**: showing aggression plays its display clip, calling its
+//!   pack a howl (one call, `howl_loops` loops of the clip, once it stands).
+//! - **The order** (asleep first): asleep; moving (run, walk); eating; a due howl; display;
+//!   alert (upright); rest. Eating beats the shows (a body at a kill that calls goes on
+//!   feeding); a calling or displaying body that moves walks.
+//! - **When a call is howled**: a call (the body entering the calling set) is due while the
+//!   signal that carries it lasts; it howls once the body stands (still, awake, not eating)
+//!   with the signal still there, and is dropped when the signal ends before that, so a call
+//!   made on the run, at a kill or asleep is never howled later. A howl begun plays through
+//!   after the signal ends unless an act above it cuts in. A call arriving as the body stops is
+//!   howled even though its smoothed drawn speed reads walking for a few frames more.
+//! - **A call at a display** (HOWL-FIRST, Wrysk 2026-12-07: "probably howl first i guess"):
+//!   the pack meeting howls on the tick its display opens, so a due howl comes before the
+//!   display: the body howls standing, then rises into the display if its signal is still on.
+//!   - A call that comes with a display signal (or one whose display opens before the body
+//!     stood for it) stays due while either signal lasts, until the body stands: a hound that
+//!     walks up as the meeting opens (its smoothed speed reads walking for longer than the
+//!     call's signal) howls once it stands, then displays. When both signals end before it
+//!     stands the call is dropped, never howled later. A call with no display signal keeps the
+//!     rule above exactly.
+//!   - A call that comes while the body is already reared in the display's loop (the display
+//!     act with its lead-in done, or with no lead) and the display signal on is dropped: the
+//!     display is not broken by a settle, a howl and a second rise. One that comes before that
+//!     (standing, upright, or during the rise, which reverses from where it is) is howled
+//!     first. A body first seen displaying is in the display's loop already.
+//! - **Leads** (VEILHOUND-CLIPS, [`LeadClips`]): a state may have a one-shot clip that leads
+//!   into its loop from standing and one that leads out back to standing. Entering the state
+//!   plays the lead-in from its start and then the state's loop from its start; leaving plays
+//!   the lead-out and then the next act. Two states with the same two leads are one posture
+//!   (upright and display, both reared): a change between them fades. A body first seen in a
+//!   state is shown in it at once.
+//!   - **Interruptions**: a lead cut short by a change that keeps the body still reverses from
+//!     where it is, along the clip it is playing (so it can never jump); one cut short by
+//!     moving (walk or run) is dropped at once and the body fades into its walk from the pose
+//!     it shows: the sim moves the body whether the picture is ready or not, so a lead never
+//!     holds up motion.
+//! - **Landing** (BELLWING-PERCH, [`PerchClips`]): a lead on rest with one clip played forward
+//!   as the body comes to rest and backward before it does anything else, its landed pose
+//!   (folded, settled on what it stands on) reached and left by the clip's own path; once
+//!   landed it may play a slow looped clip. Unlike a state's lead it holds everything up,
+//!   walking and flying included (the bellwing's unfolding before it flies).
 //! - **Both on one species** (none has both today): the landing is the rest act's pose alone.
 //!   With a landing, `Rest` shows the landing (and its landed loop) in place of the rest clip,
 //!   held or played; every other act, VEILHOUND-FINE's asleep, run and upright included, is
@@ -43,6 +80,20 @@ pub enum Act {
     Asleep,
     /// Still, awake and alert.
     Upright,
+    /// VEILHOUND-CLIPS: still and showing aggression ([`States::display`]).
+    Display,
+    /// VEILHOUND-CLIPS: still and calling its pack ([`States::calling`]).
+    Howl,
+}
+
+/// The acts a state's lead may belong to (the moving ones never have one; rest's is the
+/// landing).
+const ACTS: usize = 8;
+
+impl Act {
+    fn ix(self) -> usize {
+        self as usize
+    }
 }
 
 /// The driver's knobs (`[render.fine]`).
@@ -84,9 +135,35 @@ pub struct PoseClips {
     pub asleep: String,
     /// Still, awake and alert plays this clip (empty or missing: it rests).
     pub upright: String,
+    /// VEILHOUND-CLIPS: still and showing aggression ([`States::display`]; for the app, standing
+    /// at a meeting's display) plays this clip, looping (empty or missing: not used, the body
+    /// is upright or rests as before).
+    pub display: String,
+    /// VEILHOUND-CLIPS: still and calling its pack plays this clip (empty or missing: not
+    /// used), `howl_loops` loops of it a call (at least one).
+    pub howl: String,
+    pub howl_loops: u32,
+    /// The caller's signals that read as calling its pack (for the app: the lineage's call
+    /// kinds by name, `cubarium_voxel_fauna::calls::kinds_of`); kept for its caller
+    /// ([`PoseDriver::howl_when`]). Empty: nothing does.
+    pub howl_when: Vec<String>,
+    /// VEILHOUND-CLIPS: the one-shot clips into and out of a state's clip ([`LeadClips`]).
+    /// Empty: every state is entered and left by the cross-fade alone (the look before).
+    pub leads: Vec<LeadClips>,
     /// BELLWING-PERCH: how it comes to rest; `None`: it holds `rest` (the look before). With a
     /// landing, `rest` and `rest_plays` are not used.
     pub perch: Option<PerchClips>,
+}
+
+/// VEILHOUND-CLIPS: **a state's lead-in and lead-out**: `state` names a looping state clip
+/// (one of `asleep`, `upright`, `display`, `howl` or `eat`); `into` a one-shot clip from the
+/// standing pose to the state clip's first pose, `out` one from that pose back to standing.
+/// Each plays over its own length (the rig's frames and rate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeadClips {
+    pub state: String,
+    pub into: String,
+    pub out: String,
 }
 
 /// BELLWING-PERCH: **a landing** in place of the held rest pose.
@@ -111,7 +188,7 @@ pub const RUN_HOLD: f64 = 0.8;
 
 impl Default for PoseClips {
     /// FINE-SKIN-APP's: `walk`, `graze`, the rig's rest pose, the feet keeping pace; none of
-    /// VEILHOUND-FINE's clips.
+    /// VEILHOUND-FINE's or VEILHOUND-CLIPS' clips.
     fn default() -> Self {
         PoseClips {
             walk: "walk".into(),
@@ -125,6 +202,11 @@ impl Default for PoseClips {
             run_min_bl_s: f64::INFINITY,
             asleep: String::new(),
             upright: String::new(),
+            display: String::new(),
+            howl: String::new(),
+            howl_loops: 1,
+            howl_when: Vec::new(),
+            leads: Vec::new(),
             perch: None,
         }
     }
@@ -132,13 +214,17 @@ impl Default for PoseClips {
 
 /// VEILHOUND-FINE: the states of this frame's bodies beyond moving and eating, by id: in the
 /// air (the bellwing's powered flight), asleep, and alert; BELLWING-PERCH's `hanging`: at rest
-/// under a roof, with the roof's height above its anchor (metres), see [`PerchClips`].
+/// under a roof, with the roof's height above its anchor (metres), see [`PerchClips`];
+/// VEILHOUND-CLIPS' `display` (showing aggression, while it lasts) and `calling` (the sim says
+/// it calls its pack this frame: a howl begins when a body enters the set).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct States {
     pub flying: std::collections::HashSet<u64>,
     pub asleep: std::collections::HashSet<u64>,
     pub alert: std::collections::HashSet<u64>,
     pub hanging: HashMap<u64, f32>,
+    pub display: std::collections::HashSet<u64>,
+    pub calling: std::collections::HashSet<u64>,
 }
 
 /// One body this frame: where it is drawn (world voxels, x and z) and whether the sim has it
@@ -148,6 +234,21 @@ pub struct Seen {
     pub id: u64,
     pub pos: [f32; 2],
     pub eating: bool,
+}
+
+/// VEILHOUND-CLIPS: what body's pose is drawn from this frame ([`PoseDriver::showing`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Showing<'a> {
+    pub act: Act,
+    /// The clip its pose is sampled from (`None`: the held rest pose), and the time into it
+    /// (seconds).
+    pub clip: Option<&'a str>,
+    pub at_s: f64,
+    /// Where it is along its act's lead: 0 standing, 1 in the state's loop; `None`: its act has
+    /// no lead.
+    pub lead: Option<f64>,
+    /// Still cross-fading from an earlier pose.
+    pub fading: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -161,24 +262,54 @@ struct Track {
     last: [f32; 2],
     /// Drawn ground speed, world voxels a second, smoothed.
     speed: f64,
-    /// BELLWING-PERCH: how far through its landing it is (0 not begun, 1 landed), the landed
-    /// loop's clip time, and how far up its landed pose is moved to hang from a roof (world
-    /// voxels).
-    land: f64,
-    idle_t: f64,
+    /// How far along its act's lead it is (0 standing, 1 in the state's loop; BELLWING-PERCH's
+    /// landing: 0 not begun, 1 landed), the state loop's clip time once there, and (landing)
+    /// how far up its landed pose is moved to hang from a roof (world voxels).
+    lead: f64,
+    loop_t: f64,
     lift: f32,
+    /// VEILHOUND-CLIPS: the lead's pose comes from its lead-out clip (else its lead-in).
+    out_clip: bool,
+    /// VEILHOUND-CLIPS: in `calling` last frame; a howl is due (a call not yet howled).
+    calling: bool,
+    howl_due: bool,
+    /// The due call has had the body standing (its howl chosen) on some frame: it outlives
+    /// its signal (module note, when a call is howled).
+    howl_stood: bool,
+    /// HOWL-FIRST: the due call came with a display signal (or a display opened before it
+    /// stood): it stays due while either signal lasts (module note, a call at a display).
+    howl_display: bool,
 }
 
-/// A [`PerchClips`] found in a rig.
+/// A state's lead (a [`LeadClips`] or a [`PerchClips`] landing) found in a rig.
+#[derive(Clone, Copy, Debug)]
+struct Lead {
+    into: usize,
+    /// `None`: `into` played backward (a landing).
+    out: Option<usize>,
+    /// Seconds the lead-in and the lead-out take.
+    in_s: f64,
+    out_s: f64,
+    /// Every other act waits for it to run back (a landing); else moving cuts it short.
+    holds: bool,
+    /// The state's loop once the lead is done, and its clip seconds a second; `None`: the
+    /// lead's end is held.
+    looped: Option<(usize, f64)>,
+    /// Whether reaching the loop from the lead-in's end, or from the lead-out's start (played
+    /// back), needs a fade: the two poses differ.
+    join: [bool; 2],
+}
+
+/// A [`PerchClips`] found in a rig: its lead, and the top of the root bone's own voxels in the
+/// landed pose (world voxels above the origin).
 #[derive(Clone, Debug)]
 struct Perch {
-    land: usize,
-    land_s: f64,
-    /// The landed loop and its clip seconds a second.
-    idle: Option<(usize, f64)>,
-    /// The top of the root bone's own voxels in the landed pose (world voxels above the origin).
+    lead: Lead,
     top: f32,
 }
+
+/// Two poses meet when no row entry differs by more than this.
+const JOIN_GAP: f32 = 1e-4;
 
 /// The poses of every rigged body, frame to frame.
 pub struct PoseDriver {
@@ -191,6 +322,13 @@ pub struct PoseDriver {
     asleep: Option<usize>,
     upright: Option<usize>,
     rest_clip: Option<usize>,
+    /// VEILHOUND-CLIPS: the display and howl clips, a call's howl in seconds, the caller's
+    /// call names, and each act's lead.
+    display: Option<usize>,
+    howl: Option<usize>,
+    howl_s: f64,
+    howl_when: Vec<String>,
+    leads: [Option<Lead>; ACTS],
     /// Body lengths a second above which it runs.
     run_min_bl_s: f64,
     clips: Vec<crate::frig::Clip>,
@@ -215,6 +353,11 @@ pub struct PoseDriver {
 
 fn lerp_rows(a: &[Rows], b: &[Rows], w: f32) -> Vec<Rows> {
     a.iter().zip(b).map(|(x, y)| std::array::from_fn(|r| std::array::from_fn(|c| x[r][c] + (y[r][c] - x[r][c]) * w))).collect()
+}
+
+/// The largest difference between two poses' row entries.
+fn rows_gap(a: &[Rows], b: &[Rows]) -> f32 {
+    a.iter().zip(b).flat_map(|(x, y)| (0..3).flat_map(move |r| (0..4).map(move |c| (x[r][c] - y[r][c]).abs()))).fold(0.0, f32::max)
 }
 
 /// A walk phase in [0, 1) from an id (splitmix).
@@ -273,6 +416,7 @@ impl PoseDriver {
             Some((name, at)) => rig.clip(name).map(|c| c.rows_at(*at, bones, unit_m)),
             None => None,
         };
+        let howl = find(&clips.howl);
         let mut d = PoseDriver {
             bones,
             unit_m,
@@ -282,6 +426,11 @@ impl PoseDriver {
             asleep: find(&clips.asleep),
             upright: find(&clips.upright),
             rest_clip: clips.rest.as_ref().filter(|_| clips.rest_plays).and_then(|(name, _)| find(name)),
+            display: find(&clips.display),
+            howl,
+            howl_s: howl.map_or(0.0, |k| rig.clips[k].seconds() * f64::from(clips.howl_loops.max(1))),
+            howl_when: clips.howl_when.clone(),
+            leads: [None; ACTS],
             run_min_bl_s: clips.run_min_bl_s,
             clips: rig.clips.clone(),
             length,
@@ -295,9 +444,33 @@ impl PoseDriver {
             tracks: HashMap::new(),
             now: None,
         };
+        // VEILHOUND-CLIPS: each state's lead, when the entry names one whose clips the rig
+        // has (a name it lacks: no lead, the cross-fade as before).
+        for (act, state) in [(Act::Asleep, d.asleep), (Act::Upright, d.upright), (Act::Display, d.display), (Act::Howl, d.howl), (Act::Graze, d.graze)] {
+            let Some(k) = state else { continue };
+            let Some(l) = clips.leads.iter().find(|l| l.state == d.clips[k].name) else { continue };
+            if let (Some(into), Some(out)) = (find(&l.into), find(&l.out)) {
+                d.leads[act.ix()] = Some(d.lead_of(into, Some(out), None, false, Some((k, 1.0))));
+            }
+        }
         // A landing naming a clip the rig lacks is none (`set_perch` says so to who asks).
         let _ = d.set_perch(clips.perch.as_ref());
         d
+    }
+
+    /// A lead from `into` (and `out`, else `into` backward) to the loop `looped`, each over
+    /// its clip's length or over `secs` when given; `holds`: every other act waits for it.
+    fn lead_of(&self, into: usize, out: Option<usize>, secs: Option<f64>, holds: bool, looped: Option<(usize, f64)>) -> Lead {
+        let pose = |k: usize, t: f64| self.clips[k].rows_at(t, self.bones, self.unit_m);
+        let join = match looped {
+            Some((k, _)) => {
+                let first = pose(k, 0.0);
+                [rows_gap(&pose(into, end_s(&self.clips[into])), &first) > JOIN_GAP, out.is_some_and(|o| rows_gap(&pose(o, 0.0), &first) > JOIN_GAP)]
+            }
+            None => [false; 2],
+        };
+        let len = |k: usize| secs.unwrap_or_else(|| end_s(&self.clips[k]));
+        Lead { into, out, in_s: len(into), out_s: out.map_or(len(into), len), holds, looped, join }
     }
 
     /// BELLWING-PERCH: how its bodies come to rest from now on (`None`: the held rest pose).
@@ -332,7 +505,9 @@ impl PoseDriver {
                 .fold(f32::NEG_INFINITY, f32::max),
             None => 0.0,
         };
-        self.perch = Some(Perch { land, land_s: p.land_s, idle, top });
+        // The landed loop starts on the landing's last frame (its contract): no join fade.
+        let lead = Lead { join: [false; 2], ..self.lead_of(land, None, Some(p.land_s), true, idle) };
+        self.perch = Some(Perch { lead, top });
         Ok(())
     }
 
@@ -340,6 +515,12 @@ impl PoseDriver {
     /// origin); `None` without a landing.
     pub fn landed_top(&self) -> Option<f32> {
         self.perch.as_ref().map(|p| p.top)
+    }
+
+    /// VEILHOUND-CLIPS: the caller's signals that read as calling its pack
+    /// ([`PoseClips::howl_when`]).
+    pub fn howl_when(&self) -> &[String] {
+        &self.howl_when
     }
 
     /// Forget every body (each starts afresh, at rest).
@@ -362,36 +543,60 @@ impl PoseDriver {
         })
     }
 
-    /// The pose of `tr`'s act, with no fade: the moving clips at the walk's phase, the others
-    /// at the act's own time; at rest the landing when there is one, else the rest clip.
-    fn clip_rows(&self, tr: &Track) -> Vec<Rows> {
-        let (clip, t) = match tr.act {
-            Act::Rest => match &self.perch {
-                Some(p) => {
-                    let mut rows = match p.idle {
-                        Some((k, _)) if tr.land >= 1.0 => self.clips[k].rows_at(tr.idle_t, self.bones, self.unit_m),
-                        _ => self.clips[p.land].rows_at(tr.land * end_s(&self.clips[p.land]), self.bones, self.unit_m),
-                    };
-                    let lift = tr.lift * smooth(tr.land) as f32;
-                    if lift != 0.0 {
-                        for r in &mut rows {
-                            r[1][3] += lift;
-                        }
-                    }
-                    return rows;
+    /// Act `act`'s lead: rest's is the landing; `None`: none.
+    fn lead(&self, act: Act) -> Option<&Lead> {
+        if act == Act::Rest { self.perch.as_ref().map(|p| &p.lead) } else { self.leads[act.ix()].as_ref() }
+    }
+
+    /// Whether `a` and `b` are one posture: the same act, or two with the same two leads.
+    fn posture(&self, a: Act, b: Act) -> bool {
+        a == b || matches!((self.lead(a), self.lead(b)), (Some(x), Some(y)) if x.into == y.into && x.out == y.out)
+    }
+
+    /// The clip `tr`'s act shows and the time into it (`None`: the held rest pose): its lead
+    /// when it has one (the lead-in, the lead-out, or the state's loop once there), the
+    /// moving clips at the walk's phase, the others at the act's own time.
+    fn source(&self, tr: &Track) -> (Option<usize>, f64) {
+        if let Some(l) = self.lead(tr.act) {
+            return if tr.lead >= 1.0 {
+                match l.looped {
+                    Some((k, _)) => (Some(k), tr.loop_t),
+                    None => (Some(l.into), end_s(&self.clips[l.into])),
                 }
-                None => (self.rest_clip, tr.t),
-            },
+            } else {
+                match l.out.filter(|_| tr.out_clip) {
+                    Some(o) => (Some(o), (1.0 - tr.lead) * end_s(&self.clips[o])),
+                    None => (Some(l.into), tr.lead * end_s(&self.clips[l.into])),
+                }
+            };
+        }
+        match tr.act {
+            Act::Rest => (self.rest_clip, tr.t),
             Act::Walk => (self.walk, tr.walk_t),
             Act::Run => (self.run, tr.walk_t),
             Act::Graze => (self.graze, tr.t),
             Act::Asleep => (self.asleep, tr.t),
             Act::Upright => (self.upright, tr.t),
-        };
-        match clip {
-            Some(k) => self.clips[k].rows_at(t, self.bones, self.unit_m),
-            None => self.rest.clone(),
+            Act::Display => (self.display, tr.t),
+            Act::Howl => (self.howl, tr.t),
         }
+    }
+
+    /// The pose of `tr`'s act, with no fade (a landing's lift added at rest).
+    fn clip_rows(&self, tr: &Track) -> Vec<Rows> {
+        let mut rows = match self.source(tr) {
+            (Some(k), t) => self.clips[k].rows_at(t, self.bones, self.unit_m),
+            (None, _) => self.rest.clone(),
+        };
+        if tr.act == Act::Rest && self.perch.is_some() {
+            let lift = tr.lift * smooth(tr.lead) as f32;
+            if lift != 0.0 {
+                for r in &mut rows {
+                    r[1][3] += lift;
+                }
+            }
+        }
+        rows
     }
 
     fn track_rows(&self, tr: &Track, now: f64, look: &PoseLook) -> Vec<Rows> {
@@ -402,6 +607,15 @@ impl PoseDriver {
                 lerp_rows(from, &to, w)
             }
             None => to,
+        }
+    }
+
+    /// Seconds a howling body has howled (its clip's own time, or its loop's after a lead).
+    fn howled(&self, tr: &Track) -> f64 {
+        match self.lead(tr.act) {
+            Some(_) if tr.lead < 1.0 => 0.0,
+            Some(_) => tr.loop_t,
+            None => tr.t,
         }
     }
 
@@ -429,8 +643,10 @@ impl PoseDriver {
 
     /// VEILHOUND-FINE: as [`PoseDriver::step_flying`], with each body's sleep and alertness
     /// too ([`States`]). The act, in order: in the air as `step_flying` says; asleep, its sleep
-    /// clip; moving, the run above its speed or the walk; eating, the graze; alert and still,
-    /// upright; else rest. An act whose clip the rig lacks (or the entry leaves empty) falls through.
+    /// clip; moving, the run above its speed or the walk; eating, the graze; VEILHOUND-CLIPS:
+    /// still with a call not yet howled, the howl (HOWL-FIRST: before the display); still and
+    /// displaying, the display; alert and still, upright; else rest. An act whose clip the rig lacks (or the entry leaves empty)
+    /// falls through. A state with a lead is entered and left through it (module note).
     /// BELLWING-PERCH: with a landing ([`PerchClips`]), at rest the landing runs on and any
     /// other act waits for it to run back (`hanging` as [`PoseDriver::step_aloft`] says).
     pub fn step_states(&mut self, now: f64, seen: &[Seen], states: &States, look: &PoseLook) {
@@ -444,8 +660,10 @@ impl PoseDriver {
             let flies = states.flying.contains(&s.id);
             let sleeps = !flies && states.asleep.contains(&s.id);
             let asleep = sleeps && self.asleep.is_some();
-            // Asleep it is never upright, with a sleep clip or without.
+            // Asleep it is never upright, with a sleep clip or without; nor does it show or call.
             let alert = !flies && !sleeps && states.alert.contains(&s.id) && self.upright.is_some();
+            let display = !flies && !sleeps && states.display.contains(&s.id) && self.display.is_some();
+            let calling = !flies && !sleeps && states.calling.contains(&s.id) && self.howl.is_some();
             let Some(mut tr) = self.tracks.remove(&s.id) else {
                 let act = if s.eating && (!flies || self.graze.is_some()) && !asleep {
                     Act::Graze
@@ -453,23 +671,43 @@ impl PoseDriver {
                     Act::Walk
                 } else if asleep {
                     Act::Asleep
+                } else if display {
+                    Act::Display
+                } else if calling {
+                    Act::Howl
                 } else if alert {
                     Act::Upright
                 } else {
                     Act::Rest
                 };
-                // Seen first at rest, it has landed already (no fold plays for a body coming
-                // into view), its landed loop from its own phase.
-                let (land, idle_t, lift) = match &self.perch {
+                // Seen first in a state with a lead, it is in the state already (no lead-in
+                // plays for a body coming into view); a landed one in its landed loop from its
+                // own phase.
+                let lead = if self.lead(act).is_some() { 1.0 } else { 0.0 };
+                let (loop_t, lift) = match &self.perch {
                     Some(p) if act == Act::Rest => (
-                        1.0,
-                        p.idle.map_or(0.0, |(k, _)| phase_of(s.id ^ 0x5bd1_e995) * self.clips[k].seconds()),
+                        p.lead.looped.map_or(0.0, |(k, _)| phase_of(s.id ^ 0x5bd1_e995) * self.clips[k].seconds()),
                         hanging.get(&s.id).map_or(0.0, |h| h / self.unit_m - p.top),
                     ),
-                    _ => (0.0, 0.0, 0.0),
+                    _ => (0.0, 0.0),
                 };
                 let walk_period = self.walk.map_or(1.0, |k| self.clips[k].seconds());
-                self.tracks.insert(s.id, Track { act, t: 0.0, walk_t: phase_of(s.id) * walk_period, from: None, last: s.pos, speed: 0.0, land, idle_t, lift });
+                self.tracks.insert(s.id, Track {
+                    act,
+                    t: 0.0,
+                    walk_t: phase_of(s.id) * walk_period,
+                    from: None,
+                    last: s.pos,
+                    speed: 0.0,
+                    lead,
+                    loop_t,
+                    lift,
+                    out_clip: false,
+                    calling,
+                    howl_due: act == Act::Howl,
+                    howl_stood: act == Act::Howl,
+                    howl_display: false,
+                });
                 continue;
             };
             let d = self.delta(tr.last, s.pos);
@@ -483,6 +721,29 @@ impl PoseDriver {
             let moving = matches!(tr.act, Act::Walk | Act::Run);
             let walking = if moving { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
             let running = self.run.is_some() && if tr.act == Act::Run { bl_s > RUN_HOLD * self.run_min_bl_s } else { bl_s > self.run_min_bl_s };
+            // A call (the body entering `calling`) makes a howl due; one howled through is done.
+            // HOWL-FIRST: one that comes once the body is reared in its display's loop is
+            // dropped (module note, a call at a display).
+            if calling && !tr.calling {
+                let reared = tr.act == Act::Display && (self.lead(Act::Display).is_none() || tr.lead >= 1.0);
+                tr.howl_due = !(display && reared);
+                tr.howl_stood = false;
+                tr.howl_display = false;
+            }
+            tr.calling = calling;
+            // HOWL-FIRST: a due call not yet stood for is carried by a display signal too.
+            if tr.howl_due && !tr.howl_stood && display {
+                tr.howl_display = true;
+            }
+            let held = calling || (tr.howl_display && display);
+            // Its signals over before the body stood: the call is dropped, never howled later.
+            if !held && !tr.howl_stood {
+                tr.howl_due = false;
+            }
+            // (Its clip time this frame would be the howl's length or more.)
+            if tr.act == Act::Howl && self.howled(&tr) + dt >= self.howl_s - 1e-9 {
+                tr.howl_due = false;
+            }
             let act = if flies && s.eating && self.graze.is_some() {
                 Act::Graze
             } else if flies && self.walk.is_some() {
@@ -495,40 +756,83 @@ impl PoseDriver {
                 Act::Walk
             } else if s.eating && self.graze.is_some() {
                 Act::Graze
+            } else if tr.howl_due && !walking && self.howl.is_some() {
+                // HOWL-FIRST: a due howl before the display (module note).
+                Act::Howl
+            } else if display && !walking {
+                Act::Display
             } else if alert && !walking {
                 // Moving is never upright, with a walk clip or without.
                 Act::Upright
             } else {
                 Act::Rest
             };
-            // BELLWING-PERCH: at rest its landing runs on (then its landed loop); anything
-            // else waits for the landing to run back to its start.
+            if act == Act::Howl {
+                tr.howl_stood = true;
+            }
+            // An act above the howl takes the call's place once its signal has ended (module
+            // note): a call still held stays due, so a body that called as it stopped howls
+            // when its smoothed speed settles. Not yet stood for, a call at a display is held
+            // by the display's signal too (a hound that walks up as the meeting opens); once
+            // stood for, by its own signal alone.
+            let still_held = if tr.howl_stood { calling } else { held };
+            if !still_held && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze) {
+                tr.howl_due = false;
+            }
+            // Leads (and BELLWING-PERCH's landing, rest's lead): into the act's posture (or on
+            // in it) the lead runs on to its loop; out of it, the lead runs back first, unless
+            // the body moves and the lead does not hold motion up.
+            let was = tr.act;
             let mut act = act;
             let mut left_loop = None;
-            if let Some(p) = &self.perch {
-                let step = dt / p.land_s;
+            let mut entry = None;
+            let mut join = None;
+            let fresh = !self.posture(was, act);
+            if let Some(l) = self.lead(act).copied().filter(|_| tr.lead <= 0.0 || !fresh) {
                 if act == Act::Rest {
-                    tr.lift = hanging.get(&s.id).map_or(0.0, |h| h / self.unit_m - p.top);
-                    if tr.land >= 1.0 {
-                        tr.idle_t += dt * p.idle.map_or(0.0, |(_, rate)| rate);
-                    } else {
-                        tr.land = (tr.land + step).min(1.0);
-                        if tr.land >= 1.0 {
-                            tr.idle_t = 0.0;
-                        }
-                    }
-                } else if tr.land > 0.0 {
-                    if tr.land >= 1.0 && p.idle.is_some() && tr.act == Act::Rest {
-                        // Out of the landed loop wherever it was: faded to the landing's path.
-                        left_loop = Some(self.track_rows(&tr, now, look));
-                    }
-                    tr.land = (tr.land - step).max(0.0);
-                    if tr.land > 0.0 && tr.act == Act::Rest {
-                        act = Act::Rest;
-                    } else {
-                        tr.land = 0.0;
+                    if let Some(p) = &self.perch {
+                        tr.lift = hanging.get(&s.id).map_or(0.0, |h| h / self.unit_m - p.top);
                     }
                 }
+                let at = if fresh { 0.0 } else { tr.lead };
+                if at >= 1.0 {
+                    tr.loop_t += dt * l.looped.map_or(0.0, |(_, rate)| rate);
+                } else {
+                    let back = tr.out_clip && !fresh && l.out.is_some();
+                    let p = (at + dt / (if back { l.out_s } else { l.in_s }).max(1e-9)).min(1.0);
+                    if p >= 1.0 {
+                        // The loop starts from its first frame; where the lead's end is not
+                        // that pose, faded from it.
+                        tr.loop_t = 0.0;
+                        if !fresh && l.join[usize::from(back)] {
+                            join = Some(self.track_rows(&tr, now, look));
+                        }
+                    }
+                    if fresh {
+                        entry = Some(p);
+                    } else {
+                        tr.lead = p;
+                        if p >= 1.0 {
+                            tr.out_clip = false;
+                        }
+                    }
+                }
+            } else if let Some(l) = self.lead(was).copied().filter(|_| tr.lead > 0.0) {
+                if l.holds || !matches!(act, Act::Walk | Act::Run) {
+                    if tr.lead >= 1.0 {
+                        // Out of the state's loop wherever it was: faded to the lead-out's path.
+                        if l.looped.is_some() {
+                            left_loop = Some(self.track_rows(&tr, now, look));
+                        }
+                        tr.out_clip = l.out.is_some();
+                    }
+                    let back = tr.out_clip && l.out.is_some();
+                    tr.lead = (tr.lead - dt / (if back { l.out_s } else { l.in_s }).max(1e-9)).max(0.0);
+                    if tr.lead > 0.0 {
+                        act = was;
+                    }
+                }
+                // Moving: dropped at the change below, faded from the pose it shows.
             }
             tr.t += dt;
             // Out of the landed loop: the fade starts from where the loop was (so a change of
@@ -536,7 +840,6 @@ impl PoseDriver {
             if let Some(from) = left_loop {
                 tr.from = Some((from, now));
             }
-            let was = tr.act;
             // A change fades from the pose the body showed last frame: sampled under the old act
             // before the moving clip's time is rescaled or advanced (sampled after a walk/run
             // rescale, it would be the old clip at a phase the body never showed: a pop).
@@ -551,6 +854,16 @@ impl PoseDriver {
                 tr.from = Some((from, now));
                 tr.act = act;
                 tr.t = 0.0;
+                if !self.posture(was, act) {
+                    // Another posture: its lead from the start (or none), the old one's gone.
+                    tr.lead = entry.unwrap_or(0.0);
+                    tr.out_clip = false;
+                } else if tr.lead >= 1.0 {
+                    // The same posture's other state: its loop from its start.
+                    tr.loop_t = 0.0;
+                }
+            } else if let Some(from) = join {
+                tr.from = Some((from, now));
             } else if tr.from.as_ref().is_some_and(|(_, at)| now - at >= look.fade_s) {
                 tr.from = None;
             }
@@ -599,17 +912,32 @@ impl PoseDriver {
         self.tracks.get(&id).map(|t| (t.act, t.from.is_some()))
     }
 
+    /// VEILHOUND-CLIPS: what body `id`'s pose is drawn from this frame: its act, the clip and
+    /// the time into it, where it is along its act's lead, and whether it is still fading.
+    pub fn showing(&self, id: u64) -> Option<Showing<'_>> {
+        let tr = self.tracks.get(&id)?;
+        let (clip, at_s) = self.source(tr);
+        Some(Showing {
+            act: tr.act,
+            clip: clip.map(|k| self.clips[k].name.as_str()),
+            at_s,
+            lead: self.lead(tr.act).map(|_| tr.lead),
+            fading: tr.from.is_some(),
+        })
+    }
+
     /// Whether any body's pose changes from frame to frame (walking, grazing, any clip
     /// playing, a rest clip that plays, or fading): a still camera must keep redrawing.
     pub fn animating(&self) -> bool {
         // At rest: landing, or landed in a loop; with no landing, a rest clip that plays.
         let rest_moves = |t: &Track| match &self.perch {
-            Some(p) => t.land < 1.0 || p.idle.is_some(),
+            Some(p) => t.lead < 1.0 || p.lead.looped.is_some(),
             None => self.rest_clip.is_some(),
         };
         self.tracks.values().any(|t| t.act != Act::Rest || t.from.is_some() || rest_moves(t))
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -1128,3 +1456,14 @@ mod tests {
 #[cfg(test)]
 #[path = "fine_pose_indep_tests.rs"]
 mod indep_tests;
+
+/// VEILHOUND-CLIPS: leads, the display and the howl (public interface only).
+#[cfg(test)]
+#[path = "fine_pose_lead_tests.rs"]
+mod lead_tests;
+
+/// TESTS-CLIPS: the independent pass's tests of the leads, the howl and the shared landing
+/// (public interface only).
+#[cfg(test)]
+#[path = "fine_pose_clips_indep_tests.rs"]
+mod clips_indep_tests;
