@@ -64,6 +64,9 @@ in thread cubarium-8f (design/ledgers/bird-year-stonecushion.md, branches rock-t
 Wrysk 2026-12-08, bare rock: the stonecushion keeps to thin soil and does not root on fully bare rock ("A
 works"). If it stays too sparse, letting it root on rock next to soil is the next option. Idea for later, not
 planned: gravel and sand as kinds of ground between rock and soil.
+Wrysk 2026-12-08, spread: clumps. Founders are placed in small groups and most spread is by runners, so a world
+shows a few tight cushions on rock ledges, not lone plants dotted about. (Branch rock-trial: runners are half
+the spread today, a placeholder; founders are single.)
 
 ## Set aside by the balance thread (agent's own list, not Wrysk-parked)
 Loftstrider pair; bellwing boom (who eats them?); recruitment run; independent tests for the pyramid tool
