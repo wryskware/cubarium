@@ -1145,6 +1145,9 @@ pub(crate) fn swallow_cured(fauna: &mut crate::live::Cx<'_>, i: usize, food: Foo
     }
     if let (Some(f), Some(cadence)) = (founder, cadence) {
         l.swallowed_by_founder[f.index()] += t.organic;
+        if cured && food == Food::Foliage {
+            l.cured_leaf_eaten_by_founder[f.index()] += t.organic;
+        }
         // A bite covers its controller interval: the balance measures' eating ticks.
         l.eating_ticks_by_founder[f.index()] += cadence;
     }

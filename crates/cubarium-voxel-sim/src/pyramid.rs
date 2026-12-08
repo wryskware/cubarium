@@ -142,6 +142,113 @@ pub fn excess(count: f64, capacity: f64) -> Option<f64> {
     }
 }
 
+/// **THIRST-A: one adult body's daily water budget** (per world day), from its daily swallowed
+/// dry food ration and [`cubarium_voxel_fauna::wild_thirst::FoodWater`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdultWaterBudget {
+    /// Swallowed dry food ration per adult per world day, kg/day.
+    pub ration_kg_day: f64,
+    /// Adult water need per world day, m³/day (`FounderPhysiology::water_need_m3_per_day`).
+    pub need_m3_day: f64,
+    /// Adult water need per world day, L/day (`1000 × need_m3_day`).
+    pub need_l_day: f64,
+    /// Water carried in the daily dry ration on green food, L/day.
+    pub food_green_l_day: f64,
+    /// Water carried in the daily dry ration when foliage is cured turf, L/day.
+    pub food_cured_l_day: f64,
+    /// Free water an adult must drink per world day on green food, L/day.
+    pub drink_green_l_day: f64,
+    /// Free water an adult must drink per world day on cured turf, L/day.
+    pub drink_cured_l_day: f64,
+}
+
+impl AdultWaterBudget {
+    /// Whether this lineage has an active wild water need (`need_m3_day > 0`).
+    pub fn drinks(self) -> bool {
+        self.need_m3_day > 0.0
+    }
+    /// Free water an adult must drink per world day on green food, m³/day.
+    pub fn drink_green_m3_day(self) -> f64 {
+        self.drink_green_l_day / 1000.0
+    }
+    /// Free water an adult must drink per world day on cured turf, m³/day.
+    pub fn drink_cured_m3_day(self) -> f64 {
+        self.drink_cured_l_day / 1000.0
+    }
+}
+
+/// Daily water budget for an adult eating `ration_kg_day` dry kg of `food` per world day.
+pub fn adult_water_budget(
+    need_m3_day: f64,
+    ration_kg_day: f64,
+    food: cubarium_voxel_fauna::Food,
+    food_water: &cubarium_voxel_fauna::wild_thirst::FoodWater,
+) -> AdultWaterBudget {
+    adult_water_budget_diet(need_m3_day, &[(food, ration_kg_day)], food_water)
+}
+
+/// Daily water budget for an adult eating a mixed daily dry ration `(food, kg_per_day)`.
+pub fn adult_water_budget_diet(
+    need_m3_day: f64,
+    rations: &[(cubarium_voxel_fauna::Food, f64)],
+    food_water: &cubarium_voxel_fauna::wild_thirst::FoodWater,
+) -> AdultWaterBudget {
+    let need_m3_day = need_m3_day.max(0.0);
+    let need_l_day = need_m3_day * 1000.0;
+    let mut ration_kg_day = 0.0;
+    let mut food_green_l_day = 0.0;
+    let mut food_cured_l_day = 0.0;
+    for &(food, kg_day) in rations {
+        let kg = kg_day.max(0.0);
+        ration_kg_day += kg;
+        food_green_l_day += kg * food_water.l_per_kg(food, false).max(0.0);
+        food_cured_l_day += kg * food_water.l_per_kg(food, true).max(0.0);
+    }
+    AdultWaterBudget {
+        ration_kg_day,
+        need_m3_day,
+        need_l_day,
+        food_green_l_day,
+        food_cured_l_day,
+        drink_green_l_day: (need_l_day - food_green_l_day).max(0.0),
+        drink_cured_l_day: (need_l_day - food_cured_l_day).max(0.0),
+    }
+}
+
+/// An adult skewgaze's daily swallowed dry rations (`Food::Larva` and `Food::Fruit`, kg/day)
+/// from its yearly adult spend (bill cargo carried to chicks credits the chicks, not the parent).
+pub fn skewgaze_daily_rations(
+    config: &cubarium_voxel_fauna::FaunaConfig,
+    spend_kg_yr: f64,
+    year_days: f64,
+) -> [(cubarium_voxel_fauna::Food, f64); 2] {
+    use cubarium_voxel_fauna::{Food, Founder};
+    let ph = config.founder(Founder::Skewgaze);
+    let share = config.founding.arrival.skewgaze_rimling_share.clamp(0.0, 1.0);
+    let spend_day = if year_days > 0.0 { spend_kg_yr.max(0.0) / year_days } else { 0.0 };
+    [
+        (Food::Larva, swallowed_need(spend_day * share, 0.0, ph.yield_for(Food::Larva))),
+        (Food::Fruit, swallowed_need(spend_day * (1.0 - share), 0.0, ph.yield_for(Food::Fruit))),
+    ]
+}
+
+/// A population's drinking draw per world day, m³/day (`bodies × drink_l_per_body_day / 1000`),
+/// and its daily share of `lake_m3` (`draw_m3_day / lake_m3` when `lake_m3` is known and `> 0`).
+pub fn population_lake_draw(
+    bodies: f64,
+    drink_l_per_body_day: f64,
+    lake_m3: Option<f64>,
+) -> (f64, Option<f64>) {
+    let draw_m3_day = bodies.max(0.0) * drink_l_per_body_day.max(0.0) / 1000.0;
+    let share_per_day = lake_m3.filter(|&v| v > 0.0).map(|v| draw_m3_day / v);
+    (draw_m3_day, share_per_day)
+}
+
+/// Normalise a window delta by living body-days (`None` when `body_days <= 0`).
+pub fn per_body_day(delta: f64, body_days: f64) -> Option<f64> {
+    (body_days > 0.0).then(|| delta / body_days)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +324,87 @@ mod tests {
         assert_eq!(excess(20.0, 20.0), None);
         assert!(close(excess(30.0, 10.0).unwrap(), 3.0));
         assert!(excess(1.0, 0.0).unwrap().is_infinite());
+    }
+
+    /// Hand-work the frondgrazer's daily water budget directly from `Params`'s own config fields
+    /// (both defaults and a scaled config, never pinning any tuned default).
+    #[test]
+    fn frondgrazer_water_budget_by_hand_from_config() {
+        use cubarium_voxel_fauna::{BirthMode, Food, Founder};
+        let mut alt = crate::params::Params::defaults();
+        alt.fauna.founders[Founder::Browser.index()].water_need_m3_per_day *= 1.25;
+        alt.fauna.wild_thirst.food_water.leaf *= 0.9;
+        alt.fauna.wild_thirst.food_water.cured_leaf *= 1.4;
+        for p in [crate::params::Params::defaults(), alt] {
+            let clocks = p.world.ecology_clocks();
+            let year_s = clocks.bio_year_s;
+            let year_days = year_s / clocks.day_s;
+            let ph = p.fauna.founder(Founder::Browser);
+            let sc = &ph.core;
+            let r = sc.reproduction;
+            let awake = clocks.daylight;
+            let effort = 0.3;
+            let upkeep_s = sc.maintenance_per_s * sc.body_max * (awake + (1.0 - awake) * ph.sleep_upkeep);
+            let motor_s = ph.motor_respiration_per_s * sc.body_max * awake * effort;
+            let spend_yr = (upkeep_s + motor_s) * year_s;
+            let per_event = f64::from(r.young_per_birth.max(1));
+            let cycle_s = (if r.mode == BirthMode::Gestation { r.gestation_s } else { 0.0 })
+                + r.birth_interval_s
+                + r.surplus_hold_s;
+            let young_yr = if !r.breeds {
+                0.0
+            } else if r.litters_per_year > 0 {
+                f64::from(r.litters_per_year) * per_event
+            } else {
+                year_s / cycle_s * per_event
+            };
+            let young_cost_yr = young_yr * sc.birth_cost;
+            let ration_yr = (spend_yr + young_cost_yr) / ph.yield_for(Food::Foliage);
+            let ration_day = ration_yr / year_days;
+            let fw = &p.fauna.wild_thirst.food_water;
+            let want_need_m3 = ph.water_need_m3_per_day;
+            let want_need_l = want_need_m3 * 1000.0;
+            let want_green_l = ration_day * fw.leaf;
+            let want_cured_l = ration_day * fw.cured_leaf;
+            let want_drink_green_l = (want_need_l - want_green_l).max(0.0);
+            let want_drink_cured_l = (want_need_l - want_cured_l).max(0.0);
+
+            let got = adult_water_budget(ph.water_need_m3_per_day, ration_day, Food::Foliage, fw);
+            assert!(got.drinks());
+            assert!(close(got.ration_kg_day, ration_day));
+            assert!(close(got.need_m3_day, want_need_m3));
+            assert!(close(got.need_l_day, want_need_l));
+            assert!(close(got.food_green_l_day, want_green_l));
+            assert!(close(got.food_cured_l_day, want_cured_l));
+            assert!(close(got.drink_green_l_day, want_drink_green_l));
+            assert!(close(got.drink_cured_l_day, want_drink_cured_l));
+            assert!(close(got.drink_cured_m3_day(), want_drink_cured_l / 1000.0));
+            assert!(got.drink_cured_l_day > got.drink_green_l_day, "cured straw needs more drinking than green leaf");
+        }
+    }
+
+    #[test]
+    fn rimling_skewgaze_non_drinkers_and_lake_draw_by_hand() {
+        use cubarium_voxel_fauna::{Food, Founder};
+        let p = crate::params::Params::defaults();
+        let clocks = p.world.ecology_clocks();
+        let year_days = clocks.bio_year_s / clocks.day_s;
+        let fw = &p.fauna.wild_thirst.food_water;
+
+        let rl_ration = rimling_leaf_need(1.0, year_days, &p.fauna.founding.arrival) / year_days;
+        let rl = adult_water_budget(p.fauna.founder(Founder::Rimling).water_need_m3_per_day, rl_ration, Food::Foliage, fw);
+        assert!(!rl.drinks() && rl.drink_green_l_day == 0.0 && rl.drink_cured_l_day == 0.0);
+        assert!(rl.food_green_l_day > rl.food_cured_l_day && rl.food_cured_l_day > 0.0);
+
+        let sg_rations = skewgaze_daily_rations(&p.fauna, p.fauna.founding.arrival.skewgaze_spend_kg_yr, year_days);
+        let sg = adult_water_budget_diet(p.fauna.founder(Founder::Skewgaze).water_need_m3_per_day, &sg_rations, fw);
+        assert!(!sg.drinks() && sg.drink_green_l_day == 0.0 && sg.drink_cured_l_day == 0.0);
+        assert!(close(sg.food_green_l_day, sg.food_cured_l_day), "prey and fruit do not cure");
+
+        let (draw_m3, share) = population_lake_draw(20.0, 1.5, Some(300.0));
+        assert!(close(draw_m3, 0.03) && close(share.unwrap(), 0.0001));
+        assert_eq!(population_lake_draw(20.0, 1.5, None).1, None);
+        assert_eq!(per_body_day(0.015, 10.0), Some(0.0015));
+        assert_eq!(per_body_day(0.015, 0.0), None);
     }
 }

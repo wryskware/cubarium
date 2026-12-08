@@ -4035,6 +4035,11 @@ pub struct FaunaLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_founder_plant")]
     pub foliage_bites_by_founder_plant: [[u64; cubarium_voxel_flora::Species::COUNT]; Founder::COUNT],
+    /// **THIRST-A: cured leaf swallowed by lineage**, dry kg cumulative (post-spill leaf off a
+    /// cured stand or field cell, booked in `swallow_cured` whether wild thirst is on or off).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
+    pub cured_leaf_eaten_by_founder: [f64; Founder::COUNT],
     /// Local founder bites and the organic matter they actually **placed** into body
     /// and reserve or fuel, by lineage, indexed by [`Founder::index`].
     ///
