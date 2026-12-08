@@ -1270,6 +1270,10 @@ struct Controls {
     buildings: Option<crate::voxel::buildings::BuildingsConfig>,
     /// HDR-OUTPUT: display output format and HDR tone step (off by default).
     hdr: cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput,
+    /// FAR-LOOKS: optional override for `[render.meadow] cover_far_px`.
+    cover_far_px: Option<f32>,
+    /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows.
+    fine_sun: cubarium_voxel::registry::FineSun,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2229,11 +2233,18 @@ impl Shared {
         if cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
         }
+        look.fine_sun = match controls.fine_sun {
+            cubarium_voxel::registry::FineSun::March => cubarium_gpu::wgpu_backend::render_core::FineSun::March,
+            cubarium_voxel::registry::FineSun::Hardware => cubarium_gpu::wgpu_backend::render_core::FineSun::Hardware,
+        };
         if let Err(e) = cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
         if let Err(e) = cfg.render.apply_meadow(&mut look) {
             eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
+        }
+        if let Some(px) = controls.cover_far_px {
+            look.meadow.cover_far_px = px;
         }
         match cfg.render.rock_draw() {
             Ok(rock) => look.rock = rock,
@@ -3501,6 +3512,7 @@ impl Hosted {
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
         let hdr = cfg.light.hdr_output_config();
+        let fine_sun = cfg.light.fine_sun;
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -3513,7 +3525,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -4154,6 +4166,32 @@ impl Hosted {
             c.sun_shadows = choice;
             if let Some(free) = &mut c.free {
                 free.look.sun = free_cam::sun_path(choice);
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    /// FAR-LOOKS: set `[render.meadow] cover_far_px` live (`0` off: today's three levels).
+    pub fn set_cover_far_px(&self, px: f32) {
+        let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.cover_far_px = Some(px);
+            if let Some(free) = &mut c.free {
+                free.look.meadow.cover_far_px = px;
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    /// FAR-LOOKS: set `[light] fine_sun` live (`march` or `hardware`).
+    pub fn set_fine_sun(&self, choice: cubarium_voxel::registry::FineSun) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.fine_sun = choice;
+            if let Some(free) = &mut c.free {
+                free.look.fine_sun = match choice {
+                    cubarium_voxel::registry::FineSun::March => cubarium_gpu::wgpu_backend::render_core::FineSun::March,
+                    cubarium_voxel::registry::FineSun::Hardware => cubarium_gpu::wgpu_backend::render_core::FineSun::Hardware,
+                };
             }
         }
         self.shared.bell.ring();

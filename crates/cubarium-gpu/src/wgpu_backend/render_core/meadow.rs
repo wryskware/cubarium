@@ -21,6 +21,9 @@ pub struct MeadowLook {
     pub sheen_desaturate: f32,
     /// COVER-MERGE: the most sheen a lean past a unit-strength crest eases toward (0..1).
     pub sheen_ceiling: f32,
+    /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    pub cover_far_px: f32,
 }
 
 /// The meadow's wind clock wraps every this many seconds; every wave of the gust field makes
@@ -28,7 +31,14 @@ pub struct MeadowLook {
 pub const CLOCK_S: f64 = 4096.0;
 
 impl MeadowLook {
-    pub const DEFAULT: Self = Self { strength: [0.4, 1.0, 2.0], sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9 };
+    pub const DEFAULT: Self = Self {
+        strength: [0.4, 1.0, 2.0],
+        sheen: 0.8,
+        sheen_lift: 0.5,
+        sheen_desaturate: 0.3,
+        sheen_ceiling: 0.9,
+        cover_far_px: 0.0,
+    };
 
     /// Strength at a weather position (0 calm, 1 lake, 2 lively; `WeatherWater::position`),
     /// linear between anchors, so an eased, continuous position never pops.
@@ -65,12 +75,46 @@ pub fn weights(px: f32) -> [f32; 3] {
     [near, mid-near, 1.0-mid]
 }
 
+/// FAR-LOOKS: the lower end of the far ground-cover crossover as a share of `cover_far_px`
+/// (below `far_px * FAR_LO_RATIO` the half-voxel level has zero weight and is omitted).
+pub const FAR_LO_RATIO: f32 = 0.55;
+
+/// FAR-LOOKS: `[lo, hi]` pixels per world voxel over which ground-cover bricks blend from
+/// half-voxel tufts (`0.5`) into coarser one-voxel blocks (`1.0`). Zero when off.
+pub fn far_band(far_px: f32) -> [f32; 2] {
+    if far_px > 0.0 && far_px.is_finite() {
+        [far_px * FAR_LO_RATIO, far_px]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
 /// A brick may straddle a whole crossover. A level is omitted only when
 /// every root in its bounding sphere has zero height at that level.
 pub fn visible(cell: f32, min_px: f32, max_px: f32) -> bool {
-    if cell < 0.25 { max_px > BANDS[2] }
-    else if cell < 0.5 { max_px > BANDS[0] && min_px < BANDS[3] }
-    else { min_px < BANDS[1] }
+    visible_with_far(cell, min_px, max_px, 0.0)
+}
+
+/// [`visible`] with FAR-LOOKS' optional fourth, one-voxel level (`far_px > 0`).
+/// When `far_px <= 0`, levels with `cell >= 1.0` are omitted and the three base levels
+/// behave identically to today.
+pub fn visible_with_far(cell: f32, min_px: f32, max_px: f32, far_px: f32) -> bool {
+    if cell < 0.25 {
+        max_px > BANDS[2]
+    } else if cell < 0.5 {
+        max_px > BANDS[0] && min_px < BANDS[3]
+    } else if far_px > 0.0 && far_px.is_finite() {
+        let [far_lo, far_hi] = far_band(far_px);
+        if cell < 1.0 {
+            min_px < BANDS[1] && max_px > far_lo
+        } else {
+            min_px < BANDS[1].min(far_hi)
+        }
+    } else if cell < 1.0 {
+        min_px < BANDS[1]
+    } else {
+        false
+    }
 }
 
 /// LOOK-MOSS: sixteen paint samples for one support, x fastest, at quarter-voxel centres
@@ -547,6 +591,29 @@ mod tests {
                 if w[i] > 0.0 { assert!(visible(size, px, px)); }
             }
         }
+    }
+
+    #[test]
+    fn visible_with_far_switches_past_the_threshold_and_keeps_off_unchanged() {
+        for px in [0.5f32, 1.5, 2.5, 3.0, 4.5, 6.5, 12.0, 20.0, 30.0] {
+            for cell in [0.125f32, 0.25, 0.5] {
+                assert_eq!(visible_with_far(cell, px, px, 0.0), visible(cell, px, px), "off at px {px} cell {cell}");
+            }
+            assert!(!visible_with_far(1.0, px, px, 0.0), "off omits 1-voxel level at px {px}");
+        }
+        let far_px = 4.5;
+        let [far_lo, far_hi] = far_band(far_px);
+        assert!(far_lo > 0.0 && far_lo < far_hi);
+        // Far past the crossover: half-voxel dropped, one-voxel drawn.
+        assert!(!visible_with_far(0.5, far_lo - 0.5, far_lo - 0.1, far_px));
+        assert!(visible_with_far(1.0, far_lo - 0.5, far_lo - 0.1, far_px));
+        // Inside the crossover: both drawn so they cross-fade.
+        let mid = 0.5 * (far_lo + far_hi);
+        assert!(visible_with_far(0.5, mid, mid, far_px));
+        assert!(visible_with_far(1.0, mid, mid, far_px));
+        // Nearer than the crossover: one-voxel dropped, half-voxel kept below BANDS[1].
+        assert!(visible_with_far(0.5, far_hi + 0.5, far_hi + 0.5, far_px));
+        assert!(!visible_with_far(1.0, far_hi + 0.5, far_hi + 0.5, far_px));
     }
 
     #[test]

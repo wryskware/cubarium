@@ -10863,6 +10863,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
+| `light.fine_sun` | "march" | mode (march, hardware) | (-inf, inf) | free camera: how fine models and animals test direct sun under traced shadows (march: software march, hardware: terrain hardware ray query) |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 
@@ -10891,6 +10892,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `render.meadow.cover_far_px` | 0.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
 | `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
 | `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
 | `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |
