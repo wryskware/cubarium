@@ -499,6 +499,7 @@ impl MeadowGrid {
                 self.rows.push(r);
             }
             self.made += instances.len() as u64;
+            dirty.instances.clear();
         } else {
             let mut redo = std::mem::take(&mut dirty.instances);
             if !dirty.models.is_empty() {
@@ -1560,6 +1561,12 @@ impl FinePass {
     #[cfg(test)]
     pub(super) fn entry_bytes(&self) -> &[u8] {
         bytemuck::cast_slice(&self.entry_buf)
+    }
+
+    /// MOVE-TESTS: the device's entries buffer (a test reads back what the device holds).
+    #[cfg(test)]
+    pub(super) fn entries_on_device(&self) -> &wgpu::Buffer {
+        &self.entries
     }
 
     /// FINE-MOVE: the presenter's helpers a frame's cover walk runs on (`None`: the calling
@@ -2736,6 +2743,11 @@ impl FinePass {
 #[cfg(test)]
 #[path = "fine_order_indep.rs"]
 mod order_indep;
+
+/// MOVE-TESTS: the kept rows and the partial upload against their laws (no device).
+#[cfg(test)]
+#[path = "fine_move_indep.rs"]
+mod move_indep;
 
 #[cfg(test)]
 mod tests {

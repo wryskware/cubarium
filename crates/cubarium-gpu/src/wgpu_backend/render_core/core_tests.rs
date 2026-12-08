@@ -2181,6 +2181,8 @@ mod fine_prep;
 mod fine_move;
 // FINE-TESTS: an independent pass over the fine pass's kept frames.
 mod fine_prep_indep;
+// MOVE-TESTS: an independent pass over the kept cover rows, the helpers, the cap and the upload.
+mod fine_move_indep;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
