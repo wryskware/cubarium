@@ -80,11 +80,27 @@ pub(super) struct Cover {
     lo: [f32; 2],
     hi: [f32; 2],
     full: bool,
+    /// PRES-PROF: a layer's cover ([`Cover::layer`]) turns full once its rect passes [`CAP`].
+    layer: bool,
 }
 
 impl Cover {
     pub(super) fn new(size: (u32, u32)) -> Self {
-        Self { size, lo: [f32::INFINITY; 2], hi: [f32::NEG_INFINITY; 2], full: false }
+        Self { size, lo: [f32::INFINITY; 2], hi: [f32::NEG_INFINITY; 2], full: false, layer: false }
+    }
+
+    /// PRES-PROF: **an animal layer's cover**, read only by [`Plan::step`]: a rect over [`CAP`]
+    /// of the screen takes the full-screen layer at origin 0 there, exactly as the whole
+    /// screen does, and the union only grows; so once it passes the cap it is the whole
+    /// screen, and the boxes after it (thousands of fine models' spheres a frame, each eight
+    /// corners projected) are not projected.
+    pub(super) fn layer(size: (u32, u32)) -> Self {
+        Self { layer: true, ..Self::new(size) }
+    }
+
+    /// Whether more boxes can change [`Cover::need`] no more.
+    pub(super) fn is_full(&self) -> bool {
+        self.full
     }
 
     /// Cover the whole screen.
@@ -150,6 +166,10 @@ impl Cover {
             }
             self.lo = [self.lo[0].min(x), self.lo[1].min(y)];
             self.hi = [self.hi[0].max(x), self.hi[1].max(y)];
+        }
+        if self.layer && let Need::Rect([x0, y0, x1, y1]) = self.need() {
+            let area = f64::from(x1 - x0) * f64::from(y1 - y0);
+            self.full = area > f64::from(CAP) * f64::from(self.size.0) * f64::from(self.size.1);
         }
     }
 
@@ -433,6 +453,35 @@ mod tests {
         assert_eq!(cover.need(), Need::None, "beside the eye");
         cover.sphere(&view, view.eye, 1.0);
         assert_eq!(cover.need(), Need::Full, "on the eye");
+    }
+
+    /// PRES-PROF: a layer's cover gives the plan what the plain cover gives it, a small union
+    /// and one past the cap alike; past the cap it reads full and takes no more boxes.
+    #[test]
+    fn a_layer_cover_plans_as_the_plain_cover_and_stops_past_the_cap() {
+        // Straight down, 18 px a voxel: a sphere of radius r covers about 36 r px a side.
+        let focus = [50.0, 0.0, 50.0];
+        let view = CoreCamera::orthographic(focus, 0.0, 90.0, 20.0).view(SCREEN);
+        let plan_of = |spheres: &[([f32; 3], f32)], layer: bool| {
+            let mut cover = if layer { Cover::layer(SCREEN) } else { Cover::new(SCREEN) };
+            for &(c, r) in spheres {
+                cover.sphere(&view, c, r);
+            }
+            let mut plan = Plan::new();
+            (cover.is_full(), plan.step(SCREEN, cover.need()), plan.alloc)
+        };
+        let small = [(focus, 1.0), ([focus[0] + 2.0, 0.0, focus[2]], 1.0)];
+        let (full, ..) = plan_of(&small, true);
+        assert!(!full, "a union under the cap stays a rect");
+        assert_eq!(plan_of(&small, true), plan_of(&small, false));
+        // Two spheres spanning most of the screen's width, then one past its edge.
+        let wide = [([focus[0] - 12.0, 0.0, focus[2]], 4.0), ([focus[0] + 12.0, 0.0, focus[2]], 4.0)];
+        let (full, made, alloc) = plan_of(&wide, true);
+        assert!(full, "past the cap the layer's cover is the whole screen");
+        let (plain_full, plain_made, plain_alloc) = plan_of(&wide, false);
+        assert!(!plain_full);
+        assert_eq!((made, alloc), (plain_made, plain_alloc), "the plan is the same");
+        assert_eq!(alloc, SCREEN);
     }
 
     /// A rotation does not stretch; a scale by 2 stretches by at most 2 (and at least).
