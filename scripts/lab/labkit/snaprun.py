@@ -20,8 +20,8 @@ target/ is a new subvolume (a plain directory off btrfs) and the profile is copi
 once per tree under the tree's lock, into a temporary name renamed into place (seed()). labd's janitor
 deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
 under /tmp (tmpfs).
-With --target-dir (a remote host's one shared target) the job holds that target from before cargo
-to the end of its command, and the tree's mtimes are set against it first (present_tree, "the
+With --target-dir (a remote host's shared target) the job holds that target, or the host's next one
+while it is held (shared_targets), from before cargo to the end of its command, and the tree's mtimes are set against it first (present_tree, "the
 host's shared target" below): never another tree's units.
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
 Jobs that read source trees after building must wrap their entire command with --lease-tree
@@ -380,6 +380,10 @@ def link_target(tree, target_dir):
     shared = Path(target_dir).expanduser().resolve()
     shared.mkdir(parents=True, exist_ok=True)
     link = tree / "target"
+    # A tree's earlier job may have held another of the host's shared targets: point the link at
+    # the one this job holds.
+    if link.is_symlink() and Path(os.readlink(link)) != shared:
+        link.unlink()
     if not link.exists() and not link.is_symlink():
         link.symlink_to(shared)
     return f"linked {link} -> {shared}"
@@ -397,7 +401,9 @@ def link_target(tree, target_dir):
 #   <target>/.labd-hold.lock     held exclusively from present_tree through the end of the job's
 #                                command (and inherited by it), so one tree at a time builds and
 #                                runs out of the target: nextest runs each test as a new process
-#                                of a binary another tree's build would replace
+#                                of a binary another tree's build would replace. A host has
+#                                LABD_SHARED_TARGETS of them (target, target-2, ...; default 2), each
+#                                with its own record below; a job takes the first one free
 #   <target>/.labd-holder.json   who holds it (for the waiting job's log)
 #   <target>/.labd-sources.json  the tree last presented to cargo here: {path: [sha1, mtime_ns]}
 #
@@ -457,23 +463,48 @@ def present_tree(target, tree):
     return kept, stamped
 
 
-def hold_target(target, tree, log):
-    """Hold the shared target exclusively for `tree` (blocking while another job holds it) and present
-    the tree to it. Returns (the open lock file: closing every copy releases it, a note)."""
-    target = Path(target)
-    target.mkdir(parents=True, exist_ok=True)
-    stream = open(target / HOLD_LOCK, "a")
+def shared_targets(base):
+    """The host's shared targets, in the order a job tries them: `base`, then `base`-2 ... -N
+    (N = LABD_SHARED_TARGETS, default 2). A job holds one for its whole command, a long run included
+    (1208-061244-rs-verify-game512-30d held eidolon's only one for ~5 h, and every other job there
+    waited), so a second one lets other jobs build and run meanwhile."""
+    base = Path(base)
     try:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        try:
-            holder = json.loads((target / HOLDER).read_text())
-        except (OSError, ValueError):
-            holder = {}
-        log.write(f"waiting for the shared target {target}: held by {holder.get('tree', '?')} "
-                  f"(pid {holder.get('pid', '?')}); one tree builds and runs there at a time\n")
-        log.flush()
-        fcntl.flock(stream, fcntl.LOCK_EX)
+        count = max(1, int(os.environ.get("LABD_SHARED_TARGETS", "2")))
+    except ValueError:
+        count = 2
+    return [base] + [base.with_name(f"{base.name}-{k}") for k in range(2, count + 1)]
+
+
+def hold_target(target, tree, log, poll_s=5.0):
+    """Hold one of the host's shared targets (shared_targets(target): the first free one; while all
+    are held, wait for any) exclusively for `tree`, and present the tree to it. Returns (the open
+    lock file: closing every copy releases it, a note, the target held)."""
+    targets = shared_targets(target)
+    stream, waited = None, False
+    while stream is None:
+        for candidate in targets:
+            candidate.mkdir(parents=True, exist_ok=True)
+            attempt = open(candidate / HOLD_LOCK, "a")
+            try:
+                fcntl.flock(attempt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                attempt.close()
+                continue
+            stream, target = attempt, candidate
+            break
+        if stream is None:
+            if not waited:
+                for candidate in targets:
+                    try:
+                        holder = json.loads((candidate / HOLDER).read_text())
+                    except (OSError, ValueError):
+                        holder = {}
+                    log.write(f"waiting for a shared target: {candidate} held by {holder.get('tree', '?')} "
+                              f"(pid {holder.get('pid', '?')}); one tree builds and runs in each at a time\n")
+                log.flush()
+                waited = True
+            time.sleep(poll_s)
     try:
         (target / HOLDER).write_text(json.dumps(dict(tree=str(tree), pid=os.getpid(), since=time.time())) + "\n")
         started = time.monotonic()
@@ -481,8 +512,8 @@ def hold_target(target, tree, log):
     except BaseException:
         stream.close()
         raise
-    return stream, (f"held; mtimes: {kept} files as last presented, {stamped} stamped now "
-                    f"in {time.monotonic() - started:.1f}s")
+    return stream, (f"{target} held; mtimes: {kept} files as last presented, {stamped} stamped now "
+                    f"in {time.monotonic() - started:.1f}s"), target
 
 
 def delete_tree_target(path):
@@ -900,7 +931,14 @@ def main():
     tree = trees / args.commit[:16]
     with tree_lock(trees, args.commit[:16]), ExitStack() as held:
         snapshot(args, tree)
-        hold = None
+        hold, note = None, ""
+        if args.target_dir:
+            # One tree at a time in each shared target, with its mtimes set against it ("the host's
+            # shared target" above); the command inherits the hold, as a slot's command its lease.
+            # The target held is the one cargo, the link and the collection below use.
+            hold, note, held_target = hold_target(Path(args.target_dir).expanduser().resolve(), tree, log)
+            held.callback(hold.close)
+            args.target_dir = str(held_target)
         if args.link_target and args.target_dir:
             seeded = link_target(tree, args.target_dir)
         elif args.target_dir:
@@ -913,10 +951,6 @@ def main():
         else:
             seeded = seed(args, tree, log)
         if args.target_dir:
-            # One tree at a time in the shared target, with its mtimes set against it ("the host's
-            # shared target" above); the command inherits the hold, as a slot's command its lease.
-            hold, note = hold_target(Path(args.target_dir).expanduser().resolve(), tree, log)
-            held.callback(hold.close)
             seeded += f"; shared target {note}"
         log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
         log.flush()

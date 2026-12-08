@@ -240,8 +240,10 @@ class UnreadableRecord(Scratch):
 
 class OneJobAtATime(Scratch):
     def start(self, argv):
+        # One shared target, as the host had when this was written: with more (snaprun.shared_targets),
+        # a second job takes the next one free and only waits when all are held.
         job = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                               start_new_session=True)
+                               start_new_session=True, env=os.environ | {"LABD_SHARED_TARGETS": "1"})
         self.addCleanup(self.reap, job)
         return job
 

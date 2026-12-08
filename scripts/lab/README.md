@@ -447,6 +447,11 @@ a 251 GB target and 65 GB of artifacts.
   other file now (`target/.labd-sources.json`; snaprun `present_tree`). A warm job rebuilds only the
   crates that differ from the tree before it; jobs of different commits on one host's target run one
   after another (the waiting one logs who holds it). Tests: `tests/test_shared_target.py`.
+  A host has two shared targets (`target`, `target-2`; `LABD_SHARED_TARGETS` in snaprun's environment
+  sets the count): a job takes the first one free and waits only while all are held, so one long run
+  no longer stops every other job there (a 30-day run held eidolon's only one ~5 h on 12-08 and a job
+  spent its whole timeout waiting). Each keeps its own record; remote_prune trims both, oldest units
+  first.
 - Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
   source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
   oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree

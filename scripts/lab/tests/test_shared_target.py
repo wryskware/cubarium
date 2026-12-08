@@ -132,17 +132,20 @@ def read_until(stream, needle, timeout_s):
 
 
 def test_a_job_waits_for_the_target_and_its_command_holds_it(scratch):
-    """While another job holds the shared target, a job of another tree neither touches its tree's
-    mtimes nor runs; once it runs, its command holds the target (a test process outliving snaprun
-    keeps other trees out)."""
+    """While other jobs hold every shared target of the host, a job of another tree neither touches
+    its tree's mtimes nor runs; once it runs, its command holds the target (a test process outliving
+    snaprun keeps other trees out)."""
     repo = scratch / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
     sha, tar = commit(repo, {"lib.rs": "one"}, "2026-01-01T00:00:00")
     target = scratch / "target"
-    target.mkdir()
-    holder = open(target / snaprun.HOLD_LOCK, "a")
-    fcntl.flock(holder, fcntl.LOCK_EX)
+    holders = []
+    for each in snaprun.shared_targets(target):
+        each.mkdir()
+        holders.append(open(each / snaprun.HOLD_LOCK, "a"))
+        fcntl.flock(holders[-1], fcntl.LOCK_EX)
+    assert len(holders) == 2, "the default is two shared targets a host"
     probe = ("import fcntl, sys\n"
              f"s = open({str(target / snaprun.HOLD_LOCK)!r}, 'a')\n"
              "try:\n    fcntl.flock(s, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n"
@@ -152,18 +155,60 @@ def test_a_job_waits_for_the_target_and_its_command_holds_it(scratch):
                             "--target-dir", str(target), "--", sys.executable, "-c", probe],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
-        said = read_until(job.stderr, "waiting for the shared target", 60)
-        assert "waiting for the shared target" in said, said
+        said = read_until(job.stderr, "waiting for a shared target", 60)
+        assert "waiting for a shared target" in said, said
         assert job.poll() is None
         tree = scratch / "trees" / sha[:16]
         assert (tree / "lib.rs").stat().st_mtime < time.time() - 86400   # untouched while waiting
-        assert not (target / snaprun.SOURCES).exists()
+        assert not any((each / snaprun.SOURCES).exists() for each in snaprun.shared_targets(target))
     finally:
-        holder.close()
+        for holder in holders:   # both free at once: the job takes the first, `target`
+            holder.close()
     stdout, stderr = job.communicate(timeout=60)
     assert job.returncode == 0, stderr
     assert stdout.strip() == "held by the job"
     assert (tree / "lib.rs").stat().st_mtime > time.time() - 600            # presented once it held
+
+
+def test_a_job_takes_the_next_shared_target_while_the_first_is_held(scratch):
+    """A long job holding the host's first shared target does not stop another tree's job: it takes
+    the second at once, its command holds that one, its tree's target link points at it, and only
+    that target records the tree."""
+    repo = scratch / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha, tar = commit(repo, {"lib.rs": "one"}, "2026-01-01T00:00:00")
+    target = scratch / "target"
+    first, second = snaprun.shared_targets(target)
+    first.mkdir()
+    holder = open(first / snaprun.HOLD_LOCK, "a")
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    probe = ("import fcntl, os\n"
+             f"s = open({str(second / snaprun.HOLD_LOCK)!r}, 'a')\n"
+             "try:\n    fcntl.flock(s, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n"
+             "    print('held by the job', os.environ['CARGO_TARGET_DIR'])\nelse:\n    print('NOT HELD')\n")
+    try:
+        done = subprocess.run([sys.executable, str(SNAPRUN), "--commit", sha, "--trees", str(scratch / "trees"),
+                               "--source-tar", str(tar), "--profile", "debug", "--out", str(scratch / "out"),
+                               "--target-dir", str(target), "--link-target", "--", sys.executable, "-c", probe],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    finally:
+        holder.close()
+    assert done.returncode == 0, done.stderr
+    assert "waiting" not in done.stderr, done.stderr
+    assert done.stdout.split() == ["held", "by", "the", "job", str(second.resolve())]
+    tree = scratch / "trees" / sha[:16]
+    assert (tree / "target").resolve() == second.resolve()
+    assert (second / snaprun.SOURCES).exists() and not (first / snaprun.SOURCES).exists()
+
+
+def test_a_tree_link_follows_the_target_its_job_holds(scratch):
+    """A tree whose earlier job linked target/ to another shared target is re-linked to this one."""
+    tree, first, second = scratch / "tree", scratch / "target", scratch / "target-2"
+    tree.mkdir()
+    snaprun.link_target(tree, first)
+    snaprun.link_target(tree, second)
+    assert (tree / "target").resolve() == second.resolve()
 
 
 # ----------------------------------------------------------------- the real thing, with cargo

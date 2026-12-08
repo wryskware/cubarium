@@ -233,7 +233,11 @@ def prune(request, now=None):
                 report["deleted_artifacts"].append(name)
                 excess, room, report["freed"] = excess - size, room - size, report["freed"] + size
         if excess > 0 and request.get("allow_target"):
-            for _, size, paths, _label in target_units(root / "target"):
+            # Every shared target the host has (snaprun.shared_targets: target, target-2, ...), oldest
+            # units first across them all.
+            shared = [root / "target"] + sorted(p for p in root.glob("target-*") if p.name[7:].isdigit())
+            for _, size, paths, _label in sorted((u for t in shared for u in target_units(t)),
+                                                 key=lambda unit: unit[0]):
                 if excess <= 0 or room <= 0:
                     break
                 for path in paths:
