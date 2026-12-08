@@ -2190,3 +2190,6 @@ mod shadow_off_audit;
 
 // NIGHT-LIGHT-TESTS: the night's sky light on the drawn picture, checked independently.
 mod night_light_independent;
+
+// FINE-PLANTS-TESTS: the plant slots give their room back on the device, checked independently.
+mod fine_plants_indep;

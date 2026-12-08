@@ -1494,6 +1494,10 @@ pub fn empty_model(slot: usize) -> Model {
 }
 
 #[cfg(test)]
+#[path = "fine_plants_indep_tests.rs"]
+mod indep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
