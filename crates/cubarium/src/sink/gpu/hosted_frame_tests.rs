@@ -49,6 +49,10 @@ mod count;
 #[path = "hosted_taa_independent_tests.rs"]
 mod taa_independent;
 
+/// VIEW-DISTANCE-TESTS: the free camera's draw distance in metres on the drawn world's voxels.
+#[path = "hosted_view_distance_indep_tests.rs"]
+mod view_distance_indep;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }

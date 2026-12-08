@@ -4,7 +4,7 @@ use cubarium_voxel::{Command as WorldCommand, Config, Material, World};
 use cubarium_voxel_fauna::{
     Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores,
     colony::{self, ColonyEvent, ColonyStart},
-    larva::{Cohort, LarvaHost},
+    larva::{Cohort, Larva, LarvaHost},
 };
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Species as Plant};
 
@@ -260,7 +260,10 @@ pub(super) fn ground_fixture() -> (World, Flora, Fauna) {
     ));
     let stand = f.view().stands[0].clone();
     let host = LarvaHost::Stand(stand.id);
-    let mut a = Fauna::new(FaunaConfig::default());
+    // The fixture gives the bellwing its larvae itself: no lineage lays them by default.
+    let mut config = FaunaConfig::default();
+    config.founders[Founder::Bellwing.index()].larva = Some(Larva::BELLWING);
+    let mut a = Fauna::new(config);
     a.introduce_colony(
         &w,
         &f,
