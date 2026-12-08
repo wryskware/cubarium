@@ -6,6 +6,28 @@ use std::collections::{BTreeSet, HashSet};
 /// The atlas's row width in words (`world.wgsl`'s `lightWord` reads it as a constant).
 pub const ATLAS_WIDTH: u32 = 4096;
 
+/// The bricks holding a canopy-dependent mark to resolve again, added to `pages` (sorted and
+/// deduplicated when any were added): every one when the light changed, else those in a
+/// changed brick column (`columns` sorted; brick b's column is x + bw z, `grid` = (bw, bh)).
+/// PRES-PROF: a few changed columns look up their own bricks rather than every marked brick
+/// in the world being tested against them each frame.
+fn canopy_pages(marks: &HashMap<u32, HashSet<u32>>, columns: &[u32], (bw, bh): (u32, u32), light_changed: bool, pages: &mut Vec<u32>) {
+    if !light_changed && columns.is_empty() {
+        return;
+    }
+    if !light_changed && columns.len() * bh as usize <= marks.len() {
+        for &c in columns {
+            let (x, z) = (c % bw, c / bw);
+            pages.extend((0..bh).map(|y| (z * bh + y) * bw + x).filter(|b| marks.contains_key(b)));
+        }
+    } else {
+        pages.extend(marks.keys().copied().filter(|b|
+            light_changed || columns.binary_search(&(b % bw + bw * (b / (bw * bh)))).is_ok()));
+    }
+    pages.sort_unstable();
+    pages.dedup();
+}
+
 pub struct PlantOccupancy {
     dims: (u32, u32, u32),
     atlas: wgpu::Texture,
@@ -68,12 +90,7 @@ impl PlantOccupancy {
         let (bw,bh) = (w.div_ceil(8),h.div_ceil(8));
         let mut pages = self.published.clone();
         let light_changed = self.last_lit.replace(lit) != Some(lit);
-        if light_changed || !columns.is_empty() {
-            pages.extend(self.canopy_marks.keys().copied().filter(|b|
-                light_changed || columns.binary_search(&(b % bw + bw * (b / (bw * bh)))).is_ok()));
-            pages.sort_unstable();
-            pages.dedup();
-        }
+        canopy_pages(&self.canopy_marks, columns, (bw, bh), light_changed, &mut pages);
         self.resolve.record(gpu, encoder, world, terrain, &self.view, canopy, lit, whole,
             &pages, hierarchy, upload)
     }
@@ -179,5 +196,38 @@ impl PlantOccupancy {
         }
         if let Some(m) = meter { m.finish(gpu, encoder, count); }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod pres_prof_tests {
+    use super::*;
+
+    /// PRES-PROF: looking the changed columns' bricks up finds the pages the whole scan finds.
+    #[test]
+    fn changed_columns_find_the_same_marked_bricks_as_the_whole_scan() {
+        let (bw, bh, bd) = (8u32, 4u32, 6u32);
+        let mut marks: HashMap<u32, HashSet<u32>> = HashMap::default();
+        for b in (0..bw * bh * bd).filter(|b| b % 3 == 0 || b % 7 == 1) {
+            marks.entry(b).or_default().insert(b * 10);
+        }
+        let column = |b: u32| b % bw + bw * (b / (bw * bh));
+        let whole = |columns: &[u32]| {
+            let mut v: Vec<u32> = marks.keys().copied().filter(|b| columns.contains(&column(*b))).collect();
+            v.sort_unstable();
+            v
+        };
+        for columns in [vec![0u32], vec![3, 9, 17, 40], vec![5, 6, 7]] {
+            let mut pages = Vec::new();
+            canopy_pages(&marks, &columns, (bw, bh), false, &mut pages);
+            assert!(columns.len() * bh as usize <= marks.len(), "the lookup path is taken");
+            assert_eq!(pages, whole(&columns), "columns {columns:?}");
+        }
+        let mut all = Vec::new();
+        canopy_pages(&marks, &[], (bw, bh), true, &mut all);
+        assert_eq!(all.len(), marks.len(), "a light change resolves every marked brick");
+        let mut none = vec![2];
+        canopy_pages(&marks, &[], (bw, bh), false, &mut none);
+        assert_eq!(none, vec![2], "nothing changed: nothing added");
     }
 }

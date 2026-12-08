@@ -923,6 +923,9 @@ pub struct RenderCore {
     /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps, microseconds
     /// from its start (0: not reached), whether or not the GPU stamps.
     record_cpu_us: [u32; STAMPS as usize],
+    /// PRES-PROF: the last record's CPU microseconds planning the animal layers
+    /// ([`life::Life::plan_figures`]: their screen rects, fine models' spheres included).
+    figure_plan_us: u32,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// HORIZON: last frame's bend, in this frame's coordinates (the motion's).
@@ -1949,6 +1952,7 @@ impl RenderCore {
             head_read,
             timing: super::timing::Timing::default(),
             record_cpu_us: [0; STAMPS as usize],
+            figure_plan_us: 0,
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
             prev_bend: None,
@@ -3013,6 +3017,11 @@ impl RenderCore {
         self.record_cpu_us
     }
 
+    /// PRES-PROF: the last record's CPU microseconds planning the animal layers.
+    pub fn figure_plan_us(&self) -> u32 {
+        self.figure_plan_us
+    }
+
     /// LIVE-WARM-2: the fine pass's CPU wall of its last frame (`None` without a fine pass).
     pub fn fine_cpu(&self) -> Option<FineCpu> {
         self.fine.as_ref().map(|f| f.cpu)
@@ -3700,7 +3709,9 @@ impl RenderCore {
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
+        let plan_at = std::time::Instant::now();
         let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
+        self.figure_plan_us = plan_at.elapsed().as_micros() as u32;
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
