@@ -45,7 +45,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   soil and grows with the food in its reach; drying hurts it, not light. The caps are a small share of the body, and
   they can pop up at night, fast, the way real fungi fruit after a wet spell. Behind it, a red dwarf's light is
   shifted far to the red, which probably changes how much light fungi can tolerate, so they may need dampness more
-  than shade. The test that started this: `runs/rot-eco-2026-10-26/why/report.md`.
+  than shade, or some kinds of fungi may not need shade. The test that started this: `runs/rot-eco-2026-10-26/why/report.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
   should be edible by colonists too, Wrysk thinks.
@@ -101,10 +101,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   options, so the cheaper, already-built ones stand
   (`art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`).
 - **The new grass and moss are on by default** in the game (`render.meadow.cover_looks`).
-- **No seed marks on ground cover.** Wrysk does not like the little markers all over the map. Seed marks need real
-  art, which can wait (`art/gen/runs/cover-look-2026-12-02/grass2-seed-marks.png`). Wrysk's later ruling at the
-  first play with the new cover is that seed marks go altogether (see the pointer at the end).
-- **Grass: the dense family.** What matters in it is the colour variation: a blanket of single-colour voxels with no
+- **No seed marks.** Wrysk did not like the little markers all over the map
+  (`art/gen/runs/cover-look-2026-12-02/grass2-seed-marks.png`), and at the first play with the new cover, with seed
+  marks all over the walls, ruled that they go altogether ("get rid of seeds").
+- **Grass: the dense family**, Wrysk thinks. What matters in it is the colour variation: a blanket of single-colour voxels with no
   texture was not a good look, and these read more as meadows. AG-4's sickle blades with AG-5's clumping work best,
   though Wrysk is not attached to the shape. The colour patches need more octaves or noise, Wrysk thinks. Wrysk does
   not like grazed grass leaving a flat green cover over the ground (AG-4's did): that is textureless again, and it
@@ -112,13 +112,18 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   the Kingdom, a cel-shaded, painterly look with many solids, and still room for animation and plenty of texture.
   There is reference art for springturf, though it is not voxel art and may not translate. Pictures:
   `art/gen/runs/cover-look-2026-12-02/pick/`.
+- **A new grass and moss look goes with the carpet** (a leaning, "probably"): more texture and finer close-up
+  models, working more like the latticevine. No look is chosen; pictures first. The carpet itself:
+  `design/sim-speed.md`, "Plant and water stepping".
+- **Litter at real density.** Litter's height comes from a real bulk density (a knob); 125 mm cubes will not read
+  as litter, so drawing piles waits for litter artwork, drawn with levels of detail.
 - **Grass at a distance.** At round 3 Wrysk found the far level of detail not good: up close it looked fine, but
   zoomed out it was flat paint on the surface with no 3D texture (`art/gen/runs/cover-look-2026-12-03/`).
 - **Velvetpad moss: AM-4.** An uneven, blobby hummock mat, "like moss when a forrest floor is entirely covered in a
   moss", at full cover; Wrysk is not sure it needs to be thinner, so it keeps its full cover. An evenly dense
   version lost that unevenness. Grazed, it should keep the same shape. Blue speckles run through it, after the spore
   capsules of real moss (reference: the red-capsule moss photo, File:RedMoss.jpg, on Wikipedia's Moss page); they
-  need not stand on stalks: one voxel above the base, in blue, is enough. Pictures:
+  need not stand on stalks: maybe just one voxel above the base, in blue. Pictures:
   `art/gen/runs/cover-look-2026-12-02/pick/moss-velvetpad-*.png`,
   `art/gen/runs/cover-look-2026-12-03/am4-close.png`.
 - **Stonecushion: an alien succulent, SC-4 at twice the size.** Stonecushion was always meant to be a succulent. The
@@ -136,26 +141,25 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 - **Real motion.** The grass's small cubes move relative to each other, smoothly, not snapped to small-cube steps
   and not a sub-pixel shimmer: a few pixels of movement reads as none. Wrysk does not want a lot of resources put
   into it. The earlier films that showed the problem: `art/gen/runs/cover-look-2026-12-03/ag8-*-scale-*`.
-- **The wind follows the weather.** The strengths shown (0.4, 1 and 2 for calm, breezy and lively) are fine. The
+- **The wind follows the weather.** The ranges shown were fine, and AG-11's 0.4, 1 and 2 for calm, breezy and lively
+  looked really good. The
   gusts drift in layers, so the motion is not uniform; uniform motion looks less like wind than a hallucination.
 - **The sheen.** Each blade lightens by how far it bends, in its own colour, so the light sheen seen in Zelda falls
   out of the motion; it should definitely not be one uniform colour. Medium or strong, possibly set by the wind's
-  strength; in middling weather Wrysk would probably take the highest gain shown (0.8). The AG-11 films "look really
-  good".
+  strength; in middling weather Wrysk would probably take the highest gain shown (0.8).
 - **Paused, the wind stops.** The grass holds its pose and carries on from it when the world resumes, with no jump
   after edits made while paused. While running, its pace is real time at every game speed.
 
 ## Pointers to direction that lives elsewhere
 
-- The seed-marks ruling and the other faults of the first play with the new ground cover (moss changing level of
+- The other faults of the first play with the new ground cover (moss changing level of
   detail at a hard border, grass and vines not drawn from some angles, plant changes with no easing):
   `design/renderer-look.md`, "Faults Wrysk named on the first play with the new ground cover".
 - Exposed rock for the stonecushion (the crests-and-ledges trial, and the toned-down pale cap with some grain for
   bare rock, strata only if it stops being uniform stripes): `design/direction.md`, "Stonecushion is an alien
   succulent, redone denser", its sub-points of 2026-12-05 (to move to `design/world-and-terrain.md`).
-- Grass and moss as a simulated carpet, which should probably work more like the latticevine, and glowcaps, reeds
-  and algae as candidate cover: `design/direction.md`, "3x, first calls on the study", the points "Grass and moss as
-  a carpet instead of stands" and "Simulated carpets stay" (to move to `design/sim-speed.md`).
+- Grass and moss as a simulated carpet, and glowcaps, reeds and algae as candidate cover: `design/sim-speed.md`,
+  "Plant and water stepping".
 - The vine as a rock-seep drinker, later: `design/direction.md`, "Scale" (to move to `design/world-and-terrain.md`).
 - How strict pollination should be with few bellwings: `design/fauna.md`, "The bellwing".
 - Plants on fine models with levels of detail, the piecewise vaulttree canopy, and lanternberries as groves of
