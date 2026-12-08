@@ -321,6 +321,7 @@ fn rich(seed: u64, ticks: u32) -> (World, Flora, Fauna, Vec<&'static str>) {
         age_s: sc.reproduction.incubation_s + 1.0,
         unfed_s: 0.0,
         mother: None,
+        dose: 0.0,
     };
     let root = Site { x: faces[0].x - 1, y: faces[0].y - 1, z: faces[0].z };
     fauna.introduce_larvae_on(&flora, Founder::Bellwing, crate::larva::LarvaHost::Vine(vine), root, Some(faces[0]), cohort);

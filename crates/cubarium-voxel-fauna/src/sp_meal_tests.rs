@@ -112,7 +112,7 @@ fn put(fauna: &mut Fauna, host: LarvaHost, site: Site, anchor: Option<Face>, n: 
     let sc = fauna.config().founder(BW).core;
     let organic = n * body;
     let age_s = sc.reproduction.incubation_s + 100.0;
-    let c = Cohort { count: n, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0, mother: None };
+    let c = Cohort { count: n, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(BW, host, site, anchor, c);
 }
 

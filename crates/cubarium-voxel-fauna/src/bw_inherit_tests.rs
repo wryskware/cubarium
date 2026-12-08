@@ -105,6 +105,7 @@ fn cohort(fauna: &Fauna, n: f64, body: f64, age_s: f64, mother: Temperament) -> 
         age_s,
         unfed_s: 0.0,
         mother: Some(mother),
+        dose: 0.0,
     }
 }
 

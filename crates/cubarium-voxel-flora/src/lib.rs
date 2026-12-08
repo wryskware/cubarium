@@ -7532,6 +7532,18 @@ impl Flora {
         Some(self.book_consumed(Taken { organic, mineral, energy }))
     }
 
+    /// **Leaf eaten by insects on the ground-cover field** (RS-SEAMS, the rimling's young on a
+    /// cover): up to `want` of `species`' foliage on the field cell `site`, from every foliage
+    /// layer above its grazing floor, outside the induced defence (neither met nor raised), as
+    /// [`Flora::take_foliage_by_insects_in`] is for a stand. Booked as every consumer's take:
+    /// `consumed_*_out` and `foliage_taken`; the cell's showing refreshed. `None`, booking
+    /// nothing, when there is nothing to take.
+    pub fn take_field_foliage_by_insects(&mut self, site: Site, species: Species, want: f64) -> Option<Taken> {
+        let (organic, mineral, energy) = groundcover::bite_by_insects(&self.config, &mut self.field, site, species, want)?;
+        self.ledger.foliage_taken[species.index()] += organic;
+        Some(self.book_consumed(Taken { organic, mineral, energy }))
+    }
+
     /// Take exposed living mycelium from the fungal place, with mineral pro rata.
     /// SIGHT-PUSH: a take that moved the wood publishes the stand's footprint if it moved.
     pub fn take_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {

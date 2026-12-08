@@ -1386,6 +1386,19 @@ fn knob_rows() -> Vec<Row> {
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
+    // `fauna.rimling.*` (RS-SEAMS, `crate::pods::RimlingConfig`): the rimling's clocks and bounds.
+    let rk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.rimling.{path}"), unit, range, what)
+    };
+    rows.extend([
+        rk("pod_move_s", "s", pos, "RS-SEAMS: the flying rimling pods' motion clock (plan: 4 Hz)").search(0.05, 1.0).log(),
+        rk("pod_step_s", "s", pos, "RS-SEAMS: the rimling pods' ecology clock: feeding, upkeep, laying, ageing, lift, split, landing, merging (plan: 2 s)").search(0.5, 10.0).log(),
+        rk("egg_step_s", "s", pos, "RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s)").search(1.0, 60.0).log(),
+        rk("egg_cohorts_max", "cohorts", nonneg, "RS-SEAMS: egg cohorts one soil face holds at most (plan: 4)"),
+        rk("pod_age_bins", "bins", nonneg, "RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young)"),
+        rk("pod_bin_m", "m", pos, "RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology)").search(0.5, 8.0).log(),
+    ]);
+
     // `fauna.founding.*`: the seeder's founders.
     let f = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.founding.{path}"), unit, range, what)

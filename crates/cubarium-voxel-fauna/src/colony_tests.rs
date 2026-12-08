@@ -288,7 +288,7 @@ fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site, count: f64, body: f64)
     let sc = fauna.config().founder(BW).core;
     let age = sc.reproduction.incubation_s + 100.0;
     let organic = count * body;
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: age, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: age, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(BW, host, site, None, c);
 }
 
@@ -296,7 +296,7 @@ fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site, count: f64, body: f64)
 fn eggs(fauna: &mut Fauna, host: LarvaHost, site: Site, count: f64) {
     let sc = fauna.config().founder(BW).core;
     let organic = count * sc.reproduction.egg_organic;
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: 0.0, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: 0.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(BW, host, site, None, c);
 }
 

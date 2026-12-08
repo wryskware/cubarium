@@ -32,6 +32,9 @@
 //! | 15 | the colonists' scavenge pass | [`SCAVENGE`] = 15, world tick | 100 |
 //! | 17 | the colonists' wall wear | [`WEAR`] = 17, world tick | 200 |
 //! | 19 | the larva field and the colony phase ([`LARVA`] = 0, fauna tick), the session's vitals | | 200, 20 |
+//! | 10 | the rimling's soil egg bank | [`RIMLING_EGGS`] = 11, fauna tick | 200 |
+//! | 12, 32 of 40 | the rimling's pod ecology | [`RIMLING`] = 13, fauna tick | 40 |
+//! | every 5 | the rimling's flying pods' motion (unphased: a 5-tick piece cannot keep off the 10-tick ones) | fauna tick | 5 |
 //!
 //! The plant slices are on every step (PLANT-EVERY-TICK, 2026-11-30: 40 half-size slices on a
 //! 40-tick clock, one a tick; it was 20 slices on the even steps): no step goes without one,
@@ -90,6 +93,12 @@ pub const COLONY_FLUSH: u64 = 9;
 /// The larva field (`Larva::step_s`) and the colony phase that runs on its clock: left on the
 /// old schedule, the other pieces moved off it.
 pub const LARVA: u64 = 0;
+/// **The rimling's pod ecology** (RS-SEAMS, `fauna.rimling.pod_step_s`, 2 s): world step 12 of
+/// 20, free of every other piece.
+pub const RIMLING: u64 = 13;
+/// **The rimling's soil egg bank** (RS-SEAMS, `fauna.rimling.egg_step_s`, 10 s): world step 10
+/// of 20, free of every other piece.
+pub const RIMLING_EGGS: u64 = 11;
 /// The colonists' scavenge pass (`scavenge_period_s`).
 pub const SCAVENGE: u64 = 15;
 /// The colonists' wall wear (`wear_period_s`).
@@ -173,7 +182,7 @@ mod tests {
         // clock each piece reads: the world's tick as it is, the fauna's tick and the
         // publication one lower than their constants.
         let fauna = |phase: u64| (phase + 19) % 20;
-        let pieces: [(u64, u64); 12] = [
+        let pieces: [(u64, u64); 14] = [
             (10, fauna(FAUNA_FIELDS[0])),
             (10, fauna(FAUNA_FIELDS[1])),
             (10, fauna(FAUNA_FIELDS[2])),
@@ -186,6 +195,8 @@ mod tests {
             (100, SCAVENGE),
             (200, WEAR),
             (200, fauna(LARVA)),
+            (40, fauna(RIMLING)),
+            (200, fauna(RIMLING_EGGS)),
         ];
         for t in 0..12_000u64 {
             let due: Vec<usize> = (0..pieces.len()).filter(|&i| on_phase(t, pieces[i].0, pieces[i].1)).collect();
@@ -201,7 +212,7 @@ mod tests {
     fn the_source_scans_spread_over_their_fields_ticks() {
         let fauna = |phase: u64| (phase + 19) % 20;
         // Every other piece of the module table: (period, step), as `the_default_phases_never_meet`.
-        let others: [(u64, u64); 7] = [
+        let others: [(u64, u64); 9] = [
             (20, SLOW_WATER),
             (20, fauna(ROUTE_WATER)),
             (20, fauna(PUBLISH)),
@@ -209,6 +220,8 @@ mod tests {
             (100, SCAVENGE),
             (200, WEAR),
             (200, fauna(LARVA)),
+            (40, fauna(RIMLING)),
+            (200, fauna(RIMLING_EGGS)),
         ];
         for every in [10u64, 20, 30, 40, 80, 120] {
             let scans = fauna_field_scans(every);

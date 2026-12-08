@@ -1706,17 +1706,50 @@ pub(crate) fn bite(
     want: f64,
     band: &std::ops::RangeInclusive<i64>,
 ) -> Option<(f64, f64, f64)> {
+    withdraw(config, field, site, species, want, Some(band), true)
+}
+
+/// **Leaf eaten by insects on the cover** (RS-SEAMS, the rimling's young on a ground-cover
+/// field cell): [`bite`]'s withdrawal of `species`' foliage on the cell `site` from every
+/// foliage layer, never below their grazing floors, outside the induced defence (it neither
+/// meets nor raises it: insects feeding every few seconds would hold it at its ceiling, and the
+/// defence answers a grazer's bites), as the stands' insect take does
+/// ([`crate::Flora::take_foliage_by_insects_in`]). The mineral by the stock's fraction rule, the
+/// energy at the species' density; the cell's showing refreshed. `None`, moving nothing, when
+/// there is nothing to take.
+pub(crate) fn bite_by_insects(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    site: Site,
+    species: Species,
+    want: f64,
+) -> Option<(f64, f64, f64)> {
+    withdraw(config, field, site, species, want, None, false)
+}
+
+/// The one foliage withdrawal of a field stock: from the layers in `band` (every layer with
+/// `None`), above their floors; `defended`, the induced defence takes its share and the bite
+/// raises it.
+fn withdraw(
+    config: &FloraConfig,
+    field: &mut GroundCover,
+    site: Site,
+    species: Species,
+    want: f64,
+    band: Option<&std::ops::RangeInclusive<i64>>,
+    defended: bool,
+) -> Option<(f64, f64, f64)> {
     if !(want > 0.0) || !want.is_finite() {
         return None;
     }
     let ci = field.slot(site)?;
     let (faces, sc) = (field.cells[ci].faces, config.species(species));
     let s = field.cells[ci].stocks.iter_mut().find(|s| s.species == species)?;
-    let want = want * (1.0 - s.defence.clamp(0.0, 1.0));
+    let want = if defended { want * (1.0 - s.defence.clamp(0.0, 1.0)) } else { want };
     if !(want > 0.0) {
         return None;
     }
-    let (edible, _) = stock_reach(config, site, faces, s, Some(band));
+    let (edible, _) = stock_reach(config, site, faces, s, band);
     let organic = want.min(edible).min(s.foliage.max(0.0));
     if !(organic > 0.0) {
         return None;
@@ -1724,7 +1757,7 @@ pub(crate) fn bite(
     let before = s.organic();
     s.foliage -= organic;
     let mineral = pull(&mut s.mineral, before, organic);
-    let rise = sc.defence_per_bite;
+    let rise = if defended { sc.defence_per_bite } else { 0.0 };
     if rise > 0.0 {
         s.defence += rise.min(1.0) * (1.0 - s.defence);
     }

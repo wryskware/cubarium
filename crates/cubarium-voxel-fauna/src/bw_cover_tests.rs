@@ -83,6 +83,7 @@ fn hatched(fauna: &Fauna, n: f64) -> Cohort {
         age_s: sc.reproduction.incubation_s + 1.0,
         unfed_s: 0.0,
         mother: None,
+        dose: 0.0,
     }
 }
 

@@ -592,6 +592,26 @@ impl ClaimMap {
     }
 }
 
+/// **The claim maps, one per nesting lineage** (RS-SEAMS; plan §2 "Skewgaze": one lineage's
+/// disc never blocks another's, so a skewgaze ground never closes a bellwing's flowers): each
+/// lineage's [`ClaimMap`] by [`Founder::index`], an empty map for a lineage that holds none.
+#[derive(Clone, Debug, Default)]
+pub struct ClaimMaps {
+    maps: [ClaimMap; Founder::COUNT],
+}
+
+impl ClaimMaps {
+    /// The claims `lineage` holds.
+    pub fn of(&self, lineage: Founder) -> &ClaimMap {
+        &self.maps[lineage.index()]
+    }
+
+    /// Put `map` in as `lineage`'s claims, leaving every other lineage's.
+    pub fn set(&mut self, lineage: Founder, map: ClaimMap) {
+        self.maps[lineage.index()] = map;
+    }
+}
+
 /// What a sip inside a claim meets ([`intrusion`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Intrusion {
@@ -854,7 +874,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             };
             fauna.animals[i].nesting.seek = goal.map(|d| Seek { x_m: d.x_m, z_m: d.z_m, r_m: d.r_m });
         }
-        fauna.claims = ClaimMap::of(view, discs, tick);
+        fauna.claims.set(lineage, ClaimMap::of(view, discs, tick));
         // 3. Laying, and 4. the nests.
         let interval = cubarium_voxel::ticks_at_least_one(t.brood_interval_s.max(DT));
         let retry = cubarium_voxel::ticks_at_least_one(t.retry_s.max(DT));
@@ -1047,16 +1067,26 @@ pub(crate) fn free_discs(u: &Units, t: &Nesting, held: &[Disc], ring: cubarium_v
     free
 }
 
-/// **The claim map from the bodies as they stand** (every tick, before the controllers read
-/// it: the map is never stale and a loaded world reads the map its run would have): every
-/// nesting lineage's held patches.
-pub(crate) fn claim_map<'a>(view: &VoxelView<'_>, config: &crate::FaunaConfig, animals: impl IntoIterator<Item = &'a Animal>, tick: u64) -> ClaimMap {
-    let discs: Vec<Disc> = animals
-        .into_iter()
-        .filter(|a| a.founder.is_some_and(|f| config.founder(f).nest.is_some()))
-        .filter_map(|a| a.nesting.patch.map(|p| Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m }))
-        .collect();
-    ClaimMap::of(view, discs, tick)
+/// **The claim maps from the bodies as they stand** (every tick, before the controllers read
+/// them: a map is never stale and a loaded world reads the maps its run would have): each
+/// nesting lineage's held patches in its own map (RS-SEAMS: [`ClaimMaps`]).
+pub(crate) fn claim_maps<'a>(view: &VoxelView<'_>, config: &crate::FaunaConfig, animals: impl IntoIterator<Item = &'a Animal>, tick: u64) -> ClaimMaps {
+    let mut discs: [Vec<Disc>; Founder::COUNT] = Default::default();
+    for a in animals {
+        if let Some(f) = a.founder
+            && config.founder(f).nest.is_some()
+            && let Some(p) = a.nesting.patch
+        {
+            discs[f.index()].push(Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m });
+        }
+    }
+    let mut maps = ClaimMaps::default();
+    for f in Founder::ALL {
+        if config.founder(f).nest.is_some() {
+            maps.set(f, ClaimMap::of(view, std::mem::take(&mut discs[f.index()]), tick));
+        }
+    }
+    maps
 }
 
 /// The claims the bodies of `lineage` hold now.
@@ -1150,7 +1180,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
     let light = fauna.config.light;
     let pace = (light.lift_per_m, light.near_m, light.near_forward);
     // 1. Driven off: out of the patch.
-    if let Some(centre) = shunned_here(&fauna.base.get().claims, &me, tick) {
+    if let Some(centre) = shunned_here(fauna.base.get().claims.of(founder), &me, tick) {
         return Some((fly_out(&me, centre, ring), 0.0));
     }
     // 2. The chase: at the intruder.
@@ -1179,7 +1209,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
     if t.stay_home {
         let disc = match (me.nesting.patch, me.nesting.seat) {
             (Some(p), _) => Some((p.x_m, p.z_m, p.r_m)),
-            (None, Some(f)) => fauna.base.get().claims.discs().iter().find(|d| d.owner == f).map(|d| (d.x_m, d.z_m, d.r_m)),
+            (None, Some(f)) => fauna.base.get().claims.of(founder).discs().iter().find(|d| d.owner == f).map(|d| (d.x_m, d.z_m, d.r_m)),
             _ => None,
         };
         if let Some((x, z, r)) = disc

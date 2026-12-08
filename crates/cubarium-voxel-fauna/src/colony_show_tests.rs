@@ -120,7 +120,7 @@ fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site, count: f64) {
     let egg = sc.reproduction.egg_organic;
     let body = egg + (target - egg) / 3.0;
     let organic = count * body;
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(BW, host, site, None, c);
 }
 

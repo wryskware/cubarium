@@ -355,6 +355,7 @@ fn maps_larvae_added_and_eaten_between_rebuilds_use_the_nearest_live_vine_face()
     fauna.lane(|cx| crate::larva::introduce(&mut cx.apply(), bw, host, Site { x: 6, y: 1, z: 0 }, Some(first), crate::larva::Cohort {
         count: 2.0, organic: 0.01, mineral: 0.001, energy: 0.02,
         age_s: 1.0, unfed_s: 0.0, mother: None,
+        dose: 0.0,
     }, Some(&flora)));
     warm(&mut fauna, &world, &flora);
     assert_eq!(fauna.see().core().maps.forage.plant_builds, built);
