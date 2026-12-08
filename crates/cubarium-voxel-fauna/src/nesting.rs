@@ -1347,7 +1347,9 @@ fn leg(
 /// its search height ([`crate::controller::HoverSip`], the same knobs): toward
 /// `bellwing_cruise_altitude` of its band over the support face below, at
 /// `bellwing_altitude_gain`, kept under cover closer overhead than `bellwing_roost_ceiling`;
-/// blocked (its motor refused, `motor_refused`) with room to rise (under the band's top, open
+/// blocked (its motor refused, `motor_refused`) by a drop ahead (the ground one voxel along its
+/// heading is more than its band below it, where it would fit), it comes down toward the cruise
+/// height over that ground; blocked by anything else with room to rise (under the band's top, open
 /// overhead), it climbs. `None` when it is blocked with no room to rise: the leg gives way to its
 /// own steering for that sample, which turns it from the wall.
 ///
@@ -1367,10 +1369,25 @@ pub(crate) fn leg_lift(me: &Animal, view: &VoxelView<'_>, phys: &crate::FounderP
     let fb = me.founder_state.feedback;
     let blocked = fb.attempted_equivalent > 0.0 && fb.delivered_equivalent / fb.attempted_equivalent < teachers.motor_refused;
     let open = overhead >= teachers.bellwing_roost_ceiling;
+    let gain = teachers.bellwing_altitude_gain;
     if blocked {
+        // A drop ahead, not a wall: flight refuses a move that leaves the body over its band
+        // above the ground it would be over. One voxel along the heading, the body fits at this
+        // height but the support face under it is more than the band below: come down toward
+        // the cruise height over that lower ground, then the move goes through. (Climbing
+        // there only widened the gap: a bird on a ridge slid along its edge for good.)
+        let (fx, fz) = me.pose.forward();
+        let (px, pz) = (me.pose.x + fx * v, me.pose.z + fz * v);
+        if !crate::flight::blocked(view, shape, px, pz, me.pose.y_m)
+            && let Some(s) = crate::flight::support_below(view, px, pz, me.pose.y_m)
+        {
+            let ahead = (me.pose.y_m - crate::surface_m(s.y, v)) / band;
+            if ahead > 1.0 {
+                return Some((gain * (teachers.bellwing_cruise_altitude - ahead)).clamp(-1.0, 1.0));
+            }
+        }
         return (open && altitude < 1.0 - LEG_BAND_TOP).then_some(1.0);
     }
-    let gain = teachers.bellwing_altitude_gain;
     let lift = (gain * (teachers.bellwing_cruise_altitude - altitude)).clamp(-1.0, 1.0);
     Some(if open { lift } else { lift.min((gain * 0.5 * (overhead - altitude)).clamp(-1.0, 1.0)) })
 }
