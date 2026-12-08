@@ -115,6 +115,7 @@ fn the_one_pass_reads_answer_as_the_scans() {
             let scan = match h {
                 LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && s.reserve > 0.0),
                 LarvaHost::Vine(id) => fv.cover.iter().any(|f| f.owner == id && f.fruit > 0.0),
+                LarvaHost::Field { .. } => false,
             };
             assert_eq!(reads.topup(h), scan, "{h:?}'s top-up at {parts} jobs");
         }

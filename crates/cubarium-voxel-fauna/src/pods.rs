@@ -1349,6 +1349,7 @@ pub(crate) fn step_ecology(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
         pods.push(b);
     }
     merge_flying(&mut pods, view, &cfg, &mut fauna.ledger_mut().rimling);
+    pods.retain(|p| p.count > 0);
     fauna.pods.pods = pods;
 }
 
@@ -1445,19 +1446,14 @@ fn merge_flying(pods: &mut [RimlingPod], view: &VoxelView<'_>, cfg: &RimlingConf
             if !aligned {
                 continue;
             }
-            let empty = RimlingPod { count: 0, ages: Vec::new(), ..pods[j].clone() };
+            let empty = RimlingPod { count: 0, body: 0.0, reserve: 0.0, mineral: 0.0, energy: 0.0, dose: 0.0, ages: Vec::new(), ..pods[j].clone() };
             let b = std::mem::replace(&mut pods[j], empty);
             merge(&mut pods[i], b, cfg.pod_age_bins);
             gone[j] = true;
             books.merges += 1;
         }
     }
-    // The merged-away records hold nothing now; the caller's field drops them.
-    for (k, p) in pods.iter_mut().enumerate() {
-        if gone[k] {
-            *p = RimlingPod { count: 0, body: 0.0, reserve: 0.0, mineral: 0.0, energy: 0.0, dose: 0.0, ages: Vec::new(), ..p.clone() };
-        }
-    }
+    // The merged-away records hold no heads now; the caller drops them.
 }
 
 /// **The flying pods' motion** (RS-RIMLING; module note): run every
@@ -1533,7 +1529,7 @@ fn join_settled(pods: &mut Vec<RimlingPod>, cfg: &RimlingConfig, books: &mut Rim
                 first.insert(host, k);
             }
             Some(&i) => {
-                let empty = RimlingPod { count: 0, ages: Vec::new(), ..pods[k].clone() };
+                let empty = RimlingPod { count: 0, body: 0.0, reserve: 0.0, mineral: 0.0, energy: 0.0, dose: 0.0, ages: Vec::new(), ..pods[k].clone() };
                 let b = std::mem::replace(&mut pods[k], empty);
                 merge(&mut pods[i], b, cfg.pod_age_bins);
                 books.merges += 1;
@@ -1771,3 +1767,7 @@ impl crate::FaunaView<'_> {
 #[cfg(test)]
 #[path = "pods_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rimling_tests.rs"]
+mod rimling_tests;

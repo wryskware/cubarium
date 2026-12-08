@@ -24,6 +24,14 @@
 //!    each whole larva the pool then holds emerges at that host as one adult body with a
 //!    pool larva's share. No fractional adult is lost (LARVA-FIX).
 //!
+//! **RS-RIMLING**: the rimling's young live here too ([`Larva::RIMLING`]), hatched from the
+//! soil eggs ([`crate::rimling_eggs`], [`hatch_onto`]) rather than laid by a body. Its table
+//! hosts every leafy photosynthetic stand ([`hosts_stand`]), a vine's faces near the young's
+//! anchor ([`Larva::vine_reach_m`]) and, in field mode, ground-cover patches
+//! ([`LarvaHost::Field`], [`Larva::field_patch_m`]). Being a counted lineage, its ready young
+//! leave as whole heads into a pod at their host ([`crate::pods::emerge`]); the fraction of a
+//! head stays, ready, at the host.
+//!
 //! A host that no longer exists (its stand gone, its vine gone from the cover) drops its
 //! larvae to litter. A host that stands but offers no leaf this step (a dormant or leafless
 //! vine, a vaulttree with no edible leaf) keeps them: they pay upkeep from tissue and starve
@@ -2005,5 +2013,8 @@ pub(crate) fn insect_config() -> crate::FaunaConfig {
     // RS-RIMLING: the colonies hunted their whole territory when these tests were written; the
     // rimling's own-tree rule (`fauna.colony.hunt_home_only`) is tested on its own fixtures.
     c.colony.hunt_home_only = false;
+    // RS-RIMLING: the reference world's only larva lineage is the bellwing (the rimling's young,
+    // on any leafy plant, are tested on their own fixtures).
+    c.founders[crate::Founder::Rimling.index()].larva = None;
     c
 }

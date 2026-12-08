@@ -1478,9 +1478,9 @@ pub(crate) fn glider_larva_in_reach(
 
 /// **The young on a low host a grounded mouth reaches** (RS-RIMLING, plan §2 "Eaters": the
 /// seedporter takes exposed young on reachable low field patches, and on any stand): on the
-/// support face under the mouth `p` (within `reach` of its surface), a stand whose lowest leaves
-/// come within `reach` of the mouth, else a ground-cover patch of a species growing there. Only
-/// young it would see ([`crate::larva::visible`]).
+/// support face under the mouth `p` (a grounded animal reaches the cover at its feet), a stand
+/// whose lowest leaves come within `reach` of the mouth, else a ground-cover patch of a species
+/// growing there. Only young it would see ([`crate::larva::visible`]).
 fn ground_larva_in_reach(
     fauna: &crate::live::See<'_>,
     view: &VoxelView<'_>,
@@ -1490,9 +1490,6 @@ fn ground_larva_in_reach(
 ) -> Option<(crate::larva::LarvaHost, f64)> {
     let v = view.config.voxel_m;
     let site = flight::support_below(view, p.0, p.2, p.1 + v)?;
-    if p.1 - crate::surface_m(site.y, v) > reach + v {
-        return None;
-    }
     for s in fv.stands_on(site) {
         if s.place == cubarium_voxel_flora::FaceLayer::Fungus {
             continue;

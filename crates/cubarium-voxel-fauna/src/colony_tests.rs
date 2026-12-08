@@ -1475,6 +1475,7 @@ fn an_anchored_body_never_moves() {
     for a in &start {
         assert!(crate::anchored(a), "a colony is anchored");
         match a.anchor.expect("an anchor").host {
+            LarvaHost::Field { .. } => unreachable!("a colony's home is a stand or a vine"),
             LarvaHost::Stand(id) => {
                 let fv = flora.view();
                 let s = fv.stands.iter().find(|s| s.id == id).expect("the stand");
