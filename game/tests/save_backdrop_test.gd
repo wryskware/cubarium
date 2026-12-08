@@ -137,7 +137,7 @@ func test_making() -> void:
 
 ## The view's paired capture: the same thumbnail as `capture_async`, and the backdrop's makings
 ## from the same frame (the free camera's whole frame; any other framing by a plan at the view's
-## size); none with no frame.
+## shape, at most the width asked and never wider than the frame); none with no frame.
 func test_view() -> void:
 	var view := View.new()
 	view.size = Vector2(1920, 1080)
@@ -156,10 +156,11 @@ func test_view() -> void:
 	view.capture_async(Vector2i(320, 160), func(image): single.append(image))
 	check(got.size() == 1 and got[0][0].get_data() == single[0].get_data(), "view: the pair's thumbnail is capture_async's")
 	var src: Dictionary = got[0][1]
-	check(src.get("frame") == view._image and src.has("plan") and src["plan"]["size"] == Vector2i(1280, 720),
-		"view (framed): the backdrop is the frame copied by a plan at the view's shape and the width asked")
+	# The width asked (1280) is a ceiling: the 256 px frame is never scaled up to it.
+	check(src.get("frame") == view._image and src.has("plan") and src["plan"]["size"] == Vector2i(256, 144),
+		"view (framed): the backdrop is the frame copied by a plan at the view's shape, no wider than the frame")
 	var made := decode(SaveFiles.backdrop_bytes(main_makings(src)))
-	check(made != null and made.get_size() == Vector2i(1280, 720), "view (framed): its backdrop is the view's shape at the width asked")
+	check(made != null and made.get_size() == Vector2i(256, 144), "view (framed): its backdrop is the view's shape at the frame's width")
 	print("  the pair capture's work on the app's thread at 1920x1080 (plan included): %.1f ms" % pair_ms)
 	view.frame_free = true
 	view.raster_size = Vector2i(640, 360)
