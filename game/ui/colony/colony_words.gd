@@ -241,7 +241,7 @@ const HUD := {
 	"dev_models": "Building models",
 	"dev_model": "{subject}: {name}",
 	"dev_model_none": "{subject}: –",
-	"dev_model_hint": "Click for the next candidate model of this building (none is picked). For this session only; the lasting choice is in the config ([render.buildings]).",
+	"dev_model_hint": "Click for the next candidate model of this building. For this session only; the lasting choice is in the config ([render.buildings]).",
 	"dev_model_store": "Store",
 	"dev_model_workbench": "Workbench",
 	"dev_model_rack": "Hunter's rack",
