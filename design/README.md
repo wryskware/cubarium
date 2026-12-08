@@ -26,6 +26,18 @@ task list.
 - [Ecology balance](ecology-balance.md) — how the living world is balanced:
   principles, the clocks, populations and carrying capacity, meals and reserves,
   per-species calls, failure scenarios as design targets.
+- [Game pillars and setting](game-pillars.md) — what the game is (subtlety, the
+  world rewards watching), what sells it, the asteroid belt and the Core.
+- [World and terrain](world-and-terrain.md) — the shape of the world (torus and
+  strip), map types and landforms, how terrain is made, exposed rock, founding
+  and scale.
+- [Weather and the year](weather-and-year.md) — the weather, clouds as objects in
+  the sky, the dry season's quiet arrival, the Core's cycle, how the season and
+  the year show, and the horizon.
+- [Sim speed](sim-speed.md) — the 20-tick budget, what may change for speed,
+  plant and water stepping, running the world at 3x.
+- [Saves and the app](saves-and-app.md) — exact save-and-load, no loaders for
+  stale worlds, quitting, the Map Editor's behaviour.
 - [Fauna](fauna.md) — the animals: motion, senses, rhythms, defence and hunts,
   young, thirst, rules and temperament, bonded groups and territory, dead
   bodies, and the bellwing, the rimling and the skewgaze.
