@@ -10,9 +10,9 @@ fn parse(text: &str) -> anyhow::Result<VoxelConfig> {
 }
 
 #[test]
-fn absent_the_light_is_todays_and_the_config_agrees_with_the_renderers_defaults() {
+fn absent_the_light_is_real_and_the_config_agrees_with_the_renderers_defaults() {
     let got = real_light(&parse("").unwrap().light);
-    assert_eq!(got.model, LightModel::Lean);
+    assert_eq!(got.model, LightModel::Real);
     assert_eq!(got, RealLight::default(), "the config's defaults and the renderer's differ");
 }
 
