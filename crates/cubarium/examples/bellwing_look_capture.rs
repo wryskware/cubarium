@@ -849,7 +849,9 @@ fn perch(cfg: &VoxelConfig, run: &mut Run, warm_s: f64) -> Result<()> {
     // The hero: on top of something (a face or a crown), seen clear from both angles.
     let on_top = |kind: PerchKind| matches!(kind, PerchKind::Face | PerchKind::CrownTop);
     let seen = |p: [f32; 3]| clear_view_from(&f, lifted(p), CLOSEST, YAW) && clear_view_from(&f, lifted(p), CLOSEST, YAW + 90.0);
-    let hero = list.iter().find(|(_, p, kind)| on_top(*kind) && seen(*p)).or_else(|| list.iter().find(|(_, _, kind)| on_top(*kind))).context("no bellwing is landed on top of anything")?;
+    let hero = list.iter().find(|(_, p, kind)| on_top(*kind) && seen(*p)).or_else(|| list.iter().find(|(_, _, kind)| on_top(*kind)))
+        // With none on top (a sparse world), any landed body, so the wall stills still get made.
+        .or_else(|| list.first()).context("no bellwing is landed anywhere")?;
     run.note(format!("the hero (seen clear from both angles: {}):", seen(hero.1)));
     note_perch(&f, hero.0, hero.2, run);
     let crowd = most_company(&f, &list, 5.0, 12.0);
