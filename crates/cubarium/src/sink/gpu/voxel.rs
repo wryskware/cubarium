@@ -551,6 +551,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         renderer.set_walk_skip(cfg.render.walk_skip);
         // The particles' knobs from `[particles]`: every kind off unless its switch is on.
         renderer.set_particle_look(cfg.particles.look());
+        // RS-DRAW: the rimling's swarms' dots, from `[particles.rimling]`.
+        renderer.set_pod_look(cfg.particles.rimling.look());
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -2019,6 +2021,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // The world's clock; the presenter times its emitters on the fauna layer's.
         let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
+        // RS-DRAW: the rimling's swarms where they are at this frame's clock.
+        let mut pods = Vec::new();
+        self.packer.effects.pods_world(self.clock_s, &mut pods);
+        self.renderer.set_pods(&pods);
         let before_figures = self.renderer.content_version();
         self.move_figures(pose_tick);
         self.figure_laps.clocks_ms = clocks_at.elapsed().as_secs_f64() * 1e3;
@@ -2190,6 +2196,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             *k |= w;
         }
         self.renderer.set_particle_look(look);
+        self.renderer.set_pod_look(config.rimling.look());
         self.packer.effects.set_config(config, now);
     }
 

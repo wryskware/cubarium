@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 mod colony;
 pub use colony::ColonyFx;
+/// RS-DRAW: the rimling's swarms, drawn as dots.
+pub mod pods;
+pub use pods::RimlingDots;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +35,9 @@ pub struct ParticleConfig {
     pub event_fade_s: f32,
     /// The colony kinds' looks (COLONY-FX): Wrysk's picks by default.
     pub colony: colony::ColonyFx,
+    /// RS-DRAW: the rimling's swarms as dots (an interim look). Animals, not an effect: `on`
+    /// above and the Settings tab's level leave them drawn.
+    pub rimling: pods::RimlingDots,
 }
 impl ParticleConfig {
     /// The renderer's knobs for these switches: the pass on with `on`, each kind drawn with its
@@ -73,6 +79,7 @@ impl Default for ParticleConfig {
             mote: false,
             event_fade_s: 0.25,
             colony: colony::ColonyFx::default(),
+            rimling: pods::RimlingDots::default(),
         }
     }
 }
@@ -196,6 +203,8 @@ pub struct Effects {
     /// the fauna clock (its events' ticks); the frame clock is the world's, which runs ahead of
     /// it by the ticks the founding settled water before the animals came.
     offset_ticks: i64,
+    /// RS-DRAW: the rimling's pods of the last observed tick.
+    pods: pods::PodTrack,
     #[cfg(test)]
     grounds_calls: usize,
 }
@@ -221,6 +230,7 @@ impl Effects {
             emitters: Vec::new(),
             routes: Default::default(),
             offset_ticks: self.offset_ticks,
+            pods: self.pods.clone(),
             #[cfg(test)]
             grounds_calls: 0,
         }
@@ -241,6 +251,7 @@ impl Effects {
             emitters: Vec::new(),
             routes: colony::Routes::default(),
             offset_ticks: 0,
+            pods: pods::PodTrack::default(),
             #[cfg(test)]
             grounds_calls: 0,
         }
@@ -267,9 +278,13 @@ impl Effects {
             self.generation = self.generation.wrapping_add(1);
             self.next_emitter = 0;
             self.next_path = 0;
+            self.pods.clear();
         }
         self.world = world_id;
         self.offset_ticks = world.tick as i64 - fauna.tick as i64;
+        // RS-DRAW: the swarms whatever the particle switches say (they are animals).
+        let c = world.config;
+        self.pods.observe(&fauna, c.voxel_m, [c.width, c.depth], c.wrap().wrap_z);
         if self.last_tick == Some(fauna.tick) {
             return;
         }
@@ -399,6 +414,13 @@ impl Effects {
     pub fn frame_world(&mut self, world_s: f64) -> Frame<'_> {
         let now = world_s - self.offset_ticks as f64 / f64::from(TICK_HZ);
         self.frame(now)
+    }
+
+    /// RS-DRAW: every rimling pod where it is drawn at `world_s` (the world's clock, as
+    /// [`Effects::frame_world`] takes), into `out`.
+    pub fn pods_world(&self, world_s: f64, out: &mut Vec<cubarium_gpu::particles::Pod>) {
+        let now = world_s - self.offset_ticks as f64 / f64::from(TICK_HZ);
+        self.pods.at(now, out);
     }
 
     /// The packet at `now`, unwrapped seconds on the fauna clock (`FaunaView::tick` ÷ `TICK_HZ`).
