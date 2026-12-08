@@ -179,14 +179,24 @@ fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
 /// every unfinished building's unbuilt wall and roof cells by an arrival's slack (DIG-SHELTER: a builder standing in
 /// the next cell of the course deferred that cell's op, two crews each in the other's cell
 /// were refused until both let go, and the one left idle there blocked the course).
+/// CISTERN-3: a cistern's floor is a floor: its first course's laid stones are ground to lay the
+/// rest of that course from (the middle of a wide floor is out of reach from outside the tank);
+/// its higher courses are built from outside, so nobody is walled into the pit.
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
+    use crate::buildings::BuildingKind;
     let wrap = f.world.config.wrap();
     let door = c.material == Material::Door;
     let (r, h) = dims(f, body)?;
     let slack = ARRIVE_VOXELS * f.voxel_m;
-    stand_for(f, body, c.cell, Stand::Fill, &|s| {
+    let first = b.origin[1] + 1;
+    let ground = |x: &SiteCell| match b.kind {
         // PLAN-LAYER: a plan building's built cell is ground, a face to build the next course from.
-        b.cell([s.x, s.y, s.z]).is_some_and(|x| b.kind != crate::buildings::BuildingKind::Plan || !x.built)
+        BuildingKind::Plan => x.built,
+        BuildingKind::Cistern => x.built && x.cell[1] == first && c.cell[1] == first,
+        _ => false,
+    };
+    stand_for(f, body, c.cell, Stand::Fill, &|s| {
+        b.cell([s.x, s.y, s.z]).is_some_and(|x| !ground(x))
             || (door && inside(b, wrap, s))
             || f.state.buildings.0.iter().filter(|o| !o.complete).any(|o| in_the_way(f, o, on_face(s, f.voxel_m), r + slack, h))
     })
