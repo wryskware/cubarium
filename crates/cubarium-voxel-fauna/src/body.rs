@@ -3584,6 +3584,10 @@ impl FounderPhysiology {
                         // The note's kept share of a rimling (0.80) and of fruit.
                         y[crate::Food::Larva.index()] = 0.80;
                         y[crate::Food::Fruit.index()] = FRUIT_YIELD;
+                        // RS-SKEWGAZE: a small animal it takes (a littershredder, a free
+                        // lanternjaw young) is eaten from its kill, booked as carrion: kept at
+                        // the rimling's 0.80 (the note's carrion-eaters, 0.75 to 0.82).
+                        y[crate::Food::Carrion.index()] = 0.80;
                         y
                     },
                     diet: crate::Diet::of(&[crate::Food::Larva, crate::Food::Fruit]),

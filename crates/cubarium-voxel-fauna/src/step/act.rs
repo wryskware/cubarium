@@ -2546,7 +2546,7 @@ pub(super) fn kill(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize,
 
 /// The same kill path; an immediate eater (the killer, a groomer) takes its first bite off
 /// the fresh body before the record is laid.
-pub(super) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
+pub(crate) fn kill_into(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize, cause: Departure, view: Option<&VoxelView<'_>>, eater: Option<u64>) {
     let rule = body::effective_config(&fauna.config, &fauna.animals[j]).reproduction;
     fail_gestation(fauna, j, &rule);
     // BELLWING-LIFE: her nest fails to the litter at the nest, not into the carcass.

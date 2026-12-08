@@ -420,7 +420,9 @@ impl crate::Fauna {
     pub fn bonds_of(&self, id: u64) -> Vec<BondRead> {
         let now = self.tick;
         let Some(a) = self.animals().iter().find(|a| a.id == id) else { return Vec::new() };
-        let Some(r) = Rules::of_body(self.config(), a) else { return Vec::new() };
+        // RS-SKEWGAZE: a skewgaze's table is read with its own pair rules.
+        let pair = (a.founder == Some(Founder::Skewgaze)).then(|| crate::skewgaze::rules(self.config()));
+        let Some(r) = Rules::of_body(self.config(), a).or(pair) else { return Vec::new() };
         let Some(t) = self.side().bonds.get(&id) else { return Vec::new() };
         let mut out: Vec<BondRead> = t
             .live(now, &r)

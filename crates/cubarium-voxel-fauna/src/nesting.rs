@@ -246,8 +246,39 @@ pub struct Patch {
     pub z_m: f64,
     pub r_m: f64,
     pub low_s: f64,
-    /// The patch's male (his id), while the seat is taken.
+    /// The patch's male (his id), while the seat is taken. For the skewgaze (RS-SKEWGAZE,
+    /// [`crate::skewgaze`]): the holder's mate as its bond names it, refreshed at each of its
+    /// steps, so the claim map knows both residents.
     pub male: Option<u64>,
+    /// RS-SKEWGAZE: the nest site the ground is anchored at (a skewgaze's ground is a disc round
+    /// its nest); `None` for a bellwing's patch.
+    pub nest_at: Option<NestAt>,
+}
+
+/// **Where a skewgaze pair's nest is** (RS-SKEWGAZE, [`crate::skewgaze`]): the crowned
+/// vaulttree it is in (its stand id and support face) and the nest's point in the crown, metres
+/// `[x, height above the world's floor, z]`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NestAt {
+    pub stand: u64,
+    pub site: Site,
+    pub point: [f64; 3],
+}
+
+/// The most eggs or chicks one skewgaze nest record holds (a storage bound: the brood knob,
+/// [`crate::skewgaze::SkewgazeConfig::brood`], is capped at it).
+pub const CHICK_SLOTS: usize = 4;
+
+/// **One egg or chick in a skewgaze nest** (RS-SKEWGAZE: "one entry per chick in the nest
+/// record"): the matter it is made of, its dose, and how long it has gone unfed while hungry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chick {
+    pub organic: f64,
+    pub mineral: f64,
+    pub energy: f64,
+    pub dose: f64,
+    pub unfed_s: f64,
 }
 
 /// **A nest**: eggs (until `hatched`) or nestlings, `count` of them, holding the matter she paid.
@@ -272,6 +303,32 @@ pub struct Nest {
     /// She was at the nest at the last nesting step (a new arrival is a visit).
     #[serde(default)]
     pub present: bool,
+    /// RS-SKEWGAZE: a skewgaze nest's eggs or chicks, one entry each, the first `count` in use
+    /// (all its matter is theirs; `organic`, `mineral` and `energy` above stay 0). Unused for a
+    /// bellwing's nest.
+    #[serde(default)]
+    pub chicks: [Chick; CHICK_SLOTS],
+    /// RS-SKEWGAZE: its mother and father (the pair that laid it), for the young's pedigree.
+    #[serde(default)]
+    pub parents: [u64; 2],
+    /// RS-SKEWGAZE: a young of this brood has fledged (a brood that ends with none fledged
+    /// failed).
+    #[serde(default)]
+    pub fledged_any: bool,
+}
+
+impl Nest {
+    /// Its whole matter: the brood's pooled matter (a bellwing's) and every chick's (a
+    /// skewgaze's).
+    pub fn total(&self) -> Taken {
+        let mut t = Taken { organic: self.organic, mineral: self.mineral, energy: self.energy };
+        for c in &self.chicks[..(self.count as usize).min(CHICK_SLOTS)] {
+            t.organic += c.organic;
+            t.mineral += c.mineral;
+            t.energy += c.energy;
+        }
+        t
+    }
 }
 
 /// **A body's nesting state** ([`crate::Animal::nesting`]), its own: default for a body of a
@@ -303,6 +360,14 @@ pub struct NestState {
     /// The tick her last brood failed (unfed), while she has not laid since: she may lay again
     /// [`Nesting::retry_s`] after it.
     pub failed_tick: Option<u64>,
+    /// RS-SKEWGAZE: a caught rimling carried in the bill to the nest (cargo, counted in its
+    /// stored matter: [`NestState::nest_total`]).
+    pub bill: Option<crate::pods::Parcel>,
+    /// RS-SKEWGAZE: the tick of its last catch (one catch per
+    /// [`crate::skewgaze::SkewgazeConfig::catch_cooldown_s`]).
+    pub catch_tick: Option<u64>,
+    /// RS-SKEWGAZE: the small animal (its id) it is flying at to take.
+    pub strike: Option<u64>,
 }
 
 /// **A floater's goal** ([`NestState::seek`]): the patch's disc, centre and radius, metres.
@@ -315,9 +380,16 @@ pub struct Seek {
 }
 
 impl NestState {
-    /// The matter in its nest, if any.
+    /// The matter it holds outside its body: its nest's, if any ([`Nest::total`]), and a
+    /// skewgaze's bill cargo (RS-SKEWGAZE).
     pub fn nest_total(&self) -> Taken {
-        self.nest.map_or(Taken::default(), |n| Taken { organic: n.organic, mineral: n.mineral, energy: n.energy })
+        let mut t = self.nest.map_or(Taken::default(), |n| n.total());
+        if let Some(b) = self.bill {
+            t.organic += b.organic;
+            t.mineral += b.mineral;
+            t.energy += b.energy;
+        }
+        t
     }
 }
 
@@ -685,7 +757,7 @@ pub(crate) fn shunned_here(claims: &ClaimMap, me: &Animal, tick: u64) -> Option<
 
 /// The ledger side of a failed brood: its matter to the litter at the nest.
 fn fail(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, nest: Nest, mother: bool) {
-    let t = Taken { organic: nest.organic, mineral: nest.mineral, energy: nest.energy };
+    let t = nest.total();
     let l = fauna.ledger_mut();
     l.book_deposit(flora, nest.site, DepositKind::Litter, t);
     l.nesting.failed_organic += t.organic;
@@ -718,6 +790,12 @@ pub(crate) fn book_death(fauna: &mut crate::live::Cx<'_>, j: usize, cause: crate
 /// **A dying mother's nest fails** (the death paths call it before the corpse is weighed): its
 /// eggs or nestlings fall to the litter at the nest, not with her corpse.
 pub(crate) fn lose_nest(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: usize) {
+    // RS-SKEWGAZE: a skewgaze's cargo falls where it died; a widowed mate takes its ground and
+    // nest; with no mate left, the nest fails at the nest ([`crate::skewgaze::on_death`]).
+    if fauna.animals[j].founder == Some(Founder::Skewgaze) {
+        crate::skewgaze::on_death(fauna, flora, j);
+        return;
+    }
     if let Some(nest) = fauna.animals[j].nesting.nest.take() {
         fail(fauna, flora, nest, true);
     }
@@ -728,6 +806,8 @@ pub(crate) fn lose_nest(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
 /// frozen map and resolved in id order, each holder's laying, each nest's incubation, feeding,
 /// failure and fledging. Fledglings go into `newborns`.
 pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
+    // RS-SKEWGAZE: the skewgaze's pairs, grounds and nests, on their own clock.
+    crate::skewgaze::step(fauna, view, flora, newborns);
     let tick = fauna.tick;
     // One table per lineage that nests; the bellwing's in practice.
     let lineages: Vec<(Founder, Nesting)> =
@@ -825,7 +905,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             }
             discs.push(d);
             let a = &mut fauna.animals[i];
-            a.nesting.patch = Some(Patch { x_m: d.x_m, z_m: d.z_m, r_m: d.r_m, low_s: 0.0, male: None });
+            a.nesting.patch = Some(Patch { x_m: d.x_m, z_m: d.z_m, r_m: d.r_m, low_s: 0.0, male: None, nest_at: None });
             a.nesting.wait_s = 0.0;
             fauna.ledger_mut().nesting.claims += 1;
         }
@@ -915,6 +995,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                         unfed_s: 0.0,
                         owed: 0.0,
                         present: false,
+                        chicks: Default::default(),
+                        parents: [0; 2],
+                        fledged_any: false,
                     });
                     a.nesting.last_brood_tick = Some(tick);
                     a.nesting.failed_tick = None;
@@ -1001,7 +1084,7 @@ fn at_nest(a: &Animal, nest: &Nest, t: &Nesting, voxel_m: f64, ring: cubarium_vo
 }
 
 /// The phase the nesting clock runs on (off the larva and colony phase, 0).
-const NEST_PHASE: u64 = 11;
+pub(crate) const NEST_PHASE: u64 = 11;
 
 /// Whether disc `d` keeps clear of every disc in `discs`.
 fn fits(discs: &[Disc], d: &Disc, ring: cubarium_voxel::WrapM) -> bool {
@@ -1074,7 +1157,7 @@ pub(crate) fn claim_maps<'a>(view: &VoxelView<'_>, config: &crate::FaunaConfig, 
     let mut discs: [Vec<Disc>; Founder::COUNT] = Default::default();
     for a in animals {
         if let Some(f) = a.founder
-            && config.founder(f).nest.is_some()
+            && claims_ground(config, f)
             && let Some(p) = a.nesting.patch
         {
             discs[f.index()].push(Disc { owner: a.id, male: p.male, x_m: p.x_m, z_m: p.z_m, r_m: p.r_m });
@@ -1082,11 +1165,17 @@ pub(crate) fn claim_maps<'a>(view: &VoxelView<'_>, config: &crate::FaunaConfig, 
     }
     let mut maps = ClaimMaps::default();
     for f in Founder::ALL {
-        if config.founder(f).nest.is_some() {
+        if claims_ground(config, f) {
             maps.set(f, ClaimMap::of(view, std::mem::take(&mut discs[f.index()]), tick));
         }
     }
     maps
+}
+
+/// Whether `f` holds claims in a map: a lineage with a nesting table, and the skewgaze, whose
+/// grounds are its pairs' (RS-SKEWGAZE).
+fn claims_ground(config: &crate::FaunaConfig, f: Founder) -> bool {
+    config.founder(f).nest.is_some() || f == Founder::Skewgaze
 }
 
 /// The claims the bodies of `lineage` hold now.
@@ -1233,7 +1322,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
 /// Toward `to` (x, y, z): full forward, `near_forward` inside `near_m`, held (no forward, no
 /// turn) inside `stop_m`; the lift toward `to`'s height at `lift_per_m`. `pace` is
 /// `(lift_per_m, near_m, near_forward)`, the light's approach.
-fn fly_to(me: &Animal, to: (f64, f64, f64), pace: (f64, f64, f64), ring: cubarium_voxel::WrapM, feed: f64, stop_m: f64) -> (crate::controller::Actions, f64) {
+pub(crate) fn fly_to(me: &Animal, to: (f64, f64, f64), pace: (f64, f64, f64), ring: cubarium_voxel::WrapM, feed: f64, stop_m: f64) -> (crate::controller::Actions, f64) {
     let (lift_per_m, near_m, near_forward) = pace;
     let (dx, dz) = ring.delta((me.pose.x, me.pose.z), (to.0, to.2));
     let dh = (dx * dx + dz * dz).sqrt();
