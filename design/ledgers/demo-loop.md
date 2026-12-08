@@ -27,11 +27,12 @@ feed.rs eased weather alone (their seasons-year branch); tell them before changi
   retired default). Worktree removed. Capture: /build/scratch/CISTERN/capture/cistern-close-half-and-full.png.
   Wrysk 12-08: block tank (A), had pictured round; leaning: partly underground on/below the water table
   (a hole below the table fills from it through the floor, water.rs water_table). Climb half body height:
-  leaning, not now. SUPERSEDED 12-08 (design-review thread cubarium-b2, Wrysk's words in direction.md):
-  CISTERN-3 to build: covered + sunk: dug pit, ship liner (maybe an ingredient, no seep), low stone kerb,
-  plank lid with open draw hatch showing the water; drinking 1.725 -> ~3 L; cooking takes water (grill pkg).
-  ASKED Wrysk: size ~60-70 L (3x3 inside, 4 deep) or 146 L (5x5x3). Wells PINNED: design/wells-ground-plan-2026-12-08.md
-  (holds the water-table result; run cancelled). Block-tank models superseded (grill models still open).
+  leaning, not now. SUPERSEDED 12-08 by CISTERN-3 (Wrysk: covered, sunk, lined; "A is fine" = ~70 L).
+- CISTERN-3 running: opus-high, worktree /build/cubarium-worktrees/cistern-3, brief /build/scratch/CISTERN/
+  brief-6.md: 3x3x4 lined pit, stone kerb, plank lid + draw hatch; drink 3 L/day. Then test-author, merge.
+  Not in it: cooking water (grill pkg), load_m3 (jug size ASKED), liner as ingredient ("maybe"), new model.
+  Wells PINNED: design/wells-ground-plan-2026-12-08.md. Block-tank models superseded (grill models open).
+- Wrysk 12-08: never count water in bottle trips; colonists fill large jugs.
 ## For Wrysk (one at a time, when back), in this order
 - Pick: face method (head sheet); grill candidate; goal line variant; weather defaults (chart).
 - Rebuild (./scripts/build-godot-ext.sh, app closed) brings x32 shredder, weather, cistern, but breaks World 6 kept.
