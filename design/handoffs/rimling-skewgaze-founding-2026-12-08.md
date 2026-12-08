@@ -19,7 +19,16 @@ vaulttree is free.
 - No skewgaze. Rimling emergence 0.532 kg a year x the hunters' 25 % take share feeds 0.38 pairs; a pair needs
   0.351 kg a year.
 
-## The 512 map (World 6's: terrain-stack-512, seed 4009029148522639350, tropical_jungle)
+## The 512 map: WRONG CONFIG, do not cite for the game
+
+**Correction (same day):** this run used `config/desktop/terrain-stack-512.toml`, which is NOT the game's 512 world.
+The new-world picker founds `config/desktop/terrarium-512.toml` with the stacked terrain (`game/data/catalog.json`,
+`w512`): that config turns the dry season on and founds seedporters (4), bellwings (36), capgnawers (6),
+loftstriders (2), ripple-snails (8) and the Veilhound, none of which this run founded (it founded littershredders,
+frondgrazers and lanternjaws only, and had no dry season). So "nothing eats the rimling on the 512 map" is an
+artefact. A rerun on the game's config replaces this section. The numbers below describe that other config only.
+
+(terrain-stack-512, seed 4009029148522639350, tropical_jungle)
 
 - The rimling arrives at minute 24 (day 2) as 200 bodies and is still growing fast at day 15: 1171 eggs, 2832 young,
   502 landed. It eats 1.13 kg of leaf an hour, nearly all vine leaf; its 2 % share of all leaf is 144 kg a year.

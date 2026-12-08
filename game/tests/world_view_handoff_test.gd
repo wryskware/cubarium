@@ -13,6 +13,8 @@ class RendererStub:
 	extends RefCounted
 	var disabled: Array = []
 	var released: Array = []
+	var hdr_calls: Array = []
+	var next_frame = null
 	func handoff_disable(why: String) -> void:
 		disabled.append(why)
 	func handoff_state() -> String:
@@ -22,6 +24,14 @@ class RendererStub:
 		return true
 	func handoff_checked(_same: bool) -> void:
 		pass
+	func set_hdr_output(enabled: bool, pw: float, peak: float) -> void:
+		hdr_calls.append([enabled, pw, peak])
+	func set_camera(_zoom: float, _center: Vector2, _size: Vector2i) -> void:
+		pass
+	func take_frame():
+		var f = next_frame
+		next_frame = null
+		return f
 	func detach() -> void:
 		pass
 
@@ -68,6 +78,27 @@ func run() -> void:
 	check(View.fault_frame("download:30") == 30, "download:30 fails the 30th slot frame's download")
 	for bad in ["", "download", "download:0", "download:x", "upload:3"]:
 		check(View.fault_frame(bad) == -1, "'%s' injects nothing" % bad)
+
+	# HDR-OUTPUT: HDR off/on settings forwarding and RGBA8 <-> RGBAH CPU fallback format switch.
+	view._material = ShaderMaterial.new()
+	check(not view.hdr_output().get("enabled", true), "HDR output defaults off")
+	view.set_hdr_output(true, 250.0, 1000.0)
+	var hdr_state: Dictionary = view.hdr_output()
+	check(bool(hdr_state.get("enabled", false)) and is_equal_approx(float(hdr_state.get("peak_linear", 0.0)), 4.0),
+		"HDR output turns on with paper white 250 / peak 1000 -> peak_linear 4.0")
+	check(stub.hdr_calls.size() == 1 and stub.hdr_calls[0] == [true, 250.0, 1000.0],
+		"HDR settings reach the renderer")
+	stub.next_frame = {"width": 1, "height": 1, "rgba": PackedByteArray([0, 60, 0, 60, 0, 60, 0, 60]),
+		"hdr": true, "view_x": 0, "generation": 1, "tick": 1}
+	view._take_frame()
+	check(view._image != null and view._image.get_format() == Image.FORMAT_RGBAH and view._image_hdr,
+		"HDR frame uploads as Image.FORMAT_RGBAH")
+	view.set_hdr_output(false)
+	stub.next_frame = {"width": 1, "height": 1, "rgba": PackedByteArray([128, 64, 32, 255]),
+		"hdr": false, "view_x": 0, "generation": 1, "tick": 2}
+	view._take_frame()
+	check(view._image != null and view._image.get_format() == Image.FORMAT_RGBA8 and not view._image_hdr,
+		"switching HDR back off restores Image.FORMAT_RGBA8")
 
 	view.renderer = null
 	view.free()

@@ -294,6 +294,7 @@ impl WorldRenderer {
         d.set("lighting_ready", frame.lighting_ready);
         d.set("settled", frame.settled);
         d.set("free", frame.free);
+        d.set("hdr", frame.hdr);
         if let Some(h) = &self.hosted {
             h.recycle(frame);
         }
@@ -965,6 +966,31 @@ impl WorldRenderer {
         GString::from(self.hosted.as_ref().map_or("map", |h| h.sun_shadows().name()))
     }
 
+    /// HDR-OUTPUT: enable or disable HDR `Rgba16Float` display output with paper-white and peak
+    /// luminance knobs (nits). Off by default; SDR stays identical when false.
+    #[func]
+    fn set_hdr_output(&self, enabled: bool, paper_white_nits: f64, peak_nits: f64) {
+        if let Some(h) = &self.hosted {
+            h.set_hdr_output(cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput {
+                enabled,
+                paper_white_nits: paper_white_nits as f32,
+                peak_nits: peak_nits as f32,
+            });
+        }
+    }
+
+    /// HDR-OUTPUT: current HDR settings (`enabled`, `paper_white_nits`, `peak_nits`, `peak_linear`).
+    #[func]
+    fn hdr_output(&self) -> VarDictionary {
+        let h = self.hosted.as_ref().map_or_else(Default::default, |h| h.hdr_output());
+        let mut d = VarDictionary::new();
+        d.set("enabled", h.enabled);
+        d.set("paper_white_nits", f64::from(h.safe_paper_white_nits()));
+        d.set("peak_nits", f64::from(h.safe_peak_nits()));
+        d.set("peak_linear", f64::from(h.peak_linear()));
+        d
+    }
+
     /// How rigged fine animals draw, "skin" (bending voxels) or "live" (the posed mesh
     /// voxelised each frame); the Settings choice. Anything else is ignored.
     #[func]
@@ -1259,6 +1285,8 @@ impl WorldRenderer {
             d.set(format!("{k}_timeline_enabled").as_str(), p.timeline_enabled);
             d.set(format!("{k}_exportable").as_str(), p.exportable);
             d.set(format!("{k}_importable").as_str(), p.importable);
+            d.set(format!("{k}_exportable_hdr").as_str(), p.exportable_hdr);
+            d.set(format!("{k}_importable_hdr").as_str(), p.importable_hdr);
             let uuid = p.ids.map_or_else(String::new, |i| format!("{:02x?} {:02x?}", i.device_uuid, i.driver_uuid));
             d.set(format!("{k}_uuid").as_str(), &GString::from(uuid.as_str()));
             let family = |f: Option<u32>| f.map_or(-1, i64::from);
@@ -1284,10 +1312,11 @@ impl WorldRenderer {
         let mut d = VarDictionary::new();
         let Some(p) = &self.handoff else { return d };
         let s = p.service(godot::classes::Engine::singleton().get_process_frames());
-        if let Some((id, size, images)) = s.import {
+        if let Some((id, size, format, images)) = s.import {
             d.set("import_gen", id as i64);
             d.set("width", size.0 as i64);
             d.set("height", size.1 as i64);
+            d.set("hdr", format.is_hdr());
             let images: Vec<i64> = images.into_iter().map(|i| i as i64).collect();
             d.set("images", &PackedInt64Array::from(images.as_slice()));
         }

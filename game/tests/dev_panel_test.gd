@@ -90,6 +90,7 @@ class RendererDouble:
 		"light.horizon_distance_m": 96.0, "drape.cords": false}
 	var cap := 60.0
 	var buildings := true
+	var hdr := {"enabled": false, "paper_white_nits": 200.0, "peak_nits": 1000.0}
 
 	func attach(session: SessionDouble) -> void:
 		live = session
@@ -266,6 +267,13 @@ class RendererDouble:
 
 	func buildings_enabled() -> bool:
 		return buildings
+
+	func set_hdr_output(enabled: bool, paper_white_nits: float, peak_nits: float) -> void:
+		hdr = {"enabled": enabled, "paper_white_nits": paper_white_nits, "peak_nits": peak_nits}
+		calls.append(["set_hdr_output", enabled, paper_white_nits, peak_nits])
+
+	func hdr_output() -> Dictionary:
+		return hdr.duplicate()
 
 	func stats() -> Dictionary:
 		counted += 1

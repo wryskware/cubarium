@@ -30,6 +30,16 @@ struct List {
 // kept everywhere else.
 @group(0) @binding(4) var waterIn: texture_2d<f32>;
 
+// REAL-LIGHT + HDR-OUTPUT: display resolve parameters (`RenderCore`'s group 1).
+// tone: x = real light on (1) or lean (0: plain clip to display range in SDR, HDR rolloff above 1),
+//       y = tone_start, z = tone_desaturate, w = 0.
+// hdr:  x = paper_white_nits, y = peak_nits, z = peak_linear (peak / paper_white >= 1), w = enabled.
+struct ResolveTone {
+    tone: vec4<f32>,
+    hdr: vec4<f32>,
+}
+@group(1) @binding(0) var<uniform> resolveTone: ResolveTone;
+
 fn toSrgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3(0.0), vec3(1.0));
     return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
@@ -61,35 +71,56 @@ fn flag(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// REAL-LIGHT: the display step (`cubarium_gpu::weather::real_light::tone`, the CPU's copy):
-// x on (1, with the real light) or off (0: today's plain clip to the display's range), y the
-// curve's start, z its desaturation.
-@group(1) @binding(0) var<uniform> tone: vec4<f32>;
-
-// The linear picture (the scene's light, already exposed) to the display's 0..1: colours whose
-// brightest channel is under the start are shown as they are; above it the brightest channel
-// bends smoothly toward 1 (never reaching it), the colour scaled with it, and leans toward
-// white by the desaturation of what was taken off, so a bright top never clips to a flat
-// colour (the Khronos PBR Neutral shoulder, without its toe). One function from the scene's
-// colour to the display's: an HDR output replaces this curve.
-fn toneMap(c: vec3<f32>) -> vec3<f32> {
-    var out = c;
-    if (tone.x > 0.5) {
-        let x = max(c, vec3(0.0));
-        let start = clamp(tone.y, 0.0, 0.999);
-        let peak = max(x.r, max(x.g, x.b));
-        out = x;
-        if (peak > start) {
-            let d = 1.0 - start;
-            let newPeak = 1.0 - d * d / (peak + d - start);
-            let g = 1.0 - 1.0 / (max(tone.z, 0.0) * (peak - newPeak) + 1.0);
-            out = mix(x * (newPeak / peak), vec3(newPeak), g);
-        }
+// Khronos PBR Neutral shoulder (without toe) mapping linear Rec.709 scene colour to display-referred
+// linear Rec.709 bounded by `ceiling` (`1.0` for SDR, `peak_linear` for HDR where `1.0` = paper white).
+// Below `start`, colours pass through unchanged; above `start`, the brightest channel bends smoothly
+// toward `ceiling` and leans toward neutral by `desaturate` of what was compressed off.
+// Mirrors `cubarium_gpu::weather::real_light::tone` (when `ceiling == 1.0`) and
+// `cubarium_gpu::wgpu_backend::render_core::hdr::tone_shoulder_rgb`.
+fn toneShoulder(c: vec3<f32>, start: f32, desaturate: f32, ceiling: f32) -> vec3<f32> {
+    let x = max(c, vec3(0.0));
+    let peak = max(x.r, max(x.g, x.b));
+    var out = x;
+    if (peak > start) {
+        let d = max(ceiling - start, 0.0);
+        let newPeak = select(ceiling, ceiling - d * d / max(peak + d - start, 1e-6), d > 1e-5);
+        let g = 1.0 - 1.0 / (max(desaturate, 0.0) * (peak - newPeak) + 1.0);
+        out = mix(x * (newPeak / peak), vec3(newPeak), g);
     }
     return out;
+}
+
+// SDR resolve tone step (`cubarium_gpu::weather::real_light::tone`): exact main behaviour.
+fn toneMap(c: vec3<f32>) -> vec3<f32> {
+    var out = c;
+    if (resolveTone.tone.x > 0.5) {
+        let start = clamp(resolveTone.tone.y, 0.0, 0.999);
+        out = toneShoulder(c, start, resolveTone.tone.z, 1.0);
+    }
+    return out;
+}
+
+// HDR resolve tone step (`render_core::hdr::tone_hdr_rgb`):
+// - Real light: keeps the linear part below `tone_start` identical to SDR (1.0 = paper white) and
+//   replaces the SDR shoulder with the same shoulder shape mapped toward `peak_linear` with `tone_desaturate`.
+// - Lean light: keeps values up to paper white (1.0) identical to SDR and rolls highlights above 1.0
+//   toward `peak_linear` without desaturation.
+fn toneHdr(c: vec3<f32>) -> vec3<f32> {
+    let ceiling = max(resolveTone.hdr.z, 1.0);
+    let realOn = resolveTone.tone.x > 0.5;
+    let start = select(1.0, clamp(resolveTone.tone.y, 0.0, 0.999), realOn);
+    let desat = select(0.0, resolveTone.tone.z, realOn);
+    return toneShoulder(c, start, desat, ceiling);
 }
 
 @fragment
 fn resolve(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4(toneMap(textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb), 1.0);
+}
+
+// HDR-OUTPUT: linear Rec.709 HDR resolve into an Rgba16Float target (1.0 = paper white).
+@fragment
+fn resolve_hdr(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
+    let scene = textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb;
+    return vec4(toneHdr(scene), 1.0);
 }

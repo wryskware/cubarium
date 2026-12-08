@@ -18,3 +18,11 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.
+
+## Parked
+- Smooth-mode flicker (animal outlines, ledge edges, terrace crawl). Wrysk 2026-12-03. Until Wrysk raises
+  graphics performance or asks. Detail: design/parked-smooth-mode-flicker-2026-12-03.md.
+- The Veilhound's fur: round 5 stays; strands and solid masses were both rejected. Wrysk 2026-12-07. Until Wrysk
+  raises it. Detail: design/veilhound-fur-parked-2026-12-07.md.
+- Piecewise vaulttree and lanternberry groves, built from fine pieces. Wrysk 2026-12-07. Until Wrysk has decent
+  piece models made. Detail: design/parked-piecewise-vaulttree-2026-12-07.md.

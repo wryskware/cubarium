@@ -23,3 +23,7 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   candidate sheet awaits Wrysk's pick. Detail: design/demo-loop-checklist-2026-12-07.md row 18.
 - Ores, mass conserved, deposits richer than natural; they come with the tech tree. Wrysk 2026-10-25. Status:
   later. Detail: design/direction.md Colony ("Ore conserves mass").
+
+## Parked
+- Soil seepage rate, a porous middle ground layer, and wells (one plan, in that order). Wrysk 2026-12-08. Until
+  Wrysk raises it; not in the demo. Detail: design/wells-ground-plan-2026-12-08.md.

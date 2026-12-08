@@ -834,6 +834,9 @@ pub struct HostedFrame {
     /// FRAME-HANDOFF: the shared slot the picture is in, finished on the GPU (`rgba` is then
     /// empty unless the handoff verifies); dropping the frame unshown gives the slot back.
     pub handoff: Option<Arc<cubarium_gpu::handoff::SlotTicket>>,
+    /// HDR-OUTPUT: `true` when `rgba` (and any shared `handoff` slot) holds `Rgba16Float`
+    /// linear HDR pixels (8 bytes/pixel) instead of `Rgba8UnormSrgb` SDR pixels (4 bytes/pixel).
+    pub hdr: bool,
 }
 
 /// What the presenter has spent, cumulatively.
@@ -1265,6 +1268,8 @@ struct Controls {
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
     /// ([`Hosted::set_building_model`]); `None`: the config's.
     buildings: Option<crate::voxel::buildings::BuildingsConfig>,
+    /// HDR-OUTPUT: display output format and HDR tone step (off by default).
+    hdr: cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2219,6 +2224,7 @@ impl Shared {
         look.clouds = crate::sink::gpu::voxel::clouds_of(&cfg.render);
         look.capture_clouds = cfg.render.clouds_weather.forced();
         look.shadow_swap_painted = cfg.light.shadow_swap_painted;
+        look.hdr = controls.hdr;
 
         if cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
@@ -2967,6 +2973,7 @@ impl Shared {
                     capture_view: Some((cam, fs.look.sun)),
                     highlight: figure_controls.0,
                     motion: figure_controls.1,
+                    hdr: fs.look.hdr.enabled,
                     ..Default::default()
                 },
                 cam,
@@ -3493,6 +3500,7 @@ impl Hosted {
         let sun_shadows = cfg.light.sun_shadows;
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
+        let hdr = cfg.light.hdr_output_config();
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -3505,7 +3513,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -4187,6 +4195,23 @@ impl Hosted {
         self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).sun_shadows
     }
 
+    /// HDR-OUTPUT: switch HDR display output and tone-step knobs live (`enabled = false` returns
+    /// to SDR `Rgba8UnormSrgb` unchanged).
+    pub fn set_hdr_output(&self, hdr: cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.hdr = hdr;
+            if let Some(free) = &mut c.free {
+                free.look.hdr = hdr;
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    /// HDR-OUTPUT: current HDR display output settings.
+    pub fn hdr_output(&self) -> cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).hdr
+    }
+
     /// How the core draws (edge rules, antialiasing).
     pub fn free_set_look(&self, look: CoreLook) {
         self.with_free(|fs| fs.look = look);
@@ -4220,6 +4245,9 @@ impl Hosted {
                 {
                     st.sink.set_torus_view(&next.light, voxel_m)?;
                 }
+            }
+            Reach::Hdr => {
+                self.set_hdr_output(next.light.hdr_output_config());
             }
             Reach::Restart => {}
         }

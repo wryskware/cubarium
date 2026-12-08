@@ -1658,7 +1658,7 @@ impl MeshPipelines {
         let tone_layout = layout(gpu, "mesh tone", &[entry(0, uniform(false), St::FRAGMENT)]);
         let tone_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh tone (off)"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
