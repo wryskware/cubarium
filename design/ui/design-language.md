@@ -10,9 +10,9 @@ Wrysk's picks from UI rounds 1–3 (2026-10-08/09), for the Godot app's menus: t
 
 Recorded as D-0006, a living direction: when Wrysk changes something, update this page. The mockups are `round1/`, `round2/` and `round3/index.html`. `round2/godot/` draws the type in Godot.
 
-D-0006 decides the look. The layout picks and the calls on play (from round 5 on, and "In play" below) are
-Wrysk's direction moved from `design/direction.md`: each keeps the strength Wrysk gave it, and a leaning is
-called one.
+D-0006 decides the look. The layout picks from round 5 on are Wrysk's direction moved from
+`design/direction.md`: each keeps the strength Wrysk gave it, and a leaning is called one. The calls on play
+(the top bar, the weather readout, picking, the camera) are leanings and live in `design/ui/in-play.md`.
 
 ## Direction
 
@@ -303,39 +303,6 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   prefer better hotkeys." No function is bound to F1–F12, dev functions included. Keys sit on the main block (letters, digits,
   punctuation), clear of the camera's W, A, S, D. The keys in the mockups are proposals.
 
-## In play
-
-- **A top bar shows with every world** (a leaning, Wrysk 2026-12-07), at the top right, whether or not the world
-  has colonists (the colony HUD, which holds the clock, shows only with colonists). It holds the sim speed
-  controls, the time of day, and other facts such as the season, to the extent the game has them. The speeds are
-  1x, 2x and 3x. Until the colony senses weather (below), the player's bar shows the day, the time and the speed,
-  and the season and weather sit behind the dev switch. The wording, the icons and which facts sit in the bar
-  are still Wrysk's to pick.
-- **The dev panel shows the sim's tick speed and its ms** (the same leaning). A dev setting probably shows the
-  full season and weather, in place of the limited information the colony has sensed.
-- **The weather and the season are earned by the colony** (a leaning, Wrysk 2026-12-01). The UI should probably
-  show the season, though maybe not until the colonists have built a weather beacon. The readout could start as
-  plain felt words ("warm" "cold" "downpour" "drizzle") and grow more detailed (temperature in °C, rain rate)
-  once they build beacons. The season cannot be shown until they have done more research into it. Open: where
-  the cutoff for detail sits, and what research reveals the season. No read-out says when the dry season is
-  coming: `design/colony.md`, "The dry season's coming has no read-out".
-- **A click on grass, moss or a building picks the ground under it** (Wrysk, 2026-12-07). Naming the cover plant
-  itself may follow later as separate work.
-- **The camera** (Wrysk, 2026-12-01 and 12-02, after playing).
-  - Panning: "panning should feel 1:1 with the mouse movement at all zoom levels", by drag and by the movement
-    keys. The movement keys' panning needs no other adjustment.
-  - The orbit (free) camera is always the world default. The fixed camera is a setting, not a key: the checkbox
-    "Lock the view", with a note that it is for ambient mode. The settings' other checkbox words: "Show the zoom
-    scope", "Use fine models".
-  - The camera's focus is kept on the ground, so the wheel zooms toward what is seen.
-  - A wrapping world opens on a closer view, so the opening view does not show the world twice.
-  - The camera should not pass into solid ground; passing into water is fine.
-  - Zoom and orbit should agree about how near the ground the camera can get, and what the camera is anchored to
-    should be easy to read. How is open.
-  - The anchor: a leaning to try no marker, with the pointer becoming an orbit or zoom glyph at the anchor while
-    the gesture runs. Whether any marker stays is undecided until Wrysk has played it.
-  - Orbit drag left and right was inverted and confusing; its direction is flipped (be8e87b1b).
-
 ## Godot notes
 
 These come from `round2/godot/specimen.gd`.
@@ -362,11 +329,3 @@ These come from `round2/godot/specimen.gd`.
 - Long field-guide entries.
 - Palette review.
 - Sound.
-
-## Pointers to direction that lives elsewhere
-
-- How the dry season arrives (not announced; rain thins into it, and whether its length is shown once it is
-  plainly under way is not settled): `design/direction.md`, "The dry season is not announced; rain thins into
-  it, on three time scales" (to move to `design/weather-and-year.md`).
-- How far the camera tilts up (to the world's horizon and a little past it, so the sky shows in normal play):
-  `design/direction.md`, "Showing a year pass" (to move to `design/weather-and-year.md`).
