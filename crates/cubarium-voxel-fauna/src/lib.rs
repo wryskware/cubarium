@@ -259,11 +259,13 @@ pub mod nesting;
 pub mod pods;
 pub mod rimling_eggs;
 /// RS-SEAMS: the skewgaze's hooks.
-pub(crate) mod skewgaze;
+pub mod skewgaze;
 #[cfg(test)]
 mod rs_seams_tests;
 #[cfg(test)]
 mod rs_seams_indep_tests;
+#[cfg(test)]
+mod skewgaze_indep_tests;
 #[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
@@ -3087,6 +3089,10 @@ pub struct FaunaConfig {
     /// motion and ecology, its soil egg bank.
     #[serde(default)]
     pub rimling: pods::RimlingConfig,
+    /// **The skewgaze's life** (RS-SKEWGAZE, [`skewgaze::SkewgazeConfig`]): its pairs, grounds,
+    /// hunting and nests.
+    #[serde(default)]
+    pub skewgaze: skewgaze::SkewgazeConfig,
 }
 
 fn default_route_clearance_m() -> f64 {
@@ -3207,6 +3213,7 @@ impl FaunaConfig {
             route_clearance_m: 0.0,
             route_line_clearance_m: 0.03,
             rimling: pods::RimlingConfig::default(),
+            skewgaze: skewgaze::SkewgazeConfig::derived(clocks),
         }
     }
 
@@ -3862,6 +3869,9 @@ pub struct FaunaLedger {
     /// RS-SEAMS: the rimling's books ([`pods::RimlingBooks`]).
     #[serde(default)]
     pub rimling: pods::RimlingBooks,
+    /// RS-SKEWGAZE: the skewgaze's books ([`skewgaze::SkewgazeBooks`]).
+    #[serde(default)]
+    pub skewgaze: skewgaze::SkewgazeBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
