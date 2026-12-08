@@ -63,6 +63,8 @@ fn stand(cell: Cell, tip: f32) -> Plant {
 
 mod far_cover;
 mod plant_cap_indep;
+// NEAREST-COPY-TESTS: the independent pass on drawing a grown plant fine on its nearest copy alone.
+mod nearest_copy_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
