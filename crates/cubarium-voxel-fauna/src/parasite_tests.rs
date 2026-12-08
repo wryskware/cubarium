@@ -1404,7 +1404,11 @@ fn a_faster_take_brings_a_rider_to_drop_off_sooner_on_the_same_host() {
 #[test]
 fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Lanternjaw && *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body to host a rider.
+    for founder in Founder::ALL
+        .into_iter()
+        .filter(|f| *f != Founder::Lanternjaw && *f != Founder::Colony && !config().founder(*f).counted())
+    {
         for fullness in [0.0, 1.0] {
             let mut s = Scene::new(config(), 1);
             let host = s.add(founder, StartingStores::FULL, 0.0);
