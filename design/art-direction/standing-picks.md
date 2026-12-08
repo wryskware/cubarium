@@ -54,14 +54,14 @@ Its behaviour is in `design/veilhound.md`. The pictures are in `art/gen/runs/vei
 `r1`, `r2`, `r3`, `r3-elder`), the voxel models in `art/gen/runs/veilhound-model-2026-12-07/` (`round-1` to
 `round-6`). The accepted artbook picture it started from: `art/gen/artbook/chorister.png`.
 
-- **Appealing up close**, the way big cats are: "omg lion tiger; is fren??". It came out of a little design
+- **Appealing up close** (a leaning), the way big cats are: "omg lion tiger; is fren??". It came out of a little design
   rework of the artbook picture before the high-detail rigged model.
 - **Body plan** (Wrysk's pick, on round 2's `r2/veilhound-r2-weapon-sheet.png`): all six feet are big paws with
   claws, as in W3 (a)'s side view. It stands upright like a meerkat, as in W4 (a)'s left view, when alert, when
   looking into the distance, and while fighting or showing aggression. The back paws are a little smaller than the
-  front ones (as in round 3's first sheet): they are not the fighting limbs.
-- **The standing body follows the (a) picture** of round 3's two side variants (read as "Right side A",
-  `r3/veilhound-r3-side-a.png`).
+  front ones (as in round 3's first sheet, `r3/veilhound-r3-turnaround-sheet.png`): they are not the fighting limbs.
+- **For the standing pose, Wrysk preferred the (a) (left seed) version** of round 3's two variants. Read as
+  "Right side A", `r3/veilhound-r3-side-a.png`; a reading, since `r3/` also holds the upright side variants.
 - **Front limbs slimmer** than the first voxel model's, which were far too muscular.
 - **As tall as the pictures draw it** (the back about 0.70 m at this length), not the simulation's present 0.6 m;
   the shorter body reads as a lizard.
@@ -69,17 +69,18 @@ Its behaviour is in `design/veilhound.md`. The pictures are in `art/gen/runs/vei
   are dark again like the others ("maybe"). This replaces front limbs violet all the way to the paw.
 - **The mouth**: a round mouth on a muzzle, as in the artbook picture, with teeth in a Fibonacci spiral down the
   throat: small grinding teeth that grow larger and outward into slicing teeth at the rim, constantly replaced.
-  The teeth as built on the first voxel model are good (`round-1/per-world-16/veilhound-face-sheet.png`).
+  The teeth as built on the first voxel model are good (`round-1/per-world-16/veilhound-face-sheet.png`); the
+  spiral teeth picked are T2 on `r2/veilhound-r2-mouth-sheet.png`.
 - **No fangs showing.**
 - **The head is round 3's model head**: its muzzle showing as much as there, its smaller veil, and no dark outline
-  round the eyes (`round-3/veilhound-round-3-compare-sheet.png`; round 4's head was rejected,
-  `round-4/veilhound-round-4-compare-sheet.png`). The veil has two lobes, a leaning.
+  round the eyes (`round-3/veilhound-round-3-compare-sheet.png`; preferred over round 4's, which seemed
+  maybe lopsided, `round-4/veilhound-round-4-compare-sheet.png`). The veil has two lobes, a leaning.
 - **The elder's fur.** Older individuals grow a flare of fur, the colour of the underbelly, on the outer sides of
   the front limbs, from midway between shoulder and wrist, floofy and slightly tapered so it is longer toward the
   wrist: a sign of health and dominance. It is like a beard or a mane: more pronounced through adulthood, and
   maybe absent in adolescence and young adulthood. Beard-like hair under the chin and on the upper chest grows the
   same way, and the neck and chest mane is to be fuller than on round 3's model (Wrysk called it too light there).
-  The arm fur follows round 3's own elder pictures (`r3/`), not the second flare sheet
+  The arm fur follows round 3's own elder pictures (`r3/veilhound-r3-upright-elder-sheet.png`), not the second flare sheet
   (`r3-elder/veilhound-r3-elder-flare-sheet.png`).
 - **The fur is a thick coat against the body, but floofy at the edges.** It is unsolved and parked: the model
   stays round 5 (round 3's head on round 4's body, with round 4's fur) for now, not accepted, only left as it is.
@@ -90,7 +91,7 @@ Its behaviour is in `design/veilhound.md`. The pictures are in `art/gen/runs/vei
   howl) are accepted for the game as they are. The rigs are game files in `assets/fine-rigs/veilhound/` (young,
   old).
 - The howl and the display are separate clips (howl standing, display reared); a hound howls first, then
-  displays: `design/veilhound.md`, "Meetings between packs and the chase".
+  displays (a leaning): `design/veilhound.md`, "Meetings between packs and the chase".
 
 Ideas, not picks:
 
@@ -126,7 +127,7 @@ Its life is in `design/fauna.md`, "The bellwing".
   bell stays cobalt.
 - **A landed bellwing is folded**: vanes down along the bell, sitting on the surface, with a short fold and unfold
   (pose A of `/build/scratch/BELLWING-PERCH/perch-sheet.png`; `[render.fine] bellwing_perch = "folded"`).
-- **The siphon is left as drawn.** Its length is not a look Wrysk cares about; it can unfurl when feeding if it is
+- **The model's siphon is left as built**, longer than the picture's. Its length is not a look Wrysk cares about; it can unfurl when feeding if it is
   ever rigged.
 - **The wings read a little flat, like paddles**: a noted weakness, not being fixed now.
 - **Pose models for the coarse bellwing are paused**, waiting on Wrysk's picks:
@@ -153,7 +154,7 @@ Its life is in `design/fauna.md`, "The new bird, the skewgaze". The working plan
 - **Slat-throat is the favourite**, not a final pick, for being "so endearingly derpy": keep its offset pupils and
   its tongue hanging out. Its name is skewgaze, for now, after those pupils; the name lists are in
   `/home/wrysk/.cache/codex-lane/cx-mxabqiyz5c1w/last.md` and `/home/wrysk/.cache/codex-lane/ag-mxabqj1g8e2k/last.md`.
-- **The throat** is reworked from a perfect ball stuck on the front, in concept art before the model. It is one
+- **The throat** is reworked from a perfect ball stuck on the front, probably in concept art before the model. It is one
   oblong piece, not a throat and a separate bib: a pronounced bulb whose fluff runs down the chest like a bib and
   tapers to a point into the body (concept G's shape in `/build/scratch/BIRD/r4/gpt-r6-slat-throat-oblong-sheet.png`).
   Its surface is soft, feather-like scales in overlapping rows, like crocheted dragon-scale (Wrysk's reference:
@@ -209,7 +210,7 @@ Plant looks and ground cover are in `design/flora.md`.
 - **The vaulttree is split into pieces**, being too tall for one fine model, and its canopy is built from pieces
   laid out procedurally, as is the lanternberry's, so that lanternberries look like groves of bushes rather than
   the same stand repeated. Far away a tree is its own coarse cells, stamped from its pieces when it changes, so far
-  and near are the same tree; this was accepted subject to its measured cost. **Parked** until Wrysk gets decent
+  and near are the same tree; this was accepted subject to its measured cost. The piecewise vaulttree, and the lanternberry after it, are **parked** until Wrysk gets decent
   models made for the pieces (the first piece set was much worse than the existing models); the vaulttree keeps
   its baked coarse model meanwhile. `design/parked-piecewise-vaulttree-2026-12-07.md`.
 
