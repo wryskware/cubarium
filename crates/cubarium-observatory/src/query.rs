@@ -187,7 +187,12 @@ fn season(world: &World) -> Option<SeasonInfo> {
             state: "before_first".into(),
             cycle: 0,
             days_in: world.tick() as f64 * DT / day_s.max(f64::MIN_POSITIVE),
-            days_long: world.config().climate.dry_season_phase_days,
+            // The first dry season's day as the world's seed shifted it (WEATHER-TIMING).
+            days_long: world
+                .config()
+                .climate
+                .first_dry_season_day(&world.config().day, world.config().seed)
+                .unwrap_or(world.config().climate.dry_season_phase_days),
         },
         DrySeasonClock::Cycle(c) if c.in_dry => SeasonInfo {
             state: "dry".into(),

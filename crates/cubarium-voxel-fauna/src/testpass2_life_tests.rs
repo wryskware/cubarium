@@ -326,6 +326,8 @@ fn post_dry_season_breeding_follows_dry_end_and_caps_per_bio_year() {
     climate.dry_season_len_max_days = 6.0;
     climate.dry_season_wet_step_days = 0.5;
     climate.dry_season_wet_min_days = 3.0;
+    // The hand-worked days below: no seeded shift of the starts (WEATHER-TIMING).
+    climate.dry_season_jitter_days = 0.0;
 
     let r = Reproduction {
         litters_per_year: 1,
@@ -337,12 +339,12 @@ fn post_dry_season_breeding_follows_dry_end_and_caps_per_bio_year() {
     let tick_at_day = |d: f64| (d * day.day_s() / cubarium_voxel::DT).round() as u64;
     let check = |cl: &Climate, d: f64, season: Season| {
         let t = tick_at_day(d);
-        r.season_allows_in(cl.year(&day, t), cl.dry_season_clock(&day, t), season)
+        r.season_allows_in(cl.year(&day, t), cl.dry_season_clock(&day, 0, t), season)
     };
 
     let empty = Season::default();
     // Before first dry season (days 0..7): closed even inside fallback phase 0.2 (day 8 is in dry).
-    assert_eq!(climate.dry_season_clock(&day, tick_at_day(3.0)), DrySeasonClock::BeforeFirst);
+    assert_eq!(climate.dry_season_clock(&day, 0, tick_at_day(3.0)), DrySeasonClock::BeforeFirst);
     assert!(!check(&climate, 3.0, empty), "closed before first dry season");
     // During first dry season (days 7.0..9.5): closed.
     assert!(!check(&climate, 7.5, empty), "closed during first dry season");
@@ -363,7 +365,7 @@ fn post_dry_season_breeding_follows_dry_end_and_caps_per_bio_year() {
     // With dry seasons disabled: falls back to biological-year phase 0.2..0.35 (days 8..14).
     let mut no_dry = climate.clone();
     no_dry.dry_season = false;
-    assert_eq!(no_dry.dry_season_clock(&day, tick_at_day(9.0)), DrySeasonClock::Off);
+    assert_eq!(no_dry.dry_season_clock(&day, 0, tick_at_day(9.0)), DrySeasonClock::Off);
     assert!(!check(&no_dry, 7.5, empty), "fallback closed before phase 0.2");
     assert!(check(&no_dry, 9.0, empty), "fallback open inside phase 0.2..0.35");
     assert!(!check(&no_dry, 9.0, used_y0), "fallback still enforces litters_per_year");
