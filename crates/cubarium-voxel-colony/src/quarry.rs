@@ -264,15 +264,12 @@ pub fn newcomer_odds(config: &FaunaConfig, lineage: Founder, body: f64) -> Odds 
     estimate(&Fight { party: vec![hunter], quarry, kin: Vec::new(), give_up_s: config.settlement.wood_meat.hunt_give_up_s })
 }
 
-/// **Whether a newcomer would take a lone hunt of body `a`** ([`newcomer_odds`]): the kill is
-/// possible before give-up and its danger is within the offer rule's allowance at normal dots
-/// and bold 0 (`orders.danger_allow`, `crate::offer::weigh`). False for a body without a lineage.
+/// **Whether a newcomer would take a lone hunt of body `a`** ([`newcomer_odds`]): its danger
+/// within the offer rule's allowance at normal dots for a colonist of middling temperament (bold
+/// 0: `orders.danger_allow`, `crate::offer::weigh`). False for a body without a lineage.
 pub fn newcomer_takes(config: &FaunaConfig, a: &Animal) -> bool {
     let orders = &config.settlement.orders;
-    a.founder.is_some_and(|f| {
-        let fight = newcomer_odds(config, f, a.body);
-        fight.odds > 0.0 && fight.danger <= orders.allowance(orders.danger_allow, orders.normal_dots())
-    })
+    a.founder.is_some_and(|f| newcomer_odds(config, f, a.body).danger <= orders.allowance(orders.danger_allow, orders.normal_dots()))
 }
 
 /// The strike lineage `f` throws at colonists, if it hunts them.
@@ -291,7 +288,7 @@ pub fn quarry_of(config: &FaunaConfig, lineage: Founder, body: f64, room: f64, m
     let shields = phys.hunker.enabled && config.founder(me).active_hunter().is_some_and(|h| h.hunts(lineage));
     let glance = if shields { phys.hunker.shield_of(body, phys.core.birth_body, 1.0 - room) } else { 0.0 };
     let grown = body >= phys.core.birth_body;
-    let counter = if phys.kick.is_none() && grown { phys.counter.map(|c| c.damage_against(me)) } else { None };
+    let counter = if phys.kick.is_none() && grown { phys.counter.map(|c| c.damage) } else { None };
     let kick = phys.kick.filter(|k| k.kick_back).map(|k| Blow { damage: k.damage, cycle_s: k.windup_s + k.recovery_s });
     Quarry { stand, glance, counter, kick, strike: strike_at_colonists(config, lineage) }
 }

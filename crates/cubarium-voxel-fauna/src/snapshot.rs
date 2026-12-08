@@ -1155,21 +1155,12 @@ mod tests {
 
     #[test]
     fn old_bare_hand_defaults_move_but_a_new_explicit_setting_stays() {
-        use crate::Founder;
-
         let defaults = FaunaConfig::default();
-        let lanternjaw = Founder::Lanternjaw.index();
-        let colonist = Founder::Colonist.index();
         for power in [0.5, 0.008] {
             let mut saved = defaults.clone();
             saved.settlement.wood_meat.strike.power = power;
-            saved.founders[lanternjaw].hunter.as_mut().unwrap().prey[colonist] = true;
             let fauna = layer_with(saved.clone(), Vec::new(), 0);
-            let doc = edited_doc(&saved, |tree| {
-                let ciborium::Value::Array(founders) = field(tree, "founders") else { panic!("founders") };
-                let ciborium::Value::Map(counter) = field(&mut founders[lanternjaw], "counter") else { panic!("counter") };
-                counter.retain(|(key, _)| key.as_text() != Some("colonist_damage"));
-            });
+            let doc = cubarium_voxel::savedoc::to_doc(&saved);
             let migrated = decode(&with_doc(&fauna, doc)).expect("old fauna document");
             assert_eq!(migrated.config(), &defaults);
 

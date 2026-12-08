@@ -2177,12 +2177,12 @@ impl Hunter {
         // only young (`prey_juveniles_only`), the snail only ashore (`prey_ashore_only`), and
         // `prey_weight` makes the bellwing and the capgnawer its main prey.
         // The colony (9, COLONY C1) is on no hunter's list: an anchored body is never prey.
-        // The colonist (10) can catch a lanternjaw by hand. The lanternjaw can nip back
-        // with its counter, but does not hunt colonists.
+        // The colonist (10, COLONIST-BODY) is on it like any animal: the size window decides
+        // (a grown colonist is far outside it), no weight, age or shore rule of its own.
         // RS-SEAMS: the rimling (11) has no body to strike (its fliers are pods, caught at the
         // lure by a later package); the skewgaze (12) is on no list until Wrysk says who eats
         // it (plan §5.3).
-        prey: [true, true, false, true, false, true, true, true, false, false, false, false, false],
+        prey: [true, true, false, true, false, true, true, true, false, false, true, false, false],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
         prey_min_body_ratio: 0.0,
@@ -2317,9 +2317,6 @@ pub struct Counter {
     pub reach: f64,
     /// Wound per answer at equal size.
     pub damage: f64,
-    /// Wound per answer at equal size against a colonist. `None` uses `damage`.
-    #[serde(default)]
-    pub colonist_damage: Option<f64>,
     /// Its cost, in seconds of its own awake upkeep.
     pub cost: f64,
 }
@@ -2327,17 +2324,7 @@ pub struct Counter {
 impl Counter {
     /// The lanternjaw's answer: its own strike turned on the attacker — power 0.7, the cost of
     /// a strike (100 s of awake upkeep) — and its claws' reach, half a metre. Placeholders.
-    pub const LANTERNJAW: Counter = Counter {
-        reach: 0.5,
-        damage: Hunter::LANTERNJAW.strike_power,
-        colonist_damage: Some(0.005),
-        cost: Hunter::LANTERNJAW.strike_cost_s,
-    };
-
-    /// Counter power used by the strike and by the colony's hunt estimate.
-    pub fn damage_against(self, attacker: Founder) -> f64 {
-        if attacker == Founder::Colonist { self.colonist_damage.unwrap_or(self.damage) } else { self.damage }
-    }
+    pub const LANTERNJAW: Counter = Counter { reach: 0.5, damage: Hunter::LANTERNJAW.strike_power, cost: Hunter::LANTERNJAW.strike_cost_s };
 }
 
 fn default_taste_reference_food() -> f64 {

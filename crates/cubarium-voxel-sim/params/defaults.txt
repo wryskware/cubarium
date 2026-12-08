@@ -158,7 +158,6 @@ fauna.founders.bellwing.core.reproduction.surplus_hold_s	432.0
 fauna.founders.bellwing.core.reproduction.surplus_share	0.8
 fauna.founders.bellwing.core.reproduction.young_per_birth	1
 fauna.founders.bellwing.core.reserve_cap	0.3
-fauna.founders.bellwing.counter.colonist_damage	(absent)
 fauna.founders.bellwing.counter.cost	(absent)
 fauna.founders.bellwing.counter.damage	(absent)
 fauna.founders.bellwing.counter.reach	(absent)
@@ -281,7 +280,6 @@ fauna.founders.bellwing.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.bellwing.hunter.leaves_own_dead	(absent)
 fauna.founders.bellwing.hunter.lunge_s	(absent)
 fauna.founders.bellwing.hunter.lure_power	(absent)
-fauna.founders.bellwing.hunter.prey.*	(absent)
 fauna.founders.bellwing.hunter.prey_max_ratio	(absent)
 fauna.founders.bellwing.hunter.prey_min_body_ratio	(absent)
 fauna.founders.bellwing.hunter.prey_weight.*	(absent)
@@ -772,7 +770,6 @@ fauna.founders.capgnawer.core.reproduction.surplus_hold_s	432.0
 fauna.founders.capgnawer.core.reproduction.surplus_share	0.8
 fauna.founders.capgnawer.core.reproduction.young_per_birth	1
 fauna.founders.capgnawer.core.reserve_cap	0.3
-fauna.founders.capgnawer.counter.colonist_damage	(absent)
 fauna.founders.capgnawer.counter.cost	(absent)
 fauna.founders.capgnawer.counter.damage	(absent)
 fauna.founders.capgnawer.counter.reach	(absent)
@@ -895,7 +892,6 @@ fauna.founders.capgnawer.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.capgnawer.hunter.leaves_own_dead	(absent)
 fauna.founders.capgnawer.hunter.lunge_s	(absent)
 fauna.founders.capgnawer.hunter.lure_power	(absent)
-fauna.founders.capgnawer.hunter.prey.*	(absent)
 fauna.founders.capgnawer.hunter.prey_max_ratio	(absent)
 fauna.founders.capgnawer.hunter.prey_min_body_ratio	(absent)
 fauna.founders.capgnawer.hunter.prey_weight.*	(absent)
@@ -1386,7 +1382,6 @@ fauna.founders.chorister.core.reproduction.surplus_hold_s	576.0
 fauna.founders.chorister.core.reproduction.surplus_share	0.8
 fauna.founders.chorister.core.reproduction.young_per_birth	1
 fauna.founders.chorister.core.reserve_cap	0.35
-fauna.founders.chorister.counter.colonist_damage	(absent)
 fauna.founders.chorister.counter.cost	(absent)
 fauna.founders.chorister.counter.damage	(absent)
 fauna.founders.chorister.counter.reach	(absent)
@@ -1509,7 +1504,6 @@ fauna.founders.chorister.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.chorister.hunter.leaves_own_dead	true
 fauna.founders.chorister.hunter.lunge_s	0.25
 fauna.founders.chorister.hunter.lure_power	0.0
-fauna.founders.chorister.hunter.prey.*	(absent)
 fauna.founders.chorister.hunter.prey_max_ratio	1.5
 fauna.founders.chorister.hunter.prey_min_body_ratio	0.05
 fauna.founders.chorister.hunter.prey_weight.*	1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
@@ -2000,7 +1994,6 @@ fauna.founders.colonist.core.reproduction.surplus_hold_s	576.0
 fauna.founders.colonist.core.reproduction.surplus_share	0.8
 fauna.founders.colonist.core.reproduction.young_per_birth	1
 fauna.founders.colonist.core.reserve_cap	0.25
-fauna.founders.colonist.counter.colonist_damage	(absent)
 fauna.founders.colonist.counter.cost	(absent)
 fauna.founders.colonist.counter.damage	(absent)
 fauna.founders.colonist.counter.reach	(absent)
@@ -2123,7 +2116,6 @@ fauna.founders.colonist.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.colonist.hunter.leaves_own_dead	(absent)
 fauna.founders.colonist.hunter.lunge_s	(absent)
 fauna.founders.colonist.hunter.lure_power	(absent)
-fauna.founders.colonist.hunter.prey.*	(absent)
 fauna.founders.colonist.hunter.prey_max_ratio	(absent)
 fauna.founders.colonist.hunter.prey_min_body_ratio	(absent)
 fauna.founders.colonist.hunter.prey_weight.*	(absent)
@@ -2614,7 +2606,6 @@ fauna.founders.colony.core.reproduction.surplus_hold_s	432.0
 fauna.founders.colony.core.reproduction.surplus_share	0.8
 fauna.founders.colony.core.reproduction.young_per_birth	1
 fauna.founders.colony.core.reserve_cap	0.3
-fauna.founders.colony.counter.colonist_damage	(absent)
 fauna.founders.colony.counter.cost	(absent)
 fauna.founders.colony.counter.damage	(absent)
 fauna.founders.colony.counter.reach	(absent)
@@ -2737,7 +2728,6 @@ fauna.founders.colony.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.colony.hunter.leaves_own_dead	(absent)
 fauna.founders.colony.hunter.lunge_s	(absent)
 fauna.founders.colony.hunter.lure_power	(absent)
-fauna.founders.colony.hunter.prey.*	(absent)
 fauna.founders.colony.hunter.prey_max_ratio	(absent)
 fauna.founders.colony.hunter.prey_min_body_ratio	(absent)
 fauna.founders.colony.hunter.prey_weight.*	(absent)
@@ -3228,7 +3218,6 @@ fauna.founders.frondgrazer.core.reproduction.surplus_hold_s	576.0
 fauna.founders.frondgrazer.core.reproduction.surplus_share	0.8
 fauna.founders.frondgrazer.core.reproduction.young_per_birth	1
 fauna.founders.frondgrazer.core.reserve_cap	0.25
-fauna.founders.frondgrazer.counter.colonist_damage	(absent)
 fauna.founders.frondgrazer.counter.cost	(absent)
 fauna.founders.frondgrazer.counter.damage	(absent)
 fauna.founders.frondgrazer.counter.reach	(absent)
@@ -3351,7 +3340,6 @@ fauna.founders.frondgrazer.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.frondgrazer.hunter.leaves_own_dead	(absent)
 fauna.founders.frondgrazer.hunter.lunge_s	(absent)
 fauna.founders.frondgrazer.hunter.lure_power	(absent)
-fauna.founders.frondgrazer.hunter.prey.*	(absent)
 fauna.founders.frondgrazer.hunter.prey_max_ratio	(absent)
 fauna.founders.frondgrazer.hunter.prey_min_body_ratio	(absent)
 fauna.founders.frondgrazer.hunter.prey_weight.*	(absent)
@@ -3842,7 +3830,6 @@ fauna.founders.lanternjaw.core.reproduction.surplus_hold_s	432.0
 fauna.founders.lanternjaw.core.reproduction.surplus_share	0.8
 fauna.founders.lanternjaw.core.reproduction.young_per_birth	1
 fauna.founders.lanternjaw.core.reserve_cap	0.35
-fauna.founders.lanternjaw.counter.colonist_damage	0.005
 fauna.founders.lanternjaw.counter.cost	100.0
 fauna.founders.lanternjaw.counter.damage	0.7
 fauna.founders.lanternjaw.counter.reach	0.5
@@ -3965,7 +3952,6 @@ fauna.founders.lanternjaw.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.lanternjaw.hunter.leaves_own_dead	false
 fauna.founders.lanternjaw.hunter.lunge_s	0.25
 fauna.founders.lanternjaw.hunter.lure_power	1.0
-fauna.founders.lanternjaw.hunter.prey.*	(absent)
 fauna.founders.lanternjaw.hunter.prey_max_ratio	1.5
 fauna.founders.lanternjaw.hunter.prey_min_body_ratio	0.0
 fauna.founders.lanternjaw.hunter.prey_weight.*	0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0, 1.0, 1.0
@@ -4456,7 +4442,6 @@ fauna.founders.littershredder.core.reproduction.surplus_hold_s	432.0
 fauna.founders.littershredder.core.reproduction.surplus_share	0.8
 fauna.founders.littershredder.core.reproduction.young_per_birth	1
 fauna.founders.littershredder.core.reserve_cap	0.3
-fauna.founders.littershredder.counter.colonist_damage	(absent)
 fauna.founders.littershredder.counter.cost	(absent)
 fauna.founders.littershredder.counter.damage	(absent)
 fauna.founders.littershredder.counter.reach	(absent)
@@ -4579,7 +4564,6 @@ fauna.founders.littershredder.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.littershredder.hunter.leaves_own_dead	(absent)
 fauna.founders.littershredder.hunter.lunge_s	(absent)
 fauna.founders.littershredder.hunter.lure_power	(absent)
-fauna.founders.littershredder.hunter.prey.*	(absent)
 fauna.founders.littershredder.hunter.prey_max_ratio	(absent)
 fauna.founders.littershredder.hunter.prey_min_body_ratio	(absent)
 fauna.founders.littershredder.hunter.prey_weight.*	(absent)
@@ -5070,7 +5054,6 @@ fauna.founders.loftstrider.core.reproduction.surplus_hold_s	576.0
 fauna.founders.loftstrider.core.reproduction.surplus_share	0.8
 fauna.founders.loftstrider.core.reproduction.young_per_birth	1
 fauna.founders.loftstrider.core.reserve_cap	0.3
-fauna.founders.loftstrider.counter.colonist_damage	(absent)
 fauna.founders.loftstrider.counter.cost	(absent)
 fauna.founders.loftstrider.counter.damage	(absent)
 fauna.founders.loftstrider.counter.reach	(absent)
@@ -5193,7 +5176,6 @@ fauna.founders.loftstrider.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.loftstrider.hunter.leaves_own_dead	(absent)
 fauna.founders.loftstrider.hunter.lunge_s	(absent)
 fauna.founders.loftstrider.hunter.lure_power	(absent)
-fauna.founders.loftstrider.hunter.prey.*	(absent)
 fauna.founders.loftstrider.hunter.prey_max_ratio	(absent)
 fauna.founders.loftstrider.hunter.prey_min_body_ratio	(absent)
 fauna.founders.loftstrider.hunter.prey_weight.*	(absent)
@@ -5684,7 +5666,6 @@ fauna.founders.rimling.core.reproduction.surplus_hold_s	432.0
 fauna.founders.rimling.core.reproduction.surplus_share	0.8
 fauna.founders.rimling.core.reproduction.young_per_birth	1
 fauna.founders.rimling.core.reserve_cap	0.3
-fauna.founders.rimling.counter.colonist_damage	(absent)
 fauna.founders.rimling.counter.cost	(absent)
 fauna.founders.rimling.counter.damage	(absent)
 fauna.founders.rimling.counter.reach	(absent)
@@ -5807,7 +5788,6 @@ fauna.founders.rimling.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.rimling.hunter.leaves_own_dead	(absent)
 fauna.founders.rimling.hunter.lunge_s	(absent)
 fauna.founders.rimling.hunter.lure_power	(absent)
-fauna.founders.rimling.hunter.prey.*	(absent)
 fauna.founders.rimling.hunter.prey_max_ratio	(absent)
 fauna.founders.rimling.hunter.prey_min_body_ratio	(absent)
 fauna.founders.rimling.hunter.prey_weight.*	(absent)
@@ -6298,7 +6278,6 @@ fauna.founders.ripple-snail.core.reproduction.surplus_hold_s	432.0
 fauna.founders.ripple-snail.core.reproduction.surplus_share	0.8
 fauna.founders.ripple-snail.core.reproduction.young_per_birth	1
 fauna.founders.ripple-snail.core.reserve_cap	0.3
-fauna.founders.ripple-snail.counter.colonist_damage	(absent)
 fauna.founders.ripple-snail.counter.cost	(absent)
 fauna.founders.ripple-snail.counter.damage	(absent)
 fauna.founders.ripple-snail.counter.reach	(absent)
@@ -6421,7 +6400,6 @@ fauna.founders.ripple-snail.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.ripple-snail.hunter.leaves_own_dead	(absent)
 fauna.founders.ripple-snail.hunter.lunge_s	(absent)
 fauna.founders.ripple-snail.hunter.lure_power	(absent)
-fauna.founders.ripple-snail.hunter.prey.*	(absent)
 fauna.founders.ripple-snail.hunter.prey_max_ratio	(absent)
 fauna.founders.ripple-snail.hunter.prey_min_body_ratio	(absent)
 fauna.founders.ripple-snail.hunter.prey_weight.*	(absent)
@@ -6912,7 +6890,6 @@ fauna.founders.seedporter.core.reproduction.surplus_hold_s	576.0
 fauna.founders.seedporter.core.reproduction.surplus_share	0.8
 fauna.founders.seedporter.core.reproduction.young_per_birth	2
 fauna.founders.seedporter.core.reserve_cap	0.25
-fauna.founders.seedporter.counter.colonist_damage	(absent)
 fauna.founders.seedporter.counter.cost	(absent)
 fauna.founders.seedporter.counter.damage	(absent)
 fauna.founders.seedporter.counter.reach	(absent)
@@ -7035,7 +7012,6 @@ fauna.founders.seedporter.hunter.jaw_forward_length_fraction	0.5
 fauna.founders.seedporter.hunter.leaves_own_dead	false
 fauna.founders.seedporter.hunter.lunge_s	0.15
 fauna.founders.seedporter.hunter.lure_power	0.0
-fauna.founders.seedporter.hunter.prey.*	(absent)
 fauna.founders.seedporter.hunter.prey_max_ratio	1.0
 fauna.founders.seedporter.hunter.prey_min_body_ratio	0.0
 fauna.founders.seedporter.hunter.prey_weight.*	1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
@@ -7526,7 +7502,6 @@ fauna.founders.skewgaze.core.reproduction.surplus_hold_s	432.0
 fauna.founders.skewgaze.core.reproduction.surplus_share	0.8
 fauna.founders.skewgaze.core.reproduction.young_per_birth	1
 fauna.founders.skewgaze.core.reserve_cap	0.3
-fauna.founders.skewgaze.counter.colonist_damage	(absent)
 fauna.founders.skewgaze.counter.cost	(absent)
 fauna.founders.skewgaze.counter.damage	(absent)
 fauna.founders.skewgaze.counter.reach	(absent)
@@ -7649,7 +7624,6 @@ fauna.founders.skewgaze.hunter.jaw_forward_length_fraction	(absent)
 fauna.founders.skewgaze.hunter.leaves_own_dead	(absent)
 fauna.founders.skewgaze.hunter.lunge_s	(absent)
 fauna.founders.skewgaze.hunter.lure_power	(absent)
-fauna.founders.skewgaze.hunter.prey.*	(absent)
 fauna.founders.skewgaze.hunter.prey_max_ratio	(absent)
 fauna.founders.skewgaze.hunter.prey_min_body_ratio	(absent)
 fauna.founders.skewgaze.hunter.prey_weight.*	(absent)

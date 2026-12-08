@@ -2,6 +2,7 @@
 
 use colony::jobs::craft;
 use colony::{BioFood, Building, BuildingKind, Cell, Held, JobKind, Lot, LotKey, Refuse, Status, Stock};
+use cubarium_voxel::statecodec;
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command, Config, Material, WaterBackend, World};
 use cubarium_voxel_colony as colony;
@@ -596,13 +597,17 @@ fn a_workbench_spear_moves_from_store_to_hunter_and_changes_the_large_hunt() {
 #[test]
 fn bare_hands_can_kill_the_smallest_huntable_lineage() {
     let mut cfg = config();
-    // Adult land prey must meet the colony's minimum body share. Select the smallest
-    // eligible lineage from the roster so this does not pin a tuned body size.
+    // Adult land prey must meet the colony's minimum body share. This hunt uses the
+    // smallest eligible lineage without a counter or a kick.
     let minimum = cfg.settlement.landing.ready.prey_min_body_share * cfg.founder(Founder::Colonist).core.body_max;
     let smallest = Founder::ALL
         .iter()
         .copied()
-        .filter(|&f| f != Founder::Colonist && cfg.founder(f).flight.is_none() && cfg.founder(f).core.body_max >= minimum)
+        .filter(|&f| {
+            let phys = cfg.founder(f);
+            f != Founder::Colonist && phys.flight.is_none() && phys.core.body_max >= minimum
+                && phys.counter.is_none() && phys.kick.is_none()
+        })
         .min_by(|&a, &b| cfg.founder(a).core.body_max.total_cmp(&cfg.founder(b).core.body_max))
         .expect("the roster has small huntable prey");
     sleeping_prey(&mut cfg, smallest);
@@ -632,14 +637,18 @@ fn bare_hands_can_kill_the_smallest_huntable_lineage() {
     let state = colony::state(sim.fauna());
     let outcome = state.designations.get(order).map(|d| (d.status, d.blocked, &d.refusals));
     assert!(chased, "a bare-handed colonist accepts the hunt for {smallest:?}: order {outcome:?}");
-    assert!(killed(&sim, quarry), "a bare-handed colonist kills {smallest:?}, the smallest huntable lineage (peak wound {peak_wound:.3})");
+    assert!(killed(&sim, quarry), "a bare-handed colonist kills {smallest:?}, the smallest huntable lineage without a counter or kick (peak wound {peak_wound:.3})");
 }
 
 fn reload(sim: &Sim) -> Sim {
+    reload_with_fauna_save(sim, &sim.fauna().save())
+}
+
+fn reload_with_fauna_save(sim: &Sim, fauna_save: &[u8]) -> Sim {
     let (world, flora, fauna) = saved::decode(
         &sim.world().save(),
         &cubarium_voxel_flora::snapshot::encode(sim.flora()),
-        &sim.fauna().save(),
+        fauna_save,
         &[],
     ).expect("load the saved simulation");
     let mut sim = Sim::new(world, flora, fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
@@ -657,7 +666,15 @@ fn saves_with_retired_bare_hand_power_follow_the_current_default() {
     let mut sim = yard(cfg);
     let id = worker(&mut sim, WORKER, 1.0);
     assert_eq!(sim.fauna().config().settlement.wood_meat.strike.power, retired);
-    let loaded = reload(&sim);
+    // A save from before the change did not mark its default power as an explicit override.
+    let fauna_save = sim.fauna().save();
+    let (mut envelope, extensions): (ciborium::Value, _) =
+        statecodec::decode_prefix(&fauna_save).expect("decode the fauna save envelope");
+    let ciborium::Value::Map(fields) = &mut envelope else { panic!("the fauna save is a map") };
+    fields.retain(|(key, _)| key.as_text() != Some("explicit_retired"));
+    let mut legacy_save = statecodec::encode(&envelope);
+    legacy_save.extend_from_slice(extensions);
+    let loaded = reload_with_fauna_save(&sim, &legacy_save);
     assert!(colony::colonist(loaded.fauna(), id).is_some(), "the saved colonist loads");
     assert_eq!(loaded.fauna().config().settlement.wood_meat.strike.power, current, "a save with the retired bare-hand power loads at the current default");
 }
