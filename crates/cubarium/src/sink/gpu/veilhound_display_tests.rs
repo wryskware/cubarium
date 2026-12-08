@@ -76,6 +76,7 @@ fn a_still_veilhound_at_its_display_plays_the_entrys_display_clip_and_an_entry_w
             tints: None,
             old: None,
             upright_intents: l.upright_intents.clone(),
+            perched: None,
         }];
         let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
         let body = |id: u64, displaying: bool| FineAnimal { displaying, ..FineAnimal::plain(id, Founder::Chorister, false) };

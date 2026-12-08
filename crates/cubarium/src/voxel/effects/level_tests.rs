@@ -18,6 +18,7 @@ fn base() -> ParticleConfig {
         mote: false,
         event_fade_s: 0.75,
         colony: ColonyFx { swarm_count: 7, ..ColonyFx::default() },
+        rimling: RimlingDots { dots_max: 5, ..RimlingDots::default() },
     }
 }
 

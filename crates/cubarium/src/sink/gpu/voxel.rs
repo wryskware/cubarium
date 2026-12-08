@@ -1460,12 +1460,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     models.push(m);
                     (models.len() - 1, at)
                 });
+                // RS-DRAW: its landed bodies' chain, after those; a missing one leaves them on
+                // the flying mesh, folded, said once.
+                if let Some(e) = &l.perched_error {
+                    eprintln!("cubarium: the {name}'s perched fine rig is unavailable, drawing its landed bodies from the flying rig: {e:#}");
+                }
+                let perched = l.perched.map(|p| {
+                    models.push(p.model);
+                    (models.len() - 1, Arc::new(p.fix))
+                });
                 // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
                 // species keep SKIN.
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents, perched });
             }
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
@@ -3671,10 +3680,11 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
     out.extend(fauna.animals.iter()
         .filter_map(|a| {
             let founder = a.founder?;
-            let model = lib.animal(founder)?;
+            // RS-DRAW: a lineage with no coarse model (the skewgaze) has no size bins: every
+            // body of it may be drawn fine (a fine rig draws at its own size).
             let length = fauna.config.founder(founder).body_at(a.body).length_m;
-            crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
-                .is_some_and(|i| i + 1 == model.bins.len())
+            lib.animal(founder).is_none_or(|model| crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                .is_some_and(|i| i + 1 == model.bins.len()))
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
                 .then_some(FineAnimal {
@@ -3804,7 +3814,8 @@ fn pose_fine_animals(
 ) -> Vec<(u64, usize, Option<(u32, u32)>)> {
     let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
     let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
-    // VEILHOUND-FINE: an old body of a species with an old chain draws it.
+    // VEILHOUND-FINE: an old body of a species with an old chain draws it (RS-DRAW: and a
+    // landed body of a species with a perched chain draws that).
     let mut old_model: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
     for r in rigged {
         let mine: Vec<_> = seen.iter()
@@ -3829,6 +3840,17 @@ fn pose_fine_animals(
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
+                // RS-DRAW: landed (its landing done, until it begins to take off) it draws the
+                // perched chain, its pose carried onto that chain's bind.
+                if let Some((model, fix)) = &r.perched
+                    && landed(&r.driver, a.id)
+                    && fix.len() == pose.len()
+                {
+                    for (row, f) in pose.iter_mut().zip(fix.iter()) {
+                        *row = crate::voxel::fine::compose_rows(row, f);
+                    }
+                    old_model.insert(a.id, *model);
+                }
                 crate::voxel::fine::shift_rows(&mut pose, r.offset);
                 posed.insert(a.id, (rows.len() as u32, n));
                 rows.extend(pose);
@@ -3839,6 +3861,12 @@ fn pose_fine_animals(
         let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
         Some((a.id, old_model.get(&a.id).copied().unwrap_or(model), posed.get(&a.id).copied()))
     }).collect()
+}
+
+/// RS-DRAW: whether body `id` has landed in `driver` (at rest with its landing run to its end,
+/// in the landed loop or holding the landing's last pose), so it draws a perched chain.
+fn landed(driver: &cubarium_gpu::fine_pose::PoseDriver, id: u64) -> bool {
+    driver.showing(id).is_some_and(|s| s.act == cubarium_gpu::fine_pose::Act::Rest && s.lead.is_some_and(|l| l >= 1.0))
 }
 
 /// SHREDDER-APP: a rigged species in the fine scene and its poses (its model is its
@@ -3855,6 +3883,9 @@ struct FineRigged {
     old: Option<(usize, f64)>,
     /// VEILHOUND-FINE: the held intents that read as alert (`upright_intents`).
     upright_intents: Vec<String>,
+    /// RS-DRAW: its landed bodies' model (a second rig bound in the landed pose) and the rows
+    /// that carry the driver's poses onto it ([`crate::voxel::fine::Perched`]).
+    perched: Option<(usize, Arc<Vec<cubarium_gpu::frig::Rows>>)>,
 }
 
 /// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
@@ -7680,7 +7711,7 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
@@ -7688,6 +7719,7 @@ mod fine_rig_tests {
                 tints: None,
                 old: None,
                 upright_intents: Vec::new(),
+                perched: None,
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
@@ -7756,8 +7788,8 @@ mod fine_rig_tests {
         let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
         let wrap = [None, None];
         let rigged = vec![
-            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new() },
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new(), perched: None },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
         ];
         let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
         let animals = [

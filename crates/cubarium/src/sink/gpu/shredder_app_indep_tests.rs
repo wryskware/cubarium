@@ -321,8 +321,8 @@ fn bodies_of_both_species_coming_and_going_stay_with_their_own_driver() {
     let (a, b) = (rig_a(), rig_b());
     let offset_b = [-0.5f32, 0.016, 0.0];
     let mut rigged = vec![
-        FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, UNIT, [None, None], &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
-        FineRigged { founder: Founder::Blind, offset: offset_b, driver: PoseDriver::with_clips(&b, UNIT, [None, None], &PoseClips { eat: "cropping".into(), ..PoseClips::default() }), tints: None, old: None, upright_intents: Vec::new() },
+        FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, UNIT, [None, None], &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
+        FineRigged { founder: Founder::Blind, offset: offset_b, driver: PoseDriver::with_clips(&b, UNIT, [None, None], &PoseClips { eat: "cropping".into(), ..PoseClips::default() }), tints: None, old: None, upright_intents: Vec::new(), perched: None },
     ];
     let species = [(Founder::Browser, 0usize), (Founder::Blind, 1)];
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
