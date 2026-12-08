@@ -30,8 +30,8 @@ feed.rs eased weather alone (their seasons-year branch); tell them before changi
   leaning, not now. SUPERSEDED 12-08 (design-review thread cubarium-b2, Wrysk's words in direction.md):
   CISTERN-3 to build: covered + sunk: dug pit, ship liner (maybe an ingredient, no seep), low stone kerb,
   plank lid with open draw hatch showing the water; drinking 1.725 -> ~3 L; cooking takes water (grill pkg).
-  ASKED Wrysk: size ~60-70 L (3x3 inside, 4 deep) or 146 L (5x5x3). Wells PINNED (wells-ground.md); the
-  water-table run cancelled, result in wells-ground.md. Block-tank models superseded (grill models still open).
+  ASKED Wrysk: size ~60-70 L (3x3 inside, 4 deep) or 146 L (5x5x3). Wells PINNED: design/wells-ground-plan-2026-12-08.md
+  (holds the water-table result; run cancelled). Block-tank models superseded (grill models still open).
 ## For Wrysk (one at a time, when back), in this order
 - Pick: face method (head sheet); grill candidate; goal line variant; weather defaults (chart).
 - Rebuild (./scripts/build-godot-ext.sh, app closed) brings x32 shredder, weather, cistern, but breaks World 6 kept.
