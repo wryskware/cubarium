@@ -285,6 +285,8 @@ fn sleeping_hound(c: &mut FaunaConfig, hunts_colonists: bool) {
 
 fn hunt_scene(hunts_colonists: bool) -> (Sim, u64, u64) {
     let mut c = work_config(0.0);
+    // Keep the quarry within the hunter's physical ability in this fixture.
+    c.settlement.wood_meat.strike.power = 0.5;
     sleeping_hound(&mut c, hunts_colonists);
     let (mut sim, me) = hungry_scene(c);
     let hound = match sim.edit(|e| e.place_animal(Founder::Chorister, At::Face { x: 16, y: TOP, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {

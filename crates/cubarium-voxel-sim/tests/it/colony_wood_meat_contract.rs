@@ -100,7 +100,10 @@ fn plain_grazer(config: &mut FaunaConfig, agility: f64, armour: f64) {
 }
 
 /// A colonist facing a grazer 5 cells (1.25 m) away on +x, the grazer designated for hunting.
-fn hunt_scene(config: FaunaConfig, threads: usize) -> (Sim, u64, u64) {
+fn hunt_scene(mut config: FaunaConfig, threads: usize) -> (Sim, u64, u64) {
+    // Exercise the strike machine even for deliberately impossible hits.
+    config.settlement.orders.danger_allow = 1.0;
+    config.founders[Founder::Colonist.index()].temperament.amplitude.bold = 0.0;
     let mut sim = sim_with(flat_world(32, 12), FloraConfig::default(), config, threads);
     let colonist = sim.spawn_colonist(At::Face { x: 8, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let grazer = place(&mut sim, Founder::Browser, 13, 6, 1.0);

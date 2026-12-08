@@ -893,6 +893,7 @@ fn close(state: &mut ColonyState, seats: &mut [Seat], k: usize, post: usize, m: 
 /// hunt, or a haul of meat.
 pub(crate) fn chain(state: &ColonyState, job: &Job) -> bool {
     match job.kind {
+        JobKind::Craft => matches!(job.target, Some(Target::ArmAtStore(_))),
         JobKind::Butcher | JobKind::Hunt => true,
         JobKind::Haul => matches!(job.target, Some(Target::Item(id)) if state.items.get(id).is_some_and(|i| i.stock.stock.item() == crate::stock::Item::Meat)),
         _ => false,

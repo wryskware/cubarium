@@ -125,6 +125,7 @@ fn hungry_at_store(config: FaunaConfig, lots: &[(BioFood, f64)]) -> (Sim, u64, u
         }
         assert!(lot(&sim, store, food) >= organic * (1.0 - 1e-12), "fixture: the {food:?} lot is stored");
     }
+    assert!(sim.fauna_mut().set_arrival_stomach(me, 0.0));
     sim.fauna_mut().body_mut(me).eating = true;
     (sim, me, store)
 }
@@ -175,14 +176,16 @@ fn first_feed(config: FaunaConfig) -> (f64, f64) {
 #[test]
 fn it_eats_first_the_food_its_gut_gains_most_from() {
     let mut meaty = FaunaConfig::default();
+    meaty.settlement.wood_meat.raw_share = 0.5;
     let y = &mut meaty.founders[Founder::Colonist.index()].yield_by_food;
-    y[Food::Fruit.index()] = 0.3;
+    y[Food::Fruit.index()] = 0.2;
     y[Food::Carrion.index()] = 0.6;
     let (fruit, meat) = first_feed(meaty);
     assert!(meat > 0.0 && fruit == 0.0, "meat yields more: meat first (fruit {fruit}, meat {meat})");
     let mut tie = FaunaConfig::default();
+    tie.settlement.wood_meat.raw_share = 0.5;
     let y = &mut tie.founders[Founder::Colonist.index()].yield_by_food;
-    y[Food::Fruit.index()] = 0.6;
+    y[Food::Fruit.index()] = 0.3;
     y[Food::Carrion.index()] = 0.6;
     let (fruit, meat) = first_feed(tie);
     assert!(fruit > 0.0 && meat == 0.0, "a tie: fruit first (fruit {fruit}, meat {meat})");

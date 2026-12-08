@@ -257,6 +257,7 @@ fn a_holder_gone_to_eat_frees_the_post_and_kit_for_another_free_colonist() {
     add_meat(&mut sim, store, 2, 0.5);
     assert!(step_until(&mut sim, 400, |s| rack(s).posts[0].kit == Kit::Held(a)), "fixture: A holds the post's kit: {:?}", rack(&sim).posts);
     assert_eq!(rack(&sim).posts[0].holder, Some(a), "fixture: A holds the post");
+    assert!(sim.fauna_mut().set_arrival_stomach(a, 0.0));
     {
         let mut body = sim.fauna_mut().body_mut(a);
         body.reserve = 0.0;

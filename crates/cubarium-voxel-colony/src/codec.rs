@@ -195,6 +195,10 @@ impl ColonySave {
             if let Some(f) = r.wary.fled.iter().find(|f| !(f.x.is_finite() && f.z.is_finite()) || f.last < f.since) {
                 return Err(format!("colonist {}'s fled-from place {f:?} is not finite, or ends before it began", r.id));
             }
+            if let Some(h) = &r.carry.spear {
+                if !matches!(&h.stock, crate::Stock::Spears(s) if s.len() == 1) { return Err("invalid held spear".into()); }
+                stock(h, format!("colonist {} held spear", r.id), &mut record)?;
+            }
             if let Some(h) = &r.carry.load {
                 stock(h, format!("colonist {}'s carry", r.id), &mut record)?;
             }
@@ -214,6 +218,14 @@ impl ColonySave {
             return Err("its buildings are not each once in id order".into());
         }
         for b in &self.buildings.0 {
+            if !b.craft.empty() && !matches!(b.kind, crate::BuildingKind::Grill | crate::BuildingKind::Workbench) {
+                return Err(format!("orders on non-crafting building {}", b.id));
+            }
+            let mut keys = std::collections::BTreeSet::new();
+            for h in &b.craft.inputs {
+                if !keys.insert(h.stock.key()) { return Err(format!("duplicate input at station {}", b.id)); }
+                stock(h, format!("station {} input", b.id), &mut record)?;
+            }
             record.push((b.id, format!("building {}", b.id)));
             if b.cells.windows(2).any(|w| w[0].cell >= w[1].cell) {
                 return Err(format!("building {}'s cells are not each once in order", b.id));
@@ -456,7 +468,7 @@ impl ColonySave {
         // The books.
         let l = &self.ledger;
         let finite = [l.granted_in, l.landed_in, l.from_flora, l.from_fauna, l.to_flora, l.eaten_out, l.burned_out].iter().all(|t| t.organic.is_finite() && t.mineral.is_finite() && t.energy.is_finite())
-            && [l.water_granted_in_m3, l.water_from_world_m3, l.water_to_world_m3, l.water_drunk_m3].iter().all(|w| w.is_finite());
+            && [l.water_granted_in_m3, l.water_from_world_m3, l.water_to_world_m3, l.water_drunk_m3, l.water_cooked_m3].iter().all(|w| w.is_finite());
         if !finite {
             return Err("its ledger is not finite".into());
         }
@@ -566,7 +578,7 @@ impl SaveExt for ColonyCodec {
                 Some(e) => placed.push((r, e)),
                 None => {
                     gone.push(r.id);
-                    if let Some(h) = r.carry.load {
+                    for h in [r.carry.load, r.carry.spear].into_iter().flatten() {
                         state.put_loose(h, r.at);
                         orphans += 1;
                     }
@@ -609,11 +621,11 @@ impl SaveExt for ColonyCodec {
             ids.iter()
                 .filter_map(|&id| {
                     let e = world.entity(index.get(id)?);
-                    let load = e.get::<Carry>()?.load.clone()?;
+                    let carry = e.get::<Carry>()?;
                     let p = e.get::<Body>()?.0.pose;
-                    Some((load, [p.x, p.y_m, p.z]))
+                    Some([carry.load.clone(), carry.spear.clone()].into_iter().flatten().map(move |h| (h, [p.x, p.y_m, p.z])))
                 })
-                .collect()
+                .flatten().collect()
         };
         if set_down.is_empty() {
             return;

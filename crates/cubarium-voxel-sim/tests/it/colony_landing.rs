@@ -180,6 +180,8 @@ fn taken_within(sim: &mut Sim, me: u64, d: u64, ticks: u32) -> bool {
 #[test]
 fn a_hungry_colonist_with_no_food_takes_a_hunt() {
     let (mut sim, me) = no_food(0.0);
+    // Keep the quarry within the hunter's physical ability in this fixture.
+    sim.fauna_mut().config_mut().settlement.wood_meat.strike.power = 0.5;
     let prey = grazer(&mut sim, 12);
     let d = colony::offer(sim.fauna_mut(), DesignationKind::Hunt { animal: prey }, None, true).unwrap();
     assert!(taken_within(&mut sim, me, d, 20), "the hunt is taken: job {:?}", job(&sim, me));

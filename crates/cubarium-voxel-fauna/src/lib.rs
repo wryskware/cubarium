@@ -2656,6 +2656,9 @@ impl Reproduction {
 /// carry it all-default and never read it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FounderState {
+    /// Combat reads the equipped colony tool. The item itself belongs to the colony carry.
+    #[serde(default)]
+    pub spear_equipped: bool,
     /// The actions held from the last due controller sampling, already through the
     /// shared adapter — bounded and deadbanded. Rest until the first sampling: an
     /// unsampled founder holds no action.

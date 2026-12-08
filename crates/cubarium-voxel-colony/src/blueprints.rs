@@ -188,6 +188,23 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
                 }
             }
         }
+        BuildingKind::Grill => {
+            at = footprint(1, 1);
+            // One stone course around the fire. The centre is reserved for the ship's grate.
+            let y = origin[1] + 1;
+            let stone = WallMaterial::Stone;
+            for dz in 0..3 {
+                for dx in 0..3 {
+                    if dx == 1 && dz == 1 { continue; }
+                    let Some(z) = topo.z(i64::from(origin[2]) + dz) else { continue };
+                    let x = wrap(i64::from(origin[0]) + dx);
+                    if y < wc.height && !view.material_at(i64::from(x), y, z).is_solid() {
+                        let need = nth_wall_need(&k, stone, v, cells.len() as u32);
+                        cells.push(SiteCell::new([x,y,z], stone.material(), need));
+                    }
+                }
+            }
+        }
         BuildingKind::Cistern => {
             let c = config.settlement.cistern;
             let (ix, iz, deep) = (c.inner_x.max(1), c.inner_z.max(1), c.depth.max(1));
@@ -317,7 +334,7 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
     }
     let id = state.ids.take();
     let complete = bp.cells.is_empty();
-    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None };
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None, craft: Default::default() };
     if bp.kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);

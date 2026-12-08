@@ -47,6 +47,10 @@ pub type OpId = u64;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
+    Equip { store: u64 },
+    DrawCistern { building: u64, want: f64 },
+    Stage { building: u64 },
+    Make { building: u64 },
     /// Take from stand `stand` (or a face's pool) at `site`: fruit, dead wood (J-GATHER). The
     /// take goes by site and pro rata, after wildlife ate (§2.3.4).
     Take { site: Site, stand: u64 },
@@ -113,11 +117,15 @@ impl Request {
 
     /// Whether it moves the claimant's carry into the op when requested.
     pub fn takes_carry(&self) -> bool {
-        matches!(self, Request::Supply { .. } | Request::SetDown | Request::StoreIn { .. } | Request::Dump { .. } | Request::Return { .. })
+        matches!(self, Request::Stage { .. } | Request::Supply { .. } | Request::SetDown | Request::StoreIn { .. } | Request::Dump { .. } | Request::Return { .. })
     }
 
     pub fn name(&self) -> &'static str {
         match self {
+            Request::Equip { .. } => "equip",
+            Request::Stage { .. } => "stage",
+            Request::Make { .. } => "make",
+            Request::DrawCistern { .. } => "draw_cistern",
             Request::Take { .. } => "take",
             Request::Fell { .. } => "fell",
             Request::Butcher { .. } => "butcher",

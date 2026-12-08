@@ -432,7 +432,7 @@ fn sync(state: &mut ColonyState, world: &VoxelView<'_>, knobs: &SettlementConfig
     let mut building = building;
     if building.is_none() && !fills.is_empty() {
         let b = state.ids.take();
-        state.buildings.0.push(Building { id: b, colony: PLACEHOLDER_COLONY, kind: BuildingKind::Plan, origin: fills[0].cell, cells: Vec::new(), complete: true, store: None });
+        state.buildings.0.push(Building { id: b, colony: PLACEHOLDER_COLONY, kind: BuildingKind::Plan, origin: fills[0].cell, cells: Vec::new(), complete: true, store: None, craft: Default::default() });
         building = Some(b);
     }
     if let Some(bid) = building {

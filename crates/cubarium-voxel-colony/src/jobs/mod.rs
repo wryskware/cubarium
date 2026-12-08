@@ -226,6 +226,8 @@ pub struct Yield {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub craft: Option<craft::Task>,
     pub kind: JobKind,
     pub phase: Phase,
     /// Rises when the job changes kind (module note).

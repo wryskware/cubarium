@@ -966,7 +966,7 @@ pub fn request_op(fauna: &mut Fauna, request: Request, stock: Option<Held>, at: 
     let world = fauna.ecs_mut();
     Ok(world.resource_scope(|world, mut requests: bevy_ecs::world::Mut<'_, crate::ops::ColonyRequests>| {
         let mut state = world.resource_mut::<ColonyState>();
-        let mut carry = crate::Carry { load: stock };
+        let mut carry = crate::Carry { load: stock, spear: None };
         let id = crate::request(&mut state, &mut requests, &mut carry, None, request, width, at, tick);
         if let Some(back) = carry.load.take() {
             state.put_loose(back, at);

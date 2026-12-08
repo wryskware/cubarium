@@ -1104,7 +1104,8 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
     // A carnivore's lit lure costs `lure_power` × its awake upkeep (predation §2.2). It
     // lures only while it wants food (repair 2 item 7): a fed hunter's lure is dark.
     // Colony P1 (J-WOOD-MEAT): a colonist's strike (a colony job's) owns the tick the same way.
-    if let Some(h) = crate::settlement::strike_hunter(&o.config, founder) {
+    if let Some(mut h) = crate::settlement::strike_hunter(&o.config, founder) {
+        if founder == Founder::Colonist { h.strike_power = o.config.settlement.wood_meat.weapon(o.me.founder_state.spear_equipped).power; }
         if !o.me.eating {
             o.me.founder_state.lure = 0.0;
         }

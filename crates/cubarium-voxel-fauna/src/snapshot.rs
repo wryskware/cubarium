@@ -1154,6 +1154,22 @@ mod tests {
     }
 
     #[test]
+    fn old_bare_hand_defaults_move_but_a_new_explicit_setting_stays() {
+        let defaults = FaunaConfig::default();
+        for power in [0.5, 0.008] {
+            let mut saved = defaults.clone();
+            saved.settlement.wood_meat.strike.power = power;
+            let fauna = layer_with(saved.clone(), Vec::new(), 0);
+            let doc = cubarium_voxel::savedoc::to_doc(&saved);
+            let migrated = decode(&with_doc(&fauna, doc)).expect("old fauna document");
+            assert_eq!(migrated.config(), &defaults);
+
+            let reloaded = decode(&encode(&fauna)).expect("new save with explicit overrides");
+            assert_eq!(reloaded.config(), &saved);
+        }
+    }
+
+    #[test]
     fn care_and_meat_saved_defaults_follow_the_registry() {
         use crate::{Food, Founder};
 

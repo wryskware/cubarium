@@ -195,6 +195,9 @@ impl ReliefKind {
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[component(storage = "SparseSet")]
 pub struct Carry {
+    /// Equipped tool, kept when the hauling load is put down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spear: Option<Held>,
     pub load: Option<Held>,
 }
 
@@ -355,7 +358,8 @@ impl ColonyState {
             })
         });
         let ops = self.ops.0.values().filter_map(|o| o.stock.as_ref().map(|h| (Owner::Op(o.id), h)));
-        loose.chain(lots).chain(cells).chain(ops)
+        let inputs = self.buildings.0.iter().flat_map(|b| b.craft.inputs.iter().map(move |h| (Owner::Workshop { building: b.id, key: h.stock.key() }, h)));
+        loose.chain(lots).chain(cells).chain(ops).chain(inputs)
     }
 }
 
@@ -414,6 +418,8 @@ pub struct ColonyPass {
 /// holds it, or when it is gone: an item no longer loose, an animal not standing.
 pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, target: Target, by: u64) -> bool {
     let there = match target {
+        Target::Workshop(b) => state.buildings.get(b).is_some_and(|b| b.complete && b.craft.remaining > 0),
+        Target::ArmAtStore(s) => state.stores.get(s).is_some(),
         Target::Item(id) => state.items.get(id).is_some(),
         Target::Animal(id) => stands(id),
         Target::Designation(id) => state.designations.get(id).is_some(),
@@ -761,7 +767,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
         return Err("a blueprint lists a cell twice".into());
     }
     let complete = cells.iter().all(|c| c.built);
-    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind, origin, cells, complete, store: None };
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind, origin, cells, complete, store: None, craft: Default::default() };
     if kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
@@ -1059,7 +1065,7 @@ pub fn marks(fauna: &Fauna) -> Arc<ColonyMarks> {
 pub fn holdings(fauna: &Fauna, flora: &cubarium_voxel_flora::FloraConfig) -> Holdings {
     let world = fauna.ecs();
     let Some(state) = world.get_resource::<ColonyState>() else { return Holdings::default() };
-    let carries: Vec<Held> = codec::body_records(world).into_iter().filter_map(|r| r.carry.load).collect();
+    let carries: Vec<Held> = codec::body_records(world).into_iter().flat_map(|r| [r.carry.load, r.carry.spear].into_iter().flatten()).collect();
     ledger::held(state.stocks().map(|(_, h)| &h.stock).chain(carries.iter().map(|h| &h.stock)), flora)
 }
 

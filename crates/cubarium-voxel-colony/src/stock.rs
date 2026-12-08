@@ -70,6 +70,14 @@ pub struct Lot {
     pub amount: Taken,
 }
 
+/// The actual materials in one finished tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spear {
+    pub wood: Taken,
+    pub stone: u32,
+    pub parcels: Vec<DugParcel>,
+}
+
 /// **A stock** (module note).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +91,7 @@ pub enum Stock {
     Cells { material: Material, count: u32, parcels: Vec<DugParcel> },
     /// Water, cubic metres.
     Water { m3: f64 },
+    Spears(Vec<Spear>),
 }
 
 /// What stocks merge: one key, one lot.
@@ -94,6 +103,7 @@ pub enum LotKey {
     /// Cells of the material with this code (`Material as u8`).
     Cells(u8),
     Water,
+    Spear,
 }
 
 /// **What a store's room is counted in** for a stock (FOOD-STAPLE): its own unit
@@ -121,10 +131,11 @@ pub enum Item {
     /// Dug soil.
     Spoil,
     Water,
+    Spear,
 }
 
 impl Item {
-    pub const ALL: [Item; 7] = [Item::Fruit, Item::Wood, Item::Stone, Item::Meat, Item::Meal, Item::Spoil, Item::Water];
+    pub const ALL: [Item; 8] = [Item::Fruit, Item::Wood, Item::Stone, Item::Meat, Item::Meal, Item::Spoil, Item::Water, Item::Spear];
 
     /// How much stock one of this item is (the display knob, [`ItemUnits`]): the UI's counts
     /// only (FOOD-STAPLE).
@@ -137,6 +148,7 @@ impl Item {
             Item::Meal => units.meal,
             Item::Spoil => units.spoil,
             Item::Water => units.water,
+            Item::Spear => 1.0,
         }
     }
 
@@ -149,6 +161,7 @@ impl Item {
             Item::Meal => "meal",
             Item::Spoil => "spoil",
             Item::Water => "water",
+            Item::Spear => "spear",
         }
     }
 }
@@ -167,6 +180,7 @@ pub struct Held {
 pub enum Owner {
     /// A colonist's hands (its animal id).
     Carry(u64),
+    Workshop { building: u64, key: LotKey },
     /// Lying loose in the world (the stock's own id).
     Loose(StockId),
     /// A store's lot.
@@ -222,6 +236,7 @@ impl Stock {
             Stock::Bio { food, .. } => LotKey::Bio(*food),
             Stock::Meal { cooked, .. } => LotKey::Meal { cooked: *cooked },
             Stock::Cells { material, .. } => LotKey::Cells(*material as u8),
+            Stock::Spears(_) => LotKey::Spear,
             Stock::Water { .. } => LotKey::Water,
         }
     }
@@ -233,6 +248,7 @@ impl Stock {
             Stock::Meal { .. } => Item::Meal,
             Stock::Cells { material: Material::Soil, .. } => Item::Spoil,
             Stock::Cells { .. } => Item::Stone,
+            Stock::Spears(_) => Item::Spear,
             Stock::Water { .. } => Item::Water,
         }
     }
@@ -243,6 +259,7 @@ impl Stock {
             Stock::Bio { amount, .. } => amount.organic,
             Stock::Meal { parts, .. } => parts.iter().map(|l| l.amount.organic).sum(),
             Stock::Cells { count, .. } => f64::from(*count),
+            Stock::Spears(s) => s.len() as f64,
             Stock::Water { m3 } => *m3,
         }
     }
@@ -252,6 +269,7 @@ impl Stock {
         match self {
             Stock::Bio { .. } | Stock::Meal { .. } => Measure::Organic,
             Stock::Cells { .. } => Measure::Cells,
+            Stock::Spears(_) => Measure::Cells,
             Stock::Water { .. } => Measure::M3,
         }
     }
@@ -268,6 +286,7 @@ impl Stock {
             Stock::Bio { amount, .. } => amount.organic <= 0.0 && amount.mineral <= 0.0 && amount.energy <= 0.0,
             Stock::Meal { parts, .. } => parts.iter().all(|l| l.amount.organic <= 0.0 && l.amount.mineral <= 0.0 && l.amount.energy <= 0.0),
             Stock::Cells { count, parcels, .. } => *count == 0 && parcels.is_empty(),
+            Stock::Spears(s) => s.is_empty(),
             Stock::Water { m3 } => *m3 <= 0.0,
         }
     }
@@ -281,6 +300,14 @@ impl Stock {
             Stock::Bio { amount, .. } => add(&mut t, *amount),
             Stock::Meal { parts, .. } => parts.iter().for_each(|l| add(&mut t, l.amount)),
             Stock::Cells { parcels, .. } => parcels.iter().for_each(|p| add(&mut t, p.total(flora))),
+            Stock::Spears(s) => {
+                for tool in s {
+                    add(&mut t, tool.wood);
+                    for p in &tool.parcels {
+                        add(&mut t, p.total(flora));
+                    }
+                }
+            },
             Stock::Water { .. } => {}
         }
         t
@@ -289,6 +316,7 @@ impl Stock {
     /// Its cells, `(material, count)`, for a cells stock.
     pub fn cell_count(&self) -> Option<(Material, u32)> {
         match self {
+            Stock::Spears(s) => Some((Material::Rock, s.iter().map(|p| p.stone).sum())),
             Stock::Cells { material, count, .. } => Some((*material, *count)),
             _ => None,
         }
@@ -341,6 +369,7 @@ impl Stock {
                 *count -= k;
                 Stock::Cells { material: *material, count: k, parcels: moved }
             }
+            Stock::Spears(s) => Stock::Spears(s.drain(..(want as usize).min(s.len())).collect()),
             Stock::Water { m3 } => {
                 let part = want.min(*m3);
                 *m3 -= part;
@@ -373,6 +402,7 @@ impl Stock {
                 *count += c;
                 parcels.extend(more);
             }
+            (Stock::Spears(a), Stock::Spears(b)) => a.extend(b),
             (Stock::Water { m3 }, Stock::Water { m3: m }) => *m3 += m,
             _ => unreachable!("one key, one variant"),
         }
@@ -395,6 +425,7 @@ impl Stock {
                 }
                 Ok(())
             }
+            Stock::Spears(s) if s.iter().any(|p| !taken_ok(&p.wood) || p.stone == 0) => Err("invalid spear materials".into()),
             Stock::Cells { material, .. } if !material.is_solid() => Err(format!("a cells stock of {material:?}")),
             Stock::Water { m3 } if !(m3.is_finite() && *m3 >= 0.0) => Err(format!("a water stock of {m3} m3")),
             _ => Ok(()),

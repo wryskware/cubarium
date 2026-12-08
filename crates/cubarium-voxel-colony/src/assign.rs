@@ -30,6 +30,8 @@ use crate::stock::{Cell, StockId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
+    Workshop(u64),
+    ArmAtStore(u64),
     Animal(u64),
     Plant(u64),
     /// A loose item (its stock id).
@@ -271,7 +273,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
     if idle.is_empty() {
         return out;
     }
-    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
+    let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work() || crate::jobs::craft::ordered(state)
         // CISTERN: a built cistern with room wants water fetched.
         || (JobKind::Fetch.ready() && crate::jobs::fetch::wanted(&f.world, f.knobs, state))
         // CISTERN-2: an idle colonist thirsty enough to drink.
@@ -621,6 +623,13 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 claim: Target::Item(item.stock.id),
                 feeds: food,
             });
+        }
+    }
+    for (job, goal, feeds) in crate::jobs::craft::candidates(f, state, routes, field, seat, food_only) {
+        let claim = job.target.expect("a craft candidate has a station or store");
+        if state.claims.holder(claim).is_none() {
+            let id = match claim { Target::Workshop(id) | Target::ArmAtStore(id) => id, _ => unreachable!() };
+            out.push(Candidate { id, job, goal, claim, feeds, reservation: Reservation::default() });
         }
     }
     // CISTERN: water fetched to a cistern with room, offered like a haul (no order), ranked with

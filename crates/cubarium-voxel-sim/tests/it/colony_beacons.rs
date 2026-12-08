@@ -193,7 +193,7 @@ fn a_target_that_appears_later_is_found_by_a_later_scan() {
 /// the order is withdrawn and the next quarry, a grazer, is opened — and the colonist hunts it.
 #[test]
 fn an_order_every_free_colonist_refuses_does_not_stall_the_beacon() {
-    let mut sim = sim_with(&[], |_| {});
+    let mut sim = sim_with(&[], |c| c.settlement.wood_meat.strike.power = 0.5);
     let me = colonist(&mut sim, 8);
     colony::place_store(sim.fauna_mut(), ground(3, 6), V, 1e6).unwrap();
     let hound = animal(&mut sim, HOUND, 11);

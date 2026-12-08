@@ -41,12 +41,14 @@ pub enum BuildingKind {
     /// fill it by fetching water ([`crate::jobs::fetch`]) and drink from it
     /// ([`crate::jobs::drink`]).
     Cistern,
+    Grill,
 }
 
 impl BuildingKind {
     pub fn name(self) -> &'static str {
         match self {
             BuildingKind::Store => "store",
+            BuildingKind::Grill => "grill",
             BuildingKind::Workbench => "workbench",
             BuildingKind::Shelter => "shelter",
             BuildingKind::HuntersRack => "hunters_rack",
@@ -117,6 +119,8 @@ pub struct Building {
     pub complete: bool,
     /// Its store, for a store building.
     pub store: Option<u64>,
+    #[serde(default, skip_serializing_if = "crate::jobs::craft::Order::empty")]
+    pub craft: crate::jobs::craft::Order,
 }
 
 impl Building {
@@ -144,7 +148,9 @@ impl Building {
     /// **Cancel settlement** (§2.6.4): every unbuilt cell's supplied stock taken out, with the
     /// cell's centre (metres) to set it down at. Built cells keep theirs.
     pub fn take_supplied(&mut self, voxel_m: f64) -> Vec<(Held, [f64; 3])> {
-        let mut out = Vec::new();
+        let at = self.at(voxel_m);
+        self.craft.remaining = 0;
+        let mut out: Vec<_> = self.craft.inputs.drain(..).map(|h| (h, at)).collect();
         for c in self.cells.iter_mut().filter(|c| !c.built) {
             if let Some(h) = c.stock.take() {
                 let [x, y, z] = c.cell;

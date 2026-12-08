@@ -94,6 +94,8 @@ fn build(s: Scene) -> Built {
         }
     }
     let mut config = FaunaConfig { settlement: knobs(), ..FaunaConfig::default() };
+    // Keep the quarry within the hunter's physical ability in this fixture.
+    config.settlement.wood_meat.strike.power = 0.5;
     config.founders[Founder::Colonist.index()].temperament.amplitude.bold = BOLD_AMP;
     let sleeps = |p: &mut cubarium_voxel_fauna::FounderPhysiology| {
         p.active = Activity::Nocturnal;

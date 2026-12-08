@@ -9,9 +9,8 @@
 //! - the work times are a readable pace at the display's 1× (a tree felled in half a minute, a
 //!   load of meat cut in ten seconds);
 //! - the strike is a 1 m body's thrust with a hand-held reach about twice its 0.25 m box length,
-//!   a little slower to wind up than the lanternjaw's lunge and cheaper (it is an arm, not a
-//!   whole-body lunge), and about two thirds as strong per unit of size; a grown frondgrazer
-//!   then takes a handful of landed hits.
+//!   a little slower to wind up than the lanternjaw's lunge and cheaper. Bare hands can finish
+//!   small prey within a hunt. With a spear, a grown frondgrazer takes a handful of landed hits.
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +39,7 @@ pub struct ColonistStrike {
 impl Default for ColonistStrike {
     fn default() -> ColonistStrike {
         ColonistStrike {
-            power: 0.5,
+            power: 0.018,
             reach_length_fraction: 2.0,
             band_height_fraction: 0.9,
             hand_forward_length_fraction: 0.5,
@@ -124,6 +123,25 @@ pub struct WoodMeatConfig {
     pub scavenge_period_s: f64,
     /// The colonist's strike.
     pub strike: ColonistStrike,
+    /// Wood burned to cook one portion.
+    pub meal_wood: f64,
+    /// Cooking water for one portion, drawn in the ship jug.
+    pub meal_water_m3: f64,
+    /// Work at the grill per meal.
+    pub cook_s: f64,
+    /// Raw meat accepted at or below this stomach fullness.
+    pub raw_fullness: f64,
+    /// Digestible share of a raw meat portion relative to cooked.
+    pub raw_share: f64,
+    /// Wood in one spear shaft.
+    pub spear_wood: f64,
+    /// Rock cells in one spear head.
+    pub spear_stone: u32,
+    /// Workbench time per spear.
+    pub spear_s: f64,
+    /// Power of a hit with a held spear.
+    pub spear_power: f64,
+
 }
 
 impl Default for WoodMeatConfig {
@@ -140,7 +158,23 @@ impl Default for WoodMeatConfig {
             scavenge_radius_m: 0.0,
             scavenge_period_s: 5.0,
             strike: ColonistStrike::default(),
+            meal_wood: 0.025,
+            meal_water_m3: 0.0008,
+            cook_s: 12.0,
+            raw_fullness: 0.15,
+            raw_share: 0.5,
+            spear_wood: 0.84,
+            spear_stone: 1,
+            spear_s: 20.0,
+            spear_power: 0.5,
+
         }
+    }
+}
+
+impl WoodMeatConfig {
+    pub fn weapon(&self, spear: bool) -> ColonistStrike {
+        ColonistStrike { power: if spear { self.spear_power } else { self.strike.power }, ..self.strike }
     }
 }
 

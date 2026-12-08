@@ -406,7 +406,7 @@ impl ColonyParam<'_, '_> {
         // 2. Route preparation: each lineage with a colonist that travels or may be assigned.
         let work = !self.state.items.0.is_empty()
             || self.state.designations.list.iter().any(|d| d.offered(tick))
-            || jobs::eat::needs_work(&self.state)
+            || jobs::craft::ordered(&self.state) || jobs::eat::needs_work(&self.state)
             || jobs::butcher::scavenge_due(&config.settlement, &self.state, tick)
             // STATIONS-A: a station may hand an idle colonist its post's work.
             || !self.state.stations.0.is_empty()

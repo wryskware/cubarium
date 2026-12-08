@@ -103,7 +103,8 @@ impl Weigher {
         } else {
             0.0
         };
-        let odds = hunt.map_or(0.0, |h| h.odds.danger);
+        // Even harmless quarry can be too large to finish before the hunt gives up.
+        let odds = hunt.map_or(0.0, |h| if h.odds.odds == 0.0 { 1.0 } else { h.odds.danger });
         Burdens { danger: self.fear.max(near).max(odds), hunger: self.hunger, tired: self.tired }
     }
 }

@@ -16,8 +16,7 @@
 //!   fight (its quarry or the kin counted with it). Each lands a hit with the chance the quarry
 //!   neither dodges (`agility × awareness`, the colonist assuming it is seen) nor glances it off
 //!   its shield, for `power × (S_hunter / S_quarry) × (1 − its armour)` of wound, `power` and the
-//!   strike's phases its **weapon's** ([`Weapon`], bare hands today: the settlement's colonist
-//!   strike). The kill needs `hits = ⌈room / mean damage⌉` landed hits (`room` the quarry's
+//!   strike's phases its **weapon's** ([`Weapon`], bare hands or a held spear). The kill needs `hits = ⌈room / mean damage⌉` landed hits (`room` the quarry's
 //!   wound to death), so `hits / land` strikes, which the party throws together: the fight lasts
 //!   `T = strikes × cycle / n`.
 //! - **the odds** of the kill: the chance the party lands its `hits` among the strikes it has
@@ -61,13 +60,12 @@ pub fn can_hunt(config: &FaunaConfig, a: &Animal) -> bool {
 
 /// **A colonist's weapon** (the hook for crafted weapons): the strike table it strikes with —
 /// its power (`power × (S_colonist / S_prey) × (1 − armour)` per landed hit), its reach and its
-/// phases. Bare hands today: every colonist strikes with the settlement's colonist strike.
+/// phases. A held spear replaces the bare-hand strike power.
 pub type Weapon = ColonistStrike;
 
-/// The weapon colonist `_body` carries ([`Weapon`]): bare hands, the settlement's strike, until
-/// weapons exist.
-pub fn weapon_of<'a>(config: &'a FaunaConfig, _body: &Animal) -> &'a Weapon {
-    &config.settlement.wood_meat.strike
+/// The strike of the tool the colonist holds.
+pub fn weapon_of(config: &FaunaConfig, body: &Animal) -> Weapon {
+    config.settlement.wood_meat.weapon(body.founder_state.spear_equipped)
 }
 
 /// **A body's standing in a fight**: its size (`S`, body over its lineage's mass scale), its
@@ -252,7 +250,7 @@ fn blow_of(w: &Weapon) -> Blow {
 
 /// A colonist's [`Hunter`]: its standing and its weapon's blow.
 pub fn hunter_of(config: &FaunaConfig, body: &Animal) -> Hunter {
-    Hunter { stand: colonist_stand(config, body), blow: blow_of(weapon_of(config, body)) }
+    Hunter { stand: colonist_stand(config, body), blow: blow_of(&weapon_of(config, body)) }
 }
 
 /// **A newcomer's lone hunt** of a body of lineage `lineage` at body `body`: the estimate for one
