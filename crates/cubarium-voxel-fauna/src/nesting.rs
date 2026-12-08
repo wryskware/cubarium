@@ -69,7 +69,7 @@
 //!
 //! The nest and its young are not bodies and are not drawn (no art exists yet).
 
-use cubarium_voxel::{DT, VoxelView};
+use cubarium_voxel::{DT, VoxelView, Wrap, WrapM};
 use cubarium_voxel_flora::{CropPhase, DepositKind, Flora, FloraView, Site, SpurPhase, Taken};
 use serde::{Deserialize, Serialize};
 
@@ -364,17 +364,89 @@ pub(crate) struct Unit {
     pub(crate) stand: Option<Site>,
 }
 
+/// **A bucket grid over the world's floor** in metres, for the units' and the claims' radius
+/// lookups. Its cells tile each axis exactly (`nx` cells of `width_m / nx`, `nz` of
+/// `depth_m / nz`, each at most the asked size), so a cell index stepped through [`Wrap`]
+/// lands where the place it stands for lands: across the `x` seam always and across the `z`
+/// seam on a torus. (Cells of the asked size left a part-cell at each axis's end, and a
+/// wrapped index then skipped the row just short of the seam.)
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    cell_x: f64,
+    cell_z: f64,
+    /// The cells' own extent and topology (`width = nx`, `depth = nz`).
+    cells: Wrap,
+    /// The world in metres, for canonicalising a place.
+    ring: WrapM,
+}
+
+impl Default for Grid {
+    fn default() -> Grid {
+        Grid { cell_x: 1.0, cell_z: 1.0, cells: Wrap::ring(1, 1), ring: Wrap::ring(1, 1).metres(1.0) }
+    }
+}
+
+impl Grid {
+    /// The grid on `c`'s world with cells of at most `cell_m` a side.
+    fn of(c: &cubarium_voxel::Config, cell_m: f64) -> Grid {
+        let (w_m, d_m) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
+        let nx = ((w_m / cell_m).ceil() as u32).max(1);
+        let nz = ((d_m / cell_m).ceil() as u32).max(1);
+        Grid {
+            cell_x: w_m / f64::from(nx),
+            cell_z: d_m / f64::from(nz),
+            cells: Wrap { width: nx, depth: nz, wrap_z: c.topology.wraps_z() },
+            ring: c.wrap_m(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.cells.columns()
+    }
+
+    /// The cell holding `(x, z)` (canonicalised first), or `None` off a ring's front or back.
+    fn cell_of(&self, x: f64, z: f64) -> Option<(i64, i64)> {
+        let (x, z) = self.ring.canon(x, z)?;
+        let (last_x, last_z) = (i64::from(self.cells.width) - 1, i64::from(self.cells.depth) - 1);
+        // The `min`s only hold a place a rounding short of the far edge inside the last cell.
+        Some((((x / self.cell_x).floor() as i64).min(last_x), ((z / self.cell_z).floor() as i64).min(last_z)))
+    }
+
+    /// Cells a radius `r` reaches on each axis.
+    fn reach(&self, r: f64) -> (i64, i64) {
+        ((r / self.cell_x).ceil().max(1.0) as i64, (r / self.cell_z).ceil().max(1.0) as i64)
+    }
+
+    /// The index of cell `(cx, cz)` stepped onto the grid, `None` past a ring's wall.
+    fn index(&self, cx: i64, cz: i64) -> Option<usize> {
+        let (x, z) = self.cells.col(cx, cz)?;
+        Some(z as usize * self.cells.width as usize + x as usize)
+    }
+
+    /// Each distinct cell within `r` of `(x, z)`, once.
+    fn around(&self, x: f64, z: f64, r: f64, out: &mut Vec<usize>) {
+        out.clear();
+        let Some((cx, cz)) = self.cell_of(x, z) else { return };
+        let (rx, rz) = self.reach(r);
+        for dz in -rz..=rz {
+            for dx in -rx..=rx {
+                if let Some(i) = self.index(cx + dx, cz + dz) {
+                    if !out.contains(&i) {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// **The flowering units** and a grid of them for a radius query: every stand of a nectar
 /// species in its flowering phase or holding nectar, and every latticevine bloom with a face in
 /// flower (one unit per bloom, at its name face). In stand order, then bloom order.
 pub(crate) struct Units {
     pub(crate) list: Vec<Unit>,
-    cell_m: f64,
-    nx: usize,
-    nz: usize,
+    grid: Grid,
     cells: Vec<Vec<u32>>,
-    ring: cubarium_voxel::WrapM,
-    wraps_z: bool,
 }
 
 /// The flowering units of the plants as they stand.
@@ -409,46 +481,28 @@ impl Units {
         let c = view.config;
         let (w_m, d_m) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
         let cell_m = if cell_m.is_finite() && cell_m > 0.0 { cell_m } else { w_m.max(d_m).max(1.0) };
-        let nx = ((w_m / cell_m).ceil() as usize).max(1);
-        let nz = ((d_m / cell_m).ceil() as usize).max(1);
-        let mut cells = vec![Vec::new(); nx * nz];
+        let grid = Grid::of(c, cell_m);
+        let mut cells = vec![Vec::new(); grid.len()];
         for (k, u) in list.iter().enumerate() {
-            let cx = ((u.x_m.rem_euclid(w_m.max(1e-9)) / cell_m) as usize).min(nx - 1);
-            let cz = ((u.z_m.max(0.0) / cell_m) as usize).min(nz - 1);
-            cells[cz * nx + cx].push(k as u32);
+            // A unit stands on a column of the world, so it always has a cell.
+            if let Some(i) = grid.cell_of(u.x_m, u.z_m).and_then(|(cx, cz)| grid.index(cx, cz)) {
+                cells[i].push(k as u32);
+            }
         }
-        Units { list, cell_m, nx, nz, cells, ring: c.wrap_m(), wraps_z: c.topology.wraps_z() }
+        Units { list, grid, cells }
     }
 
     /// The distances to every unit within `r` of `(x, z)`, `r` at most the cell size.
     pub(crate) fn within(&self, x: f64, z: f64, r: f64, out: &mut Vec<f64>) {
         out.clear();
-        let (nx, nz) = (self.nx as i64, self.nz as i64);
-        let w_m = nx as f64 * self.cell_m;
-        let cx = ((x.rem_euclid(w_m.max(1e-9))) / self.cell_m).floor() as i64;
-        let cz = (z / self.cell_m).floor() as i64;
-        let reach = (r / self.cell_m).ceil().max(1.0) as i64;
-        let mut seen: Vec<usize> = Vec::new();
-        for dz in -reach..=reach {
-            let mut zz = cz + dz;
-            if self.wraps_z {
-                zz = zz.rem_euclid(nz);
-            } else if zz < 0 || zz >= nz {
-                continue;
-            }
-            for dx in -reach..=reach {
-                let xx = (cx + dx).rem_euclid(nx);
-                let cell = (zz * nx + xx) as usize;
-                if seen.contains(&cell) {
-                    continue;
-                }
-                seen.push(cell);
-                for &k in &self.cells[cell] {
-                    let u = &self.list[k as usize];
-                    let d = self.ring.dist2((x, z), (u.x_m, u.z_m)).sqrt();
-                    if d <= r {
-                        out.push(d);
-                    }
+        let mut around = Vec::new();
+        self.grid.around(x, z, r, &mut around);
+        for cell in around {
+            for &k in &self.cells[cell] {
+                let u = &self.list[k as usize];
+                let d = self.grid.ring.dist2((x, z), (u.x_m, u.z_m)).sqrt();
+                if d <= r {
+                    out.push(d);
                 }
             }
         }
@@ -474,7 +528,7 @@ impl Units {
     pub(crate) fn nearest_stand(&self, x: f64, z: f64, r: f64) -> Option<Site> {
         self.list
             .iter()
-            .filter_map(|u| u.stand.map(|s| (self.ring.dist2((x, z), (u.x_m, u.z_m)), s)))
+            .filter_map(|u| u.stand.map(|s| (self.grid.ring.dist2((x, z), (u.x_m, u.z_m)), s)))
             .filter(|(d2, _)| *d2 <= r * r)
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
             .map(|(_, s)| s)
@@ -498,11 +552,9 @@ pub struct Disc {
 #[derive(Clone, Debug, Default)]
 pub struct ClaimMap {
     discs: Vec<Disc>,
-    cell_m: f64,
-    nx: usize,
-    nz: usize,
+    grid: Grid,
     cells: Vec<Vec<u32>>,
-    ring: Option<cubarium_voxel::WrapM>,
+    ring: Option<WrapM>,
     /// The tick it was built at (a map never built reads empty).
     pub built: Option<u64>,
 }
@@ -511,46 +563,25 @@ impl ClaimMap {
     /// The map of `discs` on `view`'s world.
     pub fn of(view: &VoxelView<'_>, discs: Vec<Disc>, tick: u64) -> ClaimMap {
         let c = view.config;
-        let (w_m, d_m) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
         let cell_m = discs.iter().map(|d| d.r_m).fold(1.0f64, f64::max);
-        let nx = ((w_m / cell_m).ceil() as usize).max(1);
-        let nz = ((d_m / cell_m).ceil() as usize).max(1);
-        let mut cells = vec![Vec::new(); nx * nz];
-        let ring = c.wrap_m();
+        let grid = Grid::of(c, cell_m);
+        let mut cells = vec![Vec::new(); grid.len()];
+        let mut around = Vec::new();
         for (k, d) in discs.iter().enumerate() {
-            // Every cell the disc's box touches.
-            let reach = (d.r_m / cell_m).ceil() as i64;
-            let cx = (d.x_m.rem_euclid(w_m.max(1e-9)) / cell_m).floor() as i64;
-            let cz = (d.z_m / cell_m).floor() as i64;
-            for dz in -reach..=reach {
-                let mut zz = cz + dz;
-                if c.topology.wraps_z() {
-                    zz = zz.rem_euclid(nz as i64);
-                } else if zz < 0 || zz >= nz as i64 {
-                    continue;
-                }
-                for dx in -reach..=reach {
-                    let xx = (cx + dx).rem_euclid(nx as i64);
-                    let cell = &mut cells[zz as usize * nx + xx as usize];
-                    if cell.last() != Some(&(k as u32)) && !cell.contains(&(k as u32)) {
-                        cell.push(k as u32);
-                    }
-                }
+            // Every cell the disc's box touches, across the seams.
+            grid.around(d.x_m, d.z_m, d.r_m, &mut around);
+            for &i in &around {
+                cells[i].push(k as u32);
             }
         }
-        ClaimMap { discs, cell_m, nx, nz, cells, ring: Some(ring), built: Some(tick) }
+        ClaimMap { discs, grid, cells, ring: Some(c.wrap_m()), built: Some(tick) }
     }
 
     /// The claim covering `(x, z)`, if any (claims never overlap).
     pub fn at(&self, x: f64, z: f64) -> Option<Disc> {
         let ring = self.ring?;
-        let w_m = self.nx as f64 * self.cell_m;
-        let cx = ((x.rem_euclid(w_m.max(1e-9))) / self.cell_m).floor() as usize;
-        let cz = (z / self.cell_m).floor();
-        if cz < 0.0 {
-            return None;
-        }
-        let cell = self.cells.get((cz as usize).min(self.nz.saturating_sub(1)) * self.nx + cx.min(self.nx - 1))?;
+        let (cx, cz) = self.grid.cell_of(x, z)?;
+        let cell = self.cells.get(self.grid.index(cx, cz)?)?;
         cell.iter()
             .map(|&k| self.discs[k as usize])
             .find(|d| ring.dist2((x, z), (d.x_m, d.z_m)) <= d.r_m * d.r_m)

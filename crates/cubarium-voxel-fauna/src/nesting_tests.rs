@@ -752,3 +752,40 @@ fn a_fed_resident_mother_raises_her_brood_on_nectar() {
     let fed = books.paid_organic - paid_at_hatch;
     assert!(fed > spare, "the young were fed on nectar she drank: fed {fed} kg, her spare at the hatch {spare} kg");
 }
+
+/// A bare 21 × 21 world at 1 m: its sides are no multiple of the 5 m lookup cells, so the
+/// grid's last cell on each axis would be a part-cell if the cells kept the asked size.
+fn bare(topology: Topology) -> World {
+    World::empty(VoxelConfig { width: 21, height: 8, depth: 21, voxel_m: 1.0, topology, seed: 3, ..VoxelConfig::default() })
+}
+
+/// **The flowering units and the claims are found across the seams.** On a 21 m torus the
+/// shortest way from z 0.5 to z 17.0 is 0.5 + 21 − 17 = 4.5 m, back over the z seam, so a
+/// unit there is within 5 m of a body at z 0.5; the same over the x seam. A claim of radius
+/// 5 m centred at z 1.0 covers z 18.0 (4 m back over the seam) and not z 14.0 (8 m either
+/// way). On a ring z has walls: z 17.0 is 16.5 m from z 0.5 and nothing is found.
+#[test]
+fn units_and_claims_are_found_across_the_seams() {
+    let torus = bare(Topology::Torus);
+    let unit = |x_m, z_m| Unit { x_m, z_m, stand: None };
+    let mut scratch = Vec::new();
+
+    let u = Units::of(&torus.view(), vec![unit(10.5, 17.0), unit(17.0, 10.5)], 5.0);
+    assert_eq!(u.count_within(10.5, 0.5, 5.0, &mut scratch), 1, "the unit 4.5 m back over the z seam");
+    assert_eq!(u.count_within(0.5, 10.5, 5.0, &mut scratch), 1, "the unit 4.5 m back over the x seam");
+    let k = u.kth_within(10.5, 0.5, 1, 5.0, &mut scratch).expect("the unit over the z seam is the nearest");
+    assert!((k - 4.5).abs() < 1e-9, "its distance is the wrapped one: {k}");
+
+    let disc = |x_m, z_m| Disc { owner: 1, male: None, x_m, z_m, r_m: 5.0 };
+    let claims = ClaimMap::of(&torus.view(), vec![disc(10.5, 1.0)], 0);
+    assert_eq!(claims.at(10.5, 18.0).map(|d| d.owner), Some(1), "4 m back over the z seam is inside the claim");
+    assert_eq!(claims.at(10.5, 14.0), None, "8 m either way is outside it");
+    let claims = ClaimMap::of(&torus.view(), vec![disc(1.0, 10.5)], 0);
+    assert_eq!(claims.at(18.0, 10.5).map(|d| d.owner), Some(1), "4 m back over the x seam is inside the claim");
+
+    let ring = bare(Topology::Ring);
+    let u = Units::of(&ring.view(), vec![unit(10.5, 17.0)], 5.0);
+    assert_eq!(u.count_within(10.5, 0.5, 5.0, &mut scratch), 0, "a ring's z does not wrap");
+    let claims = ClaimMap::of(&ring.view(), vec![disc(10.5, 1.0)], 0);
+    assert_eq!(claims.at(10.5, 18.0), None, "nor does a claim reach over a ring's wall");
+}
