@@ -10672,10 +10672,10 @@ world.materials.stone_wall.field_capacity	0.5
 world.materials.stone_wall.permeability_per_s	0.001
 world.materials.stone_wall.pore_capacity	0.02
 world.materials.stone_wall.wilting_point	0.2
-world.materials.timber_wall.field_capacity	0.5
-world.materials.timber_wall.permeability_per_s	0.001
-world.materials.timber_wall.pore_capacity	0.02
-world.materials.timber_wall.wilting_point	0.2
+world.materials.timber_wall.field_capacity	0.151
+world.materials.timber_wall.permeability_per_s	0.000000073
+world.materials.timber_wall.pore_capacity	0.753
+world.materials.timber_wall.wilting_point	0.061
 world.noise_seed	0
 world.outlet_m3_per_s	0.05
 world.outlet_weir_per_tick	0.05

@@ -143,9 +143,14 @@ impl MaterialProps {
     /// **A dressed-stone wall**: rock's crevice numbers (it is dug rock, dressed and laid), so
     /// it passes water as little as the rock it stands in. MAT-BUILT's interim wall.
     pub const STONE_WALL: MaterialProps = MaterialProps::ROCK;
-    /// **A timber wall** (WALL-MATERIALS, interim): rock's crevice numbers — sawn wood takes
-    /// water slowly and holds little against gravity; nothing measured sets it apart yet.
-    pub const TIMBER_WALL: MaterialProps = MaterialProps::ROCK;
+    /// **Sawn planks**: radiata pine stores water but passes it slowly across the grain.
+    /// The parameter registry records the measurements and conversions.
+    pub const TIMBER_WALL: MaterialProps = MaterialProps {
+        pore_capacity: 0.753,
+        permeability_per_s: 7.3e-8,
+        field_capacity: 0.151,
+        wilting_point: 0.061,
+    };
     /// **A packed-earth wall** (WALL-MATERIALS, interim): soil rammed to about 1.9 t/m³ from the
     /// ~1.4 of dug ground, so its pores shrink from soil's 0.35 to **0.25** of the volume
     /// (1 − 1.9/2.65 grain density ≈ 0.28; a rammed-earth range of 0.2–0.3) and water moves

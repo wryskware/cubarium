@@ -594,6 +594,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// A saved custom wilting point still needs a field capacity at least as high.
+    pub(crate) fn keep_timber_field_capacity_for_custom_wilting(&mut self, saved: &Self, moved: &mut Vec<crate::savedoc::Moved>) {
+        let timber = &mut self.materials.timber_wall;
+        let key = "world.materials.timber_wall.field_capacity";
+        if timber.field_capacity < timber.wilting_point && moved.iter().any(|m| m.path == key) {
+            timber.field_capacity = saved.materials.timber_wall.field_capacity;
+            moved.retain(|m| m.path != key);
+        }
+    }
+
     /// Refuse a config no world can be built from: every number outside its row's range
     /// in the parameter registry ([`crate::registry::world`]: zero dimensions, a voxel size
     /// or porosity that is not positive, a negative rate, no water substep, a daylight

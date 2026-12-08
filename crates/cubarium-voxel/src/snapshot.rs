@@ -639,13 +639,15 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
             .context("the voxel world snapshot's config")?;
     crate::savedoc::note_ignored("voxel world", &ignored);
     // A migrated water knob starts awake, like the equivalent live edit.
-    let (config, moved) = crate::savedoc::take_snapshot_defaults(config, &Config::default(), crate::registry::world(), &explicit)
+    let (mut current, mut moved) = crate::savedoc::take_snapshot_defaults(config.clone(), &Config::default(), crate::registry::world(), &explicit)
         .context("the voxel world snapshot's config")?;
+    current.keep_timber_field_capacity_for_custom_wilting(&config, &mut moved);
+    state.soil.retune_timber(&config, &current, &state.material).context("updating the voxel world's timber water capacity")?;
     crate::savedoc::note_moved("voxel world", &moved);
     anyhow::ensure!(state.terrain_log.valid(state.material.len(), state.terrain_version), "invalid terrain edit history");
     state.weather.wall_clock_s = state.wall_clock_s;
     let history = state.sleep.take();
-    let mut world = World::from_state(config, state);
+    let mut world = World::from_state(current, state);
     world
         .validate_loaded()
         .context("invalid voxel world snapshot")?;
