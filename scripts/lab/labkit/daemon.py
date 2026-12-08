@@ -47,10 +47,10 @@ from . import budget
 from .kinds.command import FILES_DIR
 from .ec2 import Ec2Pool, estimate
 from .evict import Evictions
-from .gpuguard import GpuGuard, any_card, apply_spec, moved_note, task_signals, unmoved_task
+from .gpuguard import GpuGuard, any_card, apply_spec, in_timing_job, moved_note, task_signals, unmoved_task
 from .history import History
 from .runwatch import RunWatch
-from .stuck import WaitClock, no_host_reason
+from .stuck import WaitClock, any_card_task, may_widen, no_host_reason, widens_card
 from .kinds.cargo_test import resume_skip
 from .learn import Learner, booked_threads, task_out
 from . import providers
@@ -62,6 +62,32 @@ QUICK_LIMIT = "exceeded the quick limit"
 QUICK_SLACK_S = 5    # an end this close to the cap counts as the cap (systemd RuntimeMaxSec vs our tick)
 UNCERTAIN_START = "start uncertain:"
 VRAM_WATCHDOG = "VRAM watchdog:"   # a lane's free-VRAM watchdog stopped the task (labkit/gpuguard.py, taskwrap.py)
+WATCHDOG_REQUEUES = 2   # [lab] watchdog_requeues: automatic requeues of one task after VRAM watchdog stops
+
+
+def watchdog_retry(task, job_spec, out, kind=None):
+    """A task a VRAM watchdog stopped, made ready to run again (Daemon.revive by hand, and
+    Daemon.watchdog_requeue by itself): back on its own request if labd had moved it, a card it named
+    widened to any card where labd may widen it (labkit/stuck.py may_widen, any_card_task: the same
+    widening as a stuck task's), and a cargo-test nextest run leaving out the tests its log shows
+    passed (`resume_skip`; `kind`: the job's, for a task planned before kinds marked their tasks).
+    Returns (task, notes): what changed, as short texts."""
+    notes = []
+    if kind:
+        task.meta.setdefault("kind", kind)
+    if task.meta.get("gpu_moved"):
+        task = unmoved_task(task)
+    task.meta.pop("gpu_given", None)
+    left_out = resume_skip(task, out)
+    if left_out:
+        notes.append(f"{left_out} tests that passed are left out")
+    if widens_card(task) and may_widen(task, job_spec):
+        named = task.gpu
+        task = any_card_task(task)
+        what = f"the {named} card it named became any card"
+        task.meta["widened"] = [*(task.meta.get("widened") or []), what]
+        notes.append(what)
+    return task, notes
 
 
 def quick_limit_reason(task, elapsed_s):
@@ -809,9 +835,11 @@ class Daemon:
         tasks and real failures stay as they are.
         A task a VRAM watchdog stopped (LAB-UNBLOCK 2026-12-06: the render suite, twice in a day) is no
         failure of its own either: an aborted job's such tasks requeue too, on whichever lane is open
-        (a moved one asks for its own lane again), and a cargo-test nextest run leaves out the tests
-        its earlier attempts passed (`resume_skip`)."""
-        row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
+        (a moved one asks for its own lane again, a named card becomes any card where labd may widen
+        it: watchdog_retry), and a cargo-test nextest run leaves out the tests its earlier attempts
+        passed (`resume_skip`). Such a task normally requeues by itself first (watchdog_requeue); a
+        revive is for one that ran out of [lab] watchdog_requeues, and gives it that many again."""
+        row = self.store.one("SELECT state, out, spec, kind FROM jobs WHERE id=?", job_id)
         if not row:
             raise ValueError(f"no job {job_id}")
         if row["state"] not in ("aborted", "done"):
@@ -826,14 +854,18 @@ class Daemon:
         rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in watchdog]
         if not rows:
             raise ValueError(f"{job_id} has no lost, skipped or shutdown-killed task to run again")
+        job_spec = json.loads(row["spec"] or "{}")
         for task_row in rows:
             task = Task.from_dict(json.loads(task_row["spec"]))
             if (task_row["state"] == "lost" or task_row["name"] in killed) and task.resume_argv:
                 task.argv = task.resume_argv
             why = "revived (host-reboot)" if task_row["name"] in killed else "revived"
             if task_row["name"] in watchdog:
-                left_out = resume_skip(task, Path(task.outputs) if task.outputs else Path(row["out"]) / task.name)
-                why = "revived (VRAM watchdog stop)" + (f": {left_out} tests that passed are left out" if left_out else "")
+                # A revive by hand starts the automatic requeue count again (watchdog_requeue).
+                task.meta.pop("watchdog_requeue", None)
+                task, notes = watchdog_retry(task, job_spec, Path(task.outputs) if task.outputs
+                                             else Path(row["out"]) / task.name, row["kind"])
+                why = "revived (VRAM watchdog stop)" + (": " + "; ".join(notes) if notes else "")
             self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
                               spec=json.dumps(task.to_dict()), reason=f"requeued: {why}", attempts=0,
                               finished=None, rc=None)
@@ -841,6 +873,45 @@ class Daemon:
         (Path(row["out"]) / "DONE").unlink(missing_ok=True)
         self.store.update("jobs", dict(id=job_id), state="running", reason=None, finished=None, summary=None)
         self.events.emit("revived", job=job_id, tasks=len(rows))
+
+    def watchdog_requeue(self, row, reason):
+        """LAB-REQUEUE (Wrysk 2026-12-07: "when the VRAM watchdog kills a task, labd re-queues it by
+        itself, on any open card, for jobs that are not timings"). Called by GpuGuard.stop_gpu_tasks for
+        each running task it stopped. A stop whose reason names a VRAM watchdog (VRAM_WATCHDOG: the
+        free-VRAM floor or "cannot sample free VRAM", labd's own or the task's taskwrap watcher) of a
+        task outside any timing job (gpuguard.in_timing_job), of a job still running, that has had fewer
+        than [lab] watchdog_requeues (default 2) such requeues goes back to pending through
+        watchdog_retry, and its job runs on. The count is kept in the task's spec (meta
+        `watchdog_requeue`), so it survives every launch and a labd restart; `lab revive` starts it
+        again. Returns the `requeued` event's fields (reason, attempt, of), or None: the caller then
+        records today's failure.
+        The lane that stopped it gets it back only through normal admission, which refuses a shared or
+        5080 task while free VRAM is below its budget plus the 3 GiB reserve (GpuGuard.admission)."""
+        if VRAM_WATCHDOG not in (reason or ""):
+            return None
+        job = self.store.one("SELECT state, out, spec, kind FROM jobs WHERE id=?", row["job"])
+        if not job or job["state"] not in ("running", "inputs", "preflight"):
+            return None
+        job_spec = json.loads(job["spec"] or "{}")
+        task = Task.from_dict(json.loads(row["spec"]))
+        if in_timing_job(task, job_spec) or same_host(task, job_spec):   # a same_host job is a comparison too
+            return None
+        cap = int(self.inv.get("watchdog_requeues", WATCHDOG_REQUEUES))
+        count = int((task.meta.get("watchdog_requeue") or {}).get("count", 0))
+        if count >= cap:
+            return None
+        task, notes = watchdog_retry(task, job_spec, Path(task.outputs) if task.outputs
+                                     else Path(job["out"]) / task.name, job["kind"])
+        task.meta["watchdog_requeue"] = dict(count=count + 1, of=cap)
+        why = f"VRAM watchdog stop, attempt {count + 1} of {cap}: {reason}" + "".join(f"; {n}" for n in notes)
+        live = json.loads(row["live"] or "{}")
+        live = dict(live if isinstance(live, dict) else {}, requeued=why)
+        # Blameless, as a host's loss is: the attempt the watchdog cut off does not count against retries.
+        self.store.update("tasks", dict(job=row["job"], name=row["name"]), state="pending",
+                          spec=json.dumps(task.to_dict()), reason=f"requeued: {why}", finished=None, rc=None,
+                          attempts=max(0, (row["attempts"] or 0) - 1), live=json.dumps(live))
+        self.history.close(row["job"], row["name"], "failed", f"requeued: {why}", state="pending")
+        return dict(reason=why, attempt=count + 1, of=cap)
 
     # A run its host's shutdown or reboot killed is the host's fault, as a spot loss is: it requeues
     # blamelessly on its resume path from its newest checkpoint (2026-10-29: Wrysk rebooted eidolon;

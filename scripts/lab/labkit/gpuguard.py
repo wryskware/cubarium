@@ -1709,17 +1709,25 @@ class GpuGuard:
                 self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), reason=reason)
             self.d.log(reason)  # retain occupancy until a later successful kill/poll
             return []
-        stopped = []
+        stopped, ended = [], []
         for row in rows:
-            self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), state="failed",
-                                reason=reason, finished=self.d.clock())
-            self.d.history.close(row["job"], row["name"], "failed", reason, state="failed")
+            # A VRAM watchdog stop outside a timing job goes back to pending and its job runs on
+            # (LAB-REQUEUE, Daemon.watchdog_requeue); any other stop, or one past [lab]
+            # watchdog_requeues, fails the task as before.
+            requeued = self.d.watchdog_requeue(row, reason)
+            if requeued is None:
+                self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), state="failed",
+                                    reason=reason, finished=self.d.clock())
+                self.d.history.close(row["job"], row["name"], "failed", reason, state="failed")
+                ended.append(row)
             if frozen_info(row):
                 self.d.events.emit("task-thawed", job=row["job"], task=row["name"], host=host_name,
                                    reason=f"stopped while frozen: {reason}")
             self.d.events.emit("gpu-task-stopped", job=row["job"], task=row["name"], host=host_name, reason=reason)
+            if requeued is not None:
+                self.d.events.emit("requeued", job=row["job"], task=row["name"], host=row["host"], **requeued)
             stopped.append(f"{row['job']}/{row['name']}")
-        for row in rows:
+        for row in ended:
             try:
                 self.d.after_task(row["job"], row["name"])
             except Exception as error:  # noqa: BLE001

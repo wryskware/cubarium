@@ -706,8 +706,16 @@ not happen says why lane by lane (`not moved: 5080: ...; 3080ti: ...`). Event: `
 `labkit/gpuguard.py` (`GpuGuard.fallback`); tests: `tests/test_gpu_fallback.py`,
 `tests/test_gpu_fallback_lanes.py`.
 
+**Requeue after a watchdog stop (LAB-REQUEUE, 2026-12-07).** A task a VRAM watchdog stops (too little
+free VRAM, or the card could not be read) goes back to pending by itself and its job keeps running, unless
+it is in a timing job. It may then run on any open card, even if it named one, and a nextest suite leaves
+out the tests that already passed. Each task gets `[lab] watchdog_requeues` such requeues (default 2);
+after that it fails and its job aborts as before. Events: `gpu-task-stopped`, then `requeued` (reason
+`VRAM watchdog stop, attempt N of M: ...`); `lab status` shows that reason while the task waits. Code:
+`Daemon.watchdog_requeue`; tests: `tests/test_lab_requeue.py`.
+
 **Resuming a stopped suite (2026-12-06).** `lab revive JOB` also requeues an aborted job's tasks a
-VRAM watchdog stopped, on whichever lane is open. A cargo-test `cargo nextest run` suite then leaves
+VRAM watchdog stopped (one that ran out of automatic requeues), on whichever lane is open. A cargo-test `cargo nextest run` suite then leaves
 out every test its log shows passed (`snaprun --resume-skip`: a nextest profile whose default-filter
 excludes them, written beside the outputs; nextest ignores `-- --skip` once `-E` is given). Code:
 `labkit/kinds/cargo_test.py` (`resume_skip`), `labkit/snaprun.py` (`resume_command`); tests:

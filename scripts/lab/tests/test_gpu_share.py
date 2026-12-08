@@ -158,7 +158,7 @@ class SharedGpuTests(guard.GuardCase):
         self.assertEqual(calls[-1][-1], "u-first-t.service")
         self.d.gpu = GpuGuard(self.d, kernel=self.kernel)
         self.d.poll_tasks(force=True)
-        self.assertEqual(self.state("first", "t"), "failed")
+        self.assertEqual(self.state("first", "t"), "pending")   # LAB-REQUEUE: requeued by itself
         self.assertIn("5090 VRAM watchdog", self.row("first", "t")["reason"])
 
     def test_xid_is_noted_on_the_compute_lane_and_shared_tasks_run_on(self):

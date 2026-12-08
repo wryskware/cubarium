@@ -58,6 +58,22 @@ def any_card_task(task):
     return replace(task, gpu=True, env=env)
 
 
+def may_widen(task, job_spec):
+    """Whether labd may lift the task's named card or host pin (module docstring; also the VRAM
+    watchdog requeue, Daemon.watchdog_requeue): not a timing, not same_host, not tied to this machine,
+    not a later phase pinned to its first phase's host, not a job confined with a stated why."""
+    if in_timing_job(task, job_spec) or same_host(task, job_spec) or local_need(task):
+        return False
+    if job_spec.get("confine") == "allow" and str(job_spec.get("why") or "").strip():
+        return False
+    return not (task.meta.get("timing_for") or task.meta.get("prebuild") or task.meta.get("prebuild_for"))
+
+
+def widens_card(task):
+    """The task names one of labd's cards and did not opt out of moving (`gpu_fallback = false`)."""
+    return isinstance(task.gpu, str) and task.gpu in CARD_LANES and bool(task.gpu_fallback)
+
+
 def unconfined(task):
     """The task with its confinement lifted: no host pin, no local need, any card."""
     meta = {k: v for k, v in task.meta.items() if k not in ("local_inputs",)}
@@ -272,14 +288,10 @@ class WaitClock:
     def widen(self, row, task, job_spec, usage, live_mem):
         """Lift a named card and a host pin where that is safe (module docstring): (what changed, the
         widened task), or (None, None). The task row's spec is rewritten; the next pass places it."""
-        if in_timing_job(task, job_spec) or same_host(task, job_spec) or local_need(task):
-            return None, None
-        if job_spec.get("confine") == "allow" and str(job_spec.get("why") or "").strip():
-            return None, None
-        if task.meta.get("timing_for") or task.meta.get("prebuild") or task.meta.get("prebuild_for"):
+        if not may_widen(task, job_spec):
             return None, None
         new, what = task, []
-        if isinstance(task.gpu, str) and task.gpu in CARD_LANES and task.gpu_fallback:
+        if widens_card(task):
             new = any_card_task(new)
             what.append(f"the {task.gpu} card it named became any card")
         if new.hosts:
