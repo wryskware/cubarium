@@ -24,5 +24,8 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
   graphics performance or asks. Detail: design/parked-smooth-mode-flicker-2026-12-03.md.
 - The Veilhound's fur: round 5 stays; strands and solid masses were both rejected. Wrysk 2026-12-07. Until Wrysk
   raises it. Detail: design/veilhound-fur-parked-2026-12-07.md.
+- A Veilhound that lost a face-off keeps walking away for about 2 s after its rival dies (its keep-off record
+  still names the dead hound). Wrysk 2026-12-08: leave it. Until Wrysk raises it. Detail: `sees_dead` in
+  crates/cubarium-voxel-fauna/src/tactics.rs covers only the hound still facing off.
 - Piecewise vaulttree and lanternberry groves, built from fine pieces. Wrysk 2026-12-07. Until Wrysk has decent
   piece models made. Detail: design/parked-piecewise-vaulttree-2026-12-07.md.
