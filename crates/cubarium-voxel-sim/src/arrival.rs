@@ -402,12 +402,19 @@ pub fn open(
 /// skewgaze's pair, the rimling's group at most its count), so it arrives when the world can
 /// carry it, as in a new world. Nothing is admitted to a world founded with every lineage at
 /// once (its roster holds no lineage at all), nor one the config leaves off the roster or at a
-/// founding count of 0. Returns the lineages put on the roster.
-pub fn admit_added(world: &World, fauna: &mut Fauna) -> Vec<Founder> {
+/// founding count of 0. Returns the lineages put on the roster, or why none could be when
+/// the save predates some.
+pub fn admit_added(world: &World, fauna: &mut Fauna) -> Result<Vec<Founder>, &'static str> {
     let added = fauna.take_added_since_save();
     let cfg = fauna.config().founding.arrival;
-    if added.is_empty() || !cfg.by_capacity() || !fauna.arrivals().on() {
-        return Vec::new();
+    if added.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cfg.by_capacity() {
+        return Err("its config founds every lineage at once, not by arrival");
+    }
+    if !fauna.arrivals().on() {
+        return Err("it was founded with every lineage at once (its arrival roster is empty)");
     }
     let clocks = world.config().ecology_clocks();
     let scale = crate::habitat::land_scale(
@@ -449,7 +456,7 @@ pub fn admit_added(world: &World, fauna: &mut Fauna) -> Vec<Founder> {
         }
         admitted.push(f);
     }
-    admitted
+    Ok(admitted)
 }
 
 /// What one check did: each lineage it brought in and the bodies placed (eggs, for an egg

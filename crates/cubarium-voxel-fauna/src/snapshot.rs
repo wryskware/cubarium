@@ -363,6 +363,12 @@ struct EnvelopeIn {
 /// light channel is near-IR, not UV (Wrysk: "its a red dwarf sun").
 const RENAMED_KNOBS: &[(&str, &str)] = &[("uv", "nir"), ("lure_uv", "lure_nir"), ("uv_innate", "nir_innate")];
 
+/// The config's lists with one entry per lineage, in [`crate::Founder::ALL`] order
+/// ([`cubarium_voxel::savedoc::from_doc_grown`], SAVE-103): the founder table and each strike
+/// table's prey columns. Lineages are added at the end of that order, so a list saved before
+/// one existed is its first entries; the lineage added takes today's default.
+const GROWN_LISTS: &[&str] = &["founders", "prey", "prey_weight", "prey_juveniles_only", "prey_ashore_only"];
+
 /// **The whole layer's save** ([`Fauna::save`]): the core's envelope and the installed save
 /// extensions' state ([`crate::ext`]). This is what a save writes; [`decode`] reads it back.
 pub fn encode(fauna: &Fauna) -> Vec<u8> {
@@ -473,7 +479,7 @@ pub(crate) fn decode_over(
                 )
             })?;
             let (config, ignored) =
-                cubarium_voxel::savedoc::from_doc_renamed(&env.config, defaults, RENAMED_KNOBS)
+                cubarium_voxel::savedoc::from_doc_grown(&env.config, defaults, RENAMED_KNOBS, GROWN_LISTS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
