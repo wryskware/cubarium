@@ -789,3 +789,96 @@ fn units_and_claims_are_found_across_the_seams() {
     let claims = ClaimMap::of(&ring.view(), vec![disc(10.5, 1.0)], 0);
     assert_eq!(claims.at(10.5, 18.0), None, "nor does a claim reach over a ring's wall");
 }
+
+/// Soil across the whole depth at columns `xs`, rows 4 up to `top` (the plain floor's top is row
+/// 3, its surface 1.0 m): a ridge, or with `top` 4 a one-voxel curb.
+fn wall(world: &mut World, xs: std::ops::RangeInclusive<i64>, top: u32) {
+    for z in 0..world.config().depth {
+        for x in xs.clone() {
+            for y in 4..=top {
+                world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+}
+
+/// **BELLWING-DECLINE: a floater's way to a place follows the ground.** The seek, the flight
+/// home and the flight to the nest held the body's own height (lift 0), so a hill or a one-voxel
+/// lip on the line to the goal stopped it for good: on the planned 512 world four to five
+/// seatless males and as many lone females lived side by side for six world days and no seat was
+/// taken. Here a female holds the four crowns alone and a fed male 7 m off on the shortest way
+/// (−x, round the 16 m ring) has, between him and her:
+/// - a ridge 1.25 m over the floor (rows 4..=8, cols 20..=23) while he flies at 1 m over the
+///   floor: level flight meets its face; climbing within his 2.5 m band clears it;
+/// - a one-voxel curb (row 4, col 25) while he starts perched on the floor: skimming the floor
+///   at lift 0 meets the curb's face.
+///
+/// The ridge spans the whole depth, so there is no way round it. Either way he must reach her
+/// patch and take its seat within 60 s (about 9 m of flight at the 1 m/s cruise, with the climb).
+#[test]
+fn a_seatless_male_crosses_a_ridge_or_a_curb_to_a_lone_females_patch() {
+    for (what, cols, top, y_m) in [("ridge", 20..=23, 8u32, 2.0), ("curb", 25..=25, 4u32, 1.0)] {
+        let mut world = plain();
+        let mut flora = flowers(&mut world, 4);
+        wall(&mut world, cols, top);
+        let mut fauna = Fauna::new(config(4.0, |t| {
+            t.seek_m = 10.0;
+            t.lay_wait_s = 1e9;
+            t.brood_well_fed = 1000;
+        }));
+        let her = bellwing(&mut fauna, &world, middle(4), true, StartingStores::FULL);
+        nest_step(&mut fauna, &world, &mut flora);
+        assert!(body(&fauna, her).nesting.patch.is_some(), "fixture ({what}): she holds the crowns");
+        let him = loop {
+            let id = fauna.view().ledger.births;
+            let ok = !is_female(id);
+            let pose = Pose { x: if ok { middle(4) + 7.0 } else { PARK_X }, z: 1.0, heading_rad: 0.0, y_m: if ok { y_m } else { 2.0 } };
+            assert!(fauna.apply(&world, Command::IntroduceAloft { pose, founder: BW, stores: StartingStores::FULL }), "fixture ({what}): a male");
+            if ok {
+                break id;
+            }
+        };
+        let perched = body(&fauna, him).mobility.mode == crate::MobilityMode::Perched;
+        assert_eq!(perched, what == "curb", "fixture ({what}): perched on the floor only for the curb");
+        drive_only(&mut fauna, &world, &[her, him]);
+        for _ in 0..1200 {
+            fauna.step_with(&world, &mut flora, 1);
+            if body(&fauna, him).nesting.seat.is_some() {
+                break;
+            }
+        }
+        let b = body(&fauna, him);
+        assert_eq!(b.nesting.seat, Some(her), "{what}: he crossed it and took her seat (he is at x {:.2} y {:.2})", b.pose.x, b.pose.y_m);
+    }
+}
+
+/// **BELLWING-DECLINE: a sip is counted as its founder's nectar.** A hungry bellwing held feeding
+/// over a crown (no claim anywhere: a claim needs far more units than there are) sips there; the
+/// founder-by-food intake row the census reads as `nectar_kg` gains exactly what the layer's
+/// nectar intake gains, it being the only eater of nectar in the scene. It read 0 before.
+#[test]
+fn a_bellwings_sips_are_booked_as_its_nectar() {
+    let mut world = plain();
+    let mut flora = flowers(&mut world, 1);
+    let mut fauna = Fauna::new(config(1000.0, |_| {}));
+    let fv = flora.view();
+    let s = fv.stands.iter().find(|s| s.species == Species::Bloomcrown).expect("fixture: the crown");
+    let head = fv.profile_layers(s).into_iter().filter(|l| l.kind.bears_foliage()).map(|l| l.cell).max().expect("a head");
+    let (x, z, top) = ((f64::from(s.site.x) + 0.5) * 0.25, (f64::from(s.site.z) + 0.5) * 0.25, (head + 1) as f64 * 0.25);
+    let id = fauna.view().ledger.births;
+    let placed = (0..40).any(|k| {
+        let pose = Pose { x, z, heading_rad: 0.0, y_m: top + 0.02 + 0.01 * f64::from(k) };
+        fauna.apply(&world, Command::IntroduceAloft { pose, founder: BW, stores: StartingStores::HUNGRY })
+    });
+    assert!(placed, "fixture: a bellwing over its crown");
+    assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![Actions { forward: 0.0, turn: 0.0, feed: 1.0 }]).lifting(0.0))));
+    fauna.body_mut(id).eating = true;
+    for _ in 0..200 {
+        fauna.step_with(&world, &mut flora, 1);
+    }
+    let l = &fauna.view().ledger;
+    let nectar = crate::Food::Nectar.index();
+    assert!(body(&fauna, id).last_bloom.is_some() && l.eaten_by_food[nectar] > 0.0, "fixture: it sipped");
+    let booked = l.eaten_by_founder_food[BW.index()][nectar];
+    assert!((booked - l.eaten_by_food[nectar]).abs() <= 1e-12 * l.eaten_by_food[nectar].max(1.0), "its nectar row {booked} is the layer's nectar intake {}", l.eaten_by_food[nectar]);
+}

@@ -2205,6 +2205,9 @@ mod fine_move_indep;
 
 // FINE-DIRS: the fine pass's cull by direction draws the same picture.
 mod fine_dirs;
+// DIRS-TESTS: an independent pass over the cull by direction (posed and skinned figures, the
+// sun map on every path, a put unsorted model, the FIGURE-WHY split probe).
+mod fine_dirs_indep;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;

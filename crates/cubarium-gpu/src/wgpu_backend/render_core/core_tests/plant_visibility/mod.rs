@@ -65,6 +65,8 @@ mod far_cover;
 mod plant_cap_indep;
 // NEAREST-COPY-TESTS: the independent pass on drawing a grown plant fine on its nearest copy alone.
 mod nearest_copy_indep;
+// DIRS-TESTS: a swaying grown plant in the plant layer draws the same with the cull by direction.
+mod fine_dirs_plants_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 

@@ -33,7 +33,9 @@
 //!   the flowers hold beside every claim, [`free_discs`], rebuilt each step from the flowering
 //!   units' grid, never a scan of bodies), a male with no seat the nearest held patch with its
 //!   male seat free; it flies there ([`steer_own`]) and, inside it, she claims it (the disc round
-//!   where she is, else that patch's disc) and he takes the seat.
+//!   where she is, else that patch's disc) and he takes the seat. Every such leg (home, to the
+//!   nest, to the goal, out of a shunned patch) follows the ground and climbs what blocks it
+//!   ([`leg_lift`], BELLWING-DECLINE).
 //! - **Why the patch holds the numbers**: nectar cannot. The world makes about 1,700 times
 //!   what a patch's female drinks (`/build/scratch/SPECIES/rimling-bird-bellwing-2026-12-03.md`
 //!   §7), so only the claim rule limits breeding: one female per patch, one brood at a time.
@@ -1270,7 +1272,8 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
     let pace = (light.lift_per_m, light.near_m, light.near_forward);
     // 1. Driven off: out of the patch.
     if let Some(centre) = shunned_here(fauna.base.get().claims.of(founder), &me, tick) {
-        return Some((fly_out(&me, centre, ring), 0.0));
+        let lift = leg_lift(&me, view, fauna.config.founder(founder), &fauna.config.teachers)?;
+        return Some((fly_out(&me, centre, ring), lift));
     }
     // 2. The chase: at the intruder.
     if let Some((target, until)) = me.nesting.chase {
@@ -1291,7 +1294,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
         let spare = me.reserve - t.feed_floor * sc.reserve_of(me.body);
         if load > 0.0 && nest.owed >= load * (1.0 - 1e-9) && spare >= load {
             let p = crate::Pose::at_site(nest.site, v);
-            return Some(fly_to(&me, (p.x, me.pose.y_m, p.z), pace, ring, 1.0, t.feed_m));
+            return leg(&me, (p.x, p.z), pace, ring, 1.0, t.feed_m, view, fauna.config.founder(founder), &fauna.config.teachers);
         }
     }
     // 4. Home: back inside its patch.
@@ -1304,7 +1307,7 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
         if let Some((x, z, r)) = disc
             && ring.dist2((me.pose.x, me.pose.z), (x, z)) > r * r
         {
-            return Some(fly_to(&me, (x, me.pose.y_m, z), pace, ring, 0.0, 0.0));
+            return leg(&me, (x, z), pace, ring, 0.0, 0.0, view, fauna.config.founder(founder), &fauna.config.teachers);
         }
     }
     // 5. Seeking: a floater flies toward its goal (a free patch, or a patch with a free male
@@ -1314,10 +1317,84 @@ pub(crate) fn steer_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>) -
         && let Some(s) = me.nesting.seek
         && ring.dist2((me.pose.x, me.pose.z), (s.x_m, s.z_m)) > 0.25 * s.r_m * s.r_m
     {
-        return Some(fly_to(&me, (s.x_m, me.pose.y_m, s.z_m), pace, ring, 0.0, 0.0));
+        return leg(&me, (s.x_m, s.z_m), pace, ring, 0.0, 0.0, view, fauna.config.founder(founder), &fauna.config.teachers);
     }
     None
 }
+
+/// **A leg to a place** (the flight home, to the nest, to a floater's goal): [`fly_to`]'s
+/// heading and pace toward `to` (x, z), held inside `stop_m`, at the height [`leg_lift`] holds;
+/// `None` where that gives way.
+#[allow(clippy::too_many_arguments)]
+fn leg(
+    me: &Animal,
+    to: (f64, f64),
+    pace: (f64, f64, f64),
+    ring: cubarium_voxel::WrapM,
+    feed: f64,
+    stop_m: f64,
+    view: &VoxelView<'_>,
+    phys: &crate::FounderPhysiology,
+    teachers: &crate::TeacherConfig,
+) -> Option<(crate::controller::Actions, f64)> {
+    let lift = leg_lift(me, view, phys, teachers)?;
+    let (go, _) = fly_to(me, (to.0, me.pose.y_m, to.1), pace, ring, feed, stop_m);
+    Some((go, lift))
+}
+
+/// **The height on a nesting leg** (BELLWING-DECLINE): the lift a body flying out of a patch it
+/// shuns, home, to its nest or to its goal holds on the way, as its own hover-sip teacher holds
+/// its search height ([`crate::controller::HoverSip`], the same knobs): toward
+/// `bellwing_cruise_altitude` of its band over the support face below, at
+/// `bellwing_altitude_gain`, kept under cover closer overhead than `bellwing_roost_ceiling`;
+/// blocked (its motor refused, `motor_refused`) by a drop ahead (the ground one voxel along its
+/// heading is more than its band below it, where it would fit), it comes down toward the cruise
+/// height over that ground; blocked by anything else with room to rise (under the band's top, open
+/// overhead), it climbs. `None` when it is blocked with no room to rise: the leg gives way to its
+/// own steering for that sample, which turns it from the wall.
+///
+/// (The legs held the body's own height, lift 0: a hill or a one-voxel lip on the line to the
+/// goal stopped it there for good, a floater flying in place without feeding until it starved;
+/// on the planned 512 world no seatless male reached a lone female's patch in six world days.)
+pub(crate) fn leg_lift(me: &Animal, view: &VoxelView<'_>, phys: &crate::FounderPhysiology, teachers: &crate::TeacherConfig) -> Option<f64> {
+    let Some(flight) = phys.flight else { return Some(0.0) };
+    let band = flight.band_max_m;
+    if !(band > 0.0) {
+        return Some(0.0);
+    }
+    let v = view.config.voxel_m;
+    let shape = crate::flight::Shape::of(phys, &flight, me.body);
+    let altitude = ((me.pose.y_m - crate::surface_m(me.site.y, v)) / band).clamp(0.0, 1.0);
+    let overhead = (crate::flight::overhead_clear(view, shape, me.pose.x, me.pose.z, me.pose.y_m, band) / band).clamp(0.0, 1.0);
+    let fb = me.founder_state.feedback;
+    let blocked = fb.attempted_equivalent > 0.0 && fb.delivered_equivalent / fb.attempted_equivalent < teachers.motor_refused;
+    let open = overhead >= teachers.bellwing_roost_ceiling;
+    let gain = teachers.bellwing_altitude_gain;
+    if blocked {
+        // A drop ahead, not a wall: flight refuses a move that leaves the body over its band
+        // above the ground it would be over. One voxel along the heading, the body fits at this
+        // height but the support face under it is more than the band below: come down toward
+        // the cruise height over that lower ground, then the move goes through. (Climbing
+        // there only widened the gap: a bird on a ridge slid along its edge for good.)
+        let (fx, fz) = me.pose.forward();
+        let (px, pz) = (me.pose.x + fx * v, me.pose.z + fz * v);
+        if !crate::flight::blocked(view, shape, px, pz, me.pose.y_m)
+            && let Some(s) = crate::flight::support_below(view, px, pz, me.pose.y_m)
+        {
+            let ahead = (me.pose.y_m - crate::surface_m(s.y, v)) / band;
+            if ahead > 1.0 {
+                return Some((gain * (teachers.bellwing_cruise_altitude - ahead)).clamp(-1.0, 1.0));
+            }
+        }
+        return (open && altitude < 1.0 - LEG_BAND_TOP).then_some(1.0);
+    }
+    let lift = (gain * (teachers.bellwing_cruise_altitude - altitude)).clamp(-1.0, 1.0);
+    Some(if open { lift } else { lift.min((gain * 0.5 * (overhead - altitude)).clamp(-1.0, 1.0)) })
+}
+
+/// A body within this of its band's top (a fraction of the band) is at it: a float tolerance, as
+/// the hover-sip teacher's.
+const LEG_BAND_TOP: f64 = 1e-3;
 
 /// Toward `to` (x, y, z): full forward, `near_forward` inside `near_m`, held (no forward, no
 /// turn) inside `stop_m`; the lift toward `to`'s height at `lift_per_m`. `pace` is
