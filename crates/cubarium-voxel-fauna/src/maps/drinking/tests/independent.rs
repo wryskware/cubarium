@@ -337,6 +337,40 @@ fn a_pond_drained_mid_repair_is_never_published_as_a_donor() {
 }
 
 #[test]
+fn a_repair_publishes_while_water_keeps_changing() {
+    let mut w = flat(Topology::Ring);
+    let pond = [6, 2, 6];
+    let budget = 11;
+    let mut c = config();
+    c.maps.drink_work_per_tick = budget;
+    let mut f = Fauna::new(c);
+    introduce(&mut f, &w, GRAZER, at(5, 1, 6));
+    finish_initial_field(&mut f, &w, budget);
+
+    water(&mut w, pond, SHALLOW);
+    assert!(warm(&mut f, &w, &[GRAZER]).work_items <= budget);
+    assert!(f.drinking_field(GRAZER).is_none());
+    let mut key = w.free_water_key();
+    for tick in 0..W * D {
+        // This puddle changes the journal every tick and stays below drinking depth.
+        let depth = if tick % 2 == 0 { MIN / 2.0 } else { -MIN / 2.0 };
+        water(&mut w, [18, 2, 10], depth);
+        let next_key = w.free_water_key();
+        assert_ne!(next_key, key, "fixture: a fresh water edit on tick {tick}");
+        key = next_key;
+
+        let work = warm(&mut f, &w, &[GRAZER]);
+        assert_eq!(work.builds, 0, "sparse edit on tick {tick}");
+        assert!(work.work_items <= budget, "work {work:?} on tick {tick}");
+        if let Some(field) = f.drinking_field(GRAZER) {
+            check_routes(field, &level_sources(&[pond]), "published during water edits");
+            return;
+        }
+    }
+    panic!("ongoing water edits kept the field hidden");
+}
+
+#[test]
 fn the_loftstrider_can_sip_when_the_surface_reaches_its_mouth_in_wadeable_water() {
     let c = config();
     let loft = Founder::Loftstrider;
