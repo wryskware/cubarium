@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
+//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|rig-compare|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -33,6 +33,11 @@
 //!   fine off (the coarse figure, the far level of detail), followed close: 4 s of it walking,
 //!   then hunkered, up, asleep and awake (`poses_film`); `NAME.mkv` for the caller to set side
 //!   by side (`art/gen/runs/size-true-2026-11-30/options-films.sh`).
+//! - `rig-compare OUT --species S --name NAME --before-rig DIR [--before-per-world N]
+//!   [--before-levels N]` (FINE-SIZE 2026-12-07): one still body of the species drawn with the
+//!   rig in DIR (before) and the shipped entry (after), the same tick and pose, at the opening
+//!   view and the closest zoom, the game's 45-degree pitch, four samples a pixel; the pictures
+//!   for a sheet and the device's bytes by label per arm ([`rig_compare`]).
 //!
 //! Films: x264 yuv444p crf 12, 60 fps, a header band over each side with its label.
 #![forbid(unsafe_code)]
@@ -837,6 +842,104 @@ fn sheet(out: &Path, sides: &[(PathBuf, String)], moments: &[(f64, String, u32)]
     Ok(())
 }
 
+// --- FINE-SIZE: one species' rig before and after, the same body, tick and pose -------------
+
+/// The game's camera pitch (the comparison's, not the films' [`PITCH`]).
+const GAME_PITCH: f32 = 45.0;
+/// The closest the app's camera comes (`ZOOM_MIN`, eye to focus, world voxels).
+const CLOSEST: f32 = cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+
+/// `rig-compare OUT --species S --name NAME --before-rig DIR [--before-per-world N]
+/// [--before-levels N] [--count N] [--warm S]` (FINE-SIZE 2026-12-07): `N` (6) bodies of the
+/// species alone on the patch, `--warm` (20) s of the sim, then one tick held. The body nearest
+/// the group's middle that is not eating (a still body holds its rest pose, whatever the
+/// clock) is drawn with the species' entry pointed at the rig in DIR at its own scale (before)
+/// and as shipped (after), the same tick and presenter clock in each: at the opening view (a
+/// lap across) and at the closest zoom ([`CLOSEST`]), 1920 x 1080, the game's 45-degree pitch,
+/// the app's look with four samples a pixel (`light.antialiasing = four_samples`). Writes
+/// `parts-NAME/{before,after}-{opening,closest}.png` for the sheet, `NAME-{before,after}-memory.txt`
+/// (the device's allocations by label after the arm's pictures), and logs how many pixels the
+/// arms differ by.
+#[allow(clippy::too_many_arguments)]
+fn rig_compare(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &str, warm_s: f64, before_dir: &Path, before_per: Option<u32>, before_levels: Option<u32>) -> Result<()> {
+    let species = if grazer { "frondgrazer" } else { "littershredder" };
+    let shipped = cfg.render.fine.rig_entries();
+    let mut before = shipped.clone();
+    {
+        let e = before.get_mut(species).context("no entry for the species")?;
+        e.dir = before_dir.to_path_buf();
+        if let Some(p) = before_per {
+            e.per_world = p;
+        }
+        if let Some(l) = before_levels {
+            e.levels = l;
+        }
+    }
+    let (be, ae) = (&before[species], &shipped[species]);
+    run.note(format!("before: {} per_world {} levels {}; after: {} per_world {} levels {}", be.dir.display(), be.per_world, be.levels, ae.dir.display(), ae.per_world, ae.levels));
+    let mut f = if grazer { fixture_of(cfg, 0, n, PATCH as f64 - 1.0, 0.06, run)? } else { fixture_of(cfg, n, 0, 0.0, 0.06, run)? };
+    record(&mut f, (warm_s * HZ) as usize);
+    let ticks = record(&mut f, 1);
+    let m = median_of(&f, &ticks[0]);
+    let still = |id: u64| ticks[0].iter().any(|a| a.id == id && a.state != State::Cropping && !a.eating);
+    let near = |id: &u64| body_at(&f, &ticks[0], *id).map_or(f32::MAX, |p| (p[0] - m[0]).hypot(p[2] - m[2]));
+    let hero = f.subjects.iter().copied().filter(|&id| still(id)).min_by(|a, b| near(a).total_cmp(&near(b)));
+    let hero = match hero {
+        Some(h) => h,
+        None => {
+            run.note("no body is still and not eating: the nearest body, whose clip runs on the clock (the arms' poses may differ)");
+            f.subjects.iter().copied().min_by(|a, b| near(a).total_cmp(&near(b))).context("no body")?
+        }
+    };
+    let p = body_at(&f, &ticks[0], hero).context("the hero")?;
+    run.note(format!("hero {hero} at {p:?}, {}; group middle {m:?}; states {}", ticks[0].iter().find(|a| a.id == hero).map(|a| format!("{:?}", a.state)).unwrap_or_default(), states(&f, &ticks[0])));
+    let size = (1920u32, 1080u32);
+    let width = f.sim.world().config().width as f32;
+    let views = [
+        ("opening", CoreCamera::framing(p, YAW, GAME_PITCH, free_cam::FOV_Y_DEG, width, size).view(size)),
+        ("closest", CoreCamera::perspective(p, YAW, GAME_PITCH, free_cam::FOV_Y_DEG, CLOSEST).view(size)),
+    ];
+    let mut look = free_cam::app_look();
+    cfg.light.apply_antialiasing(&mut look, cubarium_voxel::registry::Antialiasing::FourSamples, cfg.light.taa_render_ratio);
+    let parts = run.out.join(format!("parts-{name}"));
+    std::fs::create_dir_all(&parts)?;
+    let mut pics: Vec<Vec<Vec<u8>>> = Vec::new();
+    for (arm, rigs) in [("before", before.clone()), ("after", shipped.clone())] {
+        let mut arm_cfg = cfg.clone();
+        arm_cfg.render.fine.rigs = rigs;
+        let mut sink = new_sink(&arm_cfg, &f)?;
+        stage(&mut sink, &f, &ticks[0], 1000)?;
+        warm(&mut sink, &f, &ticks, run)?;
+        fresh(&mut sink, &f, &ticks, true)?;
+        let mut shots = Vec::new();
+        for (view_name, view) in &views {
+            // 40 frames on the one tick, the presenter clock from 0 in each arm: the level
+            // picks and pose fades settle; a still body's rest pose does not move.
+            let film0 = Instant::now();
+            let mut last = None;
+            let mut fr = None;
+            for i in 0..40 {
+                fr = Some(frame_with_look(&mut sink, &f, &ticks, &mut last, film0, f64::from(i) / f64::from(FPS), view, size, look)?);
+            }
+            let fr = fr.context("no frame")?;
+            run.note(format!("{arm} {view_name}: fine {:?}", sink.fine_stats().map(|s| s.per_level)));
+            cubarium_gpu::target::write_png(&parts.join(format!("{arm}-{view_name}.png")), size.0, size.1, &fr.rgba)?;
+            shots.push(fr.rgba);
+        }
+        let report = sink.renderer_parts().0.memory_report();
+        let text = report.as_ref().map_or_else(|| "(no memory report)\n".to_string(), |r| format!("allocated {} bytes, reserved {}\n{}", r.allocated, r.reserved, r.table(60)));
+        std::fs::write(run.out.join(format!("{name}-{arm}-memory.txt")), &text)?;
+        run.note(format!("{arm}: device allocated {:?} bytes; the fine labels:\n{}", report.as_ref().map(|r| r.allocated), text.lines().filter(|l| l.contains("fine") || l.contains("live")).collect::<Vec<_>>().join("\n")));
+        pics.push(shots);
+    }
+    for (i, (view_name, _)) in views.iter().enumerate() {
+        let (a, b) = (&pics[0][i], &pics[1][i]);
+        let differ = a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3] != y[..3]).count();
+        run.note(format!("{view_name}: {differ} of {} pixels differ between before and after", a.len() / 4));
+    }
+    Ok(())
+}
+
 // --- SIZE-OPTIONS: one frondgrazer walking, hunkered and asleep at the far level -------------
 
 /// The poses film's script, film seconds each: walking as the sim moves it, then held where it
@@ -1215,7 +1318,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|rig-compare|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills --before-rig DIR --before-per-world N --before-levels N]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1271,6 +1374,16 @@ fn main() -> Result<()> {
             let before = rooted(Path::new(&flag("--before-models").context("--before-models DIR (the coarse models before SIZE-TRUE)")?));
             let fine_off = argv.iter().any(|a| a == "--fine-off");
             size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
+        }
+        "rig-compare" => {
+            let species = flag("--species").unwrap_or_else(|| "littershredder".into());
+            ensure!(species == "littershredder" || species == "frondgrazer", "--species littershredder|frondgrazer");
+            let name = flag("--name").context("--name NAME")?;
+            let before = rooted(Path::new(&flag("--before-rig").context("--before-rig DIR (the rig before)")?));
+            let per = flag("--before-per-world").map(|s| s.parse()).transpose()?;
+            let levels = flag("--before-levels").map(|s| s.parse()).transpose()?;
+            let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+            rig_compare(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(6), |s| s.parse())?, &name, warm_s, &before, per, levels)?
         }
         "poses" => {
             let models = flag("--models").map(|m| rooted(Path::new(&m)));
