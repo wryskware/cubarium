@@ -302,7 +302,7 @@ fn birth_readiness_is_zero_during_the_refractory_and_while_surplus_is_held() {
                 energy: 0.1,
             },
         ));
-        let config = *fauna.config();
+        let config = fauna.config().clone();
         let adult = fauna.view().animals[0];
         let rule = config.founder(founder).core.reproduction;
         let hold = rule.hold_ticks();

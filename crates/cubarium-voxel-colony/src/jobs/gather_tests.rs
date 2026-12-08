@@ -74,7 +74,7 @@ impl Fixture {
     }
 
     fn plan_take(&mut self, work_ticks: u32) -> Request {
-        let config = *self.fauna.config();
+        let config = self.fauna.config().clone();
         let mut state = ColonyState::default();
         state.designations.push(Designation::new(
             1, DesignationKind::Gather { sites: vec![SITE] }, 0, 1, Delivery::Instant,

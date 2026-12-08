@@ -136,7 +136,7 @@ fn a_catch_worth_exactly_its_minimum_gain_is_declined_and_a_hair_more_is_taken()
     let w = worth(&fauna.config, &h, &p);
     assert!(w > 0.0, "fixture: a catch that pays");
     for (gain, prey) in [(w, false), (w * (1.0 - 1e-9), true)] {
-        let mut c = *fauna.config;
+        let mut c = (*fauna.config).clone();
         c.founders[SP.index()].catch_gain_min = gain;
         assert_eq!(crate::is_prey_of(&c, &h, &p), prey, "gain floor {gain} against worth {w}");
     }

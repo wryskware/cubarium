@@ -153,7 +153,7 @@ fn a_presets_gut_ceiling_over_upkeep_does_not_depend_on_its_mass() {
     for path in PRESETS {
         let fauna = resolved(path).fauna;
         for f in Founder::ALL {
-            let mut heavy = fauna;
+            let mut heavy = fauna.clone();
             heavy.founders[f.index()].scale_mass(7.0);
             let (a, b) = (ceiling(&fauna, f), ceiling(&heavy, f));
             assert!((a - b).abs() <= 1e-12 * a.abs(), "{path} {f:?}: {a} against {b}");

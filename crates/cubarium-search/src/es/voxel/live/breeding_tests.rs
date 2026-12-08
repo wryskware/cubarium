@@ -109,7 +109,7 @@ impl Controller for Still {
 fn readiness_after(cfg: FaunaConfig, stores: StartingStores, ticks: u32) -> (f64, bool) {
     let world = flat_world();
     let mut flora = Flora::new(FloraConfig::for_voxel_size(0.25));
-    let mut fauna = Fauna::new(cfg);
+    let mut fauna = Fauna::new(cfg.clone());
     assert!(fauna.apply(
         &world,
         FaunaCommand::IntroduceFounder {

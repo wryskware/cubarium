@@ -2885,10 +2885,73 @@ impl SpeciesConfig {
     }
 }
 
+/// **Every lineage's [`FounderPhysiology`]**, in [`Founder::ALL`] order, held on the heap
+/// (RS-SEAMS-STACK): one physiology is about 5 kB, so the table inline made [`FaunaConfig`]
+/// about 70 kB, and a load's frames (the config's default inside the core's reader, the
+/// envelope, the defaults' merge) each held copies of it until the two lineages of RS-SEAMS
+/// pushed a load past a thread's 2 MiB stack. Reads as the array it was (`founders[i]`,
+/// `.iter()`, `for p in &mut founders`); saves as the same sequence.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct FounderTable(Box<[FounderPhysiology; Founder::COUNT]>);
+
+impl FounderTable {
+    /// The table of `f` of each lineage, built on the heap.
+    pub fn from_fn(f: impl FnMut(Founder) -> FounderPhysiology) -> FounderTable {
+        let rows: Vec<FounderPhysiology> = Founder::ALL.into_iter().map(f).collect();
+        match rows.into_boxed_slice().try_into() {
+            Ok(table) => FounderTable(table),
+            Err(_) => unreachable!("Founder::ALL has Founder::COUNT lineages"),
+        }
+    }
+}
+
+impl std::ops::Deref for FounderTable {
+    type Target = [FounderPhysiology; Founder::COUNT];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for FounderTable {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a FounderTable {
+    type Item = &'a FounderPhysiology;
+    type IntoIter = std::slice::Iter<'a, FounderPhysiology>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut FounderTable {
+    type Item = &'a mut FounderPhysiology;
+    type IntoIter = std::slice::IterMut<'a, FounderPhysiology>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl<'de> Deserialize<'de> for FounderTable {
+    /// Read as a sequence straight into the heap (a fixed array would be built on the stack
+    /// first); a table of any other length is refused, as the array was.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<FounderTable, D::Error> {
+        let rows = Vec::<FounderPhysiology>::deserialize(d)?;
+        let n = rows.len();
+        match rows.into_boxed_slice().try_into() {
+            Ok(table) => Ok(FounderTable(table)),
+            Err(_) => Err(serde::de::Error::invalid_length(n, &"one physiology per lineage")),
+        }
+    }
+}
+
 /// The whole layer's numbers: one [`SpeciesConfig`] per species, and nothing else. There is
 /// no global constant in this layer — no decomposition, no cap, no lottery — because every
 /// rule it has belongs to an animal.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 // A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
 #[serde(default)]
 pub struct FaunaConfig {
@@ -2897,7 +2960,7 @@ pub struct FaunaConfig {
     /// ([`FounderPhysiology`], frozen for the first pilots). A body carrying a
     /// [`Founder`] marker runs its founder's numbers instead of its placeholder
     /// species'; [`effective_config`] is the one lookup every rule uses.
-    pub founders: [FounderPhysiology; Founder::COUNT],
+    pub founders: FounderTable,
     /// The chance a dormant egg past its footfall gate hatches at one dusk
     /// ([`hatch_draw`]; default two thirds, LJ-GROW (Wrysk 2026-10-10, was a third): the
     /// bank still bet-hedges across nights, and an egg left unhatched mostly dies of its
@@ -3109,7 +3172,7 @@ impl FaunaConfig {
         life.ecological_day_s = clocks.day_s;
         FaunaConfig {
             frondgrazer,
-            founders: Founder::ALL.map(|f| FounderPhysiology::frozen_for(f, clocks)),
+            founders: FounderTable::from_fn(|f| FounderPhysiology::frozen_for(f, clocks)),
             hatch_chance_per_dusk: 2.0 / 3.0,
             parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
@@ -3177,7 +3240,7 @@ impl FaunaConfig {
     pub fn placeholder() -> FaunaConfig {
         FaunaConfig {
             frondgrazer: SpeciesConfig::frondgrazer(),
-            founders: Founder::ALL.map(FounderPhysiology::placeholder),
+            founders: FounderTable::from_fn(FounderPhysiology::placeholder),
             ..FaunaConfig::default()
         }
     }
@@ -5728,7 +5791,9 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) remains_ground: Option<(u64, u64)>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
-    ledger: live::Books<FaunaLedger>,
+    /// On the heap (RS-SEAMS-STACK): the ledger is over 30 kB, most of the core's size, and a
+    /// load's readers held the core several times over in their frames.
+    ledger: live::Books<Box<FaunaLedger>>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
     #[serde(skip)]
     born_by_founder: live::Books<[u64; Founder::COUNT]>,
@@ -7646,7 +7711,7 @@ impl FaunaCore {
             pods: pods::PodField::default(),
             pod_bins: pods::PodBins::default(),
             pod_catches: Vec::new(),
-            ledger: live::Books::new(FaunaLedger::default()),
+            ledger: live::Books::new(Box::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
             census_readout: live::Books::new(None),
@@ -7897,6 +7962,12 @@ impl FaunaCore {
 
     pub fn config(&self) -> &FaunaConfig {
         &self.config
+    }
+
+    /// The config as the layer shares it: a handle, not a copy, for a caller that reads it
+    /// while it writes the layer.
+    pub fn shared_config(&self) -> std::sync::Arc<FaunaConfig> {
+        std::sync::Arc::clone(&self.config)
     }
 
     pub fn census_readout(&self) -> Option<&CensusReadout> {

@@ -239,7 +239,7 @@ fn ready_odds_summon_readiness_counts_only_bodies_a_newcomer_would_take() {
         let shredder = adult(&mut s, OTHER, 20, 6);
         let organic = |id: u64| s.fauna().view().animal(id).expect("fixture: the body").organic();
         let (g, sh) = (organic(grazer), organic(shredder));
-        let config = *s.fauna().config();
+        let config = s.fauna().config().clone();
         let og = newcomer_odds(&config, PREY, s.fauna().view().animal(grazer).unwrap().body);
         assert!(og.danger == 1.0, "fixture: the grazer's kicks are danger 1 to a newcomer: {og:?}");
         let r = s.readiness();

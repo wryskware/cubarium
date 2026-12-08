@@ -355,7 +355,7 @@ pub fn load_start(dir: &Path, expect: &Expect) -> Result<Start, Reject> {
 
 /// The configs a pair of layers runs.
 pub fn layers_of(flora: &Flora, fauna: &Fauna) -> LayerConfig {
-    LayerConfig { flora: flora.config().clone(), fauna: *fauna.config() }
+    LayerConfig { flora: flora.config().clone(), fauna: fauna.config().clone() }
 }
 
 /// One leaf that differs between a start's parameters and a candidate's.
@@ -500,7 +500,7 @@ pub fn rate_override(start: &LayerConfig, candidate: &LayerConfig) -> Result<Ove
 /// replaced whole (each validated by its layer). Stored state is not touched.
 pub fn install(flora: &mut Flora, fauna: &mut Fauna, layers: &LayerConfig) -> Result<(), String> {
     flora.replace_config(layers.flora.clone())?;
-    fauna.replace_config(layers.fauna)
+    fauna.replace_config(layers.fauna.clone())
 }
 
 /// **The ledgers' residuals**: the staged runs' own ([`cubarium_voxel_sim::staged::Residuals`]).

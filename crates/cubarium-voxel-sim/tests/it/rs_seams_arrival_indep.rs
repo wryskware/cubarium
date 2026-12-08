@@ -32,11 +32,11 @@ fn bodies_of(fauna: &Fauna, f: Founder) -> usize {
 #[test]
 fn the_app_parameters_found_neither_new_lineage() {
     let shipped = cubarium_voxel_sim::params::Params::defaults().fauna;
-    let mut at_once = shipped;
+    let mut at_once = shipped.clone();
     at_once.founding.arrival.mode = ArrivalMode::AtFounding;
-    let mut asked = shipped;
+    let mut asked = shipped.clone();
     asked.founders[Founder::Rimling.index()].founding_count = 6;
-    let mut asked_at_once = asked;
+    let mut asked_at_once = asked.clone();
     asked_at_once.founding.arrival.mode = ArrivalMode::AtFounding;
     for (what, cfg) in [("shipped", shipped), ("at founding", at_once), ("six asked", asked), ("six asked at founding", asked_at_once)] {
         let (_, _, fauna) = found(cfg);
