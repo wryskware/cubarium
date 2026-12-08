@@ -2652,3 +2652,7 @@ mod core_season_testpass_tests;
 #[cfg(test)]
 #[path = "weather_timing_tests.rs"]
 mod weather_timing_tests;
+
+#[cfg(test)]
+#[path = "weather_timing_indep_tests.rs"]
+mod weather_timing_indep_tests;
