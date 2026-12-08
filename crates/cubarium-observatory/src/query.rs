@@ -148,7 +148,8 @@ pub struct WorldClock {
     /// Sunrise and sunset as day phases.
     pub sunrise_phase: f64,
     pub sunset_phase: f64,
-    /// The daylight plants and animals live by, 0 (night) to 1 (day).
+    /// The daylight plants live by (the life sun), 0 (night) to 1 (day); animals wake by
+    /// the drawn sun (`World::drawn_daylight`).
     pub daylight: f64,
     /// Whether the sun is down.
     pub night: bool,

@@ -31,10 +31,15 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
     fauna.world_wrap = Some(view.config.wrap_m());
     let seed = view.config.seed;
-    // Dusk (the egg bank's hour, predation §2.13): the tick the world's daylight first
-    // falls below the day line, with the clock on.
+    // WAKE-SUN (Wrysk 2026-12-07): the animals live by the sun in the sky, the season's
+    // drawn sun ([`World::drawn_sun`]): their waking, sleeping, windows, lure and dusk, and
+    // what they see of the light. Only the drying (an amount, evaporation) keeps the life
+    // sun, as the plants do.
     let clock_on = view.config.day.mode != cubarium_voxel::weather::DayMode::Off;
-    let daylight = world.life_daylight();
+    let sun = world.drawn_sun();
+    let daylight = if clock_on { sun.daylight } else { 1.0 };
+    // Dusk (the egg bank's hour, predation §2.13): the tick the drawn daylight first falls
+    // below the day line, with the clock on.
     let dusk = clock_on
         && fauna
             .last_daylight
@@ -42,16 +47,17 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         && daylight < fauna.config.life.day_line;
     fauna.last_daylight = Some(daylight);
     // LURE: where in the night it is, for the lineages' activity windows.
-    fauna.night = if clock_on { crate::NightClock::of(&world.weather().sun()) } else { crate::NightClock::DAY };
+    fauna.night = if clock_on { crate::NightClock::of(&sun) } else { crate::NightClock::DAY };
     // RHYTHMS-CADENCE: where in the day it is, for the leanings.
-    fauna.horizon = if clock_on { crate::Horizon::of(&world.weather().sun()) } else { crate::Horizon::NOON };
+    fauna.horizon = if clock_on { crate::Horizon::of(&sun) } else { crate::Horizon::NOON };
     // Contract v3: the day's phase, for the v3 observation's clock.
-    fauna.day_phase = if clock_on { world.weather().sun().phase } else { 0.5 };
+    fauna.day_phase = if clock_on { sun.phase } else { 0.5 };
     let sky = Sky {
         downpour: view.weather.mode == cubarium_voxel::weather::RainMode::Downpour,
         rain_m_per_s: f64::from(view.weather.rain_m_per_s).max(0.0),
         clock_on,
         daylight,
+        life_daylight: world.life_daylight(),
     };
 
     let glowcap = flora.config().species(cubarium_voxel_flora::Species::Glowcap);

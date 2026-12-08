@@ -2167,6 +2167,13 @@ pub fn cloud_floor(c: &Climate, mode: RainMode) -> f64 {
 }
 
 /// The view the presenter draws.
+/// The sun drawn for the sim's clock: the season's while there is one, else the world's own
+/// (today's, which is also every reader's then). One rule for the picture
+/// ([`view`]) and the animals ([`World::drawn_sun`]).
+fn drawn_of(suns: &crate::year::Suns, wx: &Weather) -> Sun {
+    if suns.season.is_some() { suns.drawn } else { wx.sun }
+}
+
 pub(crate) fn view(w: &World) -> WeatherView {
     let wx = &w.weather;
     let c = &w.config.climate;
@@ -2188,8 +2195,7 @@ pub(crate) fn view(w: &World) -> WeatherView {
     let sun = match (w.config.day.mode, w.config.day.look) {
         (DayMode::Off, Look::Day) => Sun::at(&w.config.day, 0.5, civil_rise, civil_set),
         (DayMode::Off, Look::Night) => Sun::at(&w.config.day, 0.0, civil_rise, civil_set),
-        _ if suns.season.is_some() => suns.drawn,
-        _ => wx.sun,
+        _ => drawn_of(&suns, wx),
     };
     let season = suns.season.unwrap_or(crate::year::Season::today(&w.config.day, 0.0));
     // Rain falls from cloud: while it rains the cover has a floor by mode, so an
@@ -2327,13 +2333,37 @@ impl World {
                 .capacity_m3(self.ledger.expected_total(), self.weather.temp_c)
     }
 
-    /// The simulation's daylight, 0..1 — what plants and animals live by. Always 1 with
-    /// the day clock off, whatever the picture shows.
+    /// The simulation's daylight, 0..1 — the amount of light plants (and a drying body)
+    /// live by; the animals wake and sleep by [`World::drawn_daylight`] (WAKE-SUN). Always 1
+    /// with the day clock off, whatever the picture shows.
     pub fn life_daylight(&self) -> f64 {
         if self.config.day.mode == DayMode::Off {
             1.0
         } else {
             self.weather.sun.daylight
+        }
+    }
+
+    /// **The sun in the sky** (WAKE-SUN; Wrysk 2026-12-07, `design/direction.md` "Animals
+    /// wake and sleep by the drawn sun"): the sun the picture draws for the sim's clock, the
+    /// season's whole sun whatever [`crate::year::YearSky::life_effect`] says. What decides
+    /// **when** an animal is active (waking, sleeping, the activity windows, the lure, dusk)
+    /// and what it sees of the light. Amounts of light and energy (plant growth, drying,
+    /// temperature) keep the life sun ([`World::life_daylight`]). A pure function of the tick
+    /// and the settings, never saved; today's sun with no season. Read it with the day clock
+    /// on: with it off the readers take noon themselves.
+    pub fn drawn_sun(&self) -> Sun {
+        let suns = crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold);
+        drawn_of(&suns, &self.weather)
+    }
+
+    /// The daylight of [`World::drawn_sun`], 0..1: what animals wake, sleep and see by.
+    /// Always 1 with the day clock off, as [`World::life_daylight`].
+    pub fn drawn_daylight(&self) -> f64 {
+        if self.config.day.mode == DayMode::Off {
+            1.0
+        } else {
+            self.drawn_sun().daylight
         }
     }
 

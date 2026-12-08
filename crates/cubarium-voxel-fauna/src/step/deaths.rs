@@ -92,9 +92,12 @@ pub(super) fn desiccation(fauna: &mut crate::Fauna, view: &VoxelView<'_>, sky: &
 }
 
 /// The drying clock's weather for this tick: whether it is day and whether rain falls; a
-/// rain marks [`FaunaCore::last_rain_tick`].
-pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (bool, bool) {
-    let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
+/// rain marks [`FaunaCore::last_rain_tick`]. WAKE-SUN: the day is twice, the life sun's for
+/// how fast a body dries (an amount, evaporation) and the drawn sun's for when it turns back
+/// to the water (behaviour).
+pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (DryDay, bool) {
+    let line = fauna.config.life.day_line;
+    let day = DryDay { dries: sky.clock_on && sky.life_daylight >= line, seen: sky.clock_on && sky.daylight >= line };
     let raining = view.is_raining();
     if raining {
         fauna.last_rain_tick = Some(fauna.tick);
@@ -102,10 +105,19 @@ pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &
     (day, raining)
 }
 
+/// The drying clock's day ([`drying_weather`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DryDay {
+    /// The life sun is up: a body ashore dries at its day rate.
+    pub dries: bool,
+    /// The drawn sun is up: a body turns back at its day threshold.
+    pub seen: bool,
+}
+
 /// [`desiccation`] on one body, its own record only: `Some((by night, ashore))` for the
 /// readout when the body is amphibious and on land (the
 /// [`crate::FaunaLedger::amphibious_ticks`] cell it counts in), else `None`.
-pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: bool, raining: bool, me: &mut Animal) -> Option<(usize, usize)> {
+pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: DryDay, raining: bool, me: &mut Animal) -> Option<(usize, usize)> {
     let a = *me;
     let f = a.founder?;
     let phys = config.founder(f);
@@ -123,7 +135,7 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: b
         m.dryness = (m.dryness - amph.rehydrate_per_s * DT).max(0.0);
     } else {
         let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
-        if day {
+        if day.dries {
             rate *= amph.day_drying_factor;
         }
         if raining {
@@ -136,9 +148,9 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: b
         }
     }
     m.ashore = !in_water;
-    let back_at = if day && !raining { amph.day_return_fraction } else { amph.return_fraction };
+    let back_at = if day.seen && !raining { amph.day_return_fraction } else { amph.return_fraction };
     m.thirsty = m.dryness > back_at;
-    Some((usize::from(!day), usize::from(!in_water)))
+    Some((usize::from(!day.dries), usize::from(!in_water)))
 }
 
 /// **Set the anchored bodies aside** (COLONY C1, colony plan §2): every colony body leaves

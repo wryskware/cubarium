@@ -7,7 +7,9 @@
 //!
 //! The season is real in the simulation, and its **effect on life starts at zero**
 //! ([`YearSky::life_effect`]): the drawn sun always follows the season, while the sun the
-//! simulation's readers see is today's sun at 0 and the season's at 1.
+//! simulation's amounts of light and energy see is today's sun at 0 and the season's at 1.
+//! When the animals are active follows the drawn sun whatever the life effect (WAKE-SUN,
+//! [`crate::World::drawn_sun`]).
 //!
 //! Nothing here is saved state: every quantity is a pure function of the tick (through
 //! [`crate::weather::Climate::year`], today's year) and the settings, or of a held moment
@@ -50,10 +52,12 @@ pub struct YearSky {
     /// How far the tilt season slips against the orbit each year, a share of a year (0:
     /// the two in step, every year alike). The great year is `1 / precession` years.
     pub precession: f64,
-    /// How much of the season's change the simulation's readers of the sun see (plant
-    /// light, the plant night rule, the day's temperature, the animals' day and night):
+    /// How much of the season's change the simulation's **amounts** of light and energy
+    /// see (plant light, the plant night rule, the day's temperature, a body's drying):
     /// 0 is today's sun exactly, whatever the season; 1 the season's sun. The drawn sun
-    /// always follows the season.
+    /// always follows the season, and so do the animals' waking, sleeping and hunting
+    /// (WAKE-SUN, Wrysk 2026-12-07: they live by the sun in the sky,
+    /// [`crate::World::drawn_sun`]).
     pub life_effect: f64,
 }
 

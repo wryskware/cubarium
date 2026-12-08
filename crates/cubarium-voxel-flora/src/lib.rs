@@ -173,6 +173,8 @@ mod plant_threads_worlds;
 mod plant_finish_tests;
 #[cfg(test)]
 mod plant_threads_indep_tests;
+#[cfg(test)]
+mod wake_sun_growth_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
