@@ -251,7 +251,9 @@ fn main() {
         );
     }
 
+    let wrows = tool::water_rows(&p, &vitals, effort, land);
     if production.is_empty() {
+        print!("{}", tool::render_water_section(3, &p, &wrows, None));
         return;
     }
 
@@ -395,6 +397,7 @@ fn main() {
     if flags.is_empty() {
         println!("  none");
     }
+    print!("{}", tool::render_water_section(6, &p, &wrows, prod.as_ref().map(|(_, c)| c)));
 }
 
 /// Hours from a newborn to breeding size on its main food (eco_lint's full-gut, no-walk

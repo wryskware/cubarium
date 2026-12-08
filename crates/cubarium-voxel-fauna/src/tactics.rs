@@ -2228,6 +2228,19 @@ fn remember_howl(fauna: &mut crate::live::Cx<'_>, id: u64) {
     }
 }
 
+pub(crate) fn free_to_drink(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> bool {
+    let f = fauna.see();
+    let hound = f.side.hounds().get(&a.id);
+    !hound.is_some_and(|h| h.target.is_some() || h.meet.phase != MeetPhase::None)
+        && (crate::wild_thirst::weak(&f.config, a) || !crate::pack::holds_den(fauna, a))
+}
+
+fn go_drink(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>) -> Option<Actions> {
+    let (goal, actions) = crate::wild_thirst::goal(fauna, &fauna.animals[i], view)?;
+    fauna.animals[i].drink_goal = Some(goal);
+    Some(actions)
+}
+
 /// **BONDS-EAT, a pup old enough to travel**: a dependent at least `pup_travel_age_fraction`
 /// of `independence_age_s` old ([`Pack::pup_travel_age_fraction`]).
 pub(crate) fn pup_travels(pk: &Pack, a: &Animal) -> bool {
@@ -2522,6 +2535,9 @@ pub(crate) fn tactic(
         // den; a younger one keeps to `pup_feast_m` and is fed at the den.
         let travels = pup_travels(&pk, &a);
         let reach_m = if travels { pk.pup_kill_m.max(pk.pup_feast_m) } else { pk.pup_feast_m };
+        if travels && !alarmed && let Some(go) = go_drink(fauna, i, view) {
+            return Some(go);
+        }
         if travels {
             remember_howl(fauna, id);
         }
@@ -2640,6 +2656,12 @@ pub(crate) fn tactic(
     // BONDS P4: a grown hound it does not hold as a packmate, near: the meeting ladder.
     if let Some(act) = meeting(fauna, i, view, &tac, &pk, &h, &geometry, den_held, lost_s) {
         return Some(act);
+    }
+
+    if a.drinking && free_to_drink(fauna, &a)
+        && let Some(go) = go_drink(fauna, i, view)
+    {
+        return Some(go);
     }
 
     // Fed or out of phase: home to rest; a hunt in hand is dropped. BONDS-GORGE: a hound

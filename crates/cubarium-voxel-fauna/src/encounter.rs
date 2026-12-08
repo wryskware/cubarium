@@ -2018,27 +2018,7 @@ impl RouteGraph {
     /// reciprocal, including stacked faces and doors. Masked sources are ignored.
     /// `u16::MAX` means outside the field (and is never a finite distance).
     pub(crate) fn distances_multi(&self, sources: impl IntoIterator<Item = usize>, max_steps: u32) -> Vec<u16> {
-        let mut dist = vec![u16::MAX; self.faces.len()];
-        let mut queue = Vec::new();
-        for i in sources {
-            if self.is_node(i) && dist[i] != 0 {
-                dist[i] = 0;
-                queue.push(i);
-            }
-        }
-        let limit = max_steps.min(u32::from(u16::MAX - 1));
-        let mut head = 0;
-        while let Some(&i) = queue.get(head) {
-            head += 1;
-            if u32::from(dist[i]) >= limit { continue }
-            for j in self.row(i) {
-                if dist[j] == u16::MAX {
-                    dist[j] = dist[i] + 1;
-                    queue.push(j);
-                }
-            }
-        }
-        dist
+        crate::maps::distance::compact_bfs(self, sources, max_steps)
     }
 
     /// Highest live route node in a column under the local scan's ceiling (M5).

@@ -390,6 +390,9 @@ fn provision(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                     moved.organic += part.organic;
                     moved.mineral += part.mineral;
                     moved.energy += part.energy;
+                    // THIRST-B: the pup swallows it, and the water in it is credited then
+                    // (`crate::wild_thirst::credit_food`); the giver's own credit was at its kill.
+                    crate::wild_thirst::credit_food(fauna, k, food, part.organic, false);
                 }
                 ration -= moved.organic;
                 let giver = fauna.animals[g].founder;

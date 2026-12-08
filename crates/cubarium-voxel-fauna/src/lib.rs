@@ -71,6 +71,12 @@ pub mod herding;
 pub use herding::{HerdTally, Herding};
 pub mod bowel;
 pub mod thirst;
+/// THIRST-B: a wild animal's thirst ([`wild_thirst`]).
+pub mod wild_thirst;
+#[cfg(test)]
+mod wild_thirst_independent_tests;
+#[cfg(test)]
+mod wild_thirst_tests;
 pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
@@ -1381,6 +1387,15 @@ pub struct Animal {
     /// before it.
     #[serde(default)]
     pub thirst_m3: f64,
+    /// **THIRST-B: going to drink**, a latch ([`crate::wild_thirst`]): set when its wild
+    /// thirst reaches `fauna.wild_thirst.seek_days` of its need, cleared at `stop_days`. Read by
+    /// the drinking behaviour (plan package D). False for a body without wild thirst, and in a
+    /// save from before it.
+    #[serde(default)]
+    pub drinking: bool,
+    /// The drink action held until the next decision. Reacquired after a load.
+    #[serde(skip)]
+    pub drink_goal: Option<maps::drinking::DrinkRoute>,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -3109,6 +3124,10 @@ pub struct FaunaConfig {
     /// hunting and nests.
     #[serde(default)]
     pub skewgaze: skewgaze::SkewgazeConfig,
+    /// **THIRST-B: a wild animal's thirst** ([`wild_thirst::WildThirstConfig`]): the switch, the
+    /// thresholds and the water in food.
+    #[serde(default)]
+    pub wild_thirst: wild_thirst::WildThirstConfig,
 }
 
 fn default_route_clearance_m() -> f64 {
@@ -3230,6 +3249,7 @@ impl FaunaConfig {
             route_line_clearance_m: 0.03,
             rimling: pods::RimlingConfig::default(),
             skewgaze: skewgaze::SkewgazeConfig::derived(clocks),
+            wild_thirst: wild_thirst::WildThirstConfig::default(),
         }
     }
 
@@ -3890,6 +3910,10 @@ pub struct FaunaLedger {
     /// RS-SKEWGAZE: the skewgaze's books ([`skewgaze::SkewgazeBooks`]).
     #[serde(default)]
     pub skewgaze: skewgaze::SkewgazeBooks,
+    /// THIRST-B: the wild thirst's books ([`wild_thirst::ThirstBooks`]): water from food, water
+    /// drunk, deaths of thirst, by lineage.
+    #[serde(default)]
+    pub thirst: wild_thirst::ThirstBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
@@ -4016,6 +4040,11 @@ pub struct FaunaLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_founder_plant")]
     pub foliage_bites_by_founder_plant: [[u64; cubarium_voxel_flora::Species::COUNT]; Founder::COUNT],
+    /// **THIRST-A: cured leaf swallowed by lineage**, dry kg cumulative (post-spill leaf off a
+    /// cured stand or field cell, booked in `swallow_cured` whether wild thirst is on or off).
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
+    pub cured_leaf_eaten_by_founder: [f64; Founder::COUNT],
     /// Local founder bites and the organic matter they actually **placed** into body
     /// and reserve or fuel, by lineage, indexed by [`Founder::index`].
     ///
@@ -5782,6 +5811,9 @@ pub struct FaunaCore {
     /// whatever is left is cleared at the end of the tick, so it is never saved.
     #[serde(skip)]
     pub(crate) strike_intents: Vec<(u64, u64)>,
+    /// Wild sips for this tick, collected in roster order before the act.
+    #[serde(skip)]
+    drink_claims: Vec<wild_thirst::Sip>,
 
     // S8 (ROSTER-RO/CORE-SPLIT): the core — config, clock, roster, ledger, tallies, caches, packs.
     /// The clutches standing in the world, in the order they were laid — which is
@@ -6169,11 +6201,13 @@ pub enum Steer {
     /// NUTS: a hungry glider's walk to a tree that may hold food it cannot see, to climb it
     /// and look ([`treecheck`]).
     Check,
+    /// Walking to a bank or standing to drink.
+    Drink,
 }
 
 impl Steer {
     /// Every source, in a fixed order for tables.
-    pub const ALL: [Steer; 25] = [
+    pub const ALL: [Steer; 26] = [
         Steer::Rest,
         Steer::Heuristic,
         Steer::Fruit,
@@ -6199,6 +6233,7 @@ impl Steer {
         Steer::Explore,
         Steer::Answer,
         Steer::Check,
+        Steer::Drink,
     ];
 
     /// A short name for tables.
@@ -6229,6 +6264,7 @@ impl Steer {
             Steer::Explore => "explore",
             Steer::Answer => "answer",
             Steer::Check => "check",
+            Steer::Drink => "drink",
         }
     }
 }
@@ -7731,6 +7767,7 @@ impl FaunaCore {
             anchored_aside: Vec::new(),
             colony_events: Default::default(),
             strike_intents: Vec::new(),
+            drink_claims: Vec::new(),
             clutches: Default::default(),
             remains: Vec::new(),
             remains_ground: None,
@@ -8634,6 +8671,8 @@ impl Fauna {
             bowel: Taken::default(),
             bowel_since: 0,
             thirst_m3: 0.0,
+            drinking: false,
+            drink_goal: None,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -9615,6 +9654,8 @@ impl live::Apply<'_> {
             bowel: Taken::default(),
             bowel_since: 0,
             thirst_m3: 0.0,
+            drinking: false,
+            drink_goal: None,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,

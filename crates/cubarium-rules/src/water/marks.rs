@@ -18,7 +18,7 @@
 //! [`Marks::none`] marks nothing: what a caller without a journal (a test, a trial driver)
 //! passes.
 
-use core::sync::atomic::{AtomicU32, AtomicU16};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU16};
 use core::sync::atomic::Ordering::Relaxed;
 
 const FALL: u16 = 1;
@@ -38,6 +38,7 @@ pub struct Marks<'a> {
     cols: &'a [AtomicU32],
     written: &'a [AtomicU16],
     listener: Option<&'a dyn ColumnWrites>,
+    pending: Option<&'a AtomicBool>,
     /// `log2` of the rows per band.
     shift: u32,
     /// The world's height in rows (the last row is `height - 1`).
@@ -47,7 +48,7 @@ pub struct Marks<'a> {
 impl Marks<'static> {
     /// Marks nothing.
     pub const fn none() -> Marks<'static> {
-        Marks { cols: &[], written: &[], listener: None, shift: 0, height: 0 }
+        Marks { cols: &[], written: &[], listener: None, pending: None, shift: 0, height: 0 }
     }
 }
 
@@ -59,7 +60,7 @@ impl<'a> Marks<'a> {
     /// tall. `(height - 1) >> shift` must be under 32.
     pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
         assert!(height == 0 || ((height - 1) >> shift) < 32, "a column's bands must fit one word");
-        Marks { cols, written: &[], listener: None, shift, height }
+        Marks { cols, written: &[], listener: None, pending: None, shift, height }
     }
 
     /// Track changes independently of the renderer sealing its journal. Without tracking,
@@ -72,6 +73,13 @@ impl<'a> Marks<'a> {
 
     pub fn listen(mut self, listener: &'a dyn ColumnWrites) -> Self {
         self.listener = Some(listener);
+        self
+    }
+
+    /// Flag the first column marked after a journal seal. The reader clears the flag
+    /// only after all writers have joined, when it can seal their marks.
+    pub fn notify_pending(mut self, pending: &'a AtomicBool) -> Self {
+        self.pending = Some(pending);
         self
     }
 
@@ -177,7 +185,10 @@ impl<'a> Marks<'a> {
         }
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {
-            a.fetch_or(bits, Relaxed);
+            let previous = a.fetch_or(bits, Relaxed);
+            if previous == 0 && let Some(pending) = self.pending && !pending.load(Relaxed) {
+                pending.store(true, Relaxed);
+            }
         }
     }
 

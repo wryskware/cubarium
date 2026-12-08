@@ -523,6 +523,9 @@ fn founder_rows() -> Vec<Row> {
         // Nectar pigment (`pigment::PigmentUptake`, BELLWING-PIGMENT).
         r("pigment.gain", "per adult body mass of nectar", nonneg, "BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9"),
         r("pigment.half_life_s", "s (<= 0: no fade)", Range::any(), "BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock)"),
+        // THIRST-B (`crate::wild_thirst`): the adult's water need; 0 carries no thirst.
+        r("drink_days_per_s", "days of need/s", nonneg, "Water a body can drink per second at a bank, in days of its own water need"),
+        r("water_need_m3_per_day", "m3 per adult per world day", nonneg, "THIRST-B: water an adult loses in a world day and takes back from food or by drinking, a growing body x body / body_max (Nagy and Peterson 1988 field turnover on live mass x the 1.5 metabolic clock, scaled with k_metab_over_day; frondgrazer 0.0017, loftstrider 0.0076, Veilhound 0.0019); 0: its food covers its water and it carries no thirst").search(0.0, 0.02),
         // Nesting (`nesting::Nesting`, BELLWING-LIFE).
         r("nest.patch_units", "flowering units", Range::positive(), "BELLWING-LIFE (parent's call 2026-12-07, the owner may veto): a female claims a patch when this many flowering units (nectar plants in flower, open vine blooms) lie within patch_radius_m of her that no other claim covers; the claim's radius is the distance to the this-th nearest; nectar cannot hold numbers (a patch makes ~1,700x its female's need), the claim does").optional(),
         r("nest.patch_radius_m", "m", Range::positive(), "BELLWING-LIFE: the widest claim; a female claims only with patch_units units within this").optional(),
@@ -1405,6 +1408,8 @@ fn knob_rows() -> Vec<Row> {
         mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
         mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
         mk("water_film_every_s", "s", nonneg, "FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second").search(0.0, 2.0),
+        mk("min_drink_depth_m", "m", nonneg, "THIRST: minimum exposed free-water depth an animal can drink"),
+        mk("drink_work_per_tick", "face work items/tick", pos, "THIRST: combined work allowance for drinking-field builds and repairs across lineages"),
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
@@ -1452,6 +1457,28 @@ fn knob_rows() -> Vec<Row> {
         rk("egg_viable_min", "fraction", fraction, "RS-RIMLING: an egg cohort whose viability falls under this dies to litter"),
         rk("egg_hatch_moisture", "pore fill", fraction, "RS-RIMLING: mature eggs hatch after a rain once their soil's moisture reaches this"),
         rk("hatch_reach_m", "m", nonneg, "RS-RIMLING: hatchlings climb onto the nearest leafy host within this"),
+    ]);
+
+    // `fauna.wild_thirst.*` (THIRST-B, `crate::wild_thirst::WildThirstConfig`): a wild animal's
+    // thirst, its thresholds in days of the body's own need and the water in its food.
+    let wt = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.wild_thirst.{path}"), unit, range, what)
+    };
+    rows.extend([
+        wt("on", "switch", fraction, "Wild animals with a water need grow thirsty and go to drink").retired(&[false]),
+        wt("seek_days", "days of need", nonneg, "THIRST-B: a wild drinker this many days of its own water need short sets its drinking latch (goes to drink)").search(0.1, 1.5),
+        wt("stop_days", "days of need", nonneg, "THIRST-B: at or under this many days of its need short the drinking latch clears (it has drunk its fill)").search(0.0, 0.3),
+        wt("weak_days", "days of need", nonneg, "THIRST-B: from this many days of its need short a wild drinker slows").search(0.5, 2.0),
+        wt("lethal_days", "days of need", pos, "THIRST-B: this many days of its need short a wild drinker dies of thirst (Desiccation, an ordinary carcass)").search(1.5, 5.0),
+        wt("weak_slow", "fraction", fraction, "THIRST-B: at lethal_days a wild drinker has lost this share of its speed, rising linearly from weak_days (multiplies a wound's slowing)"),
+        wt("food_water.leaf", "L per kg dry", nonneg, "THIRST-B: water in green leaf swallowed (stand, vine, browse, field turf; about 67 % water by fresh mass)").search(1.0, 4.0),
+        wt("food_water.cured_leaf", "L per kg dry", nonneg, "THIRST-B: water in leaf swallowed off a cured stand or field cell (straw, about 20 % water)").search(0.05, 0.6),
+        wt("food_water.fruit", "L per kg dry", nonneg, "THIRST-B: water in fruit swallowed (about 80 % water)").search(2.0, 6.0),
+        wt("food_water.nectar", "L per kg dry", nonneg, "THIRST-B: water in nectar swallowed (about 80 % water)").search(2.0, 6.0),
+        wt("food_water.litter", "L per kg dry", nonneg, "THIRST-B: water in ground litter swallowed (about 50 % water)").search(0.3, 2.0),
+        wt("food_water.caps", "L per kg dry", nonneg, "THIRST-B: water in cap tissue and mycelium swallowed (about 85 % water)").search(3.0, 8.0),
+        wt("food_water.film", "L per kg dry", nonneg, "THIRST-B: water in glassfilm swallowed (about 85 % water)").search(3.0, 8.0),
+        wt("food_water.prey", "L per kg dry", nonneg, "THIRST-B: water in prey, carrion, larvae and rimlings swallowed (about 70 % water)").search(1.5, 3.5),
     ]);
 
     // `fauna.skewgaze.*` (RS-SKEWGAZE, `crate::skewgaze::SkewgazeConfig`): the skewgaze's pairs,

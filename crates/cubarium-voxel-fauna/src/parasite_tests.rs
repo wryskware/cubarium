@@ -1250,7 +1250,8 @@ fn slower(mut c: FaunaConfig) -> FaunaConfig {
 
 /// Ticks until a rider grown to near its detach size, on a full grazer that bears it, drops
 /// off, at most `cap`.
-fn ticks_to_drop_off(config: FaunaConfig, cap: u64) -> u64 {
+fn ticks_to_drop_off(mut config: FaunaConfig, cap: u64) -> u64 {
+    config.wild_thirst.on = false; // Keep the unfed host alive on the dry plain until its rider outgrows it.
     let (mut s, host, rider) = ride(config);
     let c = (*s.fauna.config).clone();
     let lj = c.founder(Founder::Lanternjaw).core;
@@ -1375,6 +1376,7 @@ fn short_ride_config() -> FaunaConfig {
     // CISTERN-2: colonists now thirst on the world's day clock, and this scene has no water; the ride
     // is the subject (no feeding, no predators), so its colonist hosts never thirst.
     c.settlement.thirst.on = false;
+    c.wild_thirst.on = false; // The wild hosts also ride out several days without a water source.
     c
 }
 
