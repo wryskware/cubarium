@@ -95,7 +95,10 @@ pub struct SkewgazeConfig {
     /// A parent delivers its bill's cargo within this of the nest's point (3D), metres. 0.5.
     pub nest_reach_m: f64,
     /// A littershredder or a free lanternjaw young is its prey at most this × its own
-    /// structure (the owner: "fully grown littershredders are probably too big"). 0.25.
+    /// structure (the owner: "fully grown littershredders are probably too big"). 0.5: a
+    /// littershredder's newborn is 0.0084 against the bird's 0.024 (0.35), so at the first pick of
+    /// 0.25 no living littershredder was ever its prey; at 0.5 it takes those up to 0.012, a
+    /// tenth of a grown one (RS-SKEWGAZE-FIX; a placeholder: the owner's to set).
     pub prey_max_ratio: f64,
     /// Eggs a clutch, at most the nest record's slots (4). 2 (the note's brood of 2).
     pub brood: u32,
@@ -151,7 +154,7 @@ impl SkewgazeConfig {
             bill_reach_m: 0.3,
             catch_cooldown_s: 18.0,
             nest_reach_m: 0.5,
-            prey_max_ratio: 0.25,
+            prey_max_ratio: 0.5,
             brood: 2,
             egg_fraction: 0.1,
             fledge_fraction: 1.0,

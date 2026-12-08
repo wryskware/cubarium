@@ -342,11 +342,15 @@ fn a_grown_littershredder_is_refused_and_a_small_one_taken() {
         assert!(fauna.apply(&world, Command::IntroduceFounder { x, z: 8, founder: Founder::Blind, stores: StartingStores { body, reserve: 1.0 }, heading_rad: 0.0 }), "fixture: a littershredder");
         fauna.view().ledger.births - 1
     };
+    let cfg = *fauna.config();
+    // fixture: the small one halfway between a littershredder's smallest living body and the
+    // bird's window (the bird arrives full grown), as a share of its own adult.
+    let shred = cfg.founder(Founder::Blind).core;
+    let window = cfg.skewgaze.prey_max_ratio * cfg.founder(SG).core.body_max;
     let grown = place(&mut fauna, 8, 1.0);
-    let small = place(&mut fauna, 20, 0.3);
+    let small = place(&mut fauna, 20, 0.5 * (shred.body_min + window) / shred.body_max);
     let b = bird(&mut fauna, &world, 2.0, 3.0, 2.0, true);
     let me = body(&fauna, b);
-    let cfg = *fauna.config();
     assert!(body(&fauna, small).body <= cfg.skewgaze.prey_max_ratio * me.body, "fixture: the small one fits the bird's window");
     assert!(!small_prey(&cfg, &me, &body(&fauna, grown)), "a grown littershredder is too big");
     assert!(small_prey(&cfg, &me, &body(&fauna, small)));
