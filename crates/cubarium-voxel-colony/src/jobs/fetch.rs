@@ -473,10 +473,12 @@ pub(crate) fn commit_pour(cx: &mut CommitCx<'_>, op: &mut Op, cistern: Option<u6
         None => {
             let Some(p) = cx.bodies.at(by) else { return Outcome::Rejected(Reject::ClaimantGone) };
             let (x, y, z) = ((p[0] / v).floor(), (p[1] / v + 1e-9).floor(), (p[2] / v).floor());
-            if ![x, y, z].iter().all(|c| c.is_finite() && *c >= 0.0) || y >= f64::from(wc.height) || z >= f64::from(wc.depth) {
+            if ![x, y, z].iter().all(|c| c.is_finite()) || y < 0.0 || y >= f64::from(wc.height) {
                 return Outcome::Rejected(Reject::OutOfRange);
             }
-            poured = cx.world.apply(cubarium_voxel::Command::AddWater { x: x as i64, y: y as u32, z: z as u32, volume_m3: have });
+            // The world's own wrap: a torus wraps z, a ring stops at its walls.
+            let Some(z) = wc.wrap().z(z as i64) else { return Outcome::Rejected(Reject::OutOfRange) };
+            poured = cx.world.apply(cubarium_voxel::Command::AddWater { x: x as i64, y: y as u32, z, volume_m3: have });
         }
     }
     if !(poured > 0.0) {
