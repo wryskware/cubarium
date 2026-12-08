@@ -231,11 +231,15 @@ pub(crate) fn rows() -> Vec<Row> {
         p("year.eccentricity", "-", Range::closed(0.0, 0.45), "at distance strength 1, the orbit's eccentricity: nearest at 1 - e of the mean distance, farthest at 1 + e")
             .search(0.0, 0.3)
             .prov("placeholder (YEAR-SUN: plainly visible, tuned by play)"),
-        p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this")
+        p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the orbit slips against the tilt season (the counted year, summer to summer) each year (0: in step); the orbit takes 1 / (1 - this) years, the great year 1 / this")
             .search(0.0, 0.5)
             .prov("decision (a fast precession; the amount a placeholder)"),
-        p("year.life_effect", "fraction", Range::fraction(), "how much of the season's change the sim's readers of the sun see (0: today's sun exactly; 1: the season's); the drawn sun always follows the season")
+        p("year.life_effect", "fraction", Range::fraction(), "how much of the tilt season (day length and noon height) the amounts of light and energy see (the plants' day, the plant night rule, the day's temperature curve, the hours a body dries; 0: today's day exactly; 1: the season's); the drawn sun, and the animals' waking, sleeping and hunting by it, always follow the season")
             .prov("decision (effect on life starts at zero)"),
+        p("year.distance_light_effect", "fraction", Range::fraction(), "how much of the near sun's light the plants see: plant light is 1 + this x (the season's brightness - 1) of today's (0: today's light all year; 1: the distance season's whole swing); multiplies with the tilt season's day")
+            .prov("decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced)"),
+        p("year.distance_heat_effect", "fraction", Range::fraction(), "how much of the near sun's heat the land's drying sees: open-water evaporation, plant transpiration and a body's drying by day run at 1 + this x (the season's brightness - 1) of today's rate (0: today's drying all year; 1: the distance season's whole swing)")
+            .prov("decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced)"),
         // The climate.
         p("climate.weather_speed", "x nature", positive, "how much faster than nature the weather runs, when fixed (\"auto\" otherwise)")
             .optional()

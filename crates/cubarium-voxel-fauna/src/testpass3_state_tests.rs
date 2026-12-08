@@ -277,7 +277,8 @@ fn loaded_night_clock_is_rebuilt_at_the_next_tick() {
     assert_eq!(back.night, NightClock::DAY);
     let mut flora = Flora::new(FloraConfig::default());
     back.begin_tick(&w, &mut flora);
-    let expected = NightClock::of(&w.weather().sun());
+    // The night clock follows the drawn sun, the one the animals live by (WAKE-SUN).
+    let expected = NightClock::of(&w.drawn_sun());
     assert!(
         expected.since_set_h.is_finite(),
         "fixture: the clock is in deep night"

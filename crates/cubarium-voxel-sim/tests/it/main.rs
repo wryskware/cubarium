@@ -35,6 +35,7 @@ mod colony_food_staple_3;
 mod colony_food_staple_indep;
 mod colony_gather;
 mod colony_gather_smoke;
+mod colony_sleep_wake_sun_indep;
 mod colony_hunt_danger_indep;
 mod colony_hunt_odds_indep;
 mod colony_hunt_party;

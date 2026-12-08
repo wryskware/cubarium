@@ -4299,7 +4299,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Climate {
     /// The share of the light it stands in the day lets a plant use: smooth through
-    /// twilight, always 1 with the day clock off.
+    /// twilight, always 1 with the day clock off, times the light the near sun brings
+    /// (`World::life_light`; the daylight exactly at a light effect of 0).
     pub(crate) daylight: f64,
     /// Maintenance's Q10 factor around the climate's mean temperature ([`upkeep_factor`]).
     pub(crate) upkeep: f64,
@@ -4320,7 +4321,7 @@ pub(crate) struct Climate {
 impl Climate {
     pub(crate) fn of(world: &World, upkeep_q10: f64) -> Climate {
         Climate {
-            daylight: world.life_daylight(),
+            daylight: world.life_light(),
             upkeep: upkeep_factor(
                 world.life_temperature_c(),
                 world.config().climate.temperature_c,

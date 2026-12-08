@@ -616,7 +616,7 @@ fn sim_small_tail_guard_places_refresh_queries_only_the_reader() {
     rec(&mut f, ids[0], false);
     rec(&mut f, ids[1], true);
     rec(&mut f, ids[2], false);
-    let sky = super::Sky { clock_on: false, daylight: 1.0, downpour: false, rain_m_per_s: 0.0 };
+    let sky = super::Sky { clock_on: false, daylight: 1.0, life_daylight: 1.0, downpour: false, rain_m_per_s: 0.0 };
     places::refresh_on(&mut f, &w.view(), &flora.view(), &sky);
     let cache = &f.side().place_cache;
     assert!(cache.contains_key(&ids[1]), "the reader is queried");

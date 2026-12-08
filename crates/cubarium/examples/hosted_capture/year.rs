@@ -7,12 +7,15 @@
 //! Stills `OUT/year-<row>-<column>/000000.png`, with `OUT/year.json` naming each one's moment,
 //! day length, noon height, size and light:
 //! - columns `summer`, `autumn`, `winter`, `spring`: the moments of year `--year-number` at
-//!   which the tilt cycle stands at midsummer, autumn, midwinter and spring;
+//!   which the tilt cycle stands at midsummer, autumn, midwinter and spring (the counted year
+//!   runs summer to summer, SEASONS-YEAR: its start, a quarter, half and three quarters in);
 //! - rows `open` (noon, the opening camera), `up` (noon, the opening camera tilted up to the
 //!   app's limit and turned toward the sun), `dusk` (the same at the hour the shortest day's
 //!   sun sets);
-//! - `distance-near`, `distance-far`: the distance cycle alone (the tilt's strength 0), tilted
-//!   toward the sun at the afternoon hour it stands `--year-low-deg` up;
+//! - `distance-near`, `distance-far`: the distance cycle alone (the tilt's strength 0) at the
+//!   orbit's first nearest and farthest points from the start of year `--year-number` (the
+//!   orbit is the slower cycle, `1 / (1 - precession)` years), tilted toward the sun at the
+//!   afternoon hour it stands `--year-low-deg` up;
 //! - `harsh` (tilt midwinter and farthest) and `mild` (tilt midsummer and nearest), likewise.
 //! Film `OUT/year-film/%06d.png`: one year from `--year-number` in `--year-film` seconds at the
 //! fixed hour `--year-hour`, tilted toward where the sun stands then.
@@ -193,8 +196,8 @@ pub(super) fn year(args: &Args, live: &mut Live, out: &Path, start: Option<CoreC
     let low = f64::from(args.year_low_deg) / f64::from(sky.drawn_deg(1.0)).max(1e-6);
     let flat = YearSky { tilt_strength: 0.0, ..ys };
     let pairs = [
-        ("year-distance-near", flat.season_of(&cfg.day, n, 0.0, 0.0)),
-        ("year-distance-far", flat.season_of(&cfg.day, n + 0.5, 0.0, 0.5)),
+        ("year-distance-near", flat.season_at(&cfg.day, flat.when_distance(n, 0.0))),
+        ("year-distance-far", flat.season_at(&cfg.day, flat.when_distance(n, 0.5))),
         ("year-harsh", ys.season_of(&cfg.day, n, 0.5, 0.5)),
         ("year-mild", ys.season_of(&cfg.day, n, 0.0, 0.0)),
     ];

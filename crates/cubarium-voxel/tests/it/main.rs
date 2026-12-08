@@ -54,6 +54,7 @@ mod water_sleep_pipes;
 mod water_stage;
 mod water_table;
 mod water_units;
+mod wake_sun_suns_indep;
 mod withdraw_pores;
 mod withdraw_split_aquifer_indep;
 mod world_table;

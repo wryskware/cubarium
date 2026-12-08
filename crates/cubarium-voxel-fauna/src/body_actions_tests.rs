@@ -87,6 +87,7 @@ fn sky(clock_on: bool, daylight: f64) -> super::Sky {
         rain_m_per_s: 0.0,
         clock_on,
         daylight,
+        life_daylight: daylight,
     }
 }
 

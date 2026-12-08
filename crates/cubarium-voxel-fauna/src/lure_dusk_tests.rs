@@ -22,9 +22,14 @@ const LJ: Founder = Founder::Lanternjaw;
 /// The window every case gives the bellwing, hours (a test value).
 const WINDOW_H: f64 = 1.0;
 
-/// Sunset and sunrise of the default cycle, hours on its 24-hour clock.
+/// Sunset and sunrise of the fixture world's drawn sun (the one the animals live by,
+/// WAKE-SUN), hours on its 24-hour clock: the default cycle in the world's season. The
+/// season follows the tick, not the start hour, so any hour's world gives the same day.
 fn set_rise_h() -> (f64, f64) {
-    let (rise, set) = DayClock::default().cycle_rise_set();
+    let world = at_hour(0.0, 71);
+    let day = DayClock::default();
+    let clock = world.season().map_or(day, |s| s.clock(&day));
+    let (rise, set) = clock.cycle_rise_set();
     (set * 24.0, rise * 24.0)
 }
 

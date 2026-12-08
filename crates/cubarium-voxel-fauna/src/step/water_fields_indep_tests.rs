@@ -111,7 +111,7 @@ fn warm(f: &mut Fauna, w: &World, flora: &Flora) {
 }
 
 fn night() -> Sky {
-    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 0.0 }
+    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 0.0, life_daylight: 0.0 }
 }
 
 /// The walk key the water reflex's walk takes (`None`: no thirst walk at all).

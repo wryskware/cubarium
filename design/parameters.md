@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (805 rows)
+**`world.*`** (807 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -78,8 +78,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.year.tilt_noon_swing_deg` | 20.0 | deg | [0, 60] | 0–30 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at tilt strength 1, how much higher the noon sun stands at tilt midsummer and lower at midwinter |
 | `world.year.distance_strength` | 1.0 | x the eccentricity | [0, 2] | 0–1.5 | - | decision | the distance season's strength: the red sun swells and brightens, then shrinks and dims (0: none) |
 | `world.year.eccentricity` | 0.2 | - | [0, 0.45] | 0–0.3 | - | placeholder (YEAR-SUN: plainly visible, tuned by play) | at distance strength 1, the orbit's eccentricity: nearest at 1 - e of the mean distance, farthest at 1 + e |
-| `world.year.precession` | 0.2 | fraction of a year per year | [0, 0.5] | 0–0.5 | - | decision (a fast precession; the amount a placeholder) | how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this |
-| `world.year.life_effect` | 0.0 | fraction | [0, 1] |  | - | decision (effect on life starts at zero) | how much of the season's change the sim's readers of the sun see (0: today's sun exactly; 1: the season's); the drawn sun always follows the season |
+| `world.year.precession` | 0.2 | fraction of a year per year | [0, 0.5] | 0–0.5 | - | decision (a fast precession; the amount a placeholder) | how far the orbit slips against the tilt season (the counted year, summer to summer) each year (0: in step); the orbit takes 1 / (1 - this) years, the great year 1 / this |
+| `world.year.life_effect` | 0.0 | fraction | [0, 1] |  | - | decision (effect on life starts at zero) | how much of the tilt season (day length and noon height) the amounts of light and energy see (the plants' day, the plant night rule, the day's temperature curve, the hours a body dries; 0: today's day exactly; 1: the season's); the drawn sun, and the animals' waking, sleeping and hunting by it, always follow the season |
+| `world.year.distance_light_effect` | 0.0 | fraction | [0, 1] |  | - | decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced) | how much of the near sun's light the plants see: plant light is 1 + this x (the season's brightness - 1) of today's (0: today's light all year; 1: the distance season's whole swing); multiplies with the tilt season's day |
+| `world.year.distance_heat_effect` | 0.0 | fraction | [0, 1] |  | - | decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced) | how much of the near sun's heat the land's drying sees: open-water evaporation, plant transpiration and a body's drying by day run at 1 + this x (the season's brightness - 1) of today's rate (0: today's drying all year; 1: the distance season's whole swing) |
 | `world.climate.weather_speed` | "auto" | x nature | (0, inf) | 1–12 log | C | decision | how much faster than nature the weather runs, when fixed ("auto" otherwise) |
 | `world.climate.temperature_c` | 26.0 | degC | [0, inf] |  | A | preset | mean air temperature |
 | `world.climate.diurnal_c` | 3.0 | degC | [0, inf] | 2–5 | A | preset | diurnal swing, +/- |
@@ -9311,6 +9313,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.plant_build_threads` | 2 | threads | [1, inf) | fine plants: threads building plant models off the frame |
+| `render.fine.plant_cache_mb` | 768 | MB | [0, inf) | fine plants: built plant models kept in memory for reuse |
+| `render.fine.plant_first_build_s` | 10.0 | s | [0, inf) | fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long |
+| `render.fine.plant_put_mb` | 4.0 | MB a frame | [0, inf) | fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs) |
+| `render.fine.plant_slots` | 768 | models | [1, inf) | fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model) |
 | `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.bellwing.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.bellwing.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
