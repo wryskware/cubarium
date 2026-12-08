@@ -702,12 +702,11 @@ fn fine_plants_indep_only_stands_whose_fine_level_would_show_are_near() {
 // --- PLANT-CAP: the fine budget over frames ----------------------------------------------------
 
 /// One app frame of the PLANT-CAP wiring (`sink/gpu/voxel.rs`): each stand takes its copies in
-/// view as the fine pass last counted them (`copies_drawn`, for a stand it drew last frame: one
-/// with an instance), one for a stand it did not draw; the budget picks the stands drawn fine;
-/// the plants step. Returns each stand's `fine_now` after the step.
-fn plant_cap_frame(p: &mut FinePlants, list: &[PlantSlot], now: f64, d2: &dyn Fn(u64) -> f32, copies_drawn: &dyn Fn(u64) -> u32, budget: u32) -> Vec<bool> {
-    let drawn: FxHashSet<u64> = p.instances(0, 2.0, false, now, &|_, _| 1.0).iter().map(stand_of).collect();
-    let copies = |s: &PlantSlot| if drawn.contains(&s.stand) { copies_drawn(s.stand) } else { 1 };
+/// view (`copies_in_view`; PLANT-CAP-2: counted from the view, `plant_copies_in_view`, the same
+/// whether the stand is drawn fine or not); the budget picks the stands drawn fine; the plants
+/// step. Returns each stand's `fine_now` after the step.
+fn plant_cap_frame(p: &mut FinePlants, list: &[PlantSlot], now: f64, d2: &dyn Fn(u64) -> f32, copies_in_view: &dyn Fn(u64) -> u32, budget: u32) -> Vec<bool> {
+    let copies = |s: &PlantSlot| copies_in_view(s.stand);
     let fine = crate::sink::gpu::voxel::plant_fine_budget(list, &|_, _| true, &|id| p.fine_now(id), &|s| d2(s.stand), &copies, budget);
     p.step(list, now, &|s, _| fine.contains(&s.stand));
     list.iter().map(|s| p.fine_now(s.stand)).collect()

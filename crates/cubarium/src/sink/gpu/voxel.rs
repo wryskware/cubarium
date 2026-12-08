@@ -1655,11 +1655,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let p = self.renderer.params();
             let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, (p.width as f32, p.depth as f32, p.wrap_z));
             // PLANT-CAP: of those, the nearest whose copies in view fit the plant layer's
-            // entries (each stand's copies as the fine pass last counted them; one for a stand
-            // it has not drawn); the rest stay coarse (one drawn fine hands back, eased).
+            // entries; the rest stay coarse (one drawn fine hands back, eased). PLANT-CAP-2:
+            // each stand's copies counted from the view, the same whether it is drawn fine now
+            // or not (counted by the fine pass, a stand took one until drawn and its copies once
+            // drawn, so one at the budget's edge went back and forth under a still camera).
             let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
-            let core = self.core.as_ref().map(|(c, _)| c);
-            let copies = |s: &PlantSlot| core.and_then(|c| c.fine_plant_copies(s.plant)).unwrap_or(1);
+            let copies = plant_copies_in_view(view, (p.width as f32, p.depth as f32, p.wrap_z));
             let fine = plant_fine_budget(&list, &near, &|id| fp.fine_now(id), &dist2, &copies, PLANT_FINE_ENTRIES);
             fp.step(&list, now, &|s, _| fine.contains(&s.stand));
             if let Some((core, _)) = &mut self.core {
@@ -2800,18 +2801,37 @@ pub(crate) fn plant_near_rule(
     let h = cubarium_gpu::fine::LodLook::default().hysteresis;
     move |s: &PlantSlot, fine_now: bool| {
         let edge = world_level - 0.5 + if fine_now { h } else { -h };
-        let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
-        let r = s.top.max(1) as f32 + 4.0;
-        let zs: &[f32] = if wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
-        [-1.0f32, 0.0, 1.0].iter().flat_map(|&lx| zs.iter().map(move |&lz| (lx * w, lz * d))).any(|(dx, dz)| {
-            let p = [anchor[0] + dx, anchor[1], anchor[2] + dz];
-            if !cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]) {
-                return false;
-            }
+        stand_copies_in_view(view, s, (w, d, wrap_z)).any(|p| {
             let px = cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel(view, size, p);
             px > 0.0 && cubarium_gpu::fine::ideal_level(px, 1.0 / f32::from(per.max(1)), target_px) < edge
         })
     }
+}
+
+/// FINE-PLANTS-2: **a stand's copies round the ring in view** (on the laps next to its own, and
+/// its own), each its anchor: its box from the root up its height, widened by its top and four
+/// voxels each way, in view.
+fn stand_copies_in_view<'a>(
+    view: &'a cubarium_gpu::wgpu_backend::render_core::CoreView,
+    s: &PlantSlot,
+    (w, d, wrap_z): (f32, f32, bool),
+) -> impl Iterator<Item = [f32; 3]> + 'a {
+    let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
+    let r = s.top.max(1) as f32 + 4.0;
+    let zs: &'static [f32] = if wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+    [-1.0f32, 0.0, 1.0]
+        .into_iter()
+        .flat_map(move |lx| zs.iter().map(move |&lz| [anchor[0] + lx * w, anchor[1], anchor[2] + lz * d]))
+        .filter(move |p| cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]))
+}
+
+/// PLANT-CAP-2: **the entries a stand drawn fine will ask for**: its copies in view (each an
+/// entry of the fine pass, every copy of a plant drawn fine), as [`plant_near_rule`] finds them,
+/// at least one. Counted from where the stand stands and the view alone, the same whether it is
+/// drawn fine now or not, so the budget's choice does not change what it counts and a still
+/// camera settles.
+pub(crate) fn plant_copies_in_view(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (w, d, wrap_z): (f32, f32, bool)) -> impl Fn(&PlantSlot) -> u32 + '_ {
+    move |s: &PlantSlot| (stand_copies_in_view(view, s, (w, d, wrap_z)).count() as u32).max(1)
 }
 
 /// PLANT-CAP: the entries the fine plants a frame draws fine may ask for (a copy in view an

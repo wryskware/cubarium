@@ -1836,6 +1836,24 @@ mod tests {
         assert!(v.contains(&3) && v.contains(&1));
     }
 
+    /// PLANT-CAP-2: a stand's entries for the budget are its copies in view round the ring,
+    /// counted from the view alone: one close up, all three laps along x framed wide on a ring
+    /// that wraps on x, all nine where z wraps too.
+    #[test]
+    fn a_stands_copies_are_counted_from_the_view() {
+        use crate::sink::gpu::voxel::{PlantSlot, plant_copies_in_view};
+        use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
+        let size = (320u32, 180u32);
+        let stand = PlantSlot { root: [32, 1, 32], ..slot(1, draw(2)) };
+        let count = |across: f32, wrap_z: bool| {
+            let view = CoreCamera::framing([32.5, 2.0, 32.5], 30.0, 45.0, 35.0, across, size).view(size);
+            plant_copies_in_view(&view, (64.0, 64.0, wrap_z))(&stand)
+        };
+        assert_eq!(count(8.0, false), 1, "close up only its own copy is in view");
+        assert_eq!(count(1000.0, false), 3, "framed wide: its own and the laps either side on x");
+        assert_eq!(count(1000.0, true), 9, "z wrapping too: every copy round both rings");
+    }
+
     /// FINE-PLANTS-4: a chain's model names each distinct shape once, in the order the chain
     /// first shows it, and each state its shape's place; a chain of one shape is that shape's
     /// plain model, and one of nothing alone draws nothing.
