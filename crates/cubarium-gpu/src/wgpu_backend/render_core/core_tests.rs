@@ -1689,6 +1689,8 @@ mod weather_periodic;
 
 // DUSK-SHADOWS: the setting sun's light on the game's path, as the core reads it.
 mod dusk_light;
+// DUSK-SHADOW-TESTS: the independent pass: shadow lengths to the horizon, a torus's copies.
+mod dusk_shadow_indep;
 
 /// A still world through the app's mesh primary. The selected cell is in air in front
 /// of the camera. Compare frames produced in this run, so changing a preset needs no oracle update.
