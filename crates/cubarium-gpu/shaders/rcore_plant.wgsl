@@ -308,7 +308,8 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>, holeFree: ptr<function,
 
 // FINE-PLANTS-3: the plants handing over between their coarse cells and their fine models
 // (`fine.rs`'s `FineFrame::handing`): the count, then one word each, sorted, the plant's slot
-// over 8 bits of its fine share. The fine model's samples take the first share of a 4 x 4
+// over 8 bits of its fine share; NEAREST-COPY: then each one's fine copy's x, then its z (f32
+// bits), the share taken on that copy's lap alone. The fine model's samples take the first share of a 4 x 4
 // dither on the layer's samples (`rcore_fine.wgsl`'s `rcFinePlantVis`), its coarse cells the
 // rest, so the one layer holds one plant's sample at each. FINE-PLANTS-6: the list rides in
 // `rcExtra` from word PLANT_HAND_AT (`fine_sun.rs`'s `HAND_AT`; a buffer without it lists none),
@@ -321,8 +322,12 @@ fn plantHand(i: u32) -> u32 {
 }
 const PLANT_BAYER = array(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
 
-fn plantHandShare(slot: u32) -> f32 {
-    let n = min(plantHand(0u), PLANT_HAND_WORDS - 1u);
+// The fine share of plant cell `c` on this draw's lap: its slot's, where this lap draws the
+// copy the fine pass draws it on (its centre within half a map of that copy's anchor on x and,
+// on a torus, on z: `life_cull::HiddenPlant::hides`), else none.
+fn plantHandShare(c: vec4<u32>) -> f32 {
+    let slot = plantOf(c);
+    let n = min(plantHand(0u), (PLANT_HAND_WORDS - 1u) / 3u);
     var lo = 0u;
     var hi = n;
     loop {
@@ -330,14 +335,24 @@ fn plantHandShare(slot: u32) -> f32 {
         let mid = (lo + hi) / 2u;
         if ((plantHand(1u + mid) >> 8u) < slot) { lo = mid + 1u; } else { hi = mid; }
     }
-    if (lo < n && (plantHand(1u + lo) >> 8u) == slot) { return f32(plantHand(1u + lo) & 255u) / 255.0; }
-    return 0.0;
+    var share = 0.0;
+    if (lo < n && (plantHand(1u + lo) >> 8u) == slot) {
+        let w = life.k.x;
+        let dx = f32(c.x & 4095u) + 0.5 + f32(pc.k.z) * w - bitcast<f32>(plantHand(1u + n + lo));
+        var on = dx >= -0.5 * w && dx < 0.5 * w;
+        if (WRAP_Z && on) {
+            let dz = f32(c.x >> 22u) + 0.5 + f32(pc.k.w) * f32(D) - bitcast<f32>(plantHand(1u + 2u * n + lo));
+            on = dz >= -0.5 * f32(D) && dz < 0.5 * f32(D);
+        }
+        if (on) { share = f32(plantHand(1u + lo) & 255u) / 255.0; }
+    }
+    return share;
 }
 
 // Whether the sample at layer pixel `px` of plant cell `inst` is its fine model's, not its own.
 fn plantHandedOver(px: vec2<f32>, inst: u32) -> bool {
     if (!FEED_LIFE || plantHand(0u) == 0u || inst >= arrayLength(&cells)) { return false; }
-    let h = plantHandShare(plantOf(cells[inst]));
+    let h = plantHandShare(cells[inst]);
     if (h <= 0.0) { return false; }
     let p = vec2<u32>(px) & vec2(3u);
     return (f32(PLANT_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0 < h;

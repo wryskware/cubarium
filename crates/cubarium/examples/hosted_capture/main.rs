@@ -98,6 +98,10 @@ struct Args {
     orbit_camera: String,
     #[arg(long, default_value_t = 120.0)]
     orbit_degrees: f32,
+    /// NEAREST-COPY: during the orbit the camera also tilts, evenly, from its shot's pitch to
+    /// this one (degrees; with `--orbit-degrees 0` a tilt alone).
+    #[arg(long)]
+    orbit_pitch_to: Option<f32>,
     #[arg(long, default_value_t = 30)]
     fps: u32,
     #[arg(long, value_delimiter = ',')]
@@ -216,6 +220,10 @@ struct Args {
     /// standing water), then exit; no GPU. For framing a camera on a stand by the water.
     #[arg(long)]
     stand_sites: Option<String>,
+    /// NEAREST-COPY: load the save's terrain and plants with no animals (an empty animal
+    /// layer): a save whose animals' schema this build refuses still shows its land and plants.
+    #[arg(long)]
+    no_fauna: bool,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
     /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
     /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
@@ -327,6 +335,23 @@ struct Args {
     /// beside the middle of the picture, where the opening view's landform stands).
     #[arg(long, default_value_t = 22.0, allow_negative_numbers = true)]
     cloud_sheet_sun_off: f32,
+}
+
+/// NEAREST-COPY: a save's newest `world-N.voxel` and its `flora-N.bin`, with an empty animal
+/// layer (`--no-fauna`): no schema check of the animals, which are not read.
+fn load_without_fauna(dir: &Path) -> Result<(World, Flora, Fauna)> {
+    let tick = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("world-")?.strip_suffix(".voxel")?.parse::<u64>().ok())
+        .max()
+        .with_context(|| format!("no world-N.voxel in {}", dir.display()))?;
+    let read = |name: String| -> Result<Vec<u8>> {
+        let bytes = std::fs::read(dir.join(&name)).with_context(|| name.clone())?;
+        Ok(cubarium_voxel::savefile::decompress(&bytes)?.into_owned())
+    };
+    let world = World::load(&read(format!("world-{tick}.voxel"))?)?;
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read(format!("flora-{tick}.bin"))?, &world)?;
+    Ok((world, flora, Fauna::new(cubarium_voxel_fauna::FaunaConfig::default())))
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -985,7 +1010,7 @@ fn main() -> Result<()> {
         return found(&args, &root);
     }
     let save = args.save.as_ref().context("--save DIR is required")?;
-    let (mut world, flora, fauna) = load(save)?;
+    let (mut world, flora, fauna) = if args.no_fauna { load_without_fauna(save)? } else { load(save)? };
     if let Some(name) = &args.stand_sites {
         let view = world.view();
         let (w, d) = (i64::from(view.config.width), i64::from(view.config.depth));
@@ -1395,6 +1420,7 @@ fn main() -> Result<()> {
         if args.orbit_live { live.session.console("speed 1"); live.session.console("p off"); }
         let tick_start = live.clock().map(|c| c.tick);
         let (focus0, pan) = (cam.focus, [args.pan.first().copied().unwrap_or(0.0), args.pan.get(1).copied().unwrap_or(0.0)]);
+        let pitch0 = cam.pitch_deg;
         let drawn = record(&mut live, &out.join("orbit"), secs, args.fps, |l, e| {
             if pan != [0.0; 2] {
                 let k = (e / secs) as f32;
@@ -1403,8 +1429,9 @@ fn main() -> Result<()> {
             if let Some(c) = l.host.free_camera() {
                 let want = yaw0 + deg * (e / secs) as f32;
                 let d = (want - c.yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
-                if d.abs() > 1e-3 {
-                    l.host.free_orbit(d, 0.0);
+                let tilt = args.orbit_pitch_to.map_or(0.0, |to| pitch0 + (to - pitch0) * (e / secs).min(1.0) as f32 - c.pitch_deg);
+                if d.abs() > 1e-3 || tilt.abs() > 1e-3 {
+                    l.host.free_orbit(d, tilt);
                 }
             }
         })?;

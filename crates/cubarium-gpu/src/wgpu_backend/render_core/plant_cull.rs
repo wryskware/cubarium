@@ -127,10 +127,53 @@ pub fn ranges(n: u32, mut visible: impl FnMut(usize) -> bool) -> Vec<Range<u32>>
     out
 }
 
+/// NEAREST-COPY: `ranges` (ascending, apart) without the cells `cuts` names (ascending, apart):
+/// a lap's draws with the cells of the plants drawn fine on that lap left out.
+pub fn without(ranges: Vec<Range<u32>>, cuts: &[Range<u32>]) -> Vec<Range<u32>> {
+    if cuts.is_empty() {
+        return ranges;
+    }
+    let mut out = Vec::with_capacity(ranges.len() + cuts.len());
+    let mut c = 0;
+    for r in ranges {
+        let mut start = r.start;
+        while c < cuts.len() && cuts[c].end <= start {
+            c += 1;
+        }
+        let mut k = c;
+        while start < r.end && k < cuts.len() && cuts[k].start < r.end {
+            if cuts[k].start > start {
+                out.push(start..cuts[k].start);
+            }
+            start = start.max(cuts[k].end);
+            k += 1;
+        }
+        if start < r.end {
+            out.push(start..r.end);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plants::{pack_cell, pack_faces};
+
+    /// NEAREST-COPY: a lap's ranges lose exactly the cut cells: inside, across a range's ends,
+    /// spanning several ranges, and none where nothing is cut.
+    #[test]
+    fn ranges_without_cuts_lose_exactly_the_cut_cells() {
+        let cells = |rs: &[Range<u32>]| rs.iter().flat_map(|r| r.clone()).collect::<Vec<u32>>();
+        let ranges = vec![0..10, 20..30, 40..50];
+        let cuts = [2..4, 8..22, 25..26, 29..45, 60..70];
+        let got = without(ranges.clone(), &cuts);
+        let want: Vec<u32> = cells(&ranges).into_iter().filter(|i| !cuts.iter().any(|c| c.contains(i))).collect();
+        assert_eq!(cells(&got), want);
+        assert!(got.iter().all(|r| r.start < r.end), "no empty draw: {got:?}");
+        assert_eq!(without(ranges.clone(), &[]), ranges);
+        assert_eq!(without(vec![0..5], &[0..5]), Vec::<Range<u32>>::new());
+    }
 
     /// `rcPlantVert`'s position for one cell, vertex and lap, transcribed from the shader:
     /// `plantBox` (centre, sway, scale), the lap's offset, the face's axes and the cord's span.

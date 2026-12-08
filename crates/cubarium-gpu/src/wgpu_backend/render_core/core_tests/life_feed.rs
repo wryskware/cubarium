@@ -811,7 +811,7 @@ fn laps_seeing_more_cells_than_the_list_holds_draw_every_cell() {
 /// every other cell exactly as without them.
 #[test]
 fn the_cull_lists_no_cell_of_a_slot_the_fine_pass_draws() {
-    use crate::wgpu_backend::life_feed::{LifeCull, read_words};
+    use crate::wgpu_backend::life_feed::{HiddenPlant, LifeCull, read_words};
     let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }), ..params() };
     let Some(mut rig) = rig_with_params(p) else { return };
     rig.load(&Scene::empty().floor());
@@ -833,7 +833,8 @@ fn the_cull_lists_no_cell_of_a_slot_the_fine_pass_draws() {
     let mut cull = LifeCull::new(&rig.gpu);
     let mut listed = |hidden: &[u32]| -> Vec<u32> {
         let mut encoder = rig.gpu.encoder("hidden cull test");
-        let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0, hidden).unwrap().expect("culled");
+        let hidden: Vec<HiddenPlant> = hidden.iter().map(|&s| HiddenPlant::everywhere(s)).collect();
+        let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0, &hidden).unwrap().expect("culled");
         rig.gpu.queue.submit([encoder.finish()]);
         let list = read_words(&rig.gpu, &culled.list, culled.list.size()).unwrap();
         let args = read_words(&rig.gpu, &culled.args, culled.args.size()).unwrap();
@@ -849,6 +850,75 @@ fn the_cull_lists_no_cell_of_a_slot_the_fine_pass_draws() {
         assert!(want.len() < all.len(), "fixture: the hidden slots have cells");
         assert_eq!(got, want, "hidden {hidden:?}: exactly the other slots' cells");
     }
+    rig.no_errors();
+}
+
+/// NEAREST-COPY: **a plant drawn fine on one copy keeps its coarse cells on every other.** The
+/// cull over three laps of the ring, two slots hidden on one copy each (one stand across the
+/// seam, its crown's far cells stored at the ring's other end): each lap lists exactly the
+/// cells it lists with nothing hidden, but for those `HiddenPlant::hides` leaves out on that
+/// lap; a hidden slot keeps its cells on the laps it is not drawn fine on.
+#[test]
+fn the_cull_leaves_a_plant_out_on_its_fine_copy_alone() {
+    use crate::wgpu_backend::life_feed::{CULL_LAPS, HiddenPlant, LifeCull, read_words};
+    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    let stands: Vec<_> = [0u32, 10, 20, 30].iter().enumerate().map(|(i, &x)| instance(i as u32, tree, (x, 2, D / 2))).collect();
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&stands);
+    let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 1.0, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("copy cull test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 30.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let out = feed.read(&rig.gpu).unwrap();
+    let wf = W as f32;
+    let view = CoreCamera::perspective([wf / 2.0, 3.0, D as f32 / 2.0], 0.0, 60.0, 60.0, 160.0).view(PIC);
+    let laps = [[-wf, 0.0, 0.0], [0.0, 0.0, 0.0], [wf, 0.0, 0.0]];
+    let mut cull = LifeCull::new(&rig.gpu);
+    cull.set_ring(wf, 0.0);
+    let mut listed = |hidden: &[HiddenPlant]| -> Vec<Vec<u32>> {
+        let mut encoder = rig.gpu.encoder("copy cull test");
+        let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0, hidden).unwrap().expect("culled");
+        rig.gpu.queue.submit([encoder.finish()]);
+        let list = read_words(&rig.gpu, &culled.list, culled.list.size()).unwrap();
+        let args = read_words(&rig.gpu, &culled.args, culled.args.size()).unwrap();
+        assert!(laps.len() <= CULL_LAPS);
+        (0..laps.len()).map(|j| {
+            let first = list[j] as usize;
+            list[first..first + args[4 * j + 1] as usize].to_vec()
+        }).collect()
+    };
+    let cell_of = |i: u32| {
+        let c = out.cells[i as usize];
+        (c[1] & 0x7FFFF, [c[0] & 4095, c[0] >> 22])
+    };
+    let all = listed(&[]);
+    // Slot 0 (rooted at x 0, its crown across the seam) drawn fine on the lap after; slot 2 on
+    // the middle lap.
+    let hidden = [HiddenPlant { slot: 0, at: Some([0.5 + wf, 12.5]) }, HiddenPlant { slot: 2, at: Some([20.5, 12.5]) }];
+    let got = listed(&hidden);
+    for (j, lap) in laps.iter().enumerate() {
+        let want: Vec<u32> = all[j].iter().copied().filter(|&i| {
+            let (slot, cell) = cell_of(i);
+            !hidden.iter().any(|h| h.slot == slot && h.hides(cell, [lap[0], lap[2]], [wf, 0.0]))
+        }).collect();
+        assert_eq!(got[j], want, "lap {j}: exactly its cells but those of its own fine copies");
+    }
+    let on = |lists: &Vec<Vec<u32>>, j: usize, slot: u32| lists[j].iter().filter(|&&i| cell_of(i).0 == slot).count();
+    assert!(on(&all, 2, 0) > 0 && on(&all, 1, 2) > 0, "fixture: both fine copies' laps list their cells");
+    assert!(all[1].iter().any(|&i| cell_of(i).0 == 0 && cell_of(i).1[0] > W / 2), "fixture: slot 0's crown is stored across the seam");
+    // On the middle lap slot 0's own copy (x 0 and 1) is a far copy: drawn coarse; its cells
+    // stored across the seam (x near W) there are the fine copy's crown: left out.
+    let seam = |lists: &Vec<Vec<u32>>, far: bool| lists[1].iter().filter(|&&i| cell_of(i).0 == 0 && (cell_of(i).1[0] > W / 2) == far).count();
+    assert!(seam(&got, false) > 0 && seam(&got, false) == seam(&all, false), "slot 0's far copy keeps its coarse cells");
+    assert_eq!(seam(&got, true), 0, "the fine copy's crown across the seam is left out");
+    assert!(on(&got, 0, 2) > 0 || on(&got, 2, 2) > 0, "slot 2 keeps its coarse cells on its other laps");
+    assert!(got.iter().map(Vec::len).sum::<usize>() < all.iter().map(Vec::len).sum::<usize>(), "something is left out");
     rig.no_errors();
 }
 

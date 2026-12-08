@@ -701,10 +701,9 @@ fn fine_plants_indep_only_stands_whose_fine_level_would_show_are_near() {
 
 // --- PLANT-CAP: the fine budget over frames ----------------------------------------------------
 
-/// One app frame of the PLANT-CAP wiring (`sink/gpu/voxel.rs`): each stand takes its copies in
-/// view (`copies_in_view`; PLANT-CAP-2: counted from the view, `plant_copies_in_view`, the same
-/// whether the stand is drawn fine or not); the budget picks the stands drawn fine; the plants
-/// step. Returns each stand's `fine_now` after the step.
+/// One app frame of the PLANT-CAP wiring (`sink/gpu/voxel.rs`): each stand takes `copies_in_view`
+/// entries (NEAREST-COPY: the app gives each one, its nearest copy's); the budget picks the
+/// stands drawn fine; the plants step. Returns each stand's `fine_now` after the step.
 fn plant_cap_frame(p: &mut FinePlants, list: &[PlantSlot], now: f64, d2: &dyn Fn(u64) -> f32, copies_in_view: &dyn Fn(u64) -> u32, budget: u32) -> Vec<bool> {
     let copies = |s: &PlantSlot| copies_in_view(s.stand);
     let fine = crate::sink::gpu::voxel::plant_fine_budget(list, &|_, _| true, &|id| p.fine_now(id), &|s| d2(s.stand), &copies, budget);

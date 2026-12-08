@@ -45,6 +45,8 @@ struct CullParams {
     farHeight: f32,
     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`; k 0 flat)
     bend: vec4<f32>,
+    // NEAREST-COPY: the ring's width and depth (0 where z does not wrap), for `hiddenOn`.
+    ring: vec4<f32>,
 }
 
 // HORIZON: the box's floor as low as the bend draws any of it (the drop grows with ground
@@ -63,7 +65,8 @@ fn bentLo(lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(4) var<storage, read_write> counts: array<u32>;
 @group(0) @binding(5) var<storage, read_write> list: array<u32>;
 @group(0) @binding(6) var<storage, read_write> args: array<u32>;
-// RF-SWITCH 4a: the slots the fine pass draws instead (ascending): none of their cells drawn.
+// RF-SWITCH 4a: the slots the fine pass draws instead (ascending), then NEAREST-COPY each one's
+// fine copy's x, then each one's z (f32 bits; an x of all ones: every copy), `hiddenOn`.
 @group(0) @binding(7) var<storage, read> hidden: array<u32>;
 
 @group(0) @binding(8) var<storage, read_write> masks: array<u32>;
@@ -160,8 +163,8 @@ fn inView(flatLo: vec3<f32>, hi: vec3<f32>) -> bool {
     return allOut == 0u;
 }
 
-// Whether slot `plant` is one the fine pass draws (`hidden`, a binary search).
-fn hiddenSlot(plant: u32) -> bool {
+// Where slot `plant` is in `hidden` (a binary search): `hiddenN` where it is not listed.
+fn hiddenAt(plant: u32) -> u32 {
     var lo = 0u;
     var hi = cp.hiddenN;
     while (lo < hi) {
@@ -170,7 +173,34 @@ fn hiddenSlot(plant: u32) -> bool {
 
         if (v < plant) { lo = mid + 1u; } else { hi = mid; }
     }
-    return lo < cp.hiddenN && hidden[lo] == plant;
+    return select(cp.hiddenN, lo, lo < cp.hiddenN && hidden[lo] == plant);
+}
+
+// Whether the slot at `i` in `hidden` (`hiddenAt`) is drawn fine on every copy (a fine trial's
+// plant).
+fn hiddenEverywhere(i: u32) -> bool {
+    return i < cp.hiddenN && hidden[cp.hiddenN + i] == 0xFFFFFFFFu;
+}
+
+// NEAREST-COPY: whether lap `j`'s copy of cell `c` is left out: its slot is drawn fine on every
+// copy, or on the copy this one is (its cell within half a map of the fine copy's anchor: on x,
+// and on z where the world wraps on z; `life_cull::HiddenPlant::hides`).
+fn hiddenOn(c: vec4<u32>, j: u32) -> bool {
+    return hiddenOnAt(hiddenAt(c.y & 0x7FFFFu), c, j);
+}
+
+// `hiddenOn` with the slot's place in `hidden` found (`hiddenAt`).
+fn hiddenOnAt(i: u32, c: vec4<u32>, j: u32) -> bool {
+    if (i >= cp.hiddenN) { return false; }
+    let xw = hidden[cp.hiddenN + i];
+    if (xw == 0xFFFFFFFFu) { return true; }
+    let at = vec2(bitcast<f32>(xw), bitcast<f32>(hidden[2u * cp.hiddenN + i]));
+    let p = vec2(f32(c.x & 4095u) + 0.5 + cp.laps[j].x, f32(c.x >> 22u) + 0.5 + cp.laps[j].z);
+    let dv = p - at;
+    let half = 0.5 * cp.ring.xy;
+    let onX = dv.x >= -half.x && dv.x < half.x;
+    let onZ = cp.ring.y <= 0.0 || (dv.y >= -half.y && dv.y < half.y);
+    return onX && onZ;
 }
 
 struct Bounds {
@@ -200,7 +230,7 @@ fn cellBounds(c: vec4<u32>) -> Bounds {
 }
 
 fn seen(c: vec4<u32>, j: u32) -> bool {
-    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j)) { return false; }
+    if (cullScale(c) <= 0.0 || hiddenOn(c, j) || farCovered(c, j)) { return false; }
     let bounds = cellBounds(c);
     return !bounds.bounded || inView(bounds.lo + cp.laps[j].xyz, bounds.hi + cp.laps[j].xyz);
 }
@@ -313,11 +343,15 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
             if (live && seen(c, j)) { atomicAdd(&sums[j], 1u); }
         }
     } else {
-        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu);
+        // NEAREST-COPY: a plant drawn fine on one copy keeps its cells on the other laps
+        // (`hiddenOn` below), but is no witness: on its fine copy's lap it is not drawn.
+        let hiddenIndex = select(cp.hiddenN, hiddenAt(c.y & 0x7FFFFu), live);
+        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenEverywhere(hiddenIndex);
+        let witnessed = eligible && hiddenIndex >= cp.hiddenN;
         let opaque = eligible && certifiedOpaque(address, c);
         if (eligible && !opaque) { atomicOr(&mixed, 1u); }
         let bucket = ((c.x ^ (c.x >> 11u)) * 2654435761u) >> 24u;
-        if (eligible && (cp.drawFlags & 4u) != 0u) { atomicMin(&witness[bucket], li); }
+        if (witnessed && (cp.drawFlags & 4u) != 0u) { atomicMin(&witness[bucket], li); }
         tmp[li] = address;
         var bounds: Bounds;
         if (eligible) {
@@ -357,7 +391,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         var mask = 0u;
         for (var j = 0u; j < cp.nLaps; j++) {
             let off = cp.laps[j].xyz;
-            if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off)) && !farCovered(c, j)) {
+            if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off)) && !farCovered(c, j) && !hiddenOnAt(hiddenIndex, c, j)) {
                 mask |= 1u << j;
                 atomicAdd(&sums[j], 1u);
             }
