@@ -97,6 +97,51 @@ fn still(live: &mut Live, out: &Path, sky: &Sky, label: &str, s: &Season, phase:
     Ok(())
 }
 
+/// DUSK-SHADOWS (`--dusk`): the sun setting, from the app's opening camera at the game's
+/// 45-degree pitch: one still per `--dusk-deg` (the simulation's sun height, degrees; negative
+/// after sunset, the moon rising), at the equinox of year `--year-number`, each taken once the
+/// cached sun map has caught up. `OUT/dusk-<i>-<up|down><deg>/000000.png`, `OUT/dusk.json`.
+pub(super) fn dusk(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, cfg: &cubarium_voxel::Config) -> Result<()> {
+    let start = start.context("--dusk needs the opening camera (--start)")?;
+    ensure!(cfg.day.mode == cubarium_voxel::weather::DayMode::Cycle, "--dusk needs a cyclic day clock, not {:?}", cfg.day.mode);
+    let ys = cfg.year;
+    let light = cubarium::voxel::LightConfig::default();
+    let len = light.sun.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let s = ys.season_at(&cfg.day, ys.when_tilt(args.year_number as f64, 0.25));
+    let sky = Sky {
+        day: cfg.day,
+        day_min: s.daylight,
+        az0: cubarium_gpu::weather::noon_azimuth(light.sun),
+        noon_el: if len > 0.0 { (light.sun[1] / len).asin() } else { 0.0 },
+        tilt: light.camera_pitch_min_deg,
+    };
+    let cam = CoreCamera { pitch_deg: super::night::PITCH_DEG, ..start };
+    let mut shown = BTreeMap::new();
+    for (i, &deg) in args.dusk_deg.iter().enumerate() {
+        // The first phase past noon at which the sun stands at or under `deg`.
+        let phase = (0..=20_000)
+            .map(|k| 0.5 + 0.5 * f64::from(k) / 20_000.0)
+            .find(|&p| s.sun_at_phase(&sky.day, p).elevation.to_degrees() <= f64::from(deg))
+            .context("the sun never sinks that low")?;
+        let side = if deg < 0.0 { "down" } else { "up" };
+        let label = format!("dusk-{:02}-{side}{}", i + 1, deg.abs());
+        still(live, out, &sky, &label, &s, phase, &cam, &mut shown)?;
+        // The cached sun map rebuilds over frames after the clock jumps: take it again once
+        // it owes nothing.
+        for _ in 0..40 {
+            if !live.host.with_frozen_free_frame(|_, _, core, _| Ok(core.shadow_work_pending()))? { break; }
+            live.settled(Duration::from_millis(300), Duration::from_millis(200), Duration::from_secs(8))?;
+        }
+        still(live, out, &sky, &label, &s, phase, &cam, &mut shown)?;
+    }
+    live.host.free_edit_look(|look| {
+        look.capture_day = None;
+        look.capture_year = None;
+    });
+    std::fs::write(out.join("dusk.json"), serde_json::to_string_pretty(&json!({"stills": shown}))?)?;
+    Ok(())
+}
+
 pub(super) fn year(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, cfg: &cubarium_voxel::Config,
     clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
     let start = start.context("--year needs the opening camera (--start)")?;
