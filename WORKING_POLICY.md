@@ -87,10 +87,12 @@ is finished.
   drops it, and commit the file by itself (`tasks(<area>): what changed`). No session names, job ids or branches
   go there, and nothing in it binds.
 - **A design decision** goes into the design document for its topic (`design/README.md` is the map, and Lore
-  finds the rest; where no document covers the topic, use the plan or design document your work follows). Write
-  the decision in a few lines of plain words, at the strength Wrysk gave it: an idea stays an idea and a leaning
-  a leaning. Keep a short quote only where Wrysk's wording carries the point. Leave out who was offered which
-  option, remarks about how agents work, and one-off answers to task questions (those are working notes).
+  finds the rest). Where no document covers the topic, use the plan or design document your work follows; if
+  there is none, start a short document named for the topic. Write the decision in a few lines of plain words, at
+  the strength Wrysk gave it: an idea stays an idea and a leaning a leaning. Keep a short quote only where
+  Wrysk's wording carries the point. Leave out who was offered which option, remarks about how agents work, and
+  one-off answers to task questions (those are working notes). A decision lives with its topic: there is no
+  general log of decisions, and none is to be started.
 - **`design/direction.md` is frozen.** It is a dated log of Wrysk's direction that grew too large, and it is to be
   split into the topic documents. Read the relevant section before design or look work, since much standing
   direction is still only there. Add nothing to it.

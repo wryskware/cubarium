@@ -28,15 +28,17 @@ thing. The hard limits are the exception. Each protects something of Wrysk's, so
 
 Breaking one of these costs Wrysk something real.
 
-1. **No window on Wrysk's screen**, which they are working on. Take pictures headless; a program that must open a
-   window runs through `scripts/hidden.sh <command>`. The cubarium binary refuses a window any other way.
-2. **Keep load off the desktop.** It is Wrysk's workstation and every session lives on it; raw builds there have
-   got all the sessions killed. Every build, test, sim, capture and timing runs through the job service, labd
+1. **No window on Wrysk's screen**, which they are working on. Take pictures headless. Any program that must open
+   a window (the game, Blender, a browser, an image viewer) runs through `scripts/hidden.sh <command>` and no
+   other way; the cubarium binary refuses otherwise.
+2. **Keep load off the desktop.** It is Wrysk's workstation and every session runs on it, so an overload there
+   kills them all. Every build, test, sim, capture and timing goes through the job service, labd
    (`/build/cubarium-tools/cargo-slot.sh cargo ...`, `lab quick`, `lab submit`): no raw `cargo`, no detached
-   scripts, no stress tests (they go to eidolon), and nothing large in `/tmp`, which is RAM.
+   scripts, no stress tests (those go to eidolon), and nothing large in `/tmp`, which is RAM.
 3. **Graphics cards are shared with Wrysk's play and image work.** Ask labd for any card (`gpu = true`). Name one
-   only in a timing, and never time or experiment on the RTX 5080, their display card. Never stop another program
-   on a card. When a job will hold a card for more than a few minutes, say its total card time before submitting.
+   only for a timing or for a feature only that card has, and never time or experiment on the RTX 5080, their
+   display card. Never stop another program on a card. Card time is a cost: shorten a job that would hold a card
+   for more than a few minutes, and say its total card time before you submit it.
 4. **Spending money needs Wrysk's go each time**: an EC2 launch, a paid API, Hyper3D Rodin credits.
 5. **Wrysk's saves, settings and running app are theirs.** Never write into their save or settings folders; copy
    a save before a job loads it. Never build into `game/bin` or another run path of the main checkout while the
@@ -59,8 +61,8 @@ Breaking one of these costs Wrysk something real.
     asked for ships switched on. A change of look nobody asked for goes behind a switch left at today's look, and
     you say so. When work needs a look choice, ask with the options side by side.
 11. **Canon is Wrysk's.** Only accepted entries in `design/0_Canon/DECISIONS.md` bind; everything else in
-    `design/` is a proposal or a leaning, so keep it at that strength. Do not accept a decision, mark a document
-    decided or supersede canon without Wrysk's go for that choice.
+    `design/` is a proposal, a leaning or evidence, so keep it at that strength. Do not accept a decision, mark a
+    document decided or supersede canon without Wrysk's go for that choice.
 
 ## Working with Wrysk
 
@@ -95,7 +97,8 @@ plain lines. `design/direction.md` is frozen: add nothing to it. The rest is in 
   [WORKING_REFERENCE.md](WORKING_REFERENCE.md), the section for that thing.
 - Before design or look work: the design documents for the topic, `design/tasks/<area>.md` (what is decided,
   planned and parked there), and the relevant section of `design/direction.md`, an older log of Wrysk's direction.
-  Before you edit design material: `design/0_Canon/README.md`. For what the code does today: `README.md`.
+  Before you edit design material: `design/0_Canon/README.md`. For what the code does today: `README.md` and
+  the code itself, since a plan in `design/` does not mean the thing is built.
 - To search code: `graft skeleton <file>`, `graft grep "<literal>"`, `graft callers <symbol>`. For what was
   decided and why, or how a system is set up: Lore `bundle` in plain words, then one check of the live value.
   Treat its `NO MATCH FOR:` terms as unanswered; if Lore is down, carry on with graft and file tools.
