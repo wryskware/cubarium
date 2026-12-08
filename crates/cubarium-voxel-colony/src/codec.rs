@@ -238,16 +238,6 @@ impl ColonySave {
                     }
                 }
                 (BuildingKind::Store, None) => return Err(format!("store building {} has no store", b.id)),
-                // CISTERN: its store names it back and holds water only.
-                (BuildingKind::Cistern, Some(s)) => {
-                    let Some(store) = self.stores.get(s).filter(|st| st.building == b.id) else {
-                        return Err(format!("cistern {} names store {s}, which does not name it back", b.id));
-                    };
-                    if store.lots.iter().any(|h| h.stock.key() != crate::stock::LotKey::Water) {
-                        return Err(format!("cistern {} holds something other than water", b.id));
-                    }
-                }
-                (BuildingKind::Cistern, None) => return Err(format!("cistern {} has no store", b.id)),
                 (_, Some(s)) => return Err(format!("building {} is not a store building but names store {s}", b.id)),
                 (_, None) => {}
             }
@@ -336,7 +326,7 @@ impl ColonySave {
             if self.buildings.get(s.building).is_none_or(|b| b.store != Some(s.id)) {
                 return Err(format!("store {} is in building {}, which does not name it", s.id, s.building));
             }
-            if !qty_ok(s.capacity) || !qty_ok(s.capacity_cells) || !qty_ok(s.capacity_m3) || !place_ok(&s.at) {
+            if !qty_ok(s.capacity) || !qty_ok(s.capacity_cells) || !place_ok(&s.at) {
                 return Err(format!("store {} holds {} at {:?}", s.id, s.capacity, s.at));
             }
             if s.lots.windows(2).any(|w| w[0].stock.key() >= w[1].stock.key()) {
@@ -466,7 +456,7 @@ impl ColonySave {
         // The books.
         let l = &self.ledger;
         let finite = [l.granted_in, l.landed_in, l.from_flora, l.from_fauna, l.to_flora, l.eaten_out, l.burned_out].iter().all(|t| t.organic.is_finite() && t.mineral.is_finite() && t.energy.is_finite())
-            && [l.water_granted_in_m3, l.water_from_world_m3, l.water_to_world_m3].iter().all(|w| w.is_finite());
+            && [l.water_granted_in_m3, l.water_from_world_m3, l.water_to_world_m3, l.water_drunk_m3].iter().all(|w| w.is_finite());
         if !finite {
             return Err("its ledger is not finite".into());
         }

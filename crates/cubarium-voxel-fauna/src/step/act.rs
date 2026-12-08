@@ -1090,6 +1090,8 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
         let pc = &o.config.predation;
         let a = &o.me;
         let mut slow = (1.0 - pc.wound_slow * a.wound).clamp(0.0, 1.0);
+        // CISTERN-2: a colonist long without water is slower (`crate::thirst`).
+        slow *= crate::thirst::speed_factor(&o.config, a);
         if a.strike.is_some_and(|s| s.phase == StrikePhase::Recovery) {
             slow *= pc.recovery_speed;
         }

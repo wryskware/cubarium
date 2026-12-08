@@ -415,7 +415,9 @@ impl ColonyParam<'_, '_> {
             // LATRINE: a colonist whose need to go is due takes the job.
             || seats.iter().any(|s| jobs::relieve::due(&s.urge))
             // CISTERN: a built cistern with room wants water fetched.
-            || (jobs::JobKind::Fetch.ready() && jobs::fetch::wanted(&config.settlement, &self.state));
+            || (jobs::JobKind::Fetch.ready() && jobs::fetch::wanted(&world.view(), &config.settlement, &self.state))
+            // CISTERN-2: a colonist thirsty enough to drink looks for water.
+            || seats.iter().any(|s| s.job.kind == jobs::JobKind::Idle && jobs::drink::thirsty_body(&config, &s.body));
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());

@@ -59,8 +59,6 @@ pub struct SettlementConfig {
     pub store_organic: f64,
     /// A store's capacity for stone and spoil, cells (today's 40 items of 8 cells: unchanged).
     pub store_cells: f64,
-    /// A store's capacity for water, m³ (today's 40 items of 0.01 m³: unchanged).
-    pub store_m3: f64,
     /// **The trip's margin** (FOOD-STAPLE, budget §5): a trip for food or wood is worth the walk
     /// while `yield × take ≥ trip_margin × (maintenance + motor) × body × (walk / cruise + work)`,
     /// in the colonist's own physiology. Dimensionless. 2: the trip pays its own upkeep and as
@@ -108,13 +106,17 @@ pub struct SettlementConfig {
     pub latrine: LatrineKnobs,
     /// CISTERN: the stone water tank and the colonists' fetching of water to it ([`CisternKnobs`]).
     pub cistern: CisternKnobs,
+    /// CISTERN-2: a colonist's thirst, when it drinks, weakens and dies of it ([`ThirstKnobs`]).
+    pub thirst: ThirstKnobs,
 }
 
 /// **The cistern** (CISTERN; Wrysk, 2026-12-07: the water store is "its own thing. a big
 /// cistern", filled first by colonists hauling water, "A, stone is fine": an open-topped stone
-/// tank, its water level the visual fill). A cistern is a ring of dressed-stone wall cells round
-/// an open interior on the ground; the water it holds is colony stock (`Stock::Water`), at most
-/// its interior's volume. Placeholders, untuned.
+/// tank, its water level the visual fill). A cistern is a stone floor laid on the ground and a
+/// ring of dressed-stone wall cells round an open interior; CISTERN-2 (Wrysk, 2026-12-07: "real
+/// water in the tank yeah"): the water it holds is the world's own free water in those inside
+/// cells, held by the stone (rain falls in, the sun lifts it off, the water renderer draws it),
+/// at most the interior's volume. Placeholders, untuned.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CisternKnobs {
@@ -122,11 +124,13 @@ pub struct CisternKnobs {
     pub inner_x: u32,
     /// **The tank's inside along z, cells** (at least one). 2.
     pub inner_z: u32,
-    /// **Its walls' height above the floor face, cells**: the depth of water it holds (at least
-    /// one). 4 (0.5 m at the 0.125 m voxel: waist high on a 1 m colonist, a rim it pours over).
-    /// The capacity is the interior's volume, `inner_x × inner_z × depth` cells (0.03125 m³
-    /// with these defaults: room for a six-day dry season's drinking for three colonists at
-    /// [`CisternKnobs::drink_m3_per_day`], 0.0207 m³).
+    /// **The depth of water it holds, cells** (at least one): its walls rise this many courses
+    /// above its stone floor (the floor is the first course on the ground, so the walls stand
+    /// `depth + 1` courses above the floor face). 4 (0.5 m of water at the 0.125 m voxel, a
+    /// 0.625 m rim: chest high on a 1 m colonist, which reaches 1.2 m and pours over it). The
+    /// capacity is the interior's volume, `inner_x × inner_z × depth` cells (0.03125 m³ with
+    /// these defaults: room for a six-day dry season's drinking for three colonists at
+    /// [`ThirstKnobs::drink_m3_per_day`], 0.031 m³, before evaporation).
     pub depth: u32,
     /// **Water one trip carries without a water carrier, m³**. 0.0005 (half a litre: a bottle
     /// from the ship's kit, well under a carrier's share of its body,
@@ -135,16 +139,76 @@ pub struct CisternKnobs {
     pub load_m3: f64,
     /// Game seconds filling the vessel takes at the water's edge. 4.
     pub fill_s: f64,
-    /// **What one colonist drinks in a world day, m³** (the goal's arithmetic: half the dry
-    /// season's needs). 0.00115 (1.15 l: the Holliday-Segar maintenance rule, 100 ml/kg for
-    /// the first 10 kg and 50 ml/kg after, for the ~13 kg colonist). No rule makes a colonist
-    /// drink yet: the body has no thirst.
+}
+
+/// **Thirst** (CISTERN-2; Wrysk, 2026-12-07: "build thirst for colonists"). A colonist's body runs
+/// short of water at a plain rate, [`ThirstKnobs::drink_m3_per_day`] a world day (the body model
+/// has no stored work rate and no body heat to scale it by); the shortfall is its thirst,
+/// `fauna::Animal::thirst_m3`, read here in **days of need** (shortfall ÷ the day's need, which is
+/// also world days gone without water). Past [`ThirstKnobs::drink_days`] it goes to drink at the
+/// nearest reachable water (a lake, a stream, a cistern), drinking its shortfall; past
+/// [`ThirstKnobs::weak_days`] it weakens (slower, rising to [`ThirstKnobs::weak_slow`] at the
+/// lethal point); at [`ThirstKnobs::lethal_days`] it dies of thirst (`Departure::Desiccation`).
+///
+/// **Spans are scaled as hunger's are**: the body's clock runs `k_metab_over_day` = 1.5 Earth days
+/// of metabolism a world day (`world.ecology`, the 180× metabolic clock over the 120× day), so a
+/// real span of `d` Earth days is `d / 1.5` world days. People last about three days without
+/// water (weeks without food: the colonist's own fuel and reserve alone last about a week of
+/// world days at its upkeep). Placeholders, untuned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThirstKnobs {
+    /// The switch: off, no body grows thirsty (the arm the check compares against). Not a
+    /// number, so no registry row.
+    pub on: bool,
+    /// **What one colonist drinks in a world day, m³**: its thirst's rate, and the dry-season
+    /// goal's arithmetic (`cubarium_voxel_colony::water_need_m3_per_day`). 0.001725: the
+    /// Holliday-Segar maintenance rule (100 ml/kg for the first 10 kg, 50 ml/kg after) gives the
+    /// ~13 kg colonist 1.15 l an Earth day, × 1.5 Earth days of metabolism a world day (the
+    /// scaling its food upkeep gets, `derive::daily_awake_need`).
     pub drink_m3_per_day: f64,
+    /// **It goes to drink at this many days of need short.** 0.13 (≈ 0.2 Earth day, about five
+    /// hours: a person drinks several times a day, at the first thirst, ~1 % of body water).
+    pub drink_days: f64,
+    /// **It weakens from this many days without water.** 0.67 (one Earth day: by then a body has
+    /// lost several per cent of its water, and strength and endurance fall).
+    pub weak_days: f64,
+    /// **It dies of thirst at this many days without water.** 2.0 (three Earth days, the common
+    /// span a person lasts without water at rest).
+    pub lethal_days: f64,
+    /// **How much thirst slows it at the lethal point**: its speed is × `1 − weak_slow × s`, `s`
+    /// rising from 0 at `weak_days` to 1 at `lethal_days`. 0.5 (a wound's `wound_slow`: badly
+    /// weakened, still on its feet).
+    pub weak_slow: f64,
+}
+
+impl Default for ThirstKnobs {
+    fn default() -> ThirstKnobs {
+        ThirstKnobs { on: true, drink_m3_per_day: 0.001725, drink_days: 0.13, weak_days: 0.67, lethal_days: 2.0, weak_slow: 0.5 }
+    }
+}
+
+impl ThirstKnobs {
+    /// A body's thirst in days of need: `thirst_m3` over a day's need (0 with no need).
+    pub fn days(&self, thirst_m3: f64) -> f64 {
+        if self.drink_m3_per_day > 0.0 { thirst_m3.max(0.0) / self.drink_m3_per_day } else { 0.0 }
+    }
+
+    /// **The thirst's slowing**: the share of its speed a body `days` of need short keeps,
+    /// `1 − weak_slow × s` with `s` from 0 at `weak_days` to 1 at `lethal_days`; 1 when off.
+    pub fn speed_factor(&self, days: f64) -> f64 {
+        if !self.on || !(days > self.weak_days) {
+            return 1.0;
+        }
+        let span = (self.lethal_days - self.weak_days).max(1e-9);
+        let s = ((days - self.weak_days) / span).clamp(0.0, 1.0);
+        (1.0 - self.weak_slow * s).clamp(0.0, 1.0)
+    }
 }
 
 impl Default for CisternKnobs {
     fn default() -> CisternKnobs {
-        CisternKnobs { inner_x: 2, inner_z: 2, depth: 4, load_m3: 0.0005, fill_s: 4.0, drink_m3_per_day: 0.00115 }
+        CisternKnobs { inner_x: 2, inner_z: 2, depth: 4, load_m3: 0.0005, fill_s: 4.0 }
     }
 }
 
@@ -452,7 +516,6 @@ impl Default for SettlementConfig {
             // ~100 colonist-days of meat).
             store_organic: 210.0,
             store_cells: 320.0,
-            store_m3: 0.4,
             trip_margin: 2.0,
             // A walker covers several steps a second; twenty seconds without four is a loop.
             travel_progress_s: 20.0,
@@ -471,6 +534,7 @@ impl Default for SettlementConfig {
             pile: PileKnobs::default(),
             latrine: LatrineKnobs::default(),
             cistern: CisternKnobs::default(),
+            thirst: ThirstKnobs::default(),
         }
     }
 }

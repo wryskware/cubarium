@@ -312,11 +312,12 @@ fn a_job_bouncing_between_work_and_travel_is_dropped() {
 
 // ---------------------------------------------------------------- drops and what the hands hold
 
-/// The parcels a drop must keep: bio with organic, mineral and energy; water; stone cells.
+/// The parcels a drop must keep: bio with organic, mineral and energy; stone cells. (CISTERN-2,
+/// Wrysk 2026-12-07, "store is its own thing": a store takes no water, so water in hand never
+/// goes home to one; it goes to a cistern or is poured out, `colony_cistern`'s cases.)
 fn parcels() -> Vec<Stock> {
     vec![
         Stock::bio(BioFood::Wood, Taken { organic: 1.25, mineral: 0.375, energy: 2.5 }),
-        Stock::Water { m3: 0.002 },
         Stock::cells(Material::Rock, 2),
     ]
 }

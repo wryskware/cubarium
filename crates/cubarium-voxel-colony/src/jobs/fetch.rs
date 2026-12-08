@@ -1,13 +1,17 @@
 //! **Fetch water to a cistern** (CISTERN; Wrysk, 2026-12-07: the demo's first water build is
 //! "the cistern filled by hauling"). A colonist walks to the water's edge, fills its vessel from
-//! the world's water, carries it to a cistern with room and pours it in.
+//! the world's water, carries it to a cistern with room and pours it in. CISTERN-2 ("real water
+//! in the tank yeah"): the pour puts the water back into the world, inside the tank's stone walls
+//! ([`commit_pour`]); the cistern's water is world water ([`crate::cisterns`]).
 //!
 //! **When it runs.** Like a haul it is no order: the assignment pass offers it to an idle colonist
-//! with empty hands while a built cistern has room for one load (room reserved by other fetches
-//! counted, so a full cistern stops them), as one more candidate ranked nearest first by route
-//! steps with the hauls and the orders ([`candidate`]). Its goal is the nearest face on the
-//! colonist's search field from which a cell of free water holding a full load is within reach
-//! (the four columns beside the face, level with its feet or one or two cells below them).
+//! with empty hands while a built cistern has room for one load (its inside's volume less the
+//! water standing in it and the water other colonists are bringing, [`cistern_room`]; so a full
+//! cistern stops them), as one more candidate ranked nearest first by route steps with the hauls
+//! and the orders ([`candidate`]). Its goal is the nearest face on the colonist's search field
+//! from which a cell of free water holding a full load is within reach (the four columns beside
+//! the face, level with its feet or one or two cells below them), never a cell inside a cistern
+//! ([`water_by`]).
 //!
 //! **What it carries.** [`load_m3`]: `cistern.load_m3`, a bottle from the ship's kit until the
 //! workbench's water carrier exists (a later package raises or gates it there).
@@ -19,15 +23,19 @@
 //!    `user_in`) and comes into its hands, booked the colony's `water_from_world_m3`
 //!    ([`commit_draw`]). Mass is conserved: the world's loss is the colony's gain.
 //! 3. **`Await`** the draw; committed, **`Deliver`** to the cistern; refused, done.
-//! 4. Within reach of the cistern's pouring spot, a `StoreIn` ([`Await`](Phase::Await) on it,
-//!    [`POURING`]); done either way. Water left in its hands (a refused pour, a dropped job)
-//!    goes home as any load does: the assignment pass's hands-go-home haul.
+//! 4. Within reach of the cistern's pouring spot, a [`Request::Pour`] ([`Await`](Phase::Await) on
+//!    it, [`POURING`]): the water goes back into the world inside the tank (`AddWater`, lowest
+//!    cells first), booked `water_to_world_m3`; done either way.
+//!
+//! **Water left in hand** (a refused pour, a dropped job) goes home through the assignment pass
+//! ([`home`]): to the nearest cistern with room for it, or, with none, poured out on the ground
+//! where the colonist stands. A store takes no water (CISTERN-2).
 
 use cubarium_voxel_fauna::{Actions, Animal, SettlementConfig, TICK_HZ};
 use cubarium_voxel_flora::Site;
 
 use crate::ColonyState;
-use crate::assign::{Reservation, Target, store_room};
+use crate::assign::{Reservation, Target};
 use crate::boundary::{Ctx, Frozen, Out, Seat};
 use crate::commit::CommitCx;
 use crate::jobs::dig::{Stand, cell_point, stand_for, stand_goal};
@@ -35,6 +43,7 @@ use crate::jobs::{Dest, Job, JobKind, Phase, Spot};
 use crate::ops::{Amounts, Op, Outcome, Reject, Request};
 use crate::route::{Goal, RouteCache, Travel};
 use crate::stock::{Cell, Held, LotKey, Measure, Stock};
+use crate::{Building, BuildingKind};
 
 /// Whether this job plans and commits.
 pub const READY: bool = true;
@@ -48,32 +57,49 @@ pub fn load_m3(k: &SettlementConfig) -> f64 {
     k.cistern.load_m3.max(0.0)
 }
 
-/// The built cisterns' stores with room for `load` m³ for colonist `by` (room others reserved
-/// counted), as `(store, pouring spot)`.
-pub(crate) fn cisterns_with_room(state: &ColonyState, by: Option<u64>, load: f64) -> Vec<(u64, [f64; 3])> {
+/// **Cistern `b`'s room for colonist `by`, m³** (CISTERN-2): its inside's volume less the
+/// world's water standing in it and the water others are bringing ([`Reservation::cistern`]);
+/// none while its walls are unbuilt.
+pub(crate) fn cistern_room(world: &cubarium_voxel::VoxelView<'_>, state: &ColonyState, k: &SettlementConfig, b: &Building, by: Option<u64>) -> f64 {
+    if b.kind != BuildingKind::Cistern || !b.complete {
+        return 0.0;
+    }
+    let inside = crate::blueprints::cistern_inside(k, b.origin, world.config);
+    crate::blueprints::cistern_capacity_m3(k, world.config.voxel_m) - crate::blueprints::water_m3(world, &inside) - state.reservations.inbound_cistern(b.id, by)
+}
+
+/// The built cisterns with room for `load` m³ for colonist `by` (room others reserved counted),
+/// as `(building, pouring spot)`.
+pub(crate) fn cisterns_with_room(f: &Ctx<'_>, state: &ColonyState, by: Option<u64>, load: f64) -> Vec<(u64, [f64; 3])> {
     state
         .buildings
         .0
         .iter()
-        .filter(|b| b.kind == crate::BuildingKind::Cistern && b.complete)
-        .filter_map(|b| b.store)
-        .filter(|&s| store_room(state, s, by, Measure::M3) + 1e-12 >= load)
-        .filter_map(|s| state.stores.get(s).map(|st| (s, st.at)))
+        .filter(|b| cistern_room(&f.world, state, f.knobs, b, by) + 1e-12 >= load)
+        .map(|b| (b.id, crate::blueprints::cistern_at(f.config, b.origin, f.voxel_m)))
         .collect()
 }
 
 /// Whether any fetch is wanted: a built cistern with room for one load.
-pub(crate) fn wanted(k: &SettlementConfig, state: &ColonyState) -> bool {
+pub(crate) fn wanted(world: &cubarium_voxel::VoxelView<'_>, k: &SettlementConfig, state: &ColonyState) -> bool {
     let load = load_m3(k);
-    load > 0.0 && !cisterns_with_room(state, None, load).is_empty()
+    load > 0.0 && state.buildings.0.iter().any(|b| cistern_room(world, state, k, b, None) + 1e-12 >= load)
 }
 
-/// **The water cell face `face` draws from**: a cell of free water holding at least `want` m³ in
-/// one of the four columns beside it, level with its standing cell or one or two cells below it
-/// (a bank), the first in that order; none: no water there.
-fn water_by(f: &Ctx<'_>, face: Site, want: f64) -> Option<Cell> {
+/// **The cells inside every cistern** (CISTERN-2): the tank's own water, never a source for a
+/// fetch (it would carry it in a circle) and reached from the pouring spot, not from a bank.
+pub(crate) fn tank_cells(world: &cubarium_voxel::VoxelView<'_>, state: &ColonyState, k: &SettlementConfig) -> rustc_hash::FxHashSet<Cell> {
+    state.buildings.0.iter().filter(|b| b.kind == BuildingKind::Cistern).flat_map(|b| crate::blueprints::cistern_inside(k, b.origin, world.config)).collect()
+}
+
+/// **The water cell face `face` draws from**: a cell of free water holding at least `want` m³
+/// (free water is a share of the cell: × its volume) in one of the four columns beside it,
+/// level with its standing cell or one or two cells below it (a bank), the first in that order,
+/// never one of `skip` (a cistern's inside); none: no water there.
+pub(crate) fn water_by(f: &Ctx<'_>, face: Site, want: f64, skip: &rustc_hash::FxHashSet<Cell>) -> Option<Cell> {
     let wc = f.world.config;
     let topo = wc.wrap();
+    let vol = wc.voxel_m.powi(3);
     for dy in [1i64, 0, -1] {
         let y = i64::from(face.y) + dy;
         if y < 0 || y >= i64::from(wc.height) {
@@ -82,12 +108,40 @@ fn water_by(f: &Ctx<'_>, face: Site, want: f64) -> Option<Cell> {
         for (dx, dz) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
             let Some(z) = topo.z(i64::from(face.z) + dz) else { continue };
             let x = (i64::from(face.x) + dx).rem_euclid(i64::from(wc.width)) as u32;
-            if f.world.free_at(i64::from(x), y as u32, z) + 1e-12 >= want {
-                return Some([x, y as u32, z]);
+            let cell = [x, y as u32, z];
+            if f.world.free_at(i64::from(x), y as u32, z) * vol + 1e-12 >= want && !skip.contains(&cell) {
+                return Some(cell);
             }
         }
     }
     None
+}
+
+/// **The nearest water on search field `field`** for colonist `by` of lineage `founder`: the face
+/// fewest route steps away (ties by node key) beside a cell holding `want` m³ ([`water_by`]), not
+/// inside a cistern, and (with `unclaimed`) not claimed by another colonist; `(steps, face,
+/// cell)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn nearest_water(f: &Ctx<'_>, state: &ColonyState, routes: &RouteCache, field: &rustc_hash::FxHashMap<usize, u32>, founder: cubarium_voxel_fauna::Founder, by: u64, want: f64, unclaimed: bool) -> Option<(u32, Site, Cell)> {
+    let epoch = routes.epoch(founder)?;
+    let g = &epoch.graph;
+    let skip = tank_cells(&f.world, state, f.knobs);
+    let mut best: Option<(u32, u64, Site, Cell)> = None;
+    for (&node, &steps) in field {
+        if best.is_some_and(|(s, ..)| steps > s) {
+            continue;
+        }
+        let face = g.faces[node];
+        let Some(cell) = water_by(f, face, want, &skip) else { continue };
+        if unclaimed && state.claims.holder(Target::Site(cell)).is_some_and(|h| h != by) {
+            continue;
+        }
+        let key = g.node_key(node);
+        if best.is_none_or(|(s, k, ..)| (steps, key) < (s, k)) {
+            best = Some((steps, key, face, cell));
+        }
+    }
+    best.map(|(s, _, face, cell)| (s, face, cell))
 }
 
 /// **The fetch on offer to `seat`** (module note): its job, goal, reservation and claim. None with
@@ -100,40 +154,44 @@ pub(crate) fn candidate(f: &Ctx<'_>, state: &ColonyState, routes: &RouteCache, f
     if !(load > 0.0) {
         return None;
     }
-    let cisterns = cisterns_with_room(state, Some(seat.id), load);
+    let cisterns = cisterns_with_room(f, state, Some(seat.id), load);
     if cisterns.is_empty() {
         return None;
     }
-    let epoch = routes.epoch(seat.body.founder?)?;
-    let g = &epoch.graph;
-    let mut best: Option<(u32, u64, Site, Cell)> = None;
-    for (&node, &steps) in field {
-        if best.is_some_and(|(s, ..)| steps > s) {
-            continue;
-        }
-        let face = g.faces[node];
-        let Some(cell) = water_by(f, face, load) else { continue };
-        if state.claims.holder(Target::Site(cell)).is_some_and(|h| h != seat.id) {
-            continue;
-        }
-        let key = g.node_key(node);
-        if best.is_none_or(|(s, k, ..)| (steps, key) < (s, k)) {
-            best = Some((steps, key, face, cell));
-        }
-    }
-    let (_, _, face, cell) = best?;
-    // The cistern nearest the water, straight (wrapped); ties by store id.
+    let (_, face, cell) = nearest_water(f, state, routes, field, seat.body.founder?, seat.id, load, true)?;
+    // The cistern nearest the water, straight (wrapped); ties by building id.
     let p = cell_point(cell, f.voxel_m);
-    let (store, _) = cisterns
+    let (cistern, _) = cisterns
         .into_iter()
-        .map(|(s, at)| {
+        .map(|(b, at)| {
             let (dx, dz) = crate::route::wrapped(p[0], p[2], at[0], at[2], f.wrap);
-            (s, dx.hypot(dz))
+            (b, dx.hypot(dz))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))?;
-    let job = Job { kind: JobKind::Fetch, phase: Phase::Travel, target: Some(Target::Site(cell)), dest: Some(Dest::Store(store)), ..Job::default() };
-    let reservation = Reservation { qty: load, store: Some(store), room: load, measure: Measure::M3 };
+    let job = Job { kind: JobKind::Fetch, phase: Phase::Travel, target: Some(Target::Site(cell)), dest: Some(Dest::Cistern(cistern)), ..Job::default() };
+    let reservation = Reservation { qty: load, store: None, room: load, measure: Measure::M3, cistern: Some(cistern) };
     Some((job, stand_goal(face, f.voxel_m, f.knobs.reach_m), reservation, Target::Site(cell)))
+}
+
+/// **Water in hand goes home** (CISTERN-2; the assignment pass's hands-go-home for water): the
+/// colonist `by`'s claims and reservation released, then a fetch at `Deliver` to the nearest
+/// cistern (straight, wrapped, from `at`; ties by id) with room for its `m3`, that room reserved;
+/// with none, a fetch with no destination, which pours it out on the ground where it stands. Its
+/// generation and start are the caller's.
+pub(crate) fn home(f: &Ctx<'_>, state: &mut ColonyState, by: u64, at: [f64; 3], m3: f64) -> Job {
+    crate::release(state, by);
+    let pick = cisterns_with_room(f, state, Some(by), m3)
+        .into_iter()
+        .map(|(b, spot)| {
+            let (dx, dz) = crate::route::wrapped(at[0], at[2], spot[0], spot[2], f.wrap);
+            (b, dx.hypot(dz))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    let dest = pick.map(|(b, _)| b);
+    if let Some(b) = dest {
+        state.reservations.0.insert(by, Reservation { qty: m3, store: None, room: m3, measure: Measure::M3, cistern: Some(b) });
+    }
+    Job { kind: JobKind::Fetch, phase: Phase::Deliver, dest: dest.map(Dest::Cistern), ..Job::default() }
 }
 
 /// **A job's end, its water still in hand** (CISTERN): its claims released, and for a fetch
@@ -237,12 +295,20 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
             }
         }
         Phase::Deliver => {
-            if me.carry.load.is_none() {
+            if !me.carry.load.as_ref().is_some_and(|h| h.stock.key() == LotKey::Water) {
                 out.push(Out::Done);
                 return;
             }
-            let Some(dest @ Dest::Store(store)) = job.dest else {
-                out.push(Out::Done);
+            let pour = |cistern: Option<u64>, out: &mut Vec<Out>| {
+                out.push(Out::Hold(Actions::REST));
+                let mut next = job.at(Phase::Await, f.tick);
+                next.count = POURING;
+                out.push(Out::Job(next));
+                out.push(Out::Request(Request::Pour { cistern }));
+            };
+            // Nowhere to take it: poured out where it stands.
+            let Some(dest @ Dest::Cistern(cistern)) = job.dest else {
+                pour(None, out);
                 return;
             };
             let Some(goal) = super::haul::dest_goal(f, dest) else {
@@ -250,13 +316,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                 return;
             };
             match super::arrive(f, body, &goal, reach, Spot::Point(goal.at)) {
-                Travel::Arrived => {
-                    out.push(Out::Hold(Actions::REST));
-                    let mut next = job.at(Phase::Await, f.tick);
-                    next.count = POURING;
-                    out.push(Out::Job(next));
-                    out.push(Out::Request(Request::StoreIn { store }));
-                }
+                Travel::Arrived => pour(Some(cistern), out),
                 Travel::Go(a) => out.push(Out::Hold(a)),
                 Travel::Blocked(why) => blocked(why, out),
             }
@@ -294,4 +354,65 @@ pub(crate) fn commit_draw(cx: &mut CommitCx<'_>, op: &mut Op, cell: Cell, want: 
     let id = cx.new_id();
     let owner = cx.give_back(Some(by), Held { id, stock: Stock::Water { m3: got } }, op.at);
     Outcome::Committed(Amounts { m3: got, stock: Some(owner.id()), ..Amounts::default() })
+}
+
+/// **The pour** ([`Request::Pour`]; CISTERN-2): the water in colonist's hands back into the
+/// world. Into cistern `cistern` (built, the colonist within reach of its pouring spot): its
+/// inside's cells lowest first, each an `AddWater` of what is left to pour (the cell takes what it
+/// has room for), at most the cistern's room ([`crate::blueprints::cistern_capacity_m3`] less the
+/// water standing in it); with `None`, onto the ground, into the cell its feet are in. The world
+/// books each `AddWater` as `user_in`, the colony as `water_to_world_m3`; what did not go in stays
+/// in hand. Refused with no water in hand, out of reach, or when nothing went in.
+pub(crate) fn commit_pour(cx: &mut CommitCx<'_>, op: &mut Op, cistern: Option<u64>) -> Outcome {
+    let Some(by) = op.colonist else { return Outcome::Rejected(Reject::ClaimantGone) };
+    let Some(have) = cx.carries.get(&by).and_then(|c| c.load.as_ref()).filter(|h| h.stock.key() == LotKey::Water).map(|h| h.stock.m3()) else {
+        return Outcome::Rejected(Reject::WrongStock);
+    };
+    let wc = cx.world.config().clone();
+    let v = wc.voxel_m;
+    let k = cx.config.settlement;
+    let mut poured = 0.0;
+    match cistern {
+        Some(b) => {
+            let Some(origin) = cx.state.buildings.get(b).filter(|b| b.kind == BuildingKind::Cistern && b.complete).map(|b| b.origin) else {
+                return Outcome::Rejected(Reject::TargetGone);
+            };
+            if !cx.in_reach(Some(by), crate::blueprints::cistern_at(cx.config, origin, v)) {
+                return Outcome::Rejected(Reject::OutOfReach);
+            }
+            let inside = crate::blueprints::cistern_inside(&k, origin, &wc);
+            let held = crate::blueprints::water_m3(&cx.world.view(), &inside);
+            let mut left = have.min((crate::blueprints::cistern_capacity_m3(&k, v) - held).max(0.0));
+            for c in inside {
+                if !(left > 0.0) {
+                    break;
+                }
+                let got = cx.world.apply(cubarium_voxel::Command::AddWater { x: i64::from(c[0]), y: c[1], z: c[2], volume_m3: left });
+                left -= got;
+                poured += got;
+            }
+        }
+        None => {
+            let Some(p) = cx.bodies.at(by) else { return Outcome::Rejected(Reject::ClaimantGone) };
+            let (x, y, z) = ((p[0] / v).floor(), (p[1] / v + 1e-9).floor(), (p[2] / v).floor());
+            if ![x, y, z].iter().all(|c| c.is_finite() && *c >= 0.0) || y >= f64::from(wc.height) || z >= f64::from(wc.depth) {
+                return Outcome::Rejected(Reject::OutOfRange);
+            }
+            poured = cx.world.apply(cubarium_voxel::Command::AddWater { x: x as i64, y: y as u32, z: z as u32, volume_m3: have });
+        }
+    }
+    if !(poured > 0.0) {
+        return Outcome::Rejected(Reject::NoRoom);
+    }
+    cx.state.ledger.water_to_world_m3 += poured;
+    let carry = cx.carries.get_mut(&by).expect("checked above");
+    let rest = have - poured;
+    if rest > 1e-15 {
+        if let Some(h) = carry.load.as_mut() {
+            h.stock = Stock::Water { m3: rest };
+        }
+    } else {
+        carry.load = None;
+    }
+    Outcome::Committed(Amounts { m3: poured, ..Amounts::default() })
 }

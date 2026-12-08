@@ -29,6 +29,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::stock::{Cell, Held, LotKey, StockId};
 
+/// **CISTERN-2: where a colonist drinks**: a world cell of free water (a lake's or a stream's
+/// edge), or a cistern's inside (its highest water first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterAt {
+    Cell(Cell),
+    Cistern(u64),
+}
+
 /// An op's identity ([`crate::ColonyIds`]).
 pub type OpId = u64;
 
@@ -70,6 +79,15 @@ pub enum Request {
     /// carry (`crate::jobs::fetch`): what the cell held, at most `want`, leaves the world's water
     /// and is booked the colony's `water_from_world_m3`.
     Draw { cell: Cell, want: f64 },
+    /// CISTERN-2: the water in the carry poured back into the world (`crate::jobs::fetch`): into
+    /// cistern `cistern`'s inside, lowest cells first, at most its room (the colonist in reach of
+    /// its pouring spot); with `None`, onto the ground where the colonist stands (nowhere to take
+    /// it). Booked the colony's `water_to_world_m3`; what does not go in stays in hand.
+    Pour { cistern: Option<u64> },
+    /// CISTERN-2: the colonist drinks (`crate::jobs::drink`) at most its thirst from `from`: the
+    /// world's free water leaves the world and its thirst falls by as much; the body passes the
+    /// water on to the air.
+    Drink { from: WaterAt },
     /// The carry handed back to the plants at `site` (spoil's parcels, ash; J-DIG-BUILD,
     /// J-CRAFT) through `deposit_recycled`.
     Return { site: Site },
@@ -115,6 +133,8 @@ impl Request {
             Request::Relieve { .. } => "relieve",
             Request::Cell { .. } => "cell",
             Request::Draw { .. } => "draw",
+            Request::Pour { .. } => "pour",
+            Request::Drink { .. } => "drink",
         }
     }
 }

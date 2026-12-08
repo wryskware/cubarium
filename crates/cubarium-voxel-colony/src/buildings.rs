@@ -35,9 +35,11 @@ pub enum BuildingKind {
     /// LATRINE: a latrine (`crate::jobs::relieve`): a colonist that needs to go stands on its
     /// origin face, and its waste goes into the soil at that face (its pit).
     Latrine,
-    /// CISTERN: an open-topped stone tank (`crate::blueprints`): a ring of stone wall cells round
-    /// an open interior, its store holding only water, at most the interior's volume. Colonists
-    /// fill it by fetching water ([`crate::jobs::fetch`]).
+    /// CISTERN: an open-topped stone tank (`crate::blueprints`): a stone floor and a ring of stone
+    /// wall cells round an open interior. CISTERN-2: it has no store; its water is the world's
+    /// free water inside its walls ([`crate::cisterns`]), at most the interior's volume. Colonists
+    /// fill it by fetching water ([`crate::jobs::fetch`]) and drink from it
+    /// ([`crate::jobs::drink`]).
     Cistern,
 }
 
@@ -113,7 +115,7 @@ pub struct Building {
     pub cells: Vec<SiteCell>,
     /// Every cell built (or none to build).
     pub complete: bool,
-    /// Its store, for a store building (and a cistern's water, CISTERN).
+    /// Its store, for a store building.
     pub store: Option<u64>,
 }
 
@@ -168,7 +170,10 @@ impl Buildings {
 }
 
 /// **A store**: lots by key, a capacity in each stock's own unit (FOOD-STAPLE: organic units,
-/// cells, m³; [`crate::stock::Measure`]), room reserved for inbound hauls.
+/// cells; [`crate::stock::Measure`]), room reserved for inbound hauls. CISTERN-2 (Wrysk,
+/// 2026-12-07: "store is its own thing. a big cistern"): a store holds no water (its m³ room is
+/// gone; water goes into a cistern, which is world water in a stone tank). A save's old
+/// `capacity_m3` is ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Store {
     pub id: u64,
@@ -181,8 +186,6 @@ pub struct Store {
     pub capacity: f64,
     /// Its capacity for stone and spoil, cells.
     pub capacity_cells: f64,
-    /// Its capacity for water, m³.
-    pub capacity_m3: f64,
     /// Its lots, one per key, in key order.
     pub lots: Vec<Held>,
 }
@@ -203,7 +206,8 @@ impl Store {
         match m {
             crate::stock::Measure::Organic => self.capacity,
             crate::stock::Measure::Cells => self.capacity_cells,
-            crate::stock::Measure::M3 => self.capacity_m3,
+            // CISTERN-2: no store takes water.
+            crate::stock::Measure::M3 => 0.0,
         }
     }
 

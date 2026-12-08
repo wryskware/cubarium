@@ -956,6 +956,7 @@ mod tests {
             n_pool: 0.0,
             bowel: cubarium_voxel_flora::Taken::default(),
             bowel_since: 0,
+            thirst_m3: 0.0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,

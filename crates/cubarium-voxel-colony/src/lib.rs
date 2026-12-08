@@ -66,7 +66,7 @@ pub mod wear;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Component, Resource};
-use cubarium_voxel::Material;
+use cubarium_voxel::{Material, VoxelView};
 use cubarium_voxel_fauna::ecs::IdIndex;
 use cubarium_voxel_fauna::{Fauna, TICK_HZ};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designation
 pub use jobs::{ARRIVE_VOXELS, Dest, Job, JobKind, Phase};
 pub use ledger::{ColonyLedger, Holdings};
 pub use marks::ColonyMarks;
-pub use ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject, Request};
+pub use ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject, Request, WaterAt};
 pub use route::{RouteCache, RouteCounters};
 pub use stations::{Kit, Practice, Station, StationKind, Stations, Trade};
 pub use stock::{BioFood, Cell, Held, Item, Lot, LotKey, Owner, Stock, StockId};
@@ -571,7 +571,7 @@ pub(crate) fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
 
 fn canonical_request(request: &mut Request, width: u32) {
     match request {
-        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } | Request::Draw { cell, .. } => cell[0] %= width.max(1),
+        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } | Request::Draw { cell, .. } | Request::Drink { from: ops::WaterAt::Cell(cell) } => cell[0] %= width.max(1),
         Request::Take { site, .. } | Request::Return { site } => site.x %= width.max(1),
         _ => {}
     }
@@ -740,8 +740,8 @@ fn grant(ledger: &mut ColonyLedger, stock: &Stock, taken: cubarium_voxel_flora::
 
 /// **Dev op: place a building** of `kind` with origin `origin` (a cell) and these cells (its
 /// blueprint; none: complete at once), for the placeholder colony; a store building gets a store
-/// of `capacity` organic units at the origin (FOOD-STAPLE; its cells and m³ capacities are
-/// `fauna.settlement.store_cells` and `store_m3`). Its id. Between ticks only.
+/// of `capacity` organic units at the origin (FOOD-STAPLE; its cells capacity is
+/// `fauna.settlement.store_cells`; CISTERN-2: it takes no water). Its id. Between ticks only.
 pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells: Vec<SiteCell>, capacity: f64) -> Result<u64, String> {
     let geometry = geometry(fauna)?;
     let origin = geometry.cell(origin)?;
@@ -752,8 +752,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
             Ok(c)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let config = *fauna.config();
-    let knobs = config.settlement;
+    let knobs = fauna.config().settlement;
     let mut state = state_mut(fauna)?;
     let id = state.ids.take();
     let mut cells = cells;
@@ -766,15 +765,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
     if kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
-        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
-    }
-    // CISTERN: a placed cistern gets its water store, worked from in front of it
-    // (`blueprints::cistern_at`).
-    if kind == BuildingKind::Cistern {
-        let sid = state.ids.take();
-        b.store = Some(sid);
-        let at = blueprints::cistern_at(&config, origin, geometry.voxel_m);
-        state.stores.0.push(blueprints::cistern_store(sid, id, at, &knobs, geometry.voxel_m));
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, lots: Vec::new() });
     }
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.
@@ -783,7 +774,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
 }
 
 /// **Dev op: a store** at `at` (metres; its origin cell from `voxel_m`) of `capacity` organic
-/// units (a complete store building with no cells; cells and m³ as [`place_building`]). Its store id. Between ticks only.
+/// units (a complete store building with no cells; cells as [`place_building`]). Its store id. Between ticks only.
 pub fn place_store(fauna: &mut Fauna, at: [f64; 3], voxel_m: f64, capacity: f64) -> Result<u64, String> {
     if !at.iter().all(|c| c.is_finite()) || !(capacity >= 0.0) {
         return Err(format!("a store of {capacity} at {at:?}"));
@@ -811,38 +802,44 @@ pub fn provisions_per_colonist(config: &cubarium_voxel_fauna::FaunaConfig, day_s
 }
 
 /// **CISTERN: the water a party of `colonists` drinks in a world day, m³**:
-/// `cistern.drink_m3_per_day` each (the staged goal's arithmetic: about half the dry season's
-/// needs is `0.5 × this × the season's days`). No rule makes a colonist drink yet.
+/// `thirst.drink_m3_per_day` each (the staged goal's arithmetic: about half the dry season's
+/// needs is `0.5 × this × the season's days`). CISTERN-2: the thirst rule's own rate reads it
+/// (`cubarium_voxel_fauna::thirst::tick`, through [`cubarium_voxel_fauna::thirst::need_m3_per_day`]).
 pub fn water_need_m3_per_day(config: &cubarium_voxel_fauna::FaunaConfig, colonists: u32) -> f64 {
-    config.settlement.cistern.drink_m3_per_day.max(0.0) * f64::from(colonists)
+    cubarium_voxel_fauna::thirst::need_m3_per_day(config) * f64::from(colonists)
 }
 
-/// **CISTERN: one cistern's water**, for the staged goals and the drawn water level.
+/// **CISTERN: one cistern's water**, for the staged goals and the drawn water level. CISTERN-2:
+/// read off the world: the free water standing in its inside's cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CisternWater {
     /// Its building ([`Building::origin`] is its floor face's low-x, low-z corner).
     pub building: u64,
-    /// Its store.
-    pub store: u64,
-    /// Whether its walls all stand (an unbuilt one takes no water).
+    /// Whether its walls all stand (an unbuilt one is no tank: nothing is poured into it).
     pub complete: bool,
-    /// The water it holds, m³.
+    /// The water standing in it, m³ (the world's free water in its inside's cells).
     pub m3: f64,
     /// The most it holds, m³ (its inside's volume).
     pub capacity_m3: f64,
 }
 
-/// **CISTERN: every cistern's water**, by building id (none: no colony).
-pub fn cisterns(fauna: &Fauna) -> Vec<CisternWater> {
+/// **CISTERN: every cistern's water** in `world`, by building id (none: no colony). CISTERN-2:
+/// the world's own water inside its walls ([`blueprints::cistern_inside`]).
+pub fn cisterns(fauna: &Fauna, world: &VoxelView<'_>) -> Vec<CisternWater> {
     let Some(state) = fauna.ecs().get_resource::<ColonyState>() else { return Vec::new() };
+    cisterns_in(state, &fauna.config().settlement, world)
+}
+
+/// [`cisterns`] of a colony's state.
+pub(crate) fn cisterns_in(state: &ColonyState, k: &cubarium_voxel_fauna::SettlementConfig, world: &VoxelView<'_>) -> Vec<CisternWater> {
     state
         .buildings
         .0
         .iter()
         .filter(|b| b.kind == BuildingKind::Cistern)
-        .filter_map(|b| {
-            let s = state.stores.get(b.store?)?;
-            Some(CisternWater { building: b.id, store: s.id, complete: b.complete, m3: s.held(stock::Measure::M3), capacity_m3: s.capacity_m3 })
+        .map(|b| {
+            let inside = blueprints::cistern_inside(k, b.origin, world.config);
+            CisternWater { building: b.id, complete: b.complete, m3: blueprints::water_m3(world, &inside), capacity_m3: blueprints::cistern_capacity_m3(k, world.config.voxel_m) }
         })
         .collect()
 }

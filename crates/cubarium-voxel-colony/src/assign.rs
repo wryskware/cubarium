@@ -84,6 +84,11 @@ pub struct Reservation {
     pub room: f64,
     #[serde(default)]
     pub measure: crate::stock::Measure,
+    /// CISTERN-2: the cistern (its building) whose room `room` m³ of water on its way fills (a
+    /// fetch's or a carried load's pour); `None` for every other reservation, and in a save from
+    /// before it.
+    #[serde(default)]
+    pub cistern: Option<u64>,
 }
 
 /// **The reservations**, by colonist. Saved.
@@ -91,6 +96,11 @@ pub struct Reservation {
 pub struct Reservations(pub BTreeMap<u64, Reservation>);
 
 impl Reservations {
+    /// CISTERN-2: water reserved inbound to cistern `cistern`, m³, by every colonist but `but`.
+    pub fn inbound_cistern(&self, cistern: u64, but: Option<u64>) -> f64 {
+        self.0.iter().filter(|(c, r)| r.cistern == Some(cistern) && Some(**c) != but).map(|(_, r)| r.room).sum()
+    }
+
     /// Room in `m` reserved inbound to store `store`, by every colonist but `but`.
     pub fn inbound(&self, store: u64, but: Option<u64>, m: crate::stock::Measure) -> f64 {
         self.0.iter().filter(|(c, r)| r.store == Some(store) && r.measure == m && Some(**c) != but).map(|(_, r)| r.room).sum()
@@ -104,25 +114,17 @@ impl Reservations {
 /// Store `store`'s free room in `m` for colonist `by`: its capacity in it less what it holds in
 /// it and what others reserved inbound in it (FOOD-STAPLE: each stock's own unit, never item
 /// units).
-/// CISTERN: a cistern's store has no room until its walls stand (the tank holds nothing
-/// before it is built).
+/// CISTERN-2: no store takes water ([`crate::Store::capacity_of`]): water goes into a cistern.
 pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, m: crate::stock::Measure) -> f64 {
     let Some(s) = state.stores.get(store) else { return 0.0 };
-    if state.buildings.get(s.building).is_some_and(|b| b.kind == crate::BuildingKind::Cistern && !b.complete) {
-        return 0.0;
-    }
     s.capacity_of(m) - s.held(m) - state.reservations.inbound(store, by, m)
 }
 
-/// **The stores a haul of `items` in `m` may go to** for colonist `by`: those with room for it.
-/// CISTERN: water goes to a cistern ("the water store is its own thing", Wrysk 2026-12-07) while
-/// one has room; another store takes it only when none has.
+/// **The stores a haul of `items` in `m` may go to** for colonist `by`: those with room for it
+/// (CISTERN-2: none for water).
 pub(crate) fn haul_stores(state: &ColonyState, by: Option<u64>, m: crate::stock::Measure, items: f64) -> Vec<(u64, [f64; 3])> {
     let room = |s: &&crate::Store| store_room(state, s.id, by, m) + 1e-12 >= items;
-    let cistern = |s: &&crate::Store| state.buildings.get(s.building).is_some_and(|b| b.kind == crate::BuildingKind::Cistern);
-    let all: Vec<&crate::Store> = state.stores.0.iter().filter(room).collect();
-    let pick: Vec<&crate::Store> = if m == crate::stock::Measure::M3 && all.iter().any(cistern) { all.into_iter().filter(cistern).collect() } else { all };
-    pick.into_iter().map(|s| (s.id, s.at)).collect()
+    state.stores.0.iter().filter(room).map(|s| (s.id, s.at)).collect()
 }
 
 /// A candidate's job and goal.
@@ -271,7 +273,9 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
     }
     let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
         // CISTERN: a built cistern with room wants water fetched.
-        || (JobKind::Fetch.ready() && crate::jobs::fetch::wanted(f.knobs, state))
+        || (JobKind::Fetch.ready() && crate::jobs::fetch::wanted(&f.world, f.knobs, state))
+        // CISTERN-2: an idle colonist thirsty enough to drink.
+        || idle.iter().any(|&k| crate::jobs::drink::thirsty(f, &seats[k].body))
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -307,6 +311,15 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         // recovers a load whose previous job was dropped or lost its resume claim.
         // LATRINE: an urgent need to go comes first (the load goes along, and home after).
         if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge, &seat.body)) {
+            // CISTERN-2: water goes to a cistern with room, or is poured out (no store takes it).
+            if load.stock.key() == crate::stock::LotKey::Water {
+                let (m3, at) = (load.stock.m3(), [seat.body.pose.x, seat.body.pose.y_m, seat.body.pose.z]);
+                let generation = seat.job.generation.wrapping_add(1);
+                let job = crate::jobs::fetch::home(f, state, seat.id, at, m3);
+                seats[k].job = Job { generation, since: f.tick, ..job };
+                out.jobs += 1;
+                continue;
+            }
             let (items, measure) = (load.stock.qty(), load.stock.measure());
             let stores = haul_stores(state, Some(seat.id), measure, items);
             let dest = if state.shunned.contains_key(&(seat.id, Target::Item(load.id))) {
@@ -332,7 +345,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
                     job.target = Some(Target::Item(load.id));
                     if let Dest::Store(store) = dest {
                         state.reservations.0.insert(seat.id, Reservation {
-                            qty: load.stock.qty(), store: Some(store), room: items, measure,
+                            qty: load.stock.qty(), store: Some(store), room: items, measure, cistern: None,
                         });
                     }
                 }
@@ -368,6 +381,15 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         // LATRINE: a need to go that is due first (a latrine, away from camp, or where it
         // stands): a short errand between jobs.
         if let Some(job) = crate::jobs::relieve::need(f, state, routes, founder, &epoch.graph, &field, seats, k) {
+            why.tending.insert(k);
+            let generation = seats[k].job.generation.wrapping_add(1);
+            seats[k].job = Job { generation, since: f.tick, ..job };
+            out.jobs += 1;
+            continue;
+        }
+        // CISTERN-2: thirst before hunger: a thirsty colonist drinks at the nearest reachable
+        // water (a lake, a stream, a cistern); with none in reach it goes on as it would.
+        if let Some(job) = crate::jobs::drink::need(f, state, routes, founder, &epoch.graph, &field, &seats[k]) {
             why.tending.insert(k);
             let generation = seats[k].job.generation.wrapping_add(1);
             seats[k].job = Job { generation, since: f.tick, ..job };
@@ -587,7 +609,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 // pick-up takes whole lots up to the reserved room.
                 Dest::Store(s) => {
                     let room = crate::haul_bundle(state, item, f.knobs.carry_load(seat.body.body)).min(store_room(state, s, Some(seat.id), measure)).max(items);
-                    Reservation { qty: room, store: Some(s), room, measure }
+                    Reservation { qty: room, store: Some(s), room, measure, cistern: None }
                 }
                 _ => Reservation::default(),
             };
@@ -606,7 +628,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
     if JobKind::Fetch.ready() && !food_only
         && let Some((job, goal, reservation, claim)) = crate::jobs::fetch::candidate(f, state, routes, field, seat)
     {
-        let id = job.dest.and_then(|d| match d { Dest::Store(s) => Some(s), _ => None }).unwrap_or(u64::MAX);
+        let id = job.dest.and_then(|d| match d { Dest::Cistern(b) => Some(b), _ => None }).unwrap_or(u64::MAX);
         out.push(Candidate { id, job, goal, reservation, claim, feeds: false });
     }
     let cx = (seat.body.pose.x / f.voxel_m).floor().rem_euclid(f64::from(w)) as u32;
