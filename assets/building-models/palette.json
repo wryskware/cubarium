@@ -250,5 +250,21 @@
  "bar_dark": {
   "srgb": "#24204A",
   "glows": false
+ },
+ "char": {
+  "srgb": "#3C2938",
+  "glows": false
+ },
+ "ember": {
+  "srgb": "#AD432D",
+  "glows": false
+ },
+ "ember_hot": {
+  "srgb": "#F87930",
+  "glows": false
+ },
+ "ember_bright": {
+  "srgb": "#FFD073",
+  "glows": false
  }
 }

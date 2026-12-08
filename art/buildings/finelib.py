@@ -108,6 +108,11 @@ PALETTE = {
     # the 1 m bar
     "bar_light": (0xE8E6F4, False),
     "bar_dark": (0x24204A, False),
+    # fire bed, from the charcoal crust to the hot splits beneath it
+    "char": (0x3C2938, False),
+    "ember": (0xAD432D, False),
+    "ember_hot": (0xF87930, False),
+    "ember_bright": (0xFFD073, False),
 }
 NAMES = list(PALETTE)
 ID = {n: i + 1 for i, n in enumerate(NAMES)}

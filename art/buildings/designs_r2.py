@@ -1013,6 +1013,51 @@ def marks_c():
     return out
 
 
+def ember_bed(m, center, base, radius):
+    """Coals over a solid hearth with three charred billets split open along their length."""
+    m.cyl("y", center, center, 0, base, radius, "stone_d")
+    m.cyl("y", center, center, base, base + 4, radius, "ember")
+    m.tone(center - radius, base, center - radius, center + radius, base + 4, center + radius,
+           "ember", ["char", "ember_hot", "ember_bright"], cell=(3, 2, 3), seed=5, share=0.53)
+    for offset, slope in ((-0.42, -0.18), (0, 0.09), (0.45, -0.10)):
+        z = center + radius * offset
+        ends = [(center + s * radius * 0.74, base + 5, z + s * radius * slope) for s in (-1, 1)]
+        m.beam(*ends, 4.0, "ember_hot")
+        m.beam(*[(x, y + 1, pz - 1.7) for x, y, pz in ends], 2.4, "char")
+        m.beam(*[(x, y + 1, pz + 1.7) for x, y, pz in ends], 2.4, "char")
+    m.tone(center - radius, base + 4, center - radius, center + radius, base + 10, center + radius,
+           "char", ["ember", "ember_bright"], cell=(3, 3, 2), seed=8, share=0.18)
+
+
+def grill_a():
+    m = M("grill-stone-a", "Fieldstone grill",
+          "ten squat fieldstones carry a rectangular grate over split coals; assumes two straight "
+          "ship-metal runners can rest on opposite stones", "grill", "stone", "a", "new")
+    c = 40
+    for k in range(10):
+        angle = k * math.tau / 10
+        cs, sn = math.cos(angle), math.sin(angle)
+        x, z = c + 32 * cs, c + 32 * sn
+        h = (19, 18, 20, 17, 19)[k % 5]
+        # Faceted hand-sized stones, with long faces tangential to the fire.
+        def stone(X, Y, Z):
+            radial = np.abs((X - x) * cs + (Z - z) * sn)
+            along = np.abs((Z - z) * cs - (X - x) * sn)
+            bevel = np.maximum(0, Y - (h - 5)) * 0.65 + np.maximum(0, 3 - Y) * 0.4
+            return (radial + bevel < 8) & (along + bevel < 11) & (radial + along + bevel < 16)
+        mat = ("stone", "stone_b", "stone_c", "stone_d")[k % 4]
+        m.where(x - 14, 0, z - 14, x + 14, h, z + 14, stone, mat)
+        m.tone(x - 14, 0, z - 14, x + 14, h, z + 14, mat, ["stone", "stone_b"],
+               cell=(4, 3, 4), seed=k, share=0.18)
+    ember_bed(m, c, 3, 26)
+    for z in (21, 56):
+        m.rbox(10, 16, z, 70, 21, z + 4, 1, "metal_dark")
+    for x in range(15, 67, 10):
+        m.rbox(x, 21, 19, x + 3, 24, 62, 1, "metal")
+        m.paint(x, 23, 19, x + 3, 24, 62, "metal_light")
+    return m
+
+
 # subject key, title, the sim's footprint in world cells (x, z), [candidate rows: {make: maker}]
 BUILDINGS = [
     ("store", "Store", "2 x 2 cells (a placed footprint)", [
@@ -1029,6 +1074,7 @@ BUILDINGS = [
         {"tech": latrine_tech, "wood": latrine_wood, "stone": latrine_stone},
         {"wood": latrine_wood_b},
     ]),
+    ("grill", "Grill", "5 x 5 cells (a stone ring)", [{"stone": grill_a}]),
 ]
 MAKES = [("tech", "SHIP TECH"), ("wood", "WOOD"), ("stone", "STONE")]
 BEACONS = [beacon_a, beacon_b, beacon_c]
