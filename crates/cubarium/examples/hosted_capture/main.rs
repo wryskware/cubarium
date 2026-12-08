@@ -1171,16 +1171,35 @@ fn main() -> Result<()> {
             let measured = live.host.with_frozen_free_frame(|gpu, r, core, look| {
                 let view = cam.view(size);
                 let mut ms = Vec::new();
+                // PLANT-CAP-2: each pass's median too, so a frame's cost can be placed.
+                let mut passes: Vec<Vec<f64>> = vec![Vec::new(); 13];
                 for i in 0..n {
                     core.set_fine_clock(10.0 + f64::from(i) / 60.0);
                     if let Some(t) = core.render(gpu, r, &view, look, size)?.1 {
                         ms.push(t.frame());
+                        for (k, v) in [t.primary, t.raster, t.shade, t.extra, t.plants, t.plant_vis, t.plant_shade, t.figures, t.water, t.atmos,
+                            t.sun_map_ms.iter().sum(), t.sun_map_ms[2], t.particles].into_iter().enumerate() {
+                            passes[k].push(v);
+                        }
                     }
                 }
                 ms.sort_by(f64::total_cmp);
+                let names = ["primary", "raster", "shade", "extra", "plants", "plant_vis", "plant_shade", "figures", "water", "atmos", "sun_map", "sun_map_figures", "particles"];
+                let pass_ms: serde_json::Map<String, serde_json::Value> = names.iter().zip(passes.iter_mut()).map(|(name, v)| {
+                    v.sort_by(f64::total_cmp);
+                    ((*name).to_string(), json!(v.get(v.len() / 2)))
+                }).collect();
                 let stats = core.fine_stats();
+                // PLANT-CAP-2: the plant layer's draws, heaviest first (model, level, faces an entry, entries).
+                let mut pd = core.fine_plant_draws();
+                pd.sort_by_key(|&(_, _, f, c)| std::cmp::Reverse(u64::from(f) * u64::from(c)));
+                let mut per_entry: Vec<u32> = pd.iter().flat_map(|&(_, _, f, c)| std::iter::repeat_n(f, c as usize)).collect();
+                per_entry.sort_unstable();
+                let q = |x: f64| per_entry.get(((per_entry.len() as f64 - 1.0) * x).round().max(0.0) as usize).copied().unwrap_or(0);
                 Ok(json!({"frames": ms.len(), "gpu_ms_median": ms.get(ms.len() / 2), "gpu_ms_min": ms.first(),
-                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name,
+                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name, "pass_ms": pass_ms,
+                    "plant_faces_per_entry_q": [q(0.0), q(0.5), q(0.9), q(0.99), q(1.0)],
+                    "plant_draws_heaviest": pd.iter().take(16).map(|&(m, l, f, c)| json!([m, l, f, c])).collect::<Vec<_>>(),
                     "size": [size.0, size.1], "primary": format!("{:?}", look.primary), "temporal": look.temporal.is_some()}))
             })?;
             eprintln!("hosted_capture: {name} measured {measured}");

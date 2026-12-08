@@ -289,6 +289,12 @@ pub struct FineStats {
     pub plants_seen: u32,
     pub plants_drawn: u32,
     pub plants_cut: u32,
+    /// PLANT-CAP-2: the faces the plant layer's draws submitted (of `faces`).
+    pub plant_faces: u64,
+    /// PLANT-CAP-2: of the grown plants' layer-A candidate entries (before any cap), the faces
+    /// of the copy each plant is seen nearest on alone (what drawing only that copy fine would
+    /// submit).
+    pub plant_nearest_copy_faces: u64,
 }
 
 /// **RESOLVE-LEVELS: one instance's pick on the last frame** (diagnostics and tests): the
@@ -1153,6 +1159,9 @@ pub(super) struct FinePass {
     /// its candidate entries in layer A (one a lap in view; a level's fade adds a layer B
     /// entry, not counted), before any cap.
     plant_copies: FxHashMap<u32, u32>,
+    /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws as (model, level, faces
+    /// an entry, entries).
+    plant_draws: Vec<(usize, u8, u32, u32)>,
     order_buf: Vec<(u64, u32)>,
     entry_buf: Vec<EntryGpu>,
     /// FINE-MOVE: the list the next frame's entries are made into, and whether `entry_buf` is
@@ -1329,12 +1338,17 @@ fn coarse_hidden(instances: &[FineInstance], drawn: &FxHashSet<u32>) -> std::col
 
 /// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
 /// all fit `room`; past it, nearest `eye` first (`anchors`, one an instance, round the ring), so
-/// what the room leaves out is the farthest, never what the list holds last.
-pub(super) fn draw_order(n: usize, anchors: &[[f32; 3]], eye: [f32; 3], period: [Option<f32>; 2], room: usize) -> Vec<usize> {
+/// what the room leaves out is the farthest, never what the list holds last. PLANT-CAP-2: past
+/// it the plants (`plant`, one an instance; none where it is empty) come first, nearest first,
+/// then the rest nearest first: a plant the room left out would fall back to its coarse cells
+/// although it was asked fine, where an animal, a building or a cover brick has a look of its
+/// own to fall back to (or is one of many), so the plants keep their place.
+pub(super) fn draw_order(n: usize, anchors: &[[f32; 3]], plant: &[bool], eye: [f32; 3], period: [Option<f32>; 2], room: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..n).collect();
     if n > room && anchors.len() == n {
         let far: Vec<f32> = anchors.iter().map(|&a| ring_dist2(eye, a, period)).collect();
-        order.sort_by(|&a, &b| far[a].total_cmp(&far[b]));
+        let later = |i: usize| !plant.get(i).copied().unwrap_or(false);
+        order.sort_by(|&a, &b| later(a).cmp(&later(b)).then(far[a].total_cmp(&far[b])));
     }
     order
 }
@@ -1857,6 +1871,12 @@ impl FinePass {
         self.plant_copies.get(&slot).copied()
     }
 
+    /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws, (model, level, faces an
+    /// entry, entries).
+    pub(super) fn plant_draws(&self) -> &[(usize, u8, u32, u32)] {
+        &self.plant_draws
+    }
+
     /// Upload the scene using the core's warmed pipelines.
     pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, scene: FineScene) -> Result<FinePass> {
         let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
@@ -1925,6 +1945,7 @@ impl FinePass {
             cands: Cands::default(),
             near_buf: Vec::new(),
             plant_copies: FxHashMap::default(),
+            plant_draws: Vec::new(),
             order_buf: Vec::new(),
             entry_buf: Vec::new(),
             entry_spare: Vec::new(),
@@ -2448,8 +2469,15 @@ impl FinePass {
         } else {
             Vec::new()
         };
+        // PLANT-CAP-2: the plants keep their place in the room (their coarse cells stand in
+        // only where they are not asked fine).
+        let plants: Vec<bool> = if anchors.is_empty() {
+            Vec::new()
+        } else {
+            self.scene.instances.iter().map(|inst| matches!(inst.place, FinePlace::Plant { .. } | FinePlace::Grown { .. })).collect()
+        };
         let period = [Some(wf), p.wrap_z.then_some(d as f32)];
-        let order = draw_order(self.scene.instances.len(), &anchors, eye, period, room);
+        let order = draw_order(self.scene.instances.len(), &anchors, &plants, eye, period, room);
         let mut grid = self.meadow_grid.take().unwrap_or_default();
         let made_before = grid.made;
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
@@ -3025,8 +3053,19 @@ impl FinePass {
                 if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) { sway[0] = meadow_scale(dx, dz); }
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                     let lm = &self.scene.models[m];
-                    let lv = &lm.levels[level as usize];
                     let at = [pos[0] + dx, pos[1], pos[2] + dz];
+                    // PLANT-CAP-2: a grown plant's copy other than the one it is seen nearest on
+                    // (a lap away round the ring) draws the level its own place picks, never
+                    // finer than the plant's: it is as far as it looks. Drawn at the near copy's
+                    // level, the far copies of the near plants were four fifths of a low 4K
+                    // view's plant faces (51.5 M of them, 10.5 M the near copies').
+                    let level = if grown && at != seen_at {
+                        let own = LodState::new(ideal_level(px_per_voxel(view, lod_size, at), lm.finest, look.target_px), lm.levels.len().min(255) as u8).level();
+                        level.max(own).min((lm.levels.len().min(255) as u8).saturating_sub(1))
+                    } else {
+                        level
+                    };
+                    let lv = &lm.levels[level as usize];
                     // FINE-PLANTS-3: a grown plant's levels share the plant pass's one layer by
                     // a dither: the level it reaches the first `weight_b` of its fine share, the
                     // one it leaves the rest of it, its coarse cells what is left.
@@ -3056,6 +3095,9 @@ impl FinePass {
                         FinePlace::Grown { plant: Some(slot), .. } if grown => {
                             if !layer_b {
                                 *plant_copies.entry(slot).or_insert(0) += 1;
+                                if at == seen_at {
+                                    stats.plant_nearest_copy_faces += self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| u64::from(l.1));
+                                }
                             }
                             keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot)
                         }
@@ -3233,6 +3275,12 @@ impl FinePass {
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        stats.plant_faces = draws.iter().filter(|d| d.plant).map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        self.plant_draws.clear();
+        for d in draws.iter().filter(|d| d.plant) {
+            let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
+            self.plant_draws.push((m, level, d.faces, d.count));
+        }
         stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
         let live = match (self.live.as_mut(), live_batch) {
@@ -3398,12 +3446,18 @@ mod tests {
         let eye = [2.0, 0.0, 50.0];
         let anchors = [[60.0, 0.0, 50.0], [10.0, 0.0, 50.0], [98.0, 0.0, 50.0], [2.0, 30.0, 50.0]];
         let ring = [Some(100.0), None];
-        assert_eq!(draw_order(4, &anchors, eye, ring, 4), [0, 1, 2, 3], "all fit: the scene's order");
-        assert_eq!(draw_order(4, &anchors, eye, ring, 2), [2, 1, 3, 0], "past the room: nearest first");
-        assert_eq!(draw_order(4, &anchors, eye, [None, None], 2), [1, 3, 0, 2], "no wrap: x 98 is far");
+        assert_eq!(draw_order(4, &anchors, &[], eye, ring, 4), [0, 1, 2, 3], "all fit: the scene's order");
+        assert_eq!(draw_order(4, &anchors, &[], eye, ring, 2), [2, 1, 3, 0], "past the room: nearest first");
+        assert_eq!(draw_order(4, &anchors, &[], eye, [None, None], 2), [1, 3, 0, 2], "no wrap: x 98 is far");
         // z wraps on a torus as x does.
         let torus = [Some(100.0), Some(64.0)];
-        assert_eq!(draw_order(2, &[[2.0, 0.0, 20.0], [2.0, 0.0, 62.0]], [2.0, 0.0, 1.0], torus, 1), [1, 0]);
+        assert_eq!(draw_order(2, &[[2.0, 0.0, 20.0], [2.0, 0.0, 62.0]], &[], [2.0, 0.0, 1.0], torus, 1), [1, 0]);
+        // PLANT-CAP-2: past the room the plants (x 60, 42 away round the seam, and y 30, 30
+        // away) come first, nearest first, then the rest nearest first; within the room the
+        // scene's order stands.
+        let plant = [true, false, false, true];
+        assert_eq!(draw_order(4, &anchors, &plant, eye, ring, 2), [3, 0, 2, 1], "plants first, nearest first, then the rest");
+        assert_eq!(draw_order(4, &anchors, &plant, eye, ring, 4), [0, 1, 2, 3]);
     }
 
     /// COVER-FAULTS: past the entries' room the nearest entries are kept, whatever order they
