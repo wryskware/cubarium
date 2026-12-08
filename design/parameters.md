@@ -2103,7 +2103,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (7085 rows)
+**`fauna.*`** (7091 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8904,6 +8904,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
 | `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
+| `fauna.settlement.cistern.inner_x` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x depth cells of water) |
+| `fauna.settlement.cistern.inner_z` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along z |
+| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN: the tank's stone walls above the floor face, the depth of water it holds |
+| `fauna.settlement.cistern.load_m3` | 0.0005 | m3 | [0, inf) |  | N | placeholder | CISTERN: water one fetch trip carries without a water carrier (a bottle from the ship's kit) |
+| `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
+| `fauna.settlement.cistern.drink_m3_per_day` | 0.00115 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN: what one colonist drinks in a world day (Holliday-Segar for a ~13 kg body); the dry-season goal's arithmetic only: no rule makes a colonist drink yet |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 5.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
