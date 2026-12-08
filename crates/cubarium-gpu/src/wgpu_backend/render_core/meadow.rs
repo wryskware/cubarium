@@ -76,11 +76,11 @@ pub fn weights(px: f32) -> [f32; 3] {
 }
 
 /// FAR-LOOKS: the lower end of the far ground-cover crossover as a share of `cover_far_px`
-/// (below `far_px * FAR_LO_RATIO` the half-voxel level has zero weight and is omitted).
-pub const FAR_LO_RATIO: f32 = 0.55;
+/// (below `far_px * FAR_LO_RATIO` finer levels have zero weight and are omitted).
+pub const FAR_LO_RATIO: f32 = 0.65;
 
 /// FAR-LOOKS: `[lo, hi]` pixels per world voxel over which ground-cover bricks blend from
-/// half-voxel tufts (`0.5`) into coarser one-voxel blocks (`1.0`). Zero when off.
+/// their finer levels into coarser one-voxel blocks (`1.0`). Zero when off.
 pub fn far_band(far_px: f32) -> [f32; 2] {
     if far_px > 0.0 && far_px.is_finite() {
         [far_px * FAR_LO_RATIO, far_px]
@@ -99,17 +99,21 @@ pub fn visible(cell: f32, min_px: f32, max_px: f32) -> bool {
 /// When `far_px <= 0`, levels with `cell >= 1.0` are omitted and the three base levels
 /// behave identically to today.
 pub fn visible_with_far(cell: f32, min_px: f32, max_px: f32, far_px: f32) -> bool {
-    if cell < 0.25 {
+    if far_px > 0.0 && far_px.is_finite() {
+        let [far_lo, far_hi] = far_band(far_px);
+        if cell < 0.25 {
+            max_px > BANDS[2].max(far_lo)
+        } else if cell < 0.5 {
+            max_px > BANDS[0].max(far_lo) && min_px < BANDS[3]
+        } else if cell < 1.0 {
+            min_px < BANDS[1] && max_px > far_lo
+        } else {
+            min_px < far_hi
+        }
+    } else if cell < 0.25 {
         max_px > BANDS[2]
     } else if cell < 0.5 {
         max_px > BANDS[0] && min_px < BANDS[3]
-    } else if far_px > 0.0 && far_px.is_finite() {
-        let [far_lo, far_hi] = far_band(far_px);
-        if cell < 1.0 {
-            min_px < BANDS[1] && max_px > far_lo
-        } else {
-            min_px < BANDS[1].min(far_hi)
-        }
     } else if cell < 1.0 {
         min_px < BANDS[1]
     } else {

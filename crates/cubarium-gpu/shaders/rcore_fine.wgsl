@@ -488,12 +488,9 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
             let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
             let farHi = e.sway.w;
-            let far = select(1.0, smoothstep(farHi * 0.55, farHi, px), farHi > 0.0);
-            let weight = select(
-                select(select((1.0 - mid) * (1.0 - far), (1.0 - mid) * far, e.pos.w < 1.0), mid - near, e.pos.w < 0.5),
-                near,
-                e.pos.w < 0.25
-            );
+            let far = select(1.0, smoothstep(farHi * 0.65, farHi, px), farHi > 0.0);
+            let baseWeight = select(select(1.0 - mid, mid - near, e.pos.w < 0.5), near, e.pos.w < 0.25);
+            let weight = select(baseWeight * far, 1.0 - far, e.pos.w >= 1.0);
             // Scale contiguous columns from the support. Only in their final
             // fraction of height do their caps contract, about a common tuft centre.
             let cap = smoothstep(0.0, 0.30, weight);
