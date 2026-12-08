@@ -716,4 +716,9 @@ fn currency_and_stage_books_balance_over_a_few_hundred_ticks() {
     assert!(b.lifts > 0, "pods lifted");
     let stocks = fauna.view().rimling_stocks();
     assert!(stocks.adults > 0, "adults remain: {stocks:?}");
+    // The cost by counts (read in the test log with --nocapture).
+    eprintln!(
+        "rimling cost over 480 ticks: young hosts stepped {}, pod moves {}, candidates read {}, lifts {}, splits {}, merges {}",
+        b.work_young_hosts, b.work_pod_moves, b.work_candidates, b.lifts, b.splits, b.merges
+    );
 }

@@ -1289,6 +1289,10 @@ fn step_host(
     let phys = *fauna.config.founder(lineage);
     let sc = phys.core;
     let dt = cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) as f64 * DT;
+    if phys.counted() {
+        // RS-RIMLING: the cost counter, hosts the field steps for the rimling.
+        fauna.ledger_mut().rimling.work_young_hosts += 1;
+    }
     // The host, and what it offers. A host that no longer exists drops its larvae; one that
     // stands but offers no leaf this step (a dormant or leafless vine, a vaulttree with no
     // edible leaf) keeps them, unfed (LARVA-FIX).
