@@ -3,8 +3,15 @@
 //! gameplay.
 //!
 //! ```text
-//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [out=DIR]
+//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [closed=1] [season=wet|dry] [full=1] [out=DIR]
 //! ```
+//!
+//! CISTERN-4, the evaporation measurement: `closed=1` runs the world's own evaporation (the
+//! closed water budget: the air's humidity and warmth scale `evap` down or up,
+//! `weather::evaporation_scale`, and its rain falls) in place of the open budget's fixed rate;
+//! `season=dry` holds the climate in a dry season from the start (`wet`, the default: none).
+//! `full=1` builds the tank and fills it at the start, with no fetching and no thirst, so the
+//! tank's water changes only by the sky (evaporation out, rain in) and its stone.
 //!
 //! No rain falls at all (a dry-season stretch, the open budget's prescribed rain at 0); the sun
 //! lifts open water at `evap` m/s (default 3e-5, the staged recipe's `evaporation_m_per_s`, the
@@ -55,6 +62,7 @@ fn main() -> anyhow::Result<()> {
     let mut inner_x: Option<u32> = None;
     let mut inner_z: Option<u32> = None;
     let mut out_dir: Option<std::path::PathBuf> = None;
+    let (mut closed, mut dry, mut full) = (false, false, false);
     for a in std::env::args().skip(1) {
         match a.split_once('=') {
             Some(("minutes", v)) => minutes = v.parse()?,
@@ -63,6 +71,13 @@ fn main() -> anyhow::Result<()> {
             Some(("inner_x", v)) => inner_x = Some(v.parse()?),
             Some(("inner_z", v)) => inner_z = Some(v.parse()?),
             Some(("out", v)) => out_dir = Some(v.into()),
+            Some(("closed", v)) => closed = v == "1",
+            Some(("season", v)) => dry = match v {
+                "dry" => true,
+                "wet" => false,
+                _ => anyhow::bail!("season is wet or dry, not {v}"),
+            },
+            Some(("full", v)) => full = v == "1",
             _ => anyhow::bail!("unknown argument {a}"),
         }
     }
@@ -74,7 +89,16 @@ fn main() -> anyhow::Result<()> {
         None => None,
     });
 
-    let mut world = World::empty(VoxelConfig { width: W, height: H, depth: D, voxel_m: V, evaporation_m_per_s: evap, rain_m_per_s: 0.0, ..VoxelConfig::default() });
+    let mut vc = VoxelConfig { width: W, height: H, depth: D, voxel_m: V, evaporation_m_per_s: evap, rain_m_per_s: 0.0, closed_water_budget: closed, ..VoxelConfig::default() };
+    if dry {
+        let c = &mut vc.climate;
+        c.dry_season = true;
+        c.dry_season_phase_days = 0.0;
+        c.dry_season_len_days = 1e6;
+        c.dry_season_len_max_days = 1e6;
+        c.dry_season_every_days = 2e6;
+    }
+    let mut world = World::empty(vc);
     for z in 0..D {
         for x in 0..W {
             for y in 1..=TOP {
@@ -104,6 +128,10 @@ fn main() -> anyhow::Result<()> {
     if let Some(n) = inner_z {
         config.settlement.cistern.inner_z = n;
     }
+    if full {
+        config.settlement.cistern.load_m3 = 0.0;
+        config.settlement.thirst.on = false;
+    }
     let k = config.settlement;
     let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 4, overlap: true, water_every: 1 }, None);
     let floor = f64::from(TOP + 1) * V;
@@ -111,8 +139,20 @@ fn main() -> anyhow::Result<()> {
     let origin = [36, TOP, 26];
     let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin, &sim.world().view());
     let wall_cells = bp.cells.len();
-    let id = blueprints::place(sim.fauna_mut(), bp).map_err(anyhow::Error::msg)?;
-    blueprints::grant_supply(sim.fauna_mut(), id).map_err(anyhow::Error::msg)?;
+    let id = if full {
+        for c in &bp.cells {
+            sim.world_mut().apply(Command::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
+        }
+        let id = colony::place_building(sim.fauna_mut(), BuildingKind::Cistern, origin, Vec::new(), 0.0).map_err(anyhow::Error::msg)?;
+        for c in blueprints::cistern_inside(&k, origin, &sim.world().config()) {
+            sim.world_mut().apply(Command::AddWater { x: i64::from(c[0]), y: c[1], z: c[2], volume_m3: cell });
+        }
+        id
+    } else {
+        let id = blueprints::place(sim.fauna_mut(), bp).map_err(anyhow::Error::msg)?;
+        blueprints::grant_supply(sim.fauna_mut(), id).map_err(anyhow::Error::msg)?;
+        id
+    };
     let need_day = colony::water_need_m3_per_day(sim.fauna().config(), party);
     let day_s = sim.world().config().day.day_s();
     let inner = f64::from(k.cistern.inner_x * k.cistern.inner_z) * V * V;
@@ -141,6 +181,9 @@ fn main() -> anyhow::Result<()> {
     let mut drinks = 0u32;
     let mut last_drunk = 0.0;
     let started = std::time::Instant::now();
+    // From the first day's end: (the first reading's (s, tank m3), the last's, the scales' sum,
+    // their count).
+    let mut sky: (Option<(f64, f64)>, Option<(f64, f64)>, f64, u32) = (None, None, 0.0, 0);
     for t in 1..=ticks {
         sim.step();
         let w = colony::cisterns(sim.fauna(), &sim.world().view())[0];
@@ -207,6 +250,18 @@ fn main() -> anyhow::Result<()> {
             let state = colony::state(sim.fauna());
             let reserved: f64 = state.reservations.0.values().filter_map(|r| r.cistern.map(|_| r.room)).sum();
             out.line(&format!("cistern_fill: pond free {free:.5} m3 fullest cell {fullest:.6} m3 cells holding a load {loads} reserved inbound {reserved:.5} m3 ({} reservations)", state.reservations.0.len()));
+            // The sky: the air's humidity and warmth, the evaporation scale they give (1 under
+            // the open budget), the rain.
+            let wx = view.weather;
+            let scale = if closed { cubarium_voxel::weather::evaporation_scale(&view.config.climate, f64::from(wx.rh), f64::from(wx.temperature_c)) } else { 1.0 };
+            out.line(&format!("cistern_fill: sky rh {:.3} temp {:.1} C evaporation scale {scale:.3} rain {:?} {:.2e} m/s dry season {}", wx.rh, wx.temperature_c, wx.mode, wx.rain_m_per_s, sim.world().in_dry_season()));
+            if t as f64 / f64::from(TICK_HZ) >= day_s {
+                let at = (t as f64 / f64::from(TICK_HZ), w.m3);
+                sky.0.get_or_insert(at);
+                sky.1 = Some(at);
+                sky.2 += scale;
+                sky.3 += 1;
+            }
         }
     }
     let w = colony::cisterns(sim.fauna(), &sim.world().view())[0];
@@ -243,6 +298,20 @@ fn main() -> anyhow::Result<()> {
         colony::colonists(sim.fauna()).len(),
         started.elapsed().as_secs_f64()
     ));
+    if let (Some(a), Some(b)) = (sky.0, sky.1)
+        && b.0 > a.0
+    {
+        let days = (b.0 - a.0) / day_s;
+        let mean = sky.2 / f64::from(sky.3.max(1));
+        out.line(&format!(
+            "cistern_fill: SKY over {days:.2} days from the first day's end: tank {:.5} -> {:.5} m3, {:+.3} l a day (net of rain and drinking); mean evaporation scale {mean:.3}: the full tank's surface {inner:.4} m2 at {evap} m/s x {mean:.3} loses {:.3} l a day; the party needs {:.3} l a day",
+            a.1,
+            b.1,
+            (b.1 - a.1) / days * 1000.0,
+            evap * mean * inner * day_s * 1000.0,
+            need_day * 1000.0,
+        ));
+    }
     if let Some(d) = &out_dir {
         std::fs::write(d.join("DONE"), "done\n")?;
     }
