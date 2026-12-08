@@ -524,6 +524,7 @@ fn founder_rows() -> Vec<Row> {
         r("pigment.gain", "per adult body mass of nectar", nonneg, "BELLWING-PIGMENT: a sip of nectar carrying a pigment raises it p -> 1 - (1 - p) exp(-gain x strength x nectar / body_max); 0: takes no pigment up. Default from the budget: a bloomcrown-only adult holds magenta near 0.8-0.9"),
         r("pigment.half_life_s", "s (<= 0: no fade)", Range::any(), "BELLWING-PIGMENT: every pigment a body carries halves in this; default 3 world days (3 x the day clock)"),
         // THIRST-B (`crate::wild_thirst`): the adult's water need; 0 carries no thirst.
+        r("drink_days_per_s", "days of need/s", nonneg, "Water a body can drink per second at a bank, in days of its own water need"),
         r("water_need_m3_per_day", "m3 per adult per world day", nonneg, "THIRST-B: water an adult loses in a world day and takes back from food or by drinking, a growing body x body / body_max (Nagy and Peterson 1988 field turnover on live mass x the 1.5 metabolic clock, scaled with k_metab_over_day; frondgrazer 0.0017, loftstrider 0.0076, Veilhound 0.0019); 0: its food covers its water and it carries no thirst").search(0.0, 0.02),
         // Nesting (`nesting::Nesting`, BELLWING-LIFE).
         r("nest.patch_units", "flowering units", Range::positive(), "BELLWING-LIFE (parent's call 2026-12-07, the owner may veto): a female claims a patch when this many flowering units (nectar plants in flower, open vine blooms) lie within patch_radius_m of her that no other claim covers; the claim's radius is the distance to the this-th nearest; nectar cannot hold numbers (a patch makes ~1,700x its female's need), the claim does").optional(),
@@ -1450,12 +1451,12 @@ fn knob_rows() -> Vec<Row> {
     ]);
 
     // `fauna.wild_thirst.*` (THIRST-B, `crate::wild_thirst::WildThirstConfig`): a wild animal's
-    // thirst, its thresholds in days of the body's own need and the water in its food; `on` is a
-    // switch: no row.
+    // thirst, its thresholds in days of the body's own need and the water in its food.
     let wt = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.wild_thirst.{path}"), unit, range, what)
     };
     rows.extend([
+        wt("on", "switch", fraction, "Wild animals with a water need grow thirsty and go to drink").retired(&[false]),
         wt("seek_days", "days of need", nonneg, "THIRST-B: a wild drinker this many days of its own water need short sets its drinking latch (goes to drink)").search(0.1, 1.5),
         wt("stop_days", "days of need", nonneg, "THIRST-B: at or under this many days of its need short the drinking latch clears (it has drunk its fill)").search(0.0, 0.3),
         wt("weak_days", "days of need", nonneg, "THIRST-B: from this many days of its need short a wild drinker slows").search(0.5, 2.0),

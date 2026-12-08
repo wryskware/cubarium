@@ -196,7 +196,7 @@ pub fn dependent(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> bool {
 }
 
 /// [`dependent`] for the body `a` itself (ECS-S2).
-fn dependent_body(config: &crate::FaunaConfig, a: &crate::Animal) -> bool {
+pub(crate) fn dependent_body(config: &crate::FaunaConfig, a: &crate::Animal) -> bool {
     crate::mother_body(a).is_some() && table_of_body(config, a).is_some_and(|t| (a.age_ticks as f64) * DT < t.weaning_age_s)
 }
 

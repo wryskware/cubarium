@@ -691,6 +691,21 @@ pub struct FaunaParam<'w, 's> {
 }
 
 impl FaunaParam<'_, '_> {
+    /// Warm the live roster's drinking fields before any controller reads the world.
+    pub fn warm_wild_drinkers(&mut self, view: &cubarium_voxel::VoxelView<'_>, protected: &rustc_hash::FxHashSet<[u32; 3]>) {
+        let mut founders = crate::Founder::ALL;
+        let mut count = 0;
+        if self.core.config.wild_thirst.on {
+            for f in crate::Founder::ALL {
+                if f != crate::Founder::Colonist && self.core.config.founder(f).water_need_m3_per_day > 0.0 {
+                    founders[count] = f;
+                    count += 1;
+                }
+            }
+        }
+        self.core.warm_drinking_fields(self.bodies.roster(), view, &founders[..count], protected);
+    }
+
     /// The core, read-only.
     pub fn core(&self) -> &FaunaCore {
         &self.core
@@ -1014,6 +1029,12 @@ pub fn colony_lane<R>(world: &mut EcsWorld, f: impl FnOnce(&mut ColonyLane<'_, '
     let out = with_param(world, |p| p.bodies.lane(&mut p.core, |cx| f(&mut ColonyLane { cx })));
     cubarium_voxel::voxel_phase!(FaunaSync, { sync_inner(world) });
     out
+}
+
+/// Commit the wild bodies' claims after settle and make the resulting bodies visible to observers.
+pub fn commit_wild_drinks(ecs: &mut EcsWorld, world: &mut World, protected: &rustc_hash::FxHashSet<[u32; 3]>) {
+    with_param(ecs, |p| p.bodies.lane(&mut p.core, |cx| crate::wild_thirst::commit(cx, world, protected)));
+    cubarium_voxel::voxel_phase!(FaunaSync, { sync_inner(ecs) });
 }
 
 /// The owner's [`SystemState`] for [`FaunaParam`], kept in its world.

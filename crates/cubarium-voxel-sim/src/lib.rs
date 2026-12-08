@@ -587,7 +587,7 @@ impl Sim {
         tick.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut tick);
         tick.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
-        tick.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
+        tick.add_systems((sys_colony_commit, sys_wild_drink_commit).chain().in_set(TickPhase::Commit));
         tick.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(tick);
 
@@ -622,7 +622,7 @@ impl Sim {
             )
                 .chain(),
         );
-        overlap.add_systems((sys_begin, sys_read_copy.run_if(copied_overlap)).chain().in_set(TickPhase::Begin));
+        overlap.add_systems((sys_begin, sys_warm_wild_drinkers, sys_read_copy.run_if(copied_overlap)).chain().in_set(TickPhase::Begin));
         overlap.add_systems((
             sys_water_leg.run_if(copied_overlap),
             sys_water_in_place.run_if(bevy_ecs::schedule::common_conditions::not(copied_overlap)),
@@ -650,7 +650,7 @@ impl Sim {
                 .before(TickPhase::Settle),
         );
         overlap.add_systems((sys_settle, sys_fauna_settle).chain().in_set(TickPhase::Settle));
-        overlap.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
+        overlap.add_systems((sys_colony_commit, sys_wild_drink_commit).chain().in_set(TickPhase::Commit));
         overlap.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(overlap);
 
@@ -663,7 +663,7 @@ impl Sim {
         stat.configure_sets((TickPhase::Fauna, TickPhase::Settle, TickPhase::Commit, TickPhase::Advance, TickPhase::Sample).chain());
         add_fauna_split(&mut stat);
         stat.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
-        stat.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
+        stat.add_systems((sys_colony_commit, sys_wild_drink_commit).chain().in_set(TickPhase::Commit));
         stat.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(stat);
 
@@ -684,7 +684,7 @@ impl Sim {
         frozen.add_systems(sys_flora.in_set(TickPhase::Flora));
         add_fauna_split(&mut frozen);
         frozen.add_systems(sys_fauna_settle.in_set(TickPhase::Settle));
-        frozen.add_systems(sys_colony_commit.in_set(TickPhase::Commit));
+        frozen.add_systems((sys_colony_commit, sys_wild_drink_commit).chain().in_set(TickPhase::Commit));
         frozen.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(frozen);
 
@@ -1353,7 +1353,7 @@ fn add_fauna_split(schedule: &mut Schedule) {
             .after(sys_fauna_reads)
             .before(sys_fauna_finish),
     );
-    schedule.add_systems((sys_fauna_reads, sys_fauna_finish).chain().in_set(TickPhase::Fauna));
+    schedule.add_systems((sys_warm_wild_drinkers, sys_fauna_reads, sys_fauna_finish).chain().in_set(TickPhase::Fauna));
     schedule.add_systems(sys_colony_live.in_set(TickPhase::Colony));
 }
 
@@ -1388,6 +1388,23 @@ fn sys_colony_commit(ecs: &mut World) {
     cubarium_voxel::voxel_phase!(Colony, { cubarium_voxel_colony::commit::commit(ecs, &mut w.0, &mut fl.0) });
     ecs.insert_resource(w);
     ecs.insert_resource(fl);
+}
+
+fn sys_warm_wild_drinkers(w: Res<VoxelWorld>, mut fauna: FaunaParam, colony: Option<Res<cubarium_voxel_colony::ColonyState>>) {
+    let view = w.0.view();
+    let protected = colony.as_ref().map(|c| cubarium_voxel_colony::cistern_cells_in(c, &view, &fauna.core().config().settlement)).unwrap_or_default();
+    fauna.warm_wild_drinkers(&view, &protected);
+}
+
+fn sys_wild_drink_commit(ecs: &mut World) {
+    let core = ecs.resource::<cubarium_voxel_fauna::FaunaCore>();
+    if !core.has_drink_claims() { return; }
+    let protected = ecs.get_resource::<cubarium_voxel_colony::ColonyState>().map(|c| {
+        cubarium_voxel_colony::cistern_cells_in(c, &ecs.resource::<VoxelWorld>().0.view(), &core.config().settlement)
+    }).unwrap_or_default();
+    ecs.resource_scope(|ecs, mut w: Mut<VoxelWorld>| {
+        cubarium_voxel_fauna::ecs::commit_wild_drinks(ecs, &mut w.0, &protected);
+    });
 }
 
 fn sys_fauna_reads(

@@ -388,13 +388,14 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     let founder = fauna.me.founder.expect("a due founder");
     let Sensed { ref manifest, actions, lure, lift, driven, .. } = *got;
     let (mut actions, mut lure, mut lift) = (actions, lure, lift);
+    fauna.me.drink_goal = None;
     let own = (actions, lure, lift);
     let heuristic = fauna.controllers.layer(id) == crate::Layer::Heuristic;
     let flyer = heuristic && fauna.config.founder(founder).flight.is_some();
     let prey = heuristic && !flyer && !matches!(founder, crate::Founder::Lanternjaw | crate::Founder::Chorister);
     let forager = prey || flyer;
     let patrol = heuristic && founder == crate::Founder::Lanternjaw;
-    let pack = heuristic && founder == crate::Founder::Chorister;
+    let pack = heuristic && founder == Founder::Chorister;
     // EDGE's readout: which layer sets the held actions, the last override winning.
     let mut src = if driven { crate::Steer::Heuristic } else { crate::Steer::Rest };
     // EDGE: the interval just ended pressed (held forward, its motor refused), on the
@@ -760,7 +761,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         {
             actions = tactic;
             lure = 0.0;
-            src = crate::Steer::Pack;
+            src = if fauna.me.drink_goal.is_some() { crate::Steer::Drink } else { crate::Steer::Pack };
         }
     }
     // VINE-C: a flyer nesting in the vines, ready to lay, holds at a vine nest site or flies
@@ -833,6 +834,17 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             src = why;
         }
     }
+    if driven && fauna.me.drinking && !fled && !pack
+        && (heuristic || crate::wild_thirst::brain_can_drink(fauna, founder, got.decision, view))
+        && !matches!(src, crate::Steer::Nurse | crate::Steer::Shallows | crate::Steer::Yield)
+        && let Some((goal, go)) = crate::wild_thirst::goal(fauna, &fauna.me, view)
+    {
+        fauna.me.drink_goal = Some(goal);
+        actions = go;
+        lure = 0.0;
+        lift = 0.0;
+        src = crate::Steer::Drink;
+    }
     // The stay-on-food readout: a heuristic body holding still to feed.
     if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
         fauna.claim(move |f| f.ledger_mut().feed_still_ticks_by_founder[founder.index()] += 1);
@@ -890,7 +902,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // SP-GROOM: an available body approaches infested kin through its normal routes.
     // Flight, a strike, and emergency feeding retain priority; escape routes also win, as
     // does a dependent young's walk to its mother (SP-FOLLOW).
-    if driven && !fled && !forced && !matches!(src, crate::Steer::Drop | crate::Steer::Wade | crate::Steer::Nurse) {
+    if driven && !fled && !forced && !matches!(src, crate::Steer::Drop | crate::Steer::Wade | crate::Steer::Nurse | crate::Steer::Drink) {
         let day = crate::perception::is_day(&fauna.config, sky.clock_on, sky.daylight);
         if let Some(go) = timed!(Groom, crate::groom::steer(fauna, i, view, &fv, day)) {
             actions = go;
@@ -914,6 +926,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     timed!(Steer, {
         if let (Some(t), crate::Steer::Defend) = (defend_kick, src) {
             crate::defend::kick_now(fauna, t);
+        }
+        if src != crate::Steer::Drink {
+            fauna.me.drink_goal = None;
         }
         side!(fauna, steer).insert(src);
         // EDGE: a reflex walk overridden by a later layer is not the one held.

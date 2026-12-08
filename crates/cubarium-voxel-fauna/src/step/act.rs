@@ -1084,6 +1084,14 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
             a.age_ticks % founder.manifest().cadence_ticks() == 0,
         )
     };
+    // A decision chooses just one water-map edge. Stop when the feet enter its face,
+    // and keep the mouth aimed at the water between decisions at the bank.
+    if let Some(goal) = o.me.drink_goal {
+        held = match goal {
+            crate::maps::drinking::DrinkRoute::Walk { next, .. } if o.me.site == next => Actions::REST,
+            _ => crate::wild_thirst::steer_to(&o.me, view, goal),
+        };
+    }
     // YOUNG-ROAM: a young body walks and runs at its own length's pace.
     let manifest = o.config.body_manifest(founder, o.me.body);
     let phys = *o.config.founder(founder);

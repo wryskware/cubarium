@@ -306,5 +306,38 @@ fn the_need_follows_the_metabolic_clock() {
             assert_eq!(FaunaConfig::default().founder(f).water_need_m3_per_day, 0.0, "{f:?}");
         }
     }
-    assert!(!FaunaConfig::default().wild_thirst.on, "off until animals can drink");
+    assert!(FaunaConfig::default().wild_thirst.on, "animals go to drink by default");
+}
+
+#[test]
+fn milk_and_den_food_cover_the_dependent_young() {
+    let w = plain(16);
+    let cfg = config(true);
+    for f in [Founder::Loftstrider, Founder::Chorister] {
+        let mut fauna = Fauna::new(cfg.clone());
+        let id = introduce(&mut fauna, &w, f, 2);
+        let mut young = animal(&fauna, id);
+        young.mother = Some(42);
+        young.age_ticks = 0;
+        crate::wild_thirst::tick(&cfg, 720.0, &mut young);
+        assert_eq!(young.thirst_m3, 0.0);
+        let phys = cfg.founder(f);
+        let walks_at = phys.pack.map_or(phys.nursing.weaning_age_s, |pk| pk.independence_age_s * pk.pup_travel_age_fraction);
+        young.age_ticks = (walks_at / cubarium_voxel::DT).ceil() as u64;
+        crate::wild_thirst::tick(&cfg, 720.0, &mut young);
+        assert!(young.thirst_m3 > 0.0);
+    }
+}
+
+#[test]
+fn old_saved_off_switch_moves_and_a_new_explicit_off_is_kept() {
+    let base = config(true);
+    let mut old = base.clone();
+    old.wild_thirst.on = false;
+    let reg = crate::registry();
+    let (loaded, moved) = cubarium_voxel::savedoc::take_new_defaults(old.clone(), &base, reg).unwrap();
+    assert!(loaded.wild_thirst.on && moved.iter().any(|m| m.path == "fauna.wild_thirst.on"));
+    let explicit = cubarium_voxel::savedoc::explicit_retired(&old, &base, reg);
+    let (loaded, _) = cubarium_voxel::savedoc::take_snapshot_defaults(old, &base, reg, &explicit).unwrap();
+    assert!(!loaded.wild_thirst.on);
 }

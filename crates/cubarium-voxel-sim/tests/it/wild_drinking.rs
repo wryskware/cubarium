@@ -1,0 +1,221 @@
+//! A closed, still pond. Only wild mouths can move its water in the static schedule.
+use cubarium_voxel::{Command as Edit, Config, Material, World, weather::DayClock};
+use cubarium_voxel_fauna::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, StartingStores, State, Steer, heuristic};
+use cubarium_voxel_flora::{Flora, FloraConfig};
+use cubarium_voxel_sim::{Sim, SimConfig};
+
+const V: f64 = 0.25;
+const Z: u32 = 10;
+const EAST: f64 = std::f64::consts::FRAC_PI_2;
+
+fn arena(threads: usize, hour: f64) -> Sim {
+    let mut world = World::empty(Config {
+        width: 32, depth: 24, height: 20, voxel_m: V, closed_water_budget: true,
+        day: DayClock { start_hour: hour, ..Default::default() }, ..Default::default()
+    });
+    for z in 0..24 {
+        for x in 0..32 {
+            world.apply(Edit::SetMaterial { x, y: 1, z, material: Material::Rock });
+        }
+    }
+    let mut cfg = FaunaConfig::default();
+    cfg.maps.drink_work_per_tick = 10_000;
+    for f in [Founder::Browser, Founder::Loftstrider] {
+        cfg.founders[f.index()].active = Activity::Diurnal;
+    }
+    let mut fauna = Fauna::new(cfg);
+    fauna.set_births_enabled(false);
+    Sim::new_static(world, Flora::new(FloraConfig::default()), fauna, SimConfig { threads, overlap: false, water_every: 1 })
+}
+
+fn introduce(sim: &mut Sim, founder: Founder, x: u32, z: u32) -> u64 {
+    sim.with_layers_mut(|w, _, fa| {
+        assert!(fa.apply(w, Command::IntroduceFounder { x: x.into(), z, founder, stores: StartingStores::FULL, heading_rad: EAST }));
+        let id = fa.animals().last().unwrap().id;
+        assert!(fa.set_controller(id, heuristic(founder, fa.config().teachers)));
+        id
+    })
+}
+
+fn make_thirsty(sim: &mut Sim, id: u64, days: f64) {
+    let a = animal(sim, id);
+    let need = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(sim.fauna().config(), &a);
+    assert!(need > 0.0);
+    sim.fauna_mut().body_mut(id).thirst_m3 = days * need;
+}
+
+fn animal(sim: &Sim, id: u64) -> Animal { *sim.fauna().view().animal(id).expect("alive") }
+
+fn pond(sim: &mut Sim, x: u32, y: u32, m3: f64) {
+    let added = sim.world_mut().apply(Edit::AddWater { x: x.into(), y, z: Z, volume_m3: m3 });
+    assert!((added - m3).abs() < 1e-12);
+}
+
+fn volume(sim: &Sim, x: u32, y: u32) -> f64 { sim.world().view().free_at(x.into(), y, Z) * V.powi(3) }
+
+fn booked(sim: &Sim, f: Founder) -> f64 { sim.fauna().view().ledger.thirst.drunk_m3[f.index()] }
+
+#[test]
+fn grazers_walk_and_finish_at_a_bank_on_one_and_four_threads() {
+    for threads in [1, 4] {
+        let mut sim = arena(threads, 12.0);
+        let id = introduce(&mut sim, Founder::Browser, 6, Z);
+        make_thirsty(&mut sim, id, 0.65);
+        pond(&mut sim, 10, 2, 0.01);
+        let air = sim.world().atmosphere_m3();
+        let mut walked = false;
+        let mut sips = 0;
+        for _ in 0..240 {
+            let before = booked(&sim, Founder::Browser);
+            sim.step();
+            let a = animal(&sim, id);
+            walked |= a.site.x != 6 && sim.fauna().steer_of(id) == Some(Steer::Drink);
+            if booked(&sim, Founder::Browser) > before {
+                sips += 1;
+                assert!(walked && a.site.x.abs_diff(10) <= 1);
+                assert_eq!(a.founder_state.held.forward, 0.0);
+            }
+            if sips > 0 && !a.drinking { break; }
+        }
+        assert!(sips > 1 && !animal(&sim, id).drinking, "the grazer finishes a sustained drink");
+        let drank = booked(&sim, Founder::Browser);
+        assert!((0.01 - volume(&sim, 10, 2) - drank).abs() < 1e-12);
+        assert!((sim.world().atmosphere_m3() - air - drank).abs() < 1e-12);
+        assert!(sim.world().view().water_residual().abs() < 1e-10);
+        assert!(sim.world().view().atmosphere_residual().abs() < 1e-10);
+    }
+}
+
+#[test]
+fn loftstrider_lowers_its_mouth_over_the_bank() {
+    let mut sim = arena(1, 12.0);
+    let id = introduce(&mut sim, Founder::Loftstrider, 9, Z);
+    make_thirsty(&mut sim, id, 0.65);
+    sim.world_mut().apply(Edit::SetMaterial { x: 10, y: 1, z: Z, material: Material::Air });
+    pond(&mut sim, 10, 1, 0.01);
+    assert!(sim.fauna().config().founder(Founder::Loftstrider).adult_body().mouth_floor_m > 0.0);
+    for _ in 0..30 { sim.step(); }
+    assert!(booked(&sim, Founder::Loftstrider) > 0.0);
+}
+
+#[test]
+fn sleepers_wait_for_weakness() {
+    let mut sim = arena(1, 0.0);
+    let id = introduce(&mut sim, Founder::Browser, 9, Z);
+    pond(&mut sim, 10, 2, 0.01);
+    make_thirsty(&mut sim, id, 0.65);
+    for _ in 0..15 { sim.step(); }
+    assert_eq!(animal(&sim, id).state, State::Asleep);
+    assert_eq!(booked(&sim, Founder::Browser), 0.0);
+    let weak = sim.fauna().config().wild_thirst.weak_days;
+    make_thirsty(&mut sim, id, weak);
+    for _ in 0..240 {
+        sim.step();
+        if !animal(&sim, id).drinking { break; }
+    }
+    assert!(booked(&sim, Founder::Browser) > 0.0 && !animal(&sim, id).drinking);
+}
+
+#[test]
+fn a_cistern_declared_during_a_drink_protects_the_water() {
+    let mut sim = arena(1, 12.0);
+    let id = introduce(&mut sim, Founder::Browser, 9, Z);
+    pond(&mut sim, 10, 2, 0.01);
+    make_thirsty(&mut sim, id, 0.65);
+    for _ in 0..20 { sim.step(); }
+    let drank = booked(&sim, Founder::Browser);
+    assert!(drank > 0.0 && animal(&sim, id).drinking);
+    cubarium_voxel_colony::place_building(sim.fauna_mut(), cubarium_voxel_colony::BuildingKind::Cistern,
+        [9, 0, Z - 1], Vec::new(), 0.0).unwrap();
+    for _ in 0..20 { sim.step(); }
+    assert_eq!(booked(&sim, Founder::Browser), drank);
+}
+
+#[test]
+fn a_threat_interrupts_a_sip() {
+    let mut sim = arena(1, 12.0);
+    let grazer = introduce(&mut sim, Founder::Browser, 9, Z);
+    pond(&mut sim, 10, 2, 0.01);
+    make_thirsty(&mut sim, grazer, 0.65);
+    for _ in 0..20 { sim.step(); }
+    assert!(booked(&sim, Founder::Browser) > 0.0 && animal(&sim, grazer).drinking);
+    introduce(&mut sim, Founder::Chorister, 13, Z);
+    for _ in 0..20 {
+        let before = booked(&sim, Founder::Browser);
+        sim.step();
+        if sim.fauna().steer_of(grazer) == Some(Steer::Flee) {
+            assert_eq!(before, booked(&sim, Founder::Browser));
+            assert!(animal(&sim, grazer).drink_goal.is_none());
+            return;
+        }
+    }
+    panic!("the grazer should flee the hound");
+}
+
+#[test]
+fn herd_empties_one_pond_then_drinks_from_the_next() {
+    let mut sim = arena(1, 12.0);
+    let tiny = 0.0004;
+    pond(&mut sim, 10, 2, tiny);
+    pond(&mut sim, 16, 2, 0.01);
+    let mut cfg = sim.fauna().config().clone();
+    cfg.maps.min_drink_depth_m = 0.0;
+    sim.fauna_mut().replace_config(cfg).unwrap();
+    for (x, z) in [(9, Z), (10, Z - 1), (10, Z + 1)] {
+        let id = introduce(&mut sim, Founder::Browser, x, z);
+        make_thirsty(&mut sim, id, 0.8);
+    }
+    for _ in 0..240 {
+        sim.step();
+        if volume(&sim, 16, 2) < 0.01 { break; }
+    }
+    assert_eq!(volume(&sim, 10, 2), 0.0);
+    assert!(volume(&sim, 16, 2) < 0.01);
+    assert!((tiny + 0.01 - volume(&sim, 16, 2) - booked(&sim, Founder::Browser)).abs() < 1e-12);
+}
+
+#[test]
+fn wild_sips_commit_on_each_schedule_without_a_colony() {
+    use cubarium_voxel_sim::ScheduleMode;
+    for (mode, overlap, threads) in [
+        (ScheduleMode::Static, false, 1), (ScheduleMode::FrozenWater, false, 1),
+        (ScheduleMode::Live, false, 1), (ScheduleMode::Live, true, 1), (ScheduleMode::Live, true, 4),
+    ] {
+        let mut sim = arena(threads, 12.0);
+        sim.set_mode(mode);
+        sim.set_overlap(overlap);
+        let id = introduce(&mut sim, Founder::Browser, 9, Z);
+        make_thirsty(&mut sim, id, 0.65);
+        // Rock walls confine this cell during the live water leg.
+        sim.world_mut().apply(Edit::SetMaterial { x: 10, y: 1, z: Z, material: Material::Air });
+        pond(&mut sim, 10, 1, 0.01);
+        let mut sips = 0;
+        for _ in 0..30 {
+            let a = animal(&sim, id);
+            let config = sim.fauna().config();
+            let rate = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(config, &a)
+                * config.founder(Founder::Browser).drink_days_per_s;
+            let before = booked(&sim, Founder::Browser);
+            sim.step();
+            let took = booked(&sim, Founder::Browser) - before;
+            if took > 0.0 {
+                assert!((took - rate * cubarium_voxel::DT).abs() < 1e-10, "one sip per tick");
+                sips += 1;
+            }
+        }
+        assert!(sips > 1, "{mode:?}, overlap {overlap}, {threads} threads");
+    }
+}
+
+#[test]
+fn fed_veilhound_drinks_between_hunts() {
+    let mut sim = arena(1, 12.0);
+    let mut config = sim.fauna().config().clone();
+    config.founders[Founder::Chorister.index()].active = Activity::Always;
+    sim.fauna_mut().replace_config(config).unwrap();
+    let hound = introduce(&mut sim, Founder::Chorister, 9, Z);
+    make_thirsty(&mut sim, hound, 0.65);
+    pond(&mut sim, 10, 2, 0.01);
+    for _ in 0..20 { sim.step(); }
+    assert!(booked(&sim, Founder::Chorister) > 0.0);
+}

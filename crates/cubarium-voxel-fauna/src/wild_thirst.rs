@@ -1,7 +1,6 @@
 //! **THIRST-B: a wild animal's thirst** (Wrysk, 2026-12-08, design/direction.md "Animals get
-//! thirst"; plan `design/thirst-plan-2026-12-08.md` package B). The body's half: the clock, the
-//! water that comes back with food, the slowing and the death. Walking to water and drinking are
-//! package D's; it calls [`drink`] to book what a body drank and reads [`Animal::drinking`].
+//! thirst"; plan `design/thirst-plan-2026-12-08.md` package B). The clock, food water, weakening and
+//! death, and the walk to water and its measured sip (package D).
 //!
 //! - **Who:** a lineage with a wild water need above 0
 //!   ([`crate::FounderPhysiology::water_need_m3_per_day`]): the frondgrazer, the loftstrider and
@@ -18,11 +17,15 @@
 //!   room) × its food's litres per dry kg ([`FoodWater`]), at most the shortfall
 //!   ([`credit_food`]). Leaf bitten off a cured stand or field cell carries the cured value.
 //!   Food carried for others (a bill load) credits nothing until it is swallowed.
-//! - **Off** (`fauna.wild_thirst.on`, false until package D lands): nothing ticks, nothing is
+//! - **Off** (`fauna.wild_thirst.on`, when switched off): nothing ticks, nothing is
 //!   credited, nothing slows or dies; every function returns at its first test.
 //!
 //! Water is not body mass: nothing here moves matter, and the mass ledgers are untouched. The
 //! books are [`ThirstBooks`] (`FaunaLedger::thirst`).
+
+use crate::maps::drinking::{DrinkRoute, WaterCell, drink_source};
+use cubarium_voxel::{Command, VoxelView, World};
+use rustc_hash::FxHashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +37,7 @@ use crate::{Animal, FaunaConfig, Food, Founder};
 #[serde(default)]
 pub struct WildThirstConfig {
     /// The wild thirst runs (false: no wild body grows thirsty, takes water from food, slows or
-    /// dies of thirst). False until animals can walk to water and drink (plan package D).
+    /// dies of thirst).
     pub on: bool,
     /// Days of its own need short at which a body's [`Animal::drinking`] latch sets (it goes to
     /// drink). 0.5.
@@ -57,7 +60,7 @@ pub struct WildThirstConfig {
 impl Default for WildThirstConfig {
     fn default() -> WildThirstConfig {
         WildThirstConfig {
-            on: false,
+            on: true,
             seek_days: 0.5,
             stop_days: 0.05,
             weak_days: 1.0,
@@ -151,16 +154,18 @@ pub fn need_derived(founder: Founder, clocks: cubarium_voxel::weather::EcologyCl
     adult_need_at_default(founder) * k_scale
 }
 
-/// Whether body `a` grows thirsty here: the switch on, a lineage other than the colonist with a
-/// need above 0, not anchored.
+fn drinking_lineage(config: &FaunaConfig, a: &Animal) -> Option<Founder> {
+    let f = a.founder?;
+    (config.wild_thirst.on && f != Founder::Colonist && !crate::anchored(a)
+        && config.founder(f).water_need_m3_per_day > 0.0).then_some(f)
+}
+
+/// A wild drinker keeps its own clock once it can leave the den or is weaned.
 pub fn applies(config: &FaunaConfig, a: &Animal) -> bool {
-    if !config.wild_thirst.on {
-        return false;
-    }
-    match a.founder {
-        Some(Founder::Colonist) | None => false,
-        Some(f) => config.founder(f).water_need_m3_per_day > 0.0 && !crate::anchored(a),
-    }
+    let Some(f) = drinking_lineage(config, a) else { return false };
+    !crate::nurse::dependent_body(config, a)
+        && !config.founder(f).pack.as_ref().is_some_and(|pk| crate::social::dependent(config, a)
+            && !crate::pack::tactics::pup_travels(pk, a))
 }
 
 /// **Body `a`'s own need per world day**, m³: its lineage's adult need × `body / body_max`, as
@@ -239,10 +244,11 @@ pub(crate) fn credit_food(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food,
         return 0.0;
     }
     let a = &fauna.animals[i];
-    if !applies(&fauna.config, a) || !(organic > 0.0) {
+    if !(organic > 0.0) || !(a.thirst_m3 > 0.0) {
         return 0.0;
     }
-    let Some(f) = a.founder else { return 0.0 };
+    // A dependent young can clear an existing shortfall with its parent's ration.
+    let Some(f) = drinking_lineage(&fauna.config, a) else { return 0.0 };
     let water = organic * fauna.config.wild_thirst.food_water.l_per_kg(food, cured).max(0.0) / 1000.0;
     let took = water.min(a.thirst_m3.max(0.0));
     if !(took > 0.0) {
@@ -266,7 +272,6 @@ fn take_off(fauna: &mut crate::live::Cx<'_>, i: usize, took: f64) {
 /// **A drink** (package D's call, in its serial commit): body `i` drank `m3` of water; its
 /// shortfall falls by what it could take (at most the shortfall), booked drunk, and the latch
 /// follows. Returns the water taken off the shortfall (0 for a body without wild thirst).
-#[allow(dead_code)] // package D's drink commit calls it; tests do now
 pub(crate) fn drink(fauna: &mut crate::live::Cx<'_>, i: usize, m3: f64) -> f64 {
     let Some(a) = fauna.animals.get(i) else { return 0.0 };
     if !applies(&fauna.config, a) || !(m3 > 0.0) {
@@ -279,4 +284,103 @@ pub(crate) fn drink(fauna: &mut crate::live::Cx<'_>, i: usize, m3: f64) -> f64 {
         fauna.ledger_mut().thirst.drunk_m3[f.index()] += took;
     }
     took
+}
+
+/// A sleeping drinker must get up when its shortfall reaches the weakness threshold.
+pub(crate) fn weak(config: &FaunaConfig, a: &Animal) -> bool {
+    a.drinking && applies(config, a) && days(config, a) >= config.wild_thirst.weak_days
+}
+
+fn can_go(config: &FaunaConfig, a: &Animal) -> bool {
+    a.drinking && a.state != crate::State::Asleep && a.strike.is_none()
+        && a.kick.phase != crate::kick::Phase::Windup && !a.mobility.falling
+        && a.mobility.mode == crate::MobilityMode::Ground && a.attached.is_none()
+        && applies(config, a)
+}
+
+/// A learned controller keeps its defence or pursuit. Otherwise it uses the same
+/// bank and drink as the heuristic, and keeps its own actions when the field has no route.
+pub(crate) fn brain_can_drink(own: &crate::own::Own<'_>, f: Founder, decision: Option<crate::Decision>, view: &VoxelView<'_>) -> bool {
+    if crate::vigil::pressing_since(own, &own.me, 0, view) { return false; }
+    let intent = decision.map(|d| crate::intent::menu_of(f).name(d.intent));
+    match f {
+        Founder::Chorister => crate::pack::tactics::free_to_drink(own, &own.me)
+            && matches!(intent, None | Some("rest" | "den" | "search" | "feed")),
+        Founder::Loftstrider => !decision.is_some_and(|d| d.kick)
+            && matches!(intent, None | Some("graze" | "rest" | "explore" | "stay_with_family")),
+        _ => true,
+    }
+}
+
+/// Choose one edge, or turn to the source without taking another step. A bite already
+/// swallowed in the act is complete before this decision. No new bite starts on this goal.
+pub(crate) fn goal(core: &crate::FaunaCore, a: &Animal, view: &VoxelView<'_>) -> Option<(DrinkRoute, crate::Actions)> {
+    if !can_go(&core.config, a) { return None; }
+    #[cfg(feature = "profile")]
+    let _spot = cubarium_voxel::profile::spot::start("drinking.goal");
+    let f = a.founder?;
+    let phys = core.config.founder(f);
+    if view.water_depth_m(i64::from(a.site.x), a.site.y, a.site.z) > phys.wade_depth_m(&phys.body_at(a.body)) {
+        return None;
+    }
+    let route = core.drinking_field(f)?.route(a.site)?;
+    Some((route, steer_to(a, view, route)))
+}
+
+pub(crate) fn steer_to(a: &Animal, view: &VoxelView<'_>, route: DrinkRoute) -> crate::Actions {
+    match route {
+        DrinkRoute::Walk { next, .. } => crate::step::walk_to_place(a, view, next, 0.0),
+        DrinkRoute::Drink { cell: [x, y, z] } => {
+            let mut face = crate::step::walk_to_place(a, view, crate::Site { x, y, z }, 0.0);
+            face.forward = 0.0;
+            face
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sip {
+    id: u64,
+    cell: WaterCell,
+    want: f64,
+}
+
+/// Sample the held goal every tick, including ticks between controller decisions.
+pub(crate) fn sip(config: &FaunaConfig, a: &Animal) -> Option<Sip> {
+    let DrinkRoute::Drink { cell } = a.drink_goal? else { return None };
+    if !can_go(config, a) { return None; }
+    let rate = config.founder(a.founder?).drink_days_per_s * body_need_m3_per_day(config, a);
+    let want = (rate * cubarium_voxel::DT).min(a.thirst_m3);
+    (want > 0.0).then_some(Sip { id: a.id, cell, want })
+}
+
+pub(crate) fn commit(cx: &mut crate::live::Cx<'_>, world: &mut World, protected: &FxHashSet<WaterCell>) {
+    #[cfg(feature = "profile")]
+    let _spot = cubarium_voxel::profile::spot::start("drinking.commit");
+    let mut claims = std::mem::take(&mut cx.drink_claims);
+    // The pre-act roster is in id order. Deaths and colony commits can intervene.
+    for claim in claims.drain(..) {
+        let Some(i) = cx.animals.index_of(claim.id) else { continue };
+        let a = &cx.animals[i];
+        if !can_go(&cx.config, a) || a.body < crate::body::effective_config(&cx.config, a).body_min {
+            continue;
+        }
+        let phys = cx.config.founder(a.founder.expect("a drinker has a lineage"));
+        let body = phys.body_at(a.body);
+        if drink_source(&world.view(), a.site, &body, phys.wade_depth_m(&body), cx.config.maps.min_drink_depth_m, protected) != Some(claim.cell) {
+            continue;
+        }
+        let [x, y, z] = claim.cell;
+        let got = -world.apply(Command::RemoveWater { x: i64::from(x), y, z, volume_m3: claim.want.min(a.thirst_m3) });
+        if got > 0.0 {
+            drink(cx, i, got);
+            world.apply(Command::AddAtmosphere { volume_m3: got });
+        }
+    }
+    cx.drink_claims = claims;
+}
+
+impl crate::FaunaCore {
+    /// Whether this tick requested any water from the authoritative world.
+    pub fn has_drink_claims(&self) -> bool { !self.drink_claims.is_empty() }
 }

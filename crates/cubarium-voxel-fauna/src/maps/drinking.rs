@@ -64,9 +64,8 @@ impl Reach {
     fn new(body: &Body, wade: f64, min_depth: f64, voxel_m: f64) -> Self {
         Self {
             across: body.footprint_radius() + body.mouth_reach_m,
-            // A ground-reaching mouth can dip over the lip of the bank. Keep an authored
-            // raised mouth floor, such as the loftstrider's.
-            floor: if body.mouth_floor_m > 0.0 { body.mouth_floor_m } else { -voxel_m },
+            // Even a tall browser lowers its head over the lip of the bank to drink.
+            floor: -voxel_m,
             ceiling: body.mouth_ceiling_m,
             wade,
             min_depth: min_depth.max(0.0),

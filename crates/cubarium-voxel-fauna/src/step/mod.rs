@@ -362,7 +362,11 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         #[cfg(feature = "profile")]
         let balance_timer = crate::act_profile::wall(crate::act_profile::Stage::Balance);
         let mut books = bodies.apply(fauna);
+        books.drink_claims.clear();
         for a in bodies.roster().iter() {
+            if let Some(sip) = crate::wild_thirst::sip(&books.config, a) {
+                books.drink_claims.push(sip);
+            }
             if let Some(f) = a.founder
                 && a.attached.is_none()
             {
