@@ -3,7 +3,7 @@
 //! gameplay.
 //!
 //! ```text
-//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [closed=1] [season=wet|dry] [full=1] [out=DIR]
+//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [closed=1] [season=wet|dry] [full=1] [pond_depth=2] [out=DIR]
 //! ```
 //!
 //! CISTERN-4, the evaporation measurement: `closed=1` runs the world's own evaporation (the
@@ -25,6 +25,9 @@
 //! subject); the colonists build its walls, then fetch. One `cistern_fill:` line a sim minute
 //! (the walls, the water, the colonists' jobs, the world's water and the books); a summary at the
 //! end: the trips, the m³ moved, the world's water before and after, and the books' residuals.
+//! `pond_depth=N` digs the pond N cells deep (default 2), so a big tank has water enough to fill
+//! (CISTERN-5). From the tick the tank is complete, the run counts the colonists standing inside
+//! its ring (nobody may be walled in), and the summary reports the most at any tick.
 //! With `out=DIR` the lines also go to `DIR/report.txt`, and `DIR/DONE` is written at the end.
 
 use std::io::Write as _;
@@ -63,6 +66,7 @@ fn main() -> anyhow::Result<()> {
     let mut inner_z: Option<u32> = None;
     let mut out_dir: Option<std::path::PathBuf> = None;
     let (mut closed, mut dry, mut full) = (false, false, false);
+    let mut pond_depth = 2u32;
     for a in std::env::args().skip(1) {
         match a.split_once('=') {
             Some(("minutes", v)) => minutes = v.parse()?,
@@ -78,6 +82,7 @@ fn main() -> anyhow::Result<()> {
                 _ => anyhow::bail!("season is wet or dry, not {v}"),
             },
             Some(("full", v)) => full = v == "1",
+            Some(("pond_depth", v)) => pond_depth = v.parse()?,
             _ => anyhow::bail!("unknown argument {a}"),
         }
     }
@@ -107,12 +112,13 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
-    // The pond: 12 x 12 columns, its top two soil cells dug out and filled.
+    // The pond: 12 x 12 columns, its top `pond_depth` soil cells dug out and filled.
+    anyhow::ensure!((1..=TOP - ROCK).contains(&pond_depth), "pond_depth is 1 to {}", TOP - ROCK);
     let cell = V * V * V;
     let mut pond = 0.0;
     for z in 30..42 {
         for x in 60..72 {
-            for y in TOP - 1..=TOP {
+            for y in TOP + 1 - pond_depth..=TOP {
                 world.apply(Command::SetMaterial { x: i64::from(x), y, z, material: Material::Air });
                 pond += world.apply(Command::AddWater { x: i64::from(x), y, z, volume_m3: cell });
             }
@@ -184,6 +190,14 @@ fn main() -> anyhow::Result<()> {
     // From the first day's end: (the first reading's (s, tank m3), the last's, the scales' sum,
     // their count).
     let mut sky: (Option<(f64, f64)>, Option<(f64, f64)>, f64, u32) = (None, None, 0.0, 0);
+    // CISTERN-5: colonists inside the tank's ring (its inside's footprint, strictly), the most
+    // at any tick from its completion.
+    let ring_inside = |a: &cubarium_voxel_fauna::Animal| {
+        let (x0, z0) = (f64::from(origin[0] + 1) * V, f64::from(origin[2] + 1) * V);
+        let (x1, z1) = (x0 + f64::from(k.cistern.inner_x) * V, z0 + f64::from(k.cistern.inner_z) * V);
+        a.pose.x > x0 && a.pose.x < x1 && a.pose.z > z0 && a.pose.z < z1
+    };
+    let mut most_inside = 0usize;
     for t in 1..=ticks {
         sim.step();
         let w = colony::cisterns(sim.fauna(), &sim.world().view())[0];
@@ -197,6 +211,10 @@ fn main() -> anyhow::Result<()> {
         }
         if w.complete && built_at.is_none() {
             built_at = Some(t);
+        }
+        if built_at.is_some() {
+            let n = sim.fauna().animals().iter().filter(|a| a.founder == Some(cubarium_voxel_fauna::Founder::Colonist) && ring_inside(a)).count();
+            most_inside = most_inside.max(n);
         }
         if colony::ledger(sim.fauna()).water_to_world_m3 > last_m3 + 1e-15 {
             pours += 1;
@@ -284,7 +302,7 @@ fn main() -> anyhow::Result<()> {
     let view = sim.world().view();
     let min = |t: Option<u64>| t.map_or("never".to_string(), |t| format!("{:.1}", t as f64 / f64::from(TICK_HZ) / 60.0));
     out.line(&format!(
-        "cistern_fill: SUMMARY built at min {} full at min {} pours {pours} tank {:.5}/{:.5} m3 drawn {drawn:.5} m3 poured {:.5} m3 drinks {drinks} drunk {:.5} m3 colony holds {held:.5} m3 world water {water0:.5} -> {:.5} m3 (user_in {:+.5} m3, evaporated {:.5} m3, world residual {:.2e}, worst {worst_world:.2e}) worst colony-water residual {worst:.2e} most thirst {most_thirst:.2} days colonists {colonists0} -> {} dead of thirst {dead} wall {:.0} s",
+        "cistern_fill: SUMMARY built at min {} full at min {} pours {pours} tank {:.5}/{:.5} m3 drawn {drawn:.5} m3 poured {:.5} m3 drinks {drinks} drunk {:.5} m3 colony holds {held:.5} m3 world water {water0:.5} -> {:.5} m3 (user_in {:+.5} m3, evaporated {:.5} m3, world residual {:.2e}, worst {worst_world:.2e}) worst colony-water residual {worst:.2e} most thirst {most_thirst:.2} days colonists {colonists0} -> {} dead of thirst {dead} most inside the built tank {most_inside} wall {:.0} s",
         min(built_at),
         min(full_at),
         w.m3,
