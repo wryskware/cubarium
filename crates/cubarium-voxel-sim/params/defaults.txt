@@ -8106,8 +8106,10 @@ fauna.light.visit_m	0.25
 fauna.light.visit_s	3.0
 fauna.lineage_body_ceiling	2500
 fauna.maps.bloom_block_m	1.0
+fauna.maps.drink_work_per_tick	32768
 fauna.maps.forage_block_m	1.0
 fauna.maps.forage_safety_refresh_s	10.0
+fauna.maps.min_drink_depth_m	0.005
 fauna.maps.water_film_every_s	2.0
 fauna.parasite_attach_radius_m	0.3
 fauna.parasite_detach_body_fraction	0.09

@@ -168,6 +168,8 @@ pub struct WaterJournal {
     after_fall: Option<AfterFallWrites>,
     /// A pending "everything changed".
     all: AtomicBool,
+    /// At least one column was marked since the last seal.
+    pending: AtomicBool,
     history: Mutex<History>,
 }
 
@@ -181,6 +183,7 @@ impl Default for WaterJournal {
             written: Vec::new(),
             after_fall: None,
             all: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
             history: Mutex::new(History::default()),
         }
     }
@@ -240,6 +243,7 @@ impl WaterJournal {
             c.store(0, Relaxed);
         }
         self.all.store(false, Relaxed);
+        self.pending.store(false, Relaxed);
         self.written.clear();
         self.after_fall = None;
     }
@@ -249,7 +253,9 @@ impl WaterJournal {
         if self.cols.is_empty() {
             Marks::none()
         } else {
-            let marks = Marks::new(&self.cols, self.shift, self.shape.height as usize).track(&self.written);
+            let marks = Marks::new(&self.cols, self.shift, self.shape.height as usize)
+                .track(&self.written)
+                .notify_pending(&self.pending);
             match &self.after_fall {
                 Some(writes) => marks.listen(writes),
                 None => marks,
@@ -290,7 +296,12 @@ impl WaterJournal {
 
     /// Seal the pending marks into a new version, if there are any; the version now.
     fn seal(&self, h: &mut History) -> u64 {
-        let all = self.all.swap(false, Relaxed);
+        let all = self.all.load(Relaxed);
+        if !all && !self.pending.load(Relaxed) {
+            return h.version;
+        }
+        self.all.store(false, Relaxed);
+        self.pending.store(false, Relaxed);
         let shape = self.shape;
         let (bx_n, by_n, bz_n) = shape.bricks();
         // Per brick column, the band bits of its columns and their face neighbours.

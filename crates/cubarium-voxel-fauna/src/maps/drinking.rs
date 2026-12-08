@@ -1,0 +1,474 @@
+//! Walking distance to an exposed drinking bank, for each requested living lineage.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use cubarium_voxel::VoxelView;
+use cubarium_voxel::water_journal::{BRICK, TileChanges};
+use cubarium_voxel_flora::Site;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::{Body, Fauna, FaunaCore, Founder, RouteGraph};
+
+use super::distance::{self, Repair, UNREACHED};
+
+/// A free-water voxel, in world `[x, y, z]` order.
+pub type WaterCell = [u32; 3];
+
+/// What an animal can do from a face on its drinking graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrinkRoute {
+    /// Walk one edge toward the bank. `steps` includes this edge.
+    Walk { steps: u32, next: Site },
+    /// Drink from this cell at the current face.
+    Drink { cell: WaterCell },
+}
+
+/// Measured work in one warm, summed across lineages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrinkWork {
+    pub builds: usize,
+    pub repairs: usize,
+    pub rechecked: usize,
+    pub relaxed: usize,
+    pub work_items: usize,
+}
+
+impl DrinkWork {
+    fn profile(&self) {
+        #[cfg(feature = "profile")]
+        {
+            use cubarium_voxel::profile::{self, Count};
+            profile::add(Count::DrinkMapBuilds, self.builds as u64);
+            profile::add(Count::DrinkMapRepairs, self.repairs as u64);
+            profile::add(Count::DrinkMapFaces, self.rechecked as u64);
+            profile::add(Count::DrinkMapRelaxed, self.relaxed as u64);
+            profile::spot::count("maps.drinking.builds", self.builds as u64);
+            profile::spot::count("maps.drinking.repairs", self.repairs as u64);
+            profile::spot::count("maps.drinking.rechecked", self.rechecked as u64);
+            profile::spot::count("maps.drinking.relaxed", self.relaxed as u64);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Reach {
+    across: f64,
+    floor: f64,
+    ceiling: f64,
+    wade: f64,
+    min_depth: f64,
+}
+
+impl Reach {
+    fn new(body: &Body, wade: f64, min_depth: f64, voxel_m: f64) -> Self {
+        Self {
+            across: body.footprint_radius() + body.mouth_reach_m,
+            // A ground-reaching mouth can dip over the lip of the bank. Keep an authored
+            // raised mouth floor, such as the loftstrider's.
+            floor: if body.mouth_floor_m > 0.0 { body.mouth_floor_m } else { -voxel_m },
+            ceiling: body.mouth_ceiling_m,
+            wade,
+            min_depth: min_depth.max(0.0),
+        }
+    }
+
+    fn includes(self, height: f64) -> bool {
+        height >= self.floor && height <= self.ceiling
+    }
+
+    /// The bricks whose water can affect this face. The water journal already marks the
+    /// horizontal face-neighbour halo, including both wrapped seams.
+    fn bands(self, y: u32, height: u32, voxel_m: f64) -> std::ops::RangeInclusive<u32> {
+        let below = (self.min_depth / voxel_m).ceil() as u32;
+        // Adjacent water ranges from y through y+2, with y+3 read for exposure.
+        // In the standing column we read up to the first cell past wading depth.
+        let above = ((self.wade / voxel_m).floor() as u32).saturating_add(2).max(3);
+        y.saturating_sub(below) / BRICK..=y.saturating_add(above).min(height - 1) / BRICK
+    }
+}
+
+/// Check the current mouth geometry and free water at a standing face. The caller checks
+/// that the body can stand there. Use this again on the live world before committing a sip.
+pub fn drink_source(
+    view: &VoxelView<'_>, face: Site, body: &Body, wade_depth_m: f64, min_drink_depth_m: f64,
+    protected: &FxHashSet<WaterCell>,
+) -> Option<WaterCell> {
+    source_at(view, face, Reach::new(body, wade_depth_m, min_drink_depth_m, view.config.voxel_m), protected)
+}
+
+fn source_at(view: &VoxelView<'_>, face: Site, reach: Reach, protected: &FxHashSet<WaterCell>) -> Option<WaterCell> {
+    let c = view.config;
+    let v = c.voxel_m;
+    let standing = face.y + 1;
+    if standing >= c.height || !view.is_support(i64::from(face.x), face.y, face.z) {
+        return None;
+    }
+    // Follow the free surface in this column only as far as the animal can stand in it.
+    // Crossing the wade limit rules out this face even when the route mask is between reads.
+    let mut shallow = None;
+    for y in standing..c.height {
+        let fill = view.free_at(i64::from(face.x), y, face.z);
+        if fill <= 0.0 || view.is_solid(i64::from(face.x), y, face.z) {
+            break;
+        }
+        let surface = (f64::from(y - standing) + fill) * v;
+        if surface > reach.wade {
+            return None;
+        }
+        shallow = Some(([face.x, y, face.z], surface));
+    }
+    if let Some((cell, surface)) = shallow
+        && reach.includes(surface)
+        && exposed(view, cell, reach.min_depth, protected)
+    {
+        return Some(cell);
+    }
+    if reach.across < v * 0.5 {
+        return None;
+    }
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let Some((x, z)) = c.wrap().step(face.x, face.z, dx, dz) else { continue };
+        if (x, z) == (face.x, face.z) {
+            continue;
+        }
+        for y in [standing, face.y, standing + 1] {
+            if y >= c.height {
+                continue;
+            }
+            let fill = view.free_at(i64::from(x), y, z);
+            let surface = (f64::from(y) - f64::from(standing) + fill) * v;
+            if fill > 0.0 && reach.includes(surface)
+                && !view.solid_in(i64::from(face.x), face.z, standing, y.max(standing))
+                && exposed(view, [x, y, z], reach.min_depth, protected)
+            {
+                return Some([x, y, z]);
+            }
+        }
+    }
+    None
+}
+
+fn exposed(view: &VoxelView<'_>, [x, y, z]: WaterCell, min_depth: f64, protected: &FxHashSet<WaterCell>) -> bool {
+    let xq = i64::from(x);
+    if protected.contains(&[x, y, z]) || view.solid_in(xq, z, y, view.config.height - 1)
+        || (y + 1 < view.config.height && view.free_at(xq, y + 1, z) > 0.0)
+    {
+        return false;
+    }
+    let v = view.config.voxel_m;
+    let mut depth = view.free_at(xq, y, z) * v;
+    let mut below = y;
+    while depth < min_depth && below > 0 {
+        below -= 1;
+        // The water below must reach the bottom of the surface cell to be contiguous.
+        if view.free_at(xq, below, z) < 1.0 || view.is_solid(xq, below, z) || protected.contains(&[x, below, z]) {
+            break;
+        }
+        depth += v;
+    }
+    depth >= min_depth
+}
+
+type Key = (u64, u64);
+type Brick = (u32, u32, u32);
+
+/// An internally consistent distance field. Its next step is the first live neighbour one
+/// step closer in the graph's stable row order, so it needs no second dense array of arrows.
+#[derive(Clone)]
+pub struct DrinkField {
+    graph: Arc<RouteGraph>,
+    terrain: Option<Key>,
+    water: Option<Key>,
+    reach: Reach,
+    distances: Vec<u32>,
+    sources: FxHashMap<usize, WaterCell>,
+    bricks: FxHashMap<Brick, Vec<usize>>,
+}
+
+impl DrinkField {
+    /// The adult's live walking graph used by this field.
+    pub fn graph(&self) -> &RouteGraph {
+        &self.graph
+    }
+
+    /// Distance at a live face, or no route. A source is zero steps away.
+    pub fn distance(&self, face: Site) -> Option<u32> {
+        let d = self.distances[self.graph.face(face)?];
+        (d != UNREACHED).then_some(d)
+    }
+
+    /// Look up the next walk step or the water cell to drink from. Validate against the live
+    /// pose and world before acting, particularly for a young body or during water changes.
+    pub fn route(&self, face: Site) -> Option<DrinkRoute> {
+        let i = self.graph.face(face)?;
+        let steps = self.distances[i];
+        match steps {
+            UNREACHED => None,
+            0 => Some(DrinkRoute::Drink { cell: self.sources[&i] }),
+            _ => self.graph.row(i).find(|&j| self.distances[j] == steps - 1)
+                .map(|j| DrinkRoute::Walk { steps, next: self.graph.faces[j] }),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Pending {
+    Build(VecDeque<usize>),
+    Dirty(Box<Dirty>),
+    Repair(Box<Repair>),
+}
+
+#[derive(Clone)]
+struct Dirty {
+    changes: Vec<Brick>,
+    tile: usize,
+    face: usize,
+    seen: FxHashSet<usize>,
+    repair: Repair,
+    flipped: bool,
+}
+
+#[derive(Clone)]
+struct Entry {
+    field: DrinkField,
+    pending: Option<Pending>,
+}
+
+impl Entry {
+    fn build(graph: Arc<RouteGraph>, terrain: Option<Key>, water: Option<Key>, reach: Reach) -> Self {
+        Self {
+            field: DrinkField {
+                graph, terrain, water, reach,
+                distances: Vec::new(), sources: FxHashMap::default(), bricks: FxHashMap::default(),
+            },
+            pending: Some(Pending::Build(VecDeque::new())),
+        }
+    }
+
+    fn refresh(&mut self, changes: TileChanges) {
+        self.field.water = Some(changes.key());
+        if !changes.is_empty() {
+            self.pending = Some(Pending::Dirty(Box::new(Dirty {
+                changes: changes.iter().collect(), tile: 0, face: 0,
+                seen: FxHashSet::default(), repair: Repair::default(), flipped: false,
+            })));
+        }
+    }
+
+    fn advance(&mut self, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, budget: usize, work: &mut DrinkWork) {
+        let Some(mut pending) = self.pending.take() else { return };
+        let stop = work.work_items + budget;
+        let field = &mut self.field;
+        if let Pending::Build(queue) = &mut pending {
+            let done = cubarium_voxel::voxel_spot!("maps.drinking.build", {
+                while work.work_items < stop && build_step(field, view, protected, queue, work) {
+                    work.work_items += 1;
+                }
+                work.work_items < stop
+            });
+            if done {
+                return;
+            }
+        }
+        if let Pending::Dirty(dirty) = &mut pending {
+            let done = cubarium_voxel::voxel_spot!("maps.drinking.sources", {
+                while work.work_items < stop && dirty.step(field, view, protected, work) {
+                    work.work_items += 1;
+                }
+                work.work_items < stop
+            });
+            if done {
+                if !dirty.flipped {
+                    return;
+                }
+                work.repairs += 1;
+                pending = Pending::Repair(Box::new(std::mem::take(&mut dirty.repair)));
+            }
+        }
+        if let Pending::Repair(repair) = &mut pending {
+            let done = cubarium_voxel::voxel_spot!("maps.drinking.repair", {
+                while work.work_items < stop {
+                    let Some(wrote) = repair.step(&field.graph, &mut field.distances, UNREACHED - 1) else { break };
+                    work.relaxed += wrote;
+                    work.work_items += 1;
+                }
+                work.work_items < stop
+            });
+            if done {
+                return;
+            }
+        }
+        self.pending = Some(pending);
+    }
+}
+
+fn build_step(field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, queue: &mut VecDeque<usize>, work: &mut DrinkWork) -> bool {
+    let i = field.distances.len();
+    let Some(&face) = field.graph.faces.get(i) else {
+        let Some(wrote) = distance::expand(&field.graph, &mut field.distances, queue, UNREACHED - 1) else { return false };
+        work.relaxed += wrote;
+        return true;
+    };
+    field.distances.push(UNREACHED);
+    if field.graph.is_node(i) {
+        let c = view.config;
+        for by in field.reach.bands(face.y, c.height, c.voxel_m) {
+            field.bricks.entry((face.x / BRICK, by, face.z / BRICK)).or_default().push(i);
+        }
+        work.rechecked += 1;
+        if let Some(cell) = source_at(view, face, field.reach, protected) {
+            field.sources.insert(i, cell);
+            field.distances[i] = 0;
+            queue.push_back(i);
+            work.relaxed += 1;
+        }
+    }
+    true
+}
+
+impl Dirty {
+    fn step(&mut self, field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, work: &mut DrinkWork) -> bool {
+        let Some(brick) = self.changes.get(self.tile) else { return false };
+        if let Some(&i) = field.bricks.get(brick).and_then(|faces| faces.get(self.face)) {
+            self.face += 1;
+            if self.seen.insert(i) {
+                let cell = source_at(view, field.graph.faces[i], field.reach, protected);
+                let old = match cell {
+                    Some(cell) => field.sources.insert(i, cell),
+                    None => field.sources.remove(&i),
+                };
+                work.rechecked += 1;
+                if cell.is_some() != old.is_some() {
+                    self.repair.flip(i, cell.is_some());
+                    self.flipped = true;
+                }
+            }
+        } else {
+            self.tile += 1;
+            self.face = 0;
+        }
+        true
+    }
+}
+
+/// Session-only state. Nothing here is serialized with fauna.
+#[derive(Clone, Default)]
+pub(crate) struct DrinkingFields {
+    fields: [Option<Entry>; Founder::COUNT],
+    protected: FxHashSet<WaterCell>,
+    first: usize,
+}
+
+impl DrinkingFields {
+    fn retain(&mut self, active: &[bool; Founder::COUNT], protected: &FxHashSet<WaterCell>) {
+        if &self.protected != protected {
+            self.fields.fill(None);
+            self.protected.clone_from(protected);
+        }
+        for (entry, &keep) in self.fields.iter_mut().zip(active) {
+            if !keep {
+                *entry = None;
+            }
+        }
+    }
+
+    fn warm_one(&mut self, index: usize, view: &VoxelView<'_>, graph: Arc<RouteGraph>, terrain: Option<Key>,
+        water: Option<Key>, reach: Reach, budget: usize, work: &mut DrinkWork,
+    ) {
+        let entry = &mut self.fields[index];
+        let changed = entry.as_ref().is_none_or(|e|
+            !Arc::ptr_eq(&e.field.graph, &graph) || e.field.terrain != terrain || e.field.reach != reach);
+        if changed {
+            *entry = Some(Entry::build(graph, terrain, water, reach));
+            work.builds += 1;
+        } else if let Some(e) = entry.as_mut().filter(|e| e.pending.is_none() && (e.field.water != water || water.is_none())) {
+            // Keep the key at the start of a pass. Any water changed during the pass is
+            // visited on the next one, even when it changed after a face was read.
+            let changes = e.field.water.and_then(|key| view.free_water_changes_since(key));
+            match changes {
+                Some(changes) if !changes.is_dense() => e.refresh(changes),
+                _ => {
+                    *entry = Some(Entry::build(graph, terrain, water, reach));
+                    work.builds += 1;
+                }
+            }
+        }
+        if let Some(e) = entry {
+            e.advance(view, &self.protected, budget, work);
+        }
+    }
+}
+
+impl FaunaCore {
+    /// The latest complete drinking field; absent while a rebuild or repair is in progress.
+    pub fn drinking_field(&self, founder: Founder) -> Option<&DrinkField> {
+        let entry = self.maps.drinking.fields[founder.index()].as_ref()?;
+        entry.pending.is_none().then_some(&entry.field)
+    }
+    /// Warm from the same frozen roster and world the controllers read.
+    pub fn warm_drinking_fields(
+        &mut self, animals: &[crate::Animal], view: &VoxelView<'_>, requested: &[Founder],
+        protected: &FxHashSet<WaterCell>,
+    ) -> DrinkWork {
+        let mut asked = [false; Founder::COUNT];
+        for &founder in requested {
+            asked[founder.index()] = true;
+        }
+        let mut active = [false; Founder::COUNT];
+        if !requested.is_empty() {
+            for animal in animals {
+                if let Some(f) = animal.founder
+                    && asked[f.index()]
+                    && animal.body >= crate::body::effective_config(&self.config, animal).body_min
+                {
+                    active[f.index()] = true;
+                }
+            }
+        }
+        self.maps.drinking.retain(&active, protected);
+        let mut left = active.iter().filter(|&&live| live).count();
+        let mut work = DrinkWork::default();
+        if left == 0 {
+            return work;
+        }
+        #[cfg(feature = "profile")]
+        let _spot = cubarium_voxel::profile::spot::start("maps.drinking");
+        let terrain = view.solid_cache_key();
+        let water = view.free_water_key();
+        let cfg = self.config.maps;
+        let budget = cfg.drink_work_per_tick.max(1);
+        let first = self.maps.drinking.first;
+        self.maps.drinking.first = (first + 1) % Founder::COUNT;
+        for offset in 0..Founder::COUNT {
+            let i = (first + offset) % Founder::COUNT;
+            if !active[i] {
+                continue;
+            }
+            let founder = Founder::ALL[i];
+            let physiology = self.config.founder(founder);
+            let adult = physiology.adult_body();
+            let reach = Reach::new(&adult, physiology.wade_depth_m(&adult), cfg.min_drink_depth_m, view.config.voxel_m);
+            let graph = self.routes(view, founder);
+            let allowance = (budget - work.work_items).div_ceil(left);
+            self.maps.drinking.warm_one(i, view, graph, terrain, water, reach, allowance, &mut work);
+            left -= 1;
+        }
+        work.profile();
+        work
+    }
+}
+
+impl Fauna {
+    /// Warm once per tick before the controllers. Only requested founders with living bodies
+    /// get a field. Supply the colony's current protected cistern cells.
+    pub fn warm_drinking_fields(
+        &mut self, view: &VoxelView<'_>, requested: &[Founder], protected: &FxHashSet<WaterCell>,
+    ) -> DrinkWork {
+        let roster = self.roster().shared_animals();
+        self.core_mut().warm_drinking_fields(&roster, view, requested, protected)
+    }
+}
+
+#[cfg(test)]
+mod tests;

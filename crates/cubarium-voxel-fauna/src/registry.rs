@@ -1396,6 +1396,8 @@ fn knob_rows() -> Vec<Row> {
         mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
         mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
         mk("water_film_every_s", "s", nonneg, "FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second").search(0.0, 2.0),
+        mk("min_drink_depth_m", "m", nonneg, "THIRST: minimum exposed free-water depth an animal can drink"),
+        mk("drink_work_per_tick", "face work items/tick", pos, "THIRST: combined work allowance for drinking-field builds and repairs across lineages"),
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 

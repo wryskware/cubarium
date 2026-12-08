@@ -26,6 +26,8 @@ use cubarium_voxel_flora::{FloraView, Site};
 use crate::encounter::route_ver::{self, Answer, FieldKey};
 use crate::{FaunaCore, Founder, RouteGraph};
 
+use super::distance::{self, Field, Repair};
+
 const WATER: u32 = 1;
 const WET_LAND: u32 = 2;
 const EDIBLE: u32 = 4; // Two film buckets: none / edible. Scores still read live stock.
@@ -219,27 +221,19 @@ fn redistance(graph: &RouteGraph, dist: &mut [u16], is_source: impl Fn(usize) ->
     redistance_in(graph, &mut Plain(dist, is_source), flipped, max_steps)
 }
 
-/// FAUNA-TRIM: what [`redistance_in`] reads and writes: one kind's distance by node, and
-/// whether a node is that kind's source now.
-trait Field {
-    fn get(&self, i: usize) -> u16;
-    fn set(&mut self, i: usize, d: u16);
+trait Sources: Field {
     fn source(&self, i: usize) -> bool;
 }
 
-/// Distances in a slice of their own, sources by a test ([`redistance`]).
 struct Plain<'a, F>(&'a mut [u16], F);
 
-impl<F: Fn(usize) -> bool> Field for Plain<'_, F> {
-    fn get(&self, i: usize) -> u16 {
-        self.0[i]
-    }
-    fn set(&mut self, i: usize, d: u16) {
-        self.0[i] = d;
-    }
-    fn source(&self, i: usize) -> bool {
-        (self.1)(i)
-    }
+impl<F> Field for Plain<'_, F> {
+    fn get(&self, i: usize) -> u32 { Field::get(self.0, i) }
+    fn set(&mut self, i: usize, d: u32) { self.0.set(i, d); }
+}
+
+impl<F: Fn(usize) -> bool> Sources for Plain<'_, F> {
+    fn source(&self, i: usize) -> bool { (self.1)(i) }
 }
 
 /// FAUNA-TRIM: one kind's distances where the field keeps them, in its nodes, with the
@@ -251,141 +245,34 @@ struct InNodes<'a> {
 }
 
 impl Field for InNodes<'_> {
-    fn get(&self, i: usize) -> u16 {
-        if self.bit == WET_LAND { self.nodes[i].land } else { self.nodes[i].water }
+    fn get(&self, i: usize) -> u32 {
+        distance::unpack(if self.bit == WET_LAND { self.nodes[i].land } else { self.nodes[i].water })
     }
-    fn set(&mut self, i: usize, d: u16) {
+    fn set(&mut self, i: usize, d: u32) {
+        let d = distance::pack(d);
         if self.bit == WET_LAND {
             self.nodes[i].land = d;
         } else {
             self.nodes[i].water = d;
         }
     }
-    fn source(&self, i: usize) -> bool {
-        self.nodes[i].facts & self.bit != 0
-    }
 }
 
-/// [`redistance`] over any [`Field`].
-fn redistance_in(graph: &RouteGraph, dist: &mut impl Field, flipped: &[usize], max_steps: u32) -> usize {
-    let limit = max_steps.min(u32::from(u16::MAX - 1));
-    let (mut removed, mut added) = (Vec::new(), Vec::new());
+impl Sources for InNodes<'_> {
+    fn source(&self, i: usize) -> bool { self.nodes[i].facts & self.bit != 0 }
+}
+
+/// Run the shared repair to completion on the snail's existing bounded schedule.
+fn redistance_in(graph: &RouteGraph, dist: &mut impl Sources, flipped: &[usize], max_steps: u32) -> usize {
+    let mut repair = Repair::default();
     for &i in flipped {
-        if !graph.is_node(i) {
-            continue;
-        }
-        if dist.source(i) {
-            added.push(i);
-        } else if dist.get(i) == 0 {
-            removed.push(i);
+        if graph.is_node(i) && (dist.source(i) || dist.get(i) == 0) {
+            repair.flip(i, dist.source(i));
         }
     }
-    let mut work = 0;
-    if !removed.is_empty() {
-        // FAUNA-TRIM: the lost nodes as a set, not a flag for every node.
-        let mut lost: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
-        let mut all = Vec::new();
-        let mut layer = removed;
-        for &i in &layer {
-            lost.insert(i);
-        }
-        while !layer.is_empty() {
-            all.extend_from_slice(&layer);
-            let mut next = Vec::new();
-            for &i in &layer {
-                let d = dist.get(i);
-                if u32::from(d) >= limit {
-                    continue;
-                }
-                for j in graph.row(i) {
-                    if lost.contains(&j) || dist.get(j) != d + 1 {
-                        continue;
-                    }
-                    if !graph.row(j).any(|k| dist.get(k) == d && !lost.contains(&k)) {
-                        lost.insert(j);
-                        next.push(j);
-                    }
-                }
-            }
-            layer = next;
-        }
-        for &i in &all {
-            dist.set(i, u16::MAX);
-        }
-        // Each lost node's best through a kept neighbour, then a search in distance order
-        // that merges those starts with the nodes it reaches.
-        let mut starts: Vec<(u16, usize)> = Vec::new();
-        for &i in &all {
-            let best = graph.row(i).filter(|&k| dist.get(k) != u16::MAX && u32::from(dist.get(k)) < limit).map(|k| dist.get(k) + 1).min();
-            if let Some(b) = best {
-                dist.set(i, b);
-                starts.push((b, i));
-            }
-        }
-        starts.sort_unstable();
-        let (mut queue, mut head, mut next_start) = (Vec::new(), 0usize, 0usize);
-        loop {
-            let i = match (starts.get(next_start), queue.get(head)) {
-                (Some(&(d, s)), Some(&q)) => {
-                    if d <= dist.get(q) {
-                        next_start += 1;
-                        if dist.get(s) != d {
-                            continue;
-                        }
-                        s
-                    } else {
-                        head += 1;
-                        q
-                    }
-                }
-                (Some(&(d, s)), None) => {
-                    next_start += 1;
-                    if dist.get(s) != d {
-                        continue;
-                    }
-                    s
-                }
-                (None, Some(&q)) => {
-                    head += 1;
-                    q
-                }
-                (None, None) => break,
-            };
-            let d = dist.get(i);
-            if u32::from(d) >= limit {
-                continue;
-            }
-            for j in graph.row(i) {
-                if dist.get(j) > d + 1 {
-                    dist.set(j, d + 1);
-                    queue.push(j);
-                }
-            }
-        }
-        work += all.len();
-    }
-    let mut queue: Vec<usize> = Vec::with_capacity(added.len());
-    for &i in &added {
-        if dist.get(i) != 0 {
-            dist.set(i, 0);
-            queue.push(i);
-        }
-    }
-    let mut head = 0;
-    while let Some(&i) = queue.get(head) {
-        head += 1;
-        let d = dist.get(i);
-        if u32::from(d) >= limit {
-            continue;
-        }
-        for j in graph.row(i) {
-            if dist.get(j) > d + 1 {
-                dist.set(j, d + 1);
-                queue.push(j);
-            }
-        }
-    }
-    work + queue.len()
+    let limit = max_steps.min(u32::from(u16::MAX - 1));
+    while repair.step(graph, dist, limit).is_some() {}
+    repair.visited
 }
 
 /// One face's water and soil facts (the film bit kept).
