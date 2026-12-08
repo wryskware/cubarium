@@ -141,9 +141,10 @@ range = [0.25, 8.0]
 "#,
     );
     let names = each.names();
-    // Every lineage the shipped table founds (a lineage at count 0 has no gene).
-    let founded = Params::defaults().fauna.founder_counts();
-    for f in Founder::ALL.into_iter().filter(|f| founded[f.index()] > 0) {
+    // Every lineage the shipped table searches ([`Params::searched`]: founded, and neither
+    // counted nor the skewgaze; a lineage at count 0 has no gene).
+    let defaults = Params::defaults();
+    for f in Founder::ALL.into_iter().filter(|&f| defaults.searched(f)) {
         assert!(
             names.contains(&format!("lifespan@{}", f.name())),
             "{names:?}"
