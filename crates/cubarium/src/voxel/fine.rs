@@ -1223,6 +1223,15 @@ mod tests {
         }
         let shredder = super::load_rig("littershredder", &real_rig(FineRig::littershredder()), 0.125).expect("the littershredder's rig loads");
         count("littershredder", &shredder.model, shredder.rig.bones.len());
+        // FINE-SIZE: the frondgrazer's too, and each rig's meshes as read (host bytes: 24 a
+        // vertex, 12 a triangle).
+        let grazer = super::load_rig("frondgrazer", &real_rig(FineRig::frondgrazer()), 0.125).expect("the frondgrazer's rig loads");
+        count("frondgrazer", &grazer.model, grazer.rig.bones.len());
+        for (who, rig) in [("Veilhound young", &l.rig), ("littershredder", &shredder.rig), ("frondgrazer", &grazer.rig)] {
+            for m in &rig.meshes {
+                eprintln!("{who} mesh {:?}: {} vertices, {} triangles, {} host bytes", m.name, m.positions.len(), m.triangles.len(), m.positions.len() * 24 + m.triangles.len() * 12);
+            }
+        }
         for name in ["rest", "walk", "run", "graze", "asleep", "upright"] {
             let c = l.rig.clip(name).unwrap_or_else(|| panic!("the rig's {name} clip"));
             eprintln!("clip {name}: {:.2} s, looped {}, speed {:?} m/s", c.seconds(), c.looped, c.speed_mps);

@@ -2011,8 +2011,12 @@ impl FineRig {
     /// - **Offset**: the rig is centred on the body in x (and z, within 1.3 mm), on the coarse
     ///   model's middle, the anchor. Up 2 mm: its clips plant each claw 1.5 to 3.1 mm into the
     ///   ground (the cropping clip's first frame), so raised, the claws' lowest points stand at
-    ///   -1 to 0 mm, within a fine voxel (1.95 mm). Its own rest pose stands on its feeler tips
+    ///   -1 to 0 mm, within a fine voxel (3.91 mm). Its own rest pose stands on its feeler tips
     ///   with its feet up: at rest it holds the cropping clip's first frame (every foot planted).
+    /// - **Finest scale** (FINE-SIZE, Wrysk 2026-12-07: "i dont think littershredder needs to be
+    ///   x64.. that seems like a lot of data for a small wormy thing"): 32 fine voxels a world
+    ///   voxel (3.91 mm), six levels down to the world voxel; the rig's full mesh is the fine
+    ///   model's cells of 2 x 2 x 2 (`org_rig.py`'s `finest`), so no x64 data is stored or loaded.
     /// - **Walk rate**: the walk clip carries the body 0.044 m/s (a 0.5 s cycle) while the sim
     ///   walks it at 0.27 to 0.37 m/s (SHREDDER-APP, 600 s of 48 adults: median 0.32, about 7
     ///   times the clip's): matched, the stub legs would cycle 14 times a second. They step at
@@ -2021,9 +2025,9 @@ impl FineRig {
     pub fn littershredder() -> FineRig {
         FineRig {
             dir: "assets/fine-rigs/littershredder".into(),
-            per_world: 64,
+            per_world: 32,
             scale: 1.0,
-            levels: 7,
+            levels: 6,
             offset: [0.0, 0.016, 0.0],
             walk_clip: "walk".into(),
             eat_clip: "cropping".into(),
