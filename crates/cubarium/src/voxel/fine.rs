@@ -1310,6 +1310,11 @@ mod tests {
 #[path = "fine_perch_indep_tests.rs"]
 mod perch_indep_tests;
 
+/// FINE-SIZE: the independent pass's tests of the shipped rigs' sizes and the welded meshes.
+#[cfg(test)]
+#[path = "fine_size_indep_tests.rs"]
+mod size_indep_tests;
+
 /// FINE-PLANTS-7: the fine plant model files.
 #[cfg(test)]
 mod pack_tests {
