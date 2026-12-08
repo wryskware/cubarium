@@ -2675,6 +2675,8 @@ impl Shared {
                     eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
                         "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
                         "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        // GPU-PROF: every pass in order (`STAMP_LAPS`) and the frame's span on the GPU clock.
+                        "laps":times.as_ref().map(|t| t.laps.to_vec()),"span":times.as_ref().map(|t| t.span_ms),
                         "generation":meta.frame.generation,"tag":meta.tag}));
                 }
                 s.frames += 1;
@@ -3088,6 +3090,10 @@ impl Shared {
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
+            if let Some(t) = feed_times.filter(|_| meter_on()) {
+                // GPU-PROF: the GPU world's frame on the GPU clock, beside the core's `free_frame` spans.
+                eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","span":t.span_ms,"ms":t.ms}));
+            }
             if let Ok(mut s) = self.stats.lock() {
                 if let Some(t) = feed_times {
                     for (acc, ms) in s.feed_passes.iter_mut().zip(t.ms) {

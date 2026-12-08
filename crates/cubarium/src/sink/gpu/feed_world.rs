@@ -214,6 +214,9 @@ pub(crate) struct FeedTimes {
     pub(crate) ms: [f64; FEED_STAMPS as usize - 1],
     pub(crate) scrub_fixed_texels: u32,
     pub(crate) plant_cells: u32,
+    /// GPU-PROF: the GPU clock (ms) at the frame's first and last stamp (the render core's
+    /// `CoreTimes::span_ms` is on the same clock).
+    pub(crate) span_ms: [f64; 2],
 }
 
 /// RF-SWITCH 4b: the largest S (pixels a voxel) the plant pass's visibility key holds under
@@ -948,6 +951,8 @@ impl FeedWorld {
         for (i, ms) in t.ms.iter_mut().enumerate() {
             *ms = stamps.get(i + 1).zip(stamps.get(i)).map_or(0.0, |(b, a)| b.saturating_sub(*a) as f64 * f64::from(period_ns) * 1e-6);
         }
+        let at = |i: usize| stamps.get(i).map_or(0.0, |&s| s as f64 * f64::from(period_ns) * 1e-6);
+        t.span_ms = [at(0), at(FEED_STAMPS as usize - 1)];
         Some(t)
     }
 

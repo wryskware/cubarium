@@ -554,7 +554,29 @@ pub struct CoreTimes {
     /// The display resolve, and TAA-2's temporal resolve when it runs.
     pub resolve: f64,
     pub refined: u32,
+    /// GPU-PROF: every pass in the order the GPU ran them, ms between consecutive stamps
+    /// ([`STAMP_LAPS`]): a whole partition of the frame's recorded work, from the first
+    /// command the core encodes to the end of the display resolve.
+    pub laps: [f64; STAMP_LAPS.len()],
+    /// GPU-PROF: the GPU clock (ms) at the frame's first and last stamp, so consecutive
+    /// frames (and the GPU world's frames, on the same clock) show the gaps between them.
+    pub span_ms: [f64; 2],
 }
+
+/// GPU-PROF: [`RenderCore::record`]'s stamps in the order the GPU reaches them.
+pub const STAMP_ORDER: [usize; STAMPS as usize] =
+    [29, 0, 23, 24, 25, 26, 11, 12, 16, 17, 15, 1, 2, 3, 20, 14, 21, 22, 4, 27, 5, 19, 6, 13, 7, 28, 8, 18, 9, 10];
+
+/// GPU-PROF: the passes between consecutive [`STAMP_ORDER`] stamps ([`CoreTimes::laps`]).
+/// `pre`: what the core encodes before its passes (the sky cut's share); `mesh_raster` takes
+/// the vine patches and the terrain raster; `extra_rest` the extra pass after its jobs;
+/// `motion` the mesh's motion pass; `plant_vis` the visibility pass after its cull.
+pub const STAMP_LAPS: [&str; STAMPS as usize - 1] = [
+    "pre", "sun_terrain", "sun_plants", "sun_figures", "sun_depth_copy", "mesh_raster", "mesh_shade",
+    "extra_plan", "extra_jobs", "extra_rest", "motion", "flag", "refine", "plant_cull", "plant_vis",
+    "plant_plan", "plant_jobs", "plant_shade", "figure_cube_sun", "figures", "water_build",
+    "water_raster", "water_shade", "water_extra", "temporal", "atmos", "particles", "bloom", "resolve",
+];
 
 impl CoreTimes {
     /// The core: everything but the readback resolve.
@@ -606,6 +628,8 @@ impl CoreTimes {
             // TAA-2: the temporal resolve (stamps 7 to 28; nothing without it) and the display.
             resolve: ms(9, 10) + ms(7, 28),
             refined,
+            laps: std::array::from_fn(|i| ms(STAMP_ORDER[i], STAMP_ORDER[i + 1])),
+            span_ms: [t[29] as f64 * period, t[10] as f64 * period],
         }
     }
 }
@@ -755,7 +779,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 29;
+pub const STAMPS: u32 = 30;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -3442,6 +3466,10 @@ impl RenderCore {
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
+        // GPU-PROF: the first stamp before anything the core encodes (`pre` in `STAMP_LAPS`).
+        if let Some(f) = timing {
+            f.stamp(encoder, 29);
+        }
         let look = self.ready_look(look);
         self.meadow_frame(renderer, view, &look);
         self.fine_sun.set_rock_look(look.rock);
