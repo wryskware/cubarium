@@ -1,4 +1,4 @@
-# SIM-3X: the world at 3x, the 60 pictures/s push, labd (state at 2026-12-08 05:30)
+# SIM-3X: the world at 3x, the 60 pictures/s push, labd (state at 2026-12-08 05:50)
 Study: design/7_Research/sim-3x-structural-2026-12-02.md. Worker rules: /build/cubarium-tools/
 (cargo-slot.sh, slot-mirror.sh, brief-wave-common.md). Workers commit every step.
 
@@ -20,6 +20,9 @@ Study: design/7_Research/sim-3x-structural-2026-12-02.md. Worker rules: /build/c
   Profile /build/scratch/PRES-PROF/profile.txt: no single big item left. World feed ~4 ms (glow 0.8-1.1,
   encoder finish 0.8, plant expansion 0.5, emit 0.45), fine prepare 3-3.7 on a move, submit ~3,
   vine select 2 on a move, animal mesh prepare ~1.3.
+  GPU side: free_gpu_ms 14.4 a picture on the 5090 (orbit-tip1.json): pictures/s 47-56 is GPU + pacing,
+  not only the presenter. IN FLIGHT: GPU-PROF (renderer-worker, worktree GPU-PROF, branch gpu-prof): GPU ms
+  per pass, CPU/GPU overlap, fix non-proportional passes, look calls left to me. <= 25 card min.
   NEXT candidates, ranked: glow re-evaluated every picture (a LOOK call: ask Wrysk before slowing it);
   hosted_pace emulating the GPU handoff (tool honesty, mine to do); still-camera mesh cull cache (0.5);
   12-13 bind groups + 2-4 buffers made a picture (0.3); wgpu TLAS/indirect checks (0.7, library).
