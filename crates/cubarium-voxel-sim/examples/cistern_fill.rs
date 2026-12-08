@@ -51,11 +51,13 @@ impl Out {
 fn main() -> anyhow::Result<()> {
     let mut minutes = 60.0f64;
     let mut evap = 3e-5f64;
+    let mut depth: Option<u32> = None;
     let mut out_dir: Option<std::path::PathBuf> = None;
     for a in std::env::args().skip(1) {
         match a.split_once('=') {
             Some(("minutes", v)) => minutes = v.parse()?,
             Some(("evap", v)) => evap = v.parse()?,
+            Some(("depth", v)) => depth = Some(v.parse()?),
             Some(("out", v)) => out_dir = Some(v.into()),
             _ => anyhow::bail!("unknown argument {a}"),
         }
@@ -88,7 +90,10 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
-    let config = FaunaConfig::default();
+    let mut config = FaunaConfig::default();
+    if let Some(d) = depth {
+        config.settlement.cistern.depth = d;
+    }
     let k = config.settlement;
     let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 4, overlap: true, water_every: 1 }, None);
     let floor = f64::from(TOP + 1) * V;
@@ -183,6 +188,14 @@ fn main() -> anyhow::Result<()> {
     let loose: f64 = state.items.0.iter().map(|i| i.stock.stock.m3()).sum();
     let hands: f64 = colony::colonists(sim.fauna()).iter().filter_map(|(c, _)| colony::colonist(sim.fauna(), *c)).filter_map(|x| x.2.load.map(|h| h.stock.m3())).sum();
     out.line(&format!("cistern_fill: water elsewhere: stores {in_stores:.5} m3, loose {loose:.5} m3, in hands {hands:.5} m3"));
+    if let Some(b) = state.buildings.get(id) {
+        let unbuilt: Vec<String> = b.cells.iter().filter(|c| !c.built).map(|c| format!("{},{},{}", c.cell[0], c.cell[1], c.cell[2])).collect();
+        let open: Vec<String> = state.designations.list.iter().filter(|d| matches!(d.kind, colony::DesignationKind::Build { blueprint } if blueprint == id)).map(|d| format!("{}:{:?}:{:?}", d.id, d.status, d.blocked)).collect();
+        out.line(&format!("cistern_fill: unbuilt {} [{}] build orders [{}]", unbuilt.len(), unbuilt.join(" "), open.join(" ")));
+    }
+    for a in sim.fauna().animals().iter().filter(|a| a.founder == Some(cubarium_voxel_fauna::Founder::Colonist)) {
+        out.line(&format!("cistern_fill: colonist {} at face {},{},{}", a.id, a.site.x, a.site.y, a.site.z));
+    }
     let dead = sim.fauna().view().ledger.departed_founder(cubarium_voxel_fauna::Founder::Colonist, cubarium_voxel_fauna::Departure::Desiccation);
     let view = sim.world().view();
     let min = |t: Option<u64>| t.map_or("never".to_string(), |t| format!("{:.1}", t as f64 / f64::from(TICK_HZ) / 60.0));

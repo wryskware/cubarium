@@ -2,8 +2,8 @@
 //! cistern", its own building, of stone, filled first by colonists hauling water; "real water in
 //! the tank yeah, and build thirst for colonists"; "store is its own thing"). Every expectation
 //! comes from the knobs each case sets, never from a shipped default:
-//! - the blueprint is a stone floor and a ring of stone wall cells round an open inside, `depth + 1`
-//!   courses high; the tank holds its inside's volume of the world's own water;
+//! - the blueprint is a stone floor and a ring of stone wall cells round an open inside, `depth`
+//!   courses high (the floor the first); the tank holds its inside's volume of the world's own water;
 //! - a fetch moves water out of the pond and pours it into the tank: the world's water is the same
 //!   water moved (no evaporation here), the tank's cells hold what was poured, every layer's books
 //!   closing every tick;
@@ -50,7 +50,7 @@ struct Tank {
 
 impl Default for Tank {
     fn default() -> Tank {
-        Tank { inner: (2, 2), depth: 2, load_m3: 0.004, day_s: 1e6, pond: true, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, thirst: true }
+        Tank { inner: (2, 2), depth: 3, load_m3: 0.004, day_s: 1e6, pond: true, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, thirst: true }
     }
 }
 
@@ -153,33 +153,33 @@ fn thirst(sim: &Sim, id: u64) -> f64 {
 }
 
 /// **The blueprint** is a stone floor over the inside's footprint (the first course) and a ring
-/// one cell thick round it, `depth + 1` courses high above the floor face, no roof, each cell
-/// costing stone; the inside, `inner × depth` cells over the floor, is open and is the capacity.
+/// one cell thick round it, `depth` courses high above the floor face, no roof, each cell costing
+/// stone; the inside, `inner × (depth − 1)` cells over the floor, is open and is the capacity.
 #[test]
 fn the_blueprint_is_a_floored_stone_ring_and_holds_its_inside_of_water() {
-    let t = Tank { inner: (3, 2), depth: 3, ..Tank::default() };
+    let t = Tank { inner: (3, 2), depth: 4, ..Tank::default() };
     let mut sim = sim_with(t);
     let o = [4, TOP, 3];
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, o, &sim.world().view());
     let (ox, oz) = (t.inner.0 + 2, t.inner.1 + 2);
     let ring = ox * oz - t.inner.0 * t.inner.1;
-    assert_eq!(bp.cells.len() as u32, ring * (t.depth + 1) + t.inner.0 * t.inner.1, "the ring's every course and the floor");
+    assert_eq!(bp.cells.len() as u32, ring * t.depth + t.inner.0 * t.inner.1, "the ring's every course and the floor");
     for c in &bp.cells {
         let (dx, dy, dz) = (c.cell[0] - o[0], c.cell[1] - o[1], c.cell[2] - o[2]);
-        assert!(dx < ox && dz < oz && (1..=t.depth + 1).contains(&dy), "inside the footprint, above the floor face: {:?}", c.cell);
+        assert!(dx < ox && dz < oz && (1..=t.depth).contains(&dy), "inside the footprint, above the floor face: {:?}", c.cell);
         let on_ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
         assert!(on_ring || dy == 1, "inside the ring only the floor course: {:?}", c.cell);
         assert_eq!(c.material, Material::StoneWall);
         assert!(matches!(c.need, Some((colony::LotKey::Cells(m), q)) if m == Material::Rock as u8 && q > 0.0), "it costs stone: {:?}", c.need);
     }
     let cells = colony::blueprints::cistern_inside(&sim.fauna().config().settlement, o, &sim.world().config());
-    assert_eq!(cells.len() as u32, t.inner.0 * t.inner.1 * t.depth);
+    assert_eq!(cells.len() as u32, t.inner.0 * t.inner.1 * (t.depth - 1));
     assert!(cells.iter().all(|c| !bp.cells.iter().any(|b| b.cell == *c)), "the inside is open");
     let id = colony::blueprints::place(sim.fauna_mut(), bp).expect("placed");
     let w = tank(&sim);
     assert_eq!(w.building, id);
     assert!(!w.complete, "not built yet");
-    let want = f64::from(t.inner.0 * t.inner.1 * t.depth) * V * V * V;
+    let want = f64::from(t.inner.0 * t.inner.1 * (t.depth - 1)) * V * V * V;
     assert!((w.capacity_m3 - want).abs() < 1e-12, "capacity {} against the inside's {want}", w.capacity_m3);
     assert_eq!(w.m3, 0.0);
     assert_eq!(colony::state(sim.fauna()).buildings.get(id).expect("it").store, None, "a cistern has no store");
@@ -225,7 +225,7 @@ fn a_fetch_moves_the_ponds_water_into_the_tank() {
 /// then no colonist fetches again; it never holds more than its capacity.
 #[test]
 fn a_tank_with_no_room_for_a_load_takes_no_more_fetches() {
-    let t = Tank { inner: (1, 1), depth: 1, load_m3: 0.004, ..Tank::default() };
+    let t = Tank { inner: (1, 1), depth: 2, load_m3: 0.004, ..Tank::default() };
     let cap = V * V * V;
     let loads = (cap / t.load_m3).floor();
     let mut sim = sim_with(t);

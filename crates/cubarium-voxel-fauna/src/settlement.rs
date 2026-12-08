@@ -121,16 +121,19 @@ pub struct SettlementConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct CisternKnobs {
     /// **The tank's inside along x, cells** (at least one). 2 (0.25 m at the 0.125 m voxel).
+    /// CISTERN-2: 3 would hold a dry season's drinking again now the floor takes a course, but
+    /// today's build job leaves a 5-wide tank's top back-wall course unbuilt (`NoProgress`).
     pub inner_x: u32,
     /// **The tank's inside along z, cells** (at least one). 2.
     pub inner_z: u32,
-    /// **The depth of water it holds, cells** (at least one): its walls rise this many courses
-    /// above its stone floor (the floor is the first course on the ground, so the walls stand
-    /// `depth + 1` courses above the floor face). 4 (0.5 m of water at the 0.125 m voxel, a
-    /// 0.625 m rim: chest high on a 1 m colonist, which reaches 1.2 m and pours over it). The
-    /// capacity is the interior's volume, `inner_x × inner_z × depth` cells (0.03125 m³ with
-    /// these defaults: room for a six-day dry season's drinking for three colonists at
-    /// [`ThirstKnobs::drink_m3_per_day`], 0.031 m³, before evaporation).
+    /// **Its walls' height above the floor face, cells** (at least two): CISTERN-2: its stone
+    /// floor is the first course, so the water stands `depth − 1` cells deep. 4 (0.5 m at the
+    /// 0.125 m voxel: waist high on a 1 m colonist, a rim it pours over; 0.375 m of water). The
+    /// capacity is the interior's volume, `inner_x × inner_z × (depth − 1)` cells (0.0234 m³
+    /// with these defaults: 4.5 days of three colonists' drinking at
+    /// [`ThirstKnobs::drink_m3_per_day`], short of a six-day dry season's 0.031 m³, before
+    /// evaporation). A fifth course is not built by today's build job (its back wall's top
+    /// cells stay `NoProgress`), so a deeper tank waits on that.
     pub depth: u32,
     /// **Water one trip carries without a water carrier, m³**. 0.0005 (half a litre: a bottle
     /// from the ship's kit, well under a carrier's share of its body,

@@ -1,7 +1,7 @@
 //! CISTERN-2 (Wrysk, 2026-12-07: "real water in the tank yeah"): a cistern's water is world water
 //! held by its stone, so the GPU water the game runs must hold it as the CPU's does. A stone tank
 //! (a floor of stone cells on soil and a ring of stone walls round a 2 × 2 inside, two cells deep:
-//! the colony's cistern blueprint at `depth` 2, laid here cell by cell) full of water, on soil, with
+//! the colony's cistern blueprint at `depth` 3, laid here cell by cell) full of water, on soil, with
 //! the sun lifting open water at the open budget's rate. The CPU half always runs (the fixture
 //! means what the test needs: the tank loses only its surface's evaporation and its stone floor's
 //! crevice seep, and no free water stands outside it); the GPU half needs a GPU and runs with
@@ -69,7 +69,8 @@ fn inside() -> Vec<(u32, u32, u32)> {
     out
 }
 
-/// Soil on bedrock, the stone tank (its floor the first course, the ring `DEEP + 1` courses), full.
+/// Soil on bedrock, the stone tank (its floor the first course, the ring `DEEP + 1` courses: the
+/// blueprint's `depth`), full.
 fn tank() -> World {
     let mut w = World::empty(config());
     for z in 0..D {

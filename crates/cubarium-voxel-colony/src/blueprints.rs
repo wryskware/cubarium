@@ -27,10 +27,10 @@
 //! - **The cistern** (CISTERN, `fauna.settlement.cistern`): an open-topped stone tank. CISTERN-2:
 //!   a stone floor of `inner_x × inner_z` dressed-stone cells laid on the ground (the first
 //!   course; soil under open water would drink it), walled by one ring of dressed-stone cells
-//!   `depth + 1` courses high, with no roof and no door; each cell costs a stone wall cell's stone
+//!   `depth` courses high, with no roof and no door; each cell costs a stone wall cell's stone
 //!   ([`wall_cost`]). Cells already solid where it falls are left out, as a shelter's are (solid
 //!   ground there is that part of the tank). Its inside ([`cistern_inside`]), `inner_x × inner_z
-//!   × depth` cells over the floor, holds the world's own free water ([`crate::cisterns`]), at
+//!   × (depth − 1)` cells over the floor, holds the world's own free water ([`crate::cisterns`]), at
 //!   most its volume ([`cistern_capacity_m3`]); it is worked from the ground in front of its
 //!   front (low-z) wall's middle ([`cistern_at`]), where a colonist stands to pour over the rim
 //!   or reach in to drink.
@@ -184,8 +184,8 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
             let stone = WallMaterial::Stone;
             let mut costs = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
             // CISTERN-2: the floor (the inside's footprint, the first course) and the ring,
-            // `depth + 1` courses: the water stands `depth` cells deep over the floor.
-            for dy in 1..=c.depth.max(1) + 1 {
+            // `depth` courses: the water stands `depth - 1` cells deep over the floor.
+            for dy in 1..=c.depth.max(2) {
                 let y = origin[1] + dy;
                 if y >= wc.height {
                     break;
@@ -333,11 +333,11 @@ pub fn cistern_at(config: &FaunaConfig, origin: Cell, voxel_m: f64) -> [f64; 3] 
     [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
 }
 
-/// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × depth`
-/// cells of `voxel_m` edge.
+/// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × (depth −
+/// 1)` cells of `voxel_m` edge (CISTERN-2: its floor takes the first of its `depth` courses).
 pub fn cistern_capacity_m3(k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> f64 {
     let c = k.cistern;
-    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(1)) * voxel_m.powi(3)
+    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(2) - 1) * voxel_m.powi(3)
 }
 
 /// **A cistern's inside** (CISTERN-2): the cells its water stands in, over its floor and inside
@@ -347,7 +347,7 @@ pub fn cistern_inside(k: &cubarium_voxel_fauna::SettlementConfig, origin: Cell, 
     let c = k.cistern;
     let topo = wc.wrap();
     let mut out = Vec::new();
-    for dy in 2..=c.depth.max(1) + 1 {
+    for dy in 2..=c.depth.max(2) {
         let y = origin[1] + dy;
         if y >= wc.height {
             break;

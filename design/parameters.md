@@ -8903,9 +8903,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
 | `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
-| `fauna.settlement.cistern.inner_x` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x depth cells of water) |
+| `fauna.settlement.cistern.inner_x` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x (depth - 1) cells of water) |
 | `fauna.settlement.cistern.inner_z` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along z |
-| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN: the depth of water the tank holds; its stone walls rise depth + 1 courses, the first beside its stone floor |
+| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN: the tank's stone walls above the floor face; its stone floor is the first course, so the water stands depth - 1 cells deep |
 | `fauna.settlement.cistern.load_m3` | 0.0005 | m3 | [0, inf) |  | N | placeholder | CISTERN: water one fetch trip carries without a water carrier (a bottle from the ship's kit) |
 | `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
 | `fauna.settlement.thirst.drink_m3_per_day` | 0.001725 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-2: what one colonist drinks in a world day, its thirst's rate (Holliday-Segar for a ~13 kg body, 1.15 l an Earth day, x 1.5 Earth days of metabolism a world day) |
