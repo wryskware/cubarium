@@ -1,6 +1,6 @@
 //! Predation, the life half: the satiated rest, the buried egg bank and its hatching
 //! trigger, and the snapshot (`design/predation-and-flight-2026-09-28.md` §2.8, §2.12,
-//! §2.13). "Dusk" is the tick `life_daylight` first falls below `crate::LifeConfig::default().day_line`;
+//! §2.13). "Dusk" is the tick `drawn_daylight` (the sun the animals live by, WAKE-SUN) first falls below `crate::LifeConfig::default().day_line`;
 //! footfall is distinct prey heard (the tremor rule) within 2 m over the last clock-day.
 
 use std::sync::Arc;
@@ -431,11 +431,12 @@ fn fast_afternoon() -> (World, u64) {
         16,
     );
     let mut probe = world.clone();
-    let mut last = probe.life_daylight();
+    // The world's own dusk: the drawn sun's, which the egg bank lives by (WAKE-SUN).
+    let mut last = probe.drawn_daylight();
     assert!(last >= crate::LifeConfig::default().day_line, "16:00 is day");
     for t in 1..=120u64 {
         probe.step();
-        let now = probe.life_daylight();
+        let now = probe.drawn_daylight();
         if now < crate::LifeConfig::default().day_line && last >= crate::LifeConfig::default().day_line {
             assert!(t >= 8, "dusk after only {t} ticks");
             return (world, t);

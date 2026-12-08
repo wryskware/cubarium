@@ -91,10 +91,11 @@ fn fast_day() -> (World, u64) {
         31,
     );
     let mut probe = world.clone();
-    let mut last = probe.life_daylight();
+    // The world's own dusk: the drawn sun's, which the egg bank lives by (WAKE-SUN).
+    let mut last = probe.drawn_daylight();
     for t in 1..=120u64 {
         probe.step();
-        let now = probe.life_daylight();
+        let now = probe.drawn_daylight();
         if now < crate::LifeConfig::default().day_line && last >= crate::LifeConfig::default().day_line {
             return (world, t);
         }
