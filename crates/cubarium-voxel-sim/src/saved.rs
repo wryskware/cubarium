@@ -158,7 +158,7 @@ pub fn load_refounding(dir: &Path, policy: &[Founder], fresh: &cubarium_voxel_fa
         }
     });
     let mut fauna = Fauna::new(fresh.clone());
-    let plan = crate::refound::Refounding::read(&fauna_bytes, summary, None, fauna.tick());
+    let plan = crate::refound::Refounding::read(&fauna_bytes, summary, None, world.tick());
     let report = crate::refound::refound(&world, &mut flora, &mut fauna, plan);
     restore(&mut fauna, policy)?;
     let minute = match std::fs::read_to_string(dir.join("minute")) {

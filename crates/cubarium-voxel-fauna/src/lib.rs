@@ -7704,6 +7704,19 @@ impl FaunaCore {
     }
 
 
+    /// **Stand a fresh layer at `tick`** (a re-founded save, `cubarium_voxel_sim::refound`): its
+    /// clock set to the saved layer's before anything is placed on it, so the colony state put
+    /// back on it reads its own ticks; it still stands at its startup (SAVE-LAW). Refused once
+    /// the layer has left its startup (stepped, or a query filled its caches).
+    pub fn stand_at(&mut self, tick: u64) -> Result<(), String> {
+        if !self.at_startup() {
+            return Err("only a layer at its startup can be stood at another tick".to_string());
+        }
+        self.tick = tick;
+        self.startup = Some(tick);
+        Ok(())
+    }
+
     /// PATH-S5's probe: set the layer's tick (the probe steps the world alone, and the pups'
     /// readout shadows a rule that reads this clock). Not for a live run.
     #[doc(hidden)]

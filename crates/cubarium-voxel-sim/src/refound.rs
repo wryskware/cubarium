@@ -205,12 +205,17 @@ pub struct Refounding {
     /// How many colonists the save had: the summary's, else `meta.json`'s colonist count, and
     /// no fewer than the colony read apart holds.
     pub saved_colonists: u32,
+    /// The tick the re-founded animal layer stands at ([`refound`]): the saved layer's own
+    /// (the summary's `tick`), else the one [`Refounding::read`] was given. The colony's
+    /// ticks are the save's, so its layer must stand at the saved tick before it is attached.
+    pub tick: u64,
 }
 
 impl Refounding {
     /// From the decompressed fauna bytes (their head, the colony read apart from the trailer
     /// and detached) and what else the save has: its summary, else `meta.json`'s counts. `tick`
-    /// books the detached colony.
+    /// is the saved world's tick, used as the animal layer's when the summary does not give
+    /// that ([`Refounding::tick`]); the detached colony is booked at it.
     pub fn read(fauna_bytes: &[u8], summary: Option<AnimalSummary>, meta_counts: Option<&[(String, u32)]>, tick: u64) -> Refounding {
         use cubarium_voxel::statecodec::{Head, head};
         let found_schema = head(fauna_bytes).map(|h| match h {
@@ -227,6 +232,7 @@ impl Refounding {
             (None, Some(m)) => (AnimalSummary::from_counts(m), Source::MetaCounts, meta_colonists),
             (None, None) => (AnimalSummary::default(), Source::Nothing, 0),
         };
+        let tick = if source == Source::Summary && summary.tick > 0 { summary.tick } else { tick };
         let colony = read_colony(fauna_bytes, tick);
         let kept = match &colony {
             ColonyPart::Kept(d) => d.colonists.len() as u32,
@@ -237,7 +243,7 @@ impl Refounding {
             ColonyPart::None if saved_colonists > 0 => ColonyPart::Lost("the save carries no colony state".to_string()),
             other => other,
         };
-        Refounding { summary, source, colony, found_schema, saved_colonists }
+        Refounding { summary, source, colony, found_schema, saved_colonists, tick }
     }
 }
 
@@ -257,25 +263,9 @@ fn read_colony(fauna_bytes: &[u8], tick: u64) -> ColonyPart {
     }
 }
 
-/// **The colony reader** (READ-APART: `cubarium_voxel_colony::codec::{Detached, detach,
-/// attach}`). Not yet built on this branch: every colony reads as lost with this reason, so a
-/// save with colonists gets a landing party. Swapped for the codec's own when it lands.
-mod colony_reader {
-    pub const NOT_YET: &str = "colony reader not yet built";
-    pub struct Detached {
-        pub colonists: Vec<cubarium_voxel_colony::codec::BodyRecord>,
-    }
-    pub fn detach(_bytes: &[u8], _tick: u64) -> anyhow::Result<Detached> {
-        anyhow::bail!(NOT_YET)
-    }
-    pub struct Attached {
-        pub bound: u32,
-        pub set_down: u32,
-    }
-    pub fn attach(_fauna: &mut cubarium_voxel_fauna::Fauna, _detached: Detached, _bodies: &[(u64, Option<u64>)]) -> anyhow::Result<Attached> {
-        anyhow::bail!(NOT_YET)
-    }
-}
+/// The colony reader (READ-APART): `detach` reads a colony save apart from its animals,
+/// `attach` binds its records onto new bodies.
+use cubarium_voxel_colony::codec as colony_reader;
 
 /// **What a re-founding did**: the source note's facts, for the load note.
 #[derive(Clone, Debug, PartialEq)]
@@ -328,6 +318,10 @@ fn asked_of(fauna: &Fauna, f: Founder, line: &LineageLine) -> usize {
 /// it. Every body placed comes from the founding's and the arrival's own calls; the caller
 /// gives the layer its drivers as for any load ([`crate::saved::restore`]). Between ticks.
 pub fn refound(world: &World, flora: &mut Flora, fauna: &mut Fauna, plan: Refounding) -> Refounded {
+    // The layer stands at the saved animal clock before anything is placed on it.
+    if let Err(e) = fauna.core_mut().stand_at(plan.tick) {
+        eprintln!("cubarium re-founding: the animal layer stays at tick {}: {e}", fauna.tick());
+    }
     if let Err(e) = crate::saved::install_layers(fauna) {
         eprintln!("cubarium re-founding: the colony layer would not install: {e:#}");
     }

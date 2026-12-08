@@ -72,14 +72,17 @@ fn the_summary_reads_back_and_tolerates_missing_and_unknown_fields() {
 #[test]
 fn a_later_schema_is_refounded_in_its_saved_numbers_near_its_saved_places() {
     let (world, mut flora, old) = seeded();
-    let summary = AnimalSummary::of(&old);
-    let plan = Refounding::read(&from_a_later_build(&old), Some(summary.clone()), None, 0);
+    let mut summary = AnimalSummary::of(&old);
+    summary.tick = 1234;
+    let plan = Refounding::read(&from_a_later_build(&old), Some(summary.clone()), None, 99);
+    assert_eq!(plan.tick, 1234, "the saved animal clock, not the world's");
     assert_eq!(plan.found_schema, Some(cubarium_voxel_fauna::SCHEMA + 1));
     assert_eq!(plan.source, Source::Summary);
     assert!(matches!(plan.colony, ColonyPart::None));
     let mut fresh = Fauna::new(config(ArrivalMode::ByCapacity));
     let report = refound(&world, &mut flora, &mut fresh, plan);
     assert!(report.skipped.is_empty() && report.colony_lost.is_none() && report.landed == 0);
+    assert_eq!(fresh.tick(), 1234, "the fresh layer stands at the saved clock");
     for f in [Founder::Browser, Founder::Blind] {
         let saved = bodies(&old, f);
         let now = bodies(&fresh, f);
@@ -128,8 +131,9 @@ fn counts_alone_refound_and_nothing_opens_a_new_worlds_roster() {
     let counts = vec![("frondgrazer".to_string(), 2), ("littershredder".to_string(), 0), ("colonist".to_string(), 0)];
     let mut fresh = Fauna::new(config(ArrivalMode::ByCapacity));
     let mut fl = flora.clone();
-    let report = refound(&world, &mut fl, &mut fresh, Refounding::read(&from_a_later_build(&old), None, Some(&counts), 0));
+    let report = refound(&world, &mut fl, &mut fresh, Refounding::read(&from_a_later_build(&old), None, Some(&counts), 77));
     assert_eq!(report.source, Source::MetaCounts);
+    assert_eq!(fresh.tick(), 77, "no summary: the world's tick");
     assert_eq!(bodies(&fresh, Founder::Browser).len(), 2);
     assert_eq!(fresh.arrivals().of(Founder::Browser).state, ArrivalState::Arrived);
     assert_eq!(fresh.arrivals().of(Founder::Blind).state, ArrivalState::Pending);
@@ -230,7 +234,6 @@ fn bodies_the_near_pool_cannot_take_are_placed_elsewhere_and_counted() {
 /// A colony that reads apart comes back: its stores kept, each colonist on a new body near its
 /// saved place (new ids, old → new reported), every one bound; no landing party.
 #[test]
-#[ignore = "needs READ-APART's detach and attach (swap the refound::colony_reader stub)"]
 fn a_readable_colony_comes_back_on_new_bodies() {
     let (world, mut flora, mut old) = seeded();
     crate::saved::install_layers(&mut old).unwrap();
