@@ -21,7 +21,9 @@
 //!
 //! **Organisms** are plain records, species as ids ([`crate::species_table`]): animals by
 //! id, lineage, place, heading, behaviour state, mobility mode, life stage, flags and size;
-//! plants by id, species, site and growth.
+//! plants by id, species, site and growth; the rimling's swarms (pods) by id, place, place at
+//! their last motion step, headcount and whether they fly (RS-DRAW: a pod is a group, never a
+//! body: its dots are the presenter's).
 //!
 //! **Sky**: the weather, the light and the day clock.
 
@@ -160,6 +162,45 @@ pub struct Animals {
     pub size: Vec<f32>,
 }
 
+/// RS-DRAW: **the rimling's swarms** (pods, `cubarium_voxel_fauna::pods`), one entry per pod in
+/// each column, in id order: a compact read-only list (no stores, no ages).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pods {
+    pub ids: Vec<i64>,
+    /// Metres, as [`Animals::pos`] (`y` the height above the world's floor): where it is now;
+    /// three per pod.
+    pub pos: Vec<f32>,
+    /// Metres: where it was at its last motion step (a reader interpolates between the two);
+    /// three per pod.
+    pub prev_pos: Vec<f32>,
+    /// Whole heads (never 0).
+    pub count: Vec<u32>,
+    /// 1 in the air, 0 settled on a host plant.
+    pub flying: Vec<u8>,
+}
+
+impl Pods {
+    /// The pods of `field`, in its (id) order.
+    pub fn of(field: &cubarium_voxel_fauna::pods::PodField) -> Pods {
+        let n = field.pods().len();
+        let mut p = Pods {
+            ids: Vec::with_capacity(n),
+            pos: Vec::with_capacity(3 * n),
+            prev_pos: Vec::with_capacity(3 * n),
+            count: Vec::with_capacity(n),
+            flying: Vec::with_capacity(n),
+        };
+        for pod in field.pods() {
+            p.ids.push(pod.id as i64);
+            p.pos.extend(pod.pos.map(|v| v as f32));
+            p.prev_pos.extend(pod.prev_pos.map(|v| v as f32));
+            p.count.push(pod.count);
+            p.flying.push(u8::from(pod.flying()));
+        }
+        p
+    }
+}
+
 /// The plants (stands), one entry per stand in each column.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plants {
@@ -218,6 +259,8 @@ pub struct Frame {
     pub animals: Animals,
     pub plants: Plants,
     pub carcasses: Carcasses,
+    /// RS-DRAW: the rimling's swarms.
+    pub pods: Pods,
     pub sky: Sky,
 }
 
@@ -330,7 +373,8 @@ impl Frame {
             carcasses.size.push(if breed > 0.0 { (r.body / breed) as f32 } else { 1.0 });
             carcasses.organic.push(r.at_death.organic as f32);
         }
-        Frame { tick: world.tick(), animals: a, plants: p, carcasses, sky: sky_of(world) }
+        let pods = Pods::of(fauna.pods());
+        Frame { tick: world.tick(), animals: a, plants: p, carcasses, pods, sky: sky_of(world) }
     }
 }
 

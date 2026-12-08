@@ -1846,6 +1846,7 @@ impl Default for FineConfig {
                 ("littershredder".to_string(), FineRig::littershredder()),
                 ("bellwing".to_string(), FineRig::bellwing()),
                 ("chorister".to_string(), FineRig::veilhound()),
+                ("skewgaze".to_string(), FineRig::skewgaze()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1941,6 +1942,21 @@ pub struct FineRig {
     /// VEILHOUND-CLIPS: the one-shot clips into and out of a state's clip ([`FineLead`]).
     /// Empty: every state is entered and left by the cross-fade alone.
     pub leads: Vec<FineLead>,
+    /// RS-DRAW: the landing (`cubarium_gpu::fine_pose::PerchClips`): a one-shot clip from the
+    /// flying pose to the landed one, played forward over `land_s` as a body comes to rest and
+    /// backward before it flies, walks or eats again. Empty: none (the bellwing's landing is
+    /// `render.fine.bellwing_perch`'s).
+    pub land_clip: String,
+    /// Seconds the landing takes, each way.
+    pub land_s: f64,
+    /// The looped clip a landed body plays, one loop every `landed_s` seconds (its first frame
+    /// `land_clip`'s last). Empty: the landing's end is held.
+    pub landed_clip: String,
+    pub landed_s: f64,
+    /// RS-DRAW: a second rig folder (the same bones by name) whose bind is the landed pose: a
+    /// landed body draws its mesh, from touchdown until it starts to take off. Relative to the
+    /// checkout's root as `dir`. Empty: not used (a landed body draws `dir`'s mesh folded).
+    pub perched_dir: std::path::PathBuf,
 }
 
 /// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
@@ -1991,6 +2007,11 @@ impl Default for FineRig {
             howl_calls: Vec::new(),
             howl_loops: 1,
             leads: Vec::new(),
+            land_clip: String::new(),
+            land_s: 0.35,
+            landed_clip: String::new(),
+            landed_s: 4.0,
+            perched_dir: std::path::PathBuf::new(),
         }
     }
 }
@@ -2077,7 +2098,16 @@ impl FineRig {
 
     /// The skewgaze's jay-size rig, with an authored-rate wingbeat and a held folded pose.
     /// The root mesh is the flying sculpt. Its `perched/` bind reproduces the
-    /// separate folded sculpt on the same bones. The drawing package assigns the lineage.
+    /// separate folded sculpt on the same bones.
+    ///
+    /// RS-DRAW (the owner's accepted model, drawn as it is): `Founder::Skewgaze`'s entry.
+    /// - **Size**: its own (scale 1), about 29 cm long flying, 21 cm folded.
+    /// - **Clips**: `hover`, the wing beat, in flight whether it moves or not, at its authored
+    ///   rate; `feed` while it eats in the air. Landing (`perch`/`Perched`) plays `perch` over
+    ///   its own 0.4 s (25 frames at 60 fps) and holds `idle` (`perch`'s last frame) landed,
+    ///   perched or at the nest; taking off plays `perch` backward.
+    /// - **Perched mesh**: from touchdown (the landing's end) until it starts to take off it
+    ///   draws `perched/`, the folded sculpt with its grasping toes.
     pub fn skewgaze() -> FineRig {
         FineRig {
             dir: "assets/fine-rigs/skewgaze".into(),
@@ -2088,6 +2118,11 @@ impl FineRig {
             rest_clip: "idle".into(),
             walk_rate_min: 1.0,
             walk_rate_max: 1.0,
+            land_clip: "perch".into(),
+            land_s: 0.4,
+            landed_clip: "idle".into(),
+            landed_s: 4.0,
+            perched_dir: "assets/fine-rigs/skewgaze/perched".into(),
             ..FineRig::default()
         }
     }
@@ -2147,6 +2182,7 @@ impl FineRig {
             howl_calls: vec!["regroup_howl".into()],
             howl_loops: 1,
             leads: vec![FineLead::new("asleep", "lie-down", "get-up"), FineLead::new("upright", "rise", "settle"), FineLead::new("display", "rise", "settle")],
+            ..FineRig::default()
         }
     }
 }
@@ -2213,6 +2249,8 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
         Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
         Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
+        Row::new("render.fine.rigs.*.land_s", "s", Range::positive(), "a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off"),
+        Row::new("render.fine.rigs.*.landed_s", "s", Range::positive(), "a species' rig: one loop of its landed clip"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
@@ -2721,6 +2759,9 @@ mod assets_home_tests {
             paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
             if !r.old_dir.as_os_str().is_empty() {
                 paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            }
+            if !r.perched_dir.as_os_str().is_empty() {
+                paths.push((format!("render.fine.rigs.{name}.perched_dir"), r.perched_dir.clone()));
             }
         }
         assert!(paths.len() >= 2, "the defaults name a model folder and at least one rig");

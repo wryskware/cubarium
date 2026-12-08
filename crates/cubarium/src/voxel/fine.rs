@@ -400,6 +400,56 @@ pub struct LoadedRig {
     pub old_error: Option<anyhow::Error>,
     /// The held intents that read as alert (`upright_intents`).
     pub upright_intents: Vec<String>,
+    /// RS-DRAW: the chain a landed body draws (`perched_dir`'s rig, the same bones), built and
+    /// shifted as `model`; `None`: none named, or it failed to load (said once, in
+    /// `perched_error`).
+    pub perched: Option<Perched>,
+    pub perched_error: Option<anyhow::Error>,
+}
+
+/// RS-DRAW: **a rig's perched chain**: the mesh of a second rig whose bind is the landed pose
+/// (the skewgaze's folded sculpt), and the rows that take the flying rig's poses onto it.
+/// The flying rig's poses move the flying bind; `fix` is, bone by bone, the inverse of the
+/// flying rig's landed pose (its landing clip's last frame), so a pose `R` of the flying rig
+/// draws the perched mesh with `R * fix`: landed (`R` the landed pose) it stands at its own
+/// bind, exactly its sculpt.
+#[derive(Clone, Debug)]
+pub struct Perched {
+    pub model: Model,
+    pub fix: Vec<cubarium_gpu::frig::Rows>,
+}
+
+/// `a` after `b`: the rows of `x -> a(b(x))`.
+pub fn compose_rows(a: &cubarium_gpu::frig::Rows, b: &cubarium_gpu::frig::Rows) -> cubarium_gpu::frig::Rows {
+    std::array::from_fn(|r| {
+        let mut row = [0.0f32; 4];
+        for c in 0..4 {
+            row[c] = (0..3).map(|k| a[r][k] * b[k][c]).sum::<f32>();
+        }
+        row[3] += a[r][3];
+        row
+    })
+}
+
+/// The inverse affine map of `m`'s rows; `None` when its linear part is singular.
+pub fn invert_rows(m: &cubarium_gpu::frig::Rows) -> Option<cubarium_gpu::frig::Rows> {
+    let a = |r: usize, c: usize| f64::from(m[r][c]);
+    let det = a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1)) - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0))
+        + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0));
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = [
+        [a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1), a(0, 2) * a(2, 1) - a(0, 1) * a(2, 2), a(0, 1) * a(1, 2) - a(0, 2) * a(1, 1)],
+        [a(1, 2) * a(2, 0) - a(1, 0) * a(2, 2), a(0, 0) * a(2, 2) - a(0, 2) * a(2, 0), a(0, 2) * a(1, 0) - a(0, 0) * a(1, 2)],
+        [a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0), a(0, 1) * a(2, 0) - a(0, 0) * a(2, 1), a(0, 0) * a(1, 1) - a(0, 1) * a(1, 0)],
+    ]
+    .map(|row| row.map(|v| v / det));
+    let t = [a(0, 3), a(1, 3), a(2, 3)];
+    Some(std::array::from_fn(|r| {
+        let lin = inv[r];
+        [lin[0] as f32, lin[1] as f32, lin[2] as f32, (-(lin[0] * t[0] + lin[1] * t[1] + lin[2] * t[2])) as f32]
+    }))
 }
 
 /// [`LoadedRig`] for the entry named `name`.
@@ -485,7 +535,45 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         leads: entry.leads.iter().map(|l| cubarium_gpu::fine_pose::LeadClips { state: l.state.clone(), into: l.lead_in.clone(), out: l.lead_out.clone() }).collect(),
         perch: None,
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone() })
+    let (perched, perched_error) = if entry.perched_dir.as_os_str().is_empty() {
+        (None, None)
+    } else {
+        match load_perched(name, entry, &rig, world_voxel_m) {
+            Ok(p) => (Some(p), None),
+            Err(e) => (None, Some(e)),
+        }
+    };
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone(), perched, perched_error })
+}
+
+/// RS-DRAW: an entry's perched chain ([`Perched`]): `perched_dir`'s rig, the same bones as
+/// `flying` by name and parent, built as the entry's own chain (scale, levels, true size,
+/// offset). Its landing clip (`land_clip`) must end at its own bind (the landed pose is its
+/// bind), and `flying`'s landing clip's last frame must invert, bone by bone.
+fn load_perched(name: &str, entry: &super::FineRig, flying: &cubarium_gpu::frig::Rig, world_voxel_m: f64) -> Result<Perched> {
+    let rig = cubarium_gpu::frig::read(&entry.perched_dir).with_context(|| format!("render.fine.rigs.{name}.perched_dir {}", entry.perched_dir.display()))?;
+    let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
+    ensure!(rig.bones == flying.bones, "render.fine.rigs.{name}.perched_dir: its skeleton is not the rig's ({} bones, {} there)", rig.bones.len(), flying.bones.len());
+    ensure!(!entry.land_clip.is_empty(), "render.fine.rigs.{name}.perched_dir needs a land_clip (the landed pose it is bound in)");
+    let unit = world_voxel_m as f32;
+    let n = flying.bones.len();
+    let last = |r: &cubarium_gpu::frig::Rig| -> Result<Vec<cubarium_gpu::frig::Rows>> {
+        let c = r.clip(&entry.land_clip).with_context(|| format!("render.fine.rigs.{name}: a rig has no land_clip {:?}", entry.land_clip))?;
+        Ok(c.rows_at(c.seconds(), n, unit))
+    };
+    let landed = last(flying)?;
+    for (b, rows) in last(&rig)?.iter().enumerate() {
+        let off = rows.iter().zip(&cubarium_gpu::frig::IDENTITY).flat_map(|(a, i)| a.iter().zip(i).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
+        ensure!(off < 1e-3, "render.fine.rigs.{name}.perched_dir: its {:?} ends {off} from its bind at bone {b}: not bound in the landed pose", entry.land_clip);
+    }
+    let fix = landed
+        .iter()
+        .enumerate()
+        .map(|(b, m)| invert_rows(m).with_context(|| format!("render.fine.rigs.{name}: the landed pose of bone {b} does not invert")))
+        .collect::<Result<Vec<_>>>()?;
+    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (perched, skinned)"), &rig, unit, entry.per_world, entry.levels as usize, entry.true_size)?;
+    shift(&mut model, entry.offset);
+    Ok(Perched { model, fix })
 }
 
 /// VEILHOUND-FINE: the chain of an entry's `old_dir` rig, for old bodies: its mesh, built as
@@ -538,9 +626,30 @@ pub fn bellwing_perch(config: &super::FineConfig) -> Option<cubarium_gpu::fine_p
     }
 }
 
-/// [`bellwing_perch`] on a loaded rig: the bellwing's alone, and an error when its rig lacks
-/// the clips the setting needs (a rig built before BELLWING-PERCH).
-fn with_perch(mut l: LoadedRig, config: &super::FineConfig) -> Result<LoadedRig> {
+/// RS-DRAW: the landing an entry names (`land_clip`, `landed_clip`), if it names one.
+pub fn entry_perch(entry: &super::FineRig) -> Option<cubarium_gpu::fine_pose::PerchClips> {
+    (!entry.land_clip.is_empty()).then(|| cubarium_gpu::fine_pose::PerchClips {
+        land: entry.land_clip.clone(),
+        land_s: entry.land_s,
+        idle: (!entry.landed_clip.is_empty()).then(|| (entry.landed_clip.clone(), entry.landed_s)),
+    })
+}
+
+/// The landing on a loaded rig: the entry's own ([`entry_perch`]), else for the bellwing
+/// [`bellwing_perch`]; an error when its rig lacks the clips it needs (a rig built before
+/// BELLWING-PERCH) or a time is not positive.
+fn with_perch(mut l: LoadedRig, entry: &super::FineRig, config: &super::FineConfig) -> Result<LoadedRig> {
+    if let Some(p) = entry_perch(entry) {
+        ensure!(p.land_s.is_finite() && p.land_s > 0.0, "render.fine.rigs.{}.land_s {} must be positive", l.founder.name(), p.land_s);
+        for clip in std::iter::once(&p.land).chain(p.idle.as_ref().map(|i| &i.0)) {
+            ensure!(l.rig.clip(clip).is_some(), "render.fine.rigs.{}: the rig has no {clip:?} clip", l.founder.name());
+        }
+        if let Some((_, period)) = &p.idle {
+            ensure!(period.is_finite() && *period > 0.0, "render.fine.rigs.{}.landed_s {period} must be positive", l.founder.name());
+        }
+        l.clips.perch = Some(p);
+        return Ok(l);
+    }
     if l.founder != Founder::Bellwing {
         return Ok(l);
     }
@@ -564,7 +673,7 @@ pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String,
         return Vec::new();
     }
     config.rig_entries().into_iter().map(|(name, entry)| {
-        let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, config));
+        let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
         (name, loaded)
     }).collect()
 }

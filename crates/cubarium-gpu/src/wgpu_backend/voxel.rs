@@ -168,6 +168,8 @@ pub struct VoxelRenderer {
     emit_cells: Vec<EmitCell>,
     /// The admitted, retiring and pending particle emitters ([`VoxelRenderer::set_particles`]).
     particles: super::render_core::particles::ParticleBook,
+    /// RS-DRAW: the rimling's swarms the particle pass draws as dots.
+    pods: super::render_core::pod_dots::PodBook,
     emit_scratch: Vec<[u32; 4]>,
     clock: FrameClock,
     weather: crate::weather::Weather,
@@ -432,9 +434,26 @@ impl VoxelRenderer {
         self.particles.take(packet);
     }
 
-    /// Bumps when a drawn particle can have moved; idle when none are live.
+    /// Bumps when a drawn particle (or RS-DRAW: a swarm's dot) can have moved; idle when none
+    /// are live.
     pub fn particle_revision(&self) -> u64 {
-        self.particles.revision()
+        self.particles.revision().wrapping_add(self.pods.revision())
+    }
+
+    /// RS-DRAW: this frame's rimling swarms, where the presenter puts them
+    /// ([`crate::particles::Pod`]); the free camera's render core draws their dots.
+    pub fn set_pods(&mut self, pods: &[crate::particles::Pod]) {
+        self.pods.take(pods);
+    }
+
+    /// RS-DRAW: the swarms' drawing knobs (`[particles.rimling]`).
+    pub fn set_pod_look(&mut self, look: super::render_core::pod_dots::PodLook) {
+        self.pods.set_look(look);
+    }
+
+    /// RS-DRAW: the swarms the render core draws.
+    pub fn pod_book(&self) -> &super::render_core::pod_dots::PodBook {
+        &self.pods
     }
 
     /// The particles' knobs (`[particles]`): the budget from the next packet on, the drawing
@@ -1396,6 +1415,7 @@ impl VoxelRenderer {
             curve_gain: vec![],
             emit_cells: vec![],
             particles: Default::default(),
+            pods: Default::default(),
             emit_scratch: vec![],
             clock: FrameClock::default(),
             weather: crate::weather::Weather::CLEAR_NOON,

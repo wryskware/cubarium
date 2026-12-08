@@ -46,6 +46,8 @@ pub mod life;
 mod layer_b;
 mod vine_bounds;
 pub mod particles;
+/// RS-DRAW: the rimling's swarms as dots, drawn by the particle pass on their own budget.
+pub mod pod_dots;
 pub mod plant_cull;
 pub mod plant_why;
 pub mod figure_why;
@@ -3141,6 +3143,11 @@ impl RenderCore {
 
     pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
 
+    /// The particle pass's last frame (RS-DRAW: the swarms' dots included).
+    pub fn particle_stats(&self) -> particles::ParticleStats {
+        self.particles.stats
+    }
+
     /// VIEW-DISTANCE: what the last recorded frame iterated over map copies ([`ViewCounts`]).
     pub fn view_counts(&self) -> ViewCounts {
         ViewCounts { sun_laps: self.sun_counts.0, sun_terrain_quads: self.sun_counts.1, particles: self.particles.stats.counts }
@@ -3993,7 +4000,7 @@ impl RenderCore {
                 // Changing the selected surface also invalidates particle bindings.
                 generation: 2 * t.generation + u64::from(look.water),
             };
-            self.particles.record(gpu, encoder, world, renderer.particle_book(), view, size, dims, out);
+            self.particles.record(gpu, encoder, world, renderer.particle_book(), renderer.pod_book(), view, size, dims, out);
             stamp(encoder, 18);
             self.sky.record_bloom(gpu, encoder, view, &sky, &params);
             stamp(encoder, 9);

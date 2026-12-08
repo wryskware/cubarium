@@ -9840,6 +9840,8 @@ render.fine.plant_first_build_s	10.0
 render.fine.plant_put_mb	4.0
 render.fine.plant_slots	768
 render.fine.rigs.bellwing.howl_loops	1
+render.fine.rigs.bellwing.land_s	0.35
+render.fine.rigs.bellwing.landed_s	4.0
 render.fine.rigs.bellwing.levels	7
 render.fine.rigs.bellwing.offset.0	0.0
 render.fine.rigs.bellwing.offset.1	0.0
@@ -9853,6 +9855,8 @@ render.fine.rigs.bellwing.walk_rate	1.0
 render.fine.rigs.bellwing.walk_rate_max	1.0
 render.fine.rigs.bellwing.walk_rate_min	1.0
 render.fine.rigs.chorister.howl_loops	1
+render.fine.rigs.chorister.land_s	0.35
+render.fine.rigs.chorister.landed_s	4.0
 render.fine.rigs.chorister.levels	5
 render.fine.rigs.chorister.offset.0	0.0
 render.fine.rigs.chorister.offset.1	0.0
@@ -9866,6 +9870,8 @@ render.fine.rigs.chorister.walk_rate	1.0
 render.fine.rigs.chorister.walk_rate_max	1000.0
 render.fine.rigs.chorister.walk_rate_min	0.0
 render.fine.rigs.frondgrazer.howl_loops	1
+render.fine.rigs.frondgrazer.land_s	0.35
+render.fine.rigs.frondgrazer.landed_s	4.0
 render.fine.rigs.frondgrazer.levels	6
 render.fine.rigs.frondgrazer.offset.0	0.0
 render.fine.rigs.frondgrazer.offset.1	0.0
@@ -9879,6 +9885,8 @@ render.fine.rigs.frondgrazer.walk_rate	1.0
 render.fine.rigs.frondgrazer.walk_rate_max	1000.0
 render.fine.rigs.frondgrazer.walk_rate_min	0.0
 render.fine.rigs.littershredder.howl_loops	1
+render.fine.rigs.littershredder.land_s	0.35
+render.fine.rigs.littershredder.landed_s	4.0
 render.fine.rigs.littershredder.levels	6
 render.fine.rigs.littershredder.offset.0	0.0
 render.fine.rigs.littershredder.offset.1	0.01600000075995922
@@ -9891,6 +9899,21 @@ render.fine.rigs.littershredder.scale	1.0
 render.fine.rigs.littershredder.walk_rate	0.28
 render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
+render.fine.rigs.skewgaze.howl_loops	1
+render.fine.rigs.skewgaze.land_s	0.4
+render.fine.rigs.skewgaze.landed_s	4.0
+render.fine.rigs.skewgaze.levels	7
+render.fine.rigs.skewgaze.offset.0	0.0
+render.fine.rigs.skewgaze.offset.1	0.0
+render.fine.rigs.skewgaze.offset.2	0.0
+render.fine.rigs.skewgaze.old_at	0.6
+render.fine.rigs.skewgaze.per_world	64
+render.fine.rigs.skewgaze.rest_at_s	0.0
+render.fine.rigs.skewgaze.run_min_bl_s	1.0
+render.fine.rigs.skewgaze.scale	1.0
+render.fine.rigs.skewgaze.walk_rate	1.0
+render.fine.rigs.skewgaze.walk_rate_max	1.0
+render.fine.rigs.skewgaze.walk_rate_min	1.0
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
 render.meadow.cover_looks	true
