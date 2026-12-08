@@ -82,7 +82,10 @@ fn saved_fixture() -> Fauna {
     let world = plain();
     let mut f = Fauna::new(FaunaConfig::default());
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for lineage in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body; its stocks are counts.
+    let walkers: Vec<Founder> =
+        Founder::ALL.into_iter().filter(|l| *l != Founder::Colony && !f.config.founder(*l).counted()).collect();
+    for lineage in walkers {
         let body = f.config.founder(lineage).core.body_max;
         let site = Site { x: 3, y: 1, z: 3 };
         assert!(f.introduce_body(

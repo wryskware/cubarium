@@ -71,7 +71,8 @@ fn every_hunters_size_window_ignores_individual_demand_scales() {
     assert!(!hunters.is_empty());
     for hf in hunters {
         // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-        for pf in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+        // RS-SEAMS: a counted lineage (the rimling) never has a body.
+        for pf in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FaunaConfig::default().founder(*f).counted()) {
             for inside in [true, false] {
                 for scaled in [hf, pf] {
                     let (_, mut fauna, hid, pid) = scene(hf, pf);
@@ -197,7 +198,8 @@ fn catch_profit_budget_keeps_strike_count_when_hunter_demand_scales() {
 #[test]
 fn every_founders_physical_dimensions_ignore_demand_rescaling() {
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for f in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body.
+    for f in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FaunaConfig::default().founder(*f).counted()) {
         let (_, mut fauna, id, _) = scene(f, Founder::Browser);
         let body_max = fauna.config.founder(f).core.body_max;
         animal_mut(&mut fauna, id).body = 0.4 * body_max;

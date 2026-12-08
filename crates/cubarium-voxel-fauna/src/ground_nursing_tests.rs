@@ -529,6 +529,10 @@ fn nursing_off_leaves_every_lineage_independent_of_a_maternal_link() {
         if crate::FaunaConfig::default().founder(founder).pack.is_some() {
             continue;
         }
+        // RS-SEAMS: a counted lineage (the rimling) has no bodies, so no young and no link.
+        if crate::FaunaConfig::default().founder(founder).counted() {
+            continue;
+        }
         let (linked, y) = independent_scene(founder, true, true, false, false);
         let (unlinked, other_y) = independent_scene(founder, true, false, false, false);
         let mut a = animal(&linked, y);
