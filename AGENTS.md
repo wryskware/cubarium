@@ -94,7 +94,7 @@ Notes hold the state now, never the conversation. Write them at stopping points,
 delete what is finished. Your thread's working notes are local, in `.claude/ledgers/<topic>.md`; the
 session-start hook lists them, so read yours. Game work that must outlive the thread is a line or two in
 `design/tasks/<area>.md`. A design decision goes into the design document for its topic, as the decision in a few
-plain lines. `design/direction.md` is frozen: add nothing to it. The rest is in WORKING_POLICY.md "Notes".
+plain lines; `design/README.md` lists the topic documents. The rest is in WORKING_POLICY.md "Notes".
 
 ## Read when you need it
 
@@ -103,7 +103,7 @@ plain lines. `design/direction.md` is frozen: add nothing to it. The rest is in 
 - Before you build, submit a job, make a worktree, use a card, take a capture or deploy:
   [WORKING_REFERENCE.md](WORKING_REFERENCE.md), the section for that thing.
 - Before design or look work: the design documents for the topic, `design/tasks/<area>.md` (what is decided,
-  planned and parked there), and the relevant section of `design/direction.md`, an older log of Wrysk's direction.
+  planned and parked there), and the topic documents listed in `design/README.md`, "Direction by topic".
   Before you edit design material: `design/0_Canon/README.md`. For what the code does today: `README.md` and
   the code itself, since a plan in `design/` does not mean the thing is built.
 - To search code: `graft skeleton <file>`, `graft grep "<literal>"`, `graft callers <symbol>`. For what was
