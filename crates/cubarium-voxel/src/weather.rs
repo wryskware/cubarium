@@ -2166,7 +2166,6 @@ pub fn cloud_floor(c: &Climate, mode: RainMode) -> f64 {
     }
 }
 
-/// The view the presenter draws.
 /// The sun drawn for the sim's clock: the season's while there is one, else the world's own
 /// (today's, which is also every reader's then). One rule for the picture
 /// ([`view`]) and the animals ([`World::drawn_sun`]).
@@ -2174,6 +2173,7 @@ fn drawn_of(suns: &crate::year::Suns, wx: &Weather) -> Sun {
     if suns.season.is_some() { suns.drawn } else { wx.sun }
 }
 
+/// The view the presenter draws.
 pub(crate) fn view(w: &World) -> WeatherView {
     let wx = &w.weather;
     let c = &w.config.climate;
