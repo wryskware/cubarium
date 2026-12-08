@@ -2945,7 +2945,9 @@ impl Shared {
         let traced_work = false;
         let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed()
             // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
-            || st.sink.cover_owed();
+            || st.sink.cover_owed()
+            // QUAD-MERGE-2: a fine plant's model building or not yet put, or a hand-over under way.
+            || st.sink.fine_plants_arriving();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -4708,6 +4710,12 @@ impl Hosted {
     pub fn rendered_solar_hour(&self) -> Option<f64> {
         let sink = self.shared.sink.lock().ok()?;
         sink.as_ref()?.sink.renderer.world_solar_phase().map(|phase| f64::from(phase) * 24.0)
+    }
+
+    /// QUAD-MERGE-2, for headless captures: what the fine plants did on the last frame.
+    pub fn fine_plant_stats(&self) -> Option<crate::voxel::fine_plants::Stats> {
+        let guard = self.shared.sink.lock().ok()?;
+        guard.as_ref()?.sink.fine_plant_stats()
     }
 
     /// Counts from the last vine preparation, for headless captures.
