@@ -37,8 +37,9 @@
 //!   patch (the plants coming into view hand over from their coarse cells, those leaving hand
 //!   back), pulls back to 480 voxels across (every plant hands back) and pushes in again
 //!   (`handover-at-play-distance.mp4`).
-//! - `candle OUT`: FINE-PLANTS-4: a ripe glowcap (its lip lit) up close, coarse then fine
-//!   (FINE-PLANTS-6), two stills each at the candle's brightest and dimmest of a few seconds
+//! - `candle OUT [--hour H]`: FINE-PLANTS-4: a ripe glowcap (its lip lit) up close, coarse then
+//!   fine (FINE-PLANTS-6), at night (FINE-PLANTS-7; `--hour`: another hour), two stills each at
+//!   the candle's brightest and dimmest of a few seconds, the lip's luma read on its cells
 //!   (`glowcap-candle-coarse-bright.png`, `-coarse-dim.png`, `-fine-bright.png`, `-fine-dim.png`).
 #![forbid(unsafe_code)]
 
@@ -67,6 +68,9 @@ const FONT: &str = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf";
 const BAND: u32 = 72;
 /// The film's clock starts here (world ticks), so no record's moment is before zero.
 const TICK0: u64 = 2000;
+/// FINE-PLANTS-7: the candle's hour on the day clock (a 24-hour clock): night, where the
+/// lip's light is what shows.
+const CANDLE_HOUR: f64 = 23.0;
 /// Seconds of the film a size step is shown for (a change plays over `foliage_fade_s`, 2 s).
 const STEP_S: f64 = 2.4;
 
@@ -88,8 +92,8 @@ impl Run {
 
 // --- the world ------------------------------------------------------------------------------
 
-fn flat_world(voxel_m: f64, width: u32, height: u32, depth: u32) -> World {
-    let cfg = Config { width, height, depth, voxel_m, ..Config::default() };
+fn flat_world(cfg: Config) -> World {
+    let (width, depth) = (cfg.width, cfg.depth);
     let mut w = World::empty(cfg);
     for z in 0..depth {
         for x in 0..i64::from(width) {
@@ -261,7 +265,18 @@ struct Scene {
 }
 
 fn scene(cfg: &VoxelConfig, size: (u32, u32, u32), seeds: &[(i64, u32, Species, f64)]) -> Result<Scene> {
-    let world = flat_world(cfg.sim.world.voxel_m, size.0, size.1, size.2);
+    scene_at(cfg, size, seeds, None)
+}
+
+/// [`scene`] with its day clock at `hour` (a 24-hour clock) at [`TICK0`]; `None`: the
+/// default clock's.
+fn scene_at(cfg: &VoxelConfig, size: (u32, u32, u32), seeds: &[(i64, u32, Species, f64)], hour: Option<f64>) -> Result<Scene> {
+    let mut wc = Config { width: size.0, height: size.1, depth: size.2, voxel_m: cfg.sim.world.voxel_m, ..Config::default() };
+    if let Some(hour) = hour {
+        let day_h = TICK0 as f64 / HZ / (wc.day.length_min * 60.0) * 24.0;
+        wc.day.start_hour = (hour - day_h).rem_euclid(24.0);
+    }
+    let world = flat_world(wc);
     let fc = FloraConfig::default();
     let mut flora = Flora::new(fc.clone());
     for &(x, z, species, wood) in seeds {
@@ -282,7 +297,13 @@ struct Drawn {
 }
 
 fn open(s: &Scene, stands: &[Stand], fine: bool) -> Result<Drawn> {
+    open_with(s, stands, fine, |_| {})
+}
+
+/// [`open`] with the scene's config changed by `edit` first.
+fn open_with(s: &Scene, stands: &[Stand], fine: bool, edit: impl FnOnce(&mut VoxelConfig)) -> Result<Drawn> {
     let mut cfg = s.cfg.clone();
+    edit(&mut cfg);
     if !fine {
         cfg.render.fine.plants = Vec::new();
     }
@@ -1036,72 +1057,93 @@ fn handover(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
-/// A ripe glowcap (its lip lit) up close, coarse then fine: the frames of a few seconds, the
-/// mean luma of the lip's pixels in each (FINE-PLANTS-6: the cyan ones, whose green and blue
-/// both stand 60 levels above their red, so a dim candle's lip still counts), and each side's
-/// brightest and dimmest frame kept. The log gives the candle's own brightness for the stand
-/// over the same frames (`cubarium::voxel::candle`), what both sides should follow.
-fn candle(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
+/// A ripe glowcap (its lip lit) up close, coarse then fine, at `hour` of the day clock
+/// (FINE-PLANTS-7: night by default, where the lip's light is what shows): the frames of a
+/// few seconds staged tick by tick, and the stills at the candle's brightest and dimmest
+/// moment of them (`cubarium::voxel::candle`, the stand's own curve). The lip is masked by
+/// its cells: a second sink draws the same scene with `[light] emission` off, where the lip's
+/// cells are the cap's only cyan (the bake's `p2`, all lip), and the lip's luma is read
+/// there in both pictures. Each side also reports what the lip adds over the unlit picture.
+fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
     let species = Species::Glowcap;
     let fc = FloraConfig::default();
     let sc = fc.species(species);
     let vm = cfg.sim.world.voxel_m;
     let h = (sc.crown_height_m_at(sc.wood_max) / vm) as f32;
     let side = 32u32;
-    let s = scene(cfg, (side, 24, side), &[(i64::from(side / 2), side / 2, species, sc.wood_max)])?;
+    let s = scene_at(cfg, (side, 24, side), &[(i64::from(side / 2), side / 2, species, sc.wood_max)], Some(hour))?;
     let base = *s.flora.view().stands.first().context("the seeded stand")?;
     let ripe = scripted(base, &fc, Moment { wood: sc.wood_max, foliage: 1.0, moisture: 1.0, fruit: 1, fill: 1.0 });
     let ground = base.site.y as f32 + 1.0;
     let size = (1280u32, 1080u32);
     let view = camera([side as f32 / 2.0 + 0.5, ground + 0.6 * h.max(1.0), side as f32 / 2.0 + 0.5], 5.0, size);
     let luma = |p: &[u8]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
-    let lip = |p: &[u8]| i32::from(p[1]) > i32::from(p[0]) + 60 && i32::from(p[2]) > i32::from(p[0]) + 60;
+    // The lip's cells in the unlit picture: green and blue both well above red (the cap's
+    // violet and the ground's purple have red above green).
+    let lip_cell = |p: &[u8]| i32::from(p[1]) > i32::from(p[0]) + 40 && i32::from(p[2]) > i32::from(p[0]) + 40;
     let frames = 4 * FPS as usize;
     let curve = cubarium::voxel::candle::Candle::of(&cfg.light);
     let at = |f: usize| 1.0 + f as f64 / f64::from(FPS);
     let wants: Vec<f32> = (0..frames).map(|f| curve.brightness(base.id, TICK0 as f64 / HZ + at(f))).collect();
-    let (lo, hi) = wants.iter().fold((f32::MAX, f32::MIN), |(a, b), &w| (a.min(w), b.max(w)));
-    run.note(format!("  candle: the stand's own brightness over these frames {lo:.2} .. {hi:.2} (candle_min {}, period {} s)", cfg.light.candle_min, cfg.light.candle_period_s));
+    let pick = |hi: bool| (0..frames).max_by(|&a, &b| if hi { wants[a].total_cmp(&wants[b]) } else { wants[b].total_cmp(&wants[a]) }).unwrap_or(0);
+    let (f_hi, f_lo) = (pick(true), pick(false));
+    run.note(format!(
+        "  candle at {hour:.1} h: the stand's curve over these frames {:.2} .. {:.2} (candle_min {}, period {} s); brightest at {:.2} s, dimmest at {:.2} s",
+        wants[f_lo], wants[f_hi], cfg.light.candle_min, cfg.light.candle_period_s, at(f_hi), at(f_lo)
+    ));
     for fine in [false, true] {
         let name = if fine { "fine" } else { "coarse" };
-        let mut d = open(&s, &[ripe], fine)?;
-        for i in 0..2000 {
-            d.frame(0.0, &view, size, i == 0)?;
-            if i >= 30 && !d.building() {
-                break;
+        let mut lit = open(&s, &[ripe], fine)?;
+        let mut unlit = open_with(&s, &[ripe], fine, |c| c.light.emission = false)?;
+        for d in [&mut lit, &mut unlit] {
+            for i in 0..2000 {
+                d.frame(0.0, &view, size, i == 0)?;
+                if i >= 30 && !d.building() {
+                    break;
+                }
             }
+            d.film0 = Instant::now();
         }
-        d.film0 = Instant::now();
-        let (mut best, mut worst): (Option<(f64, f64, usize, Vec<u8>)>, Option<(f64, f64, usize, Vec<u8>)>) = (None, None);
+        let mut kept: [Option<(Vec<u8>, Vec<u8>)>; 2] = [None, None];
         // Each tick staged as the game stages it (the candle's light follows at the tick).
         let mut last_tick = u64::MAX;
-        for f in 0..frames {
+        for f in 0..=f_hi.max(f_lo) {
             let t = at(f);
             let k = (t * HZ).floor() as u64;
             let upload = k != last_tick;
             if upload {
-                d.stage(&s, &[ripe], k)?;
+                lit.stage(&s, &[ripe], k)?;
+                unlit.stage(&s, &[ripe], k)?;
                 last_tick = k;
             }
-            let frame = d.frame(t, &view, size, upload)?;
-            let px: Vec<f64> = frame.rgba.chunks_exact(4).filter(|p| lip(p)).map(luma).collect();
-            if px.is_empty() {
-                continue;
-            }
-            let mean = px.iter().sum::<f64>() / px.len() as f64;
-            if best.as_ref().is_none_or(|b| mean > b.0) {
-                best = Some((mean, t, px.len(), frame.rgba.clone()));
-            }
-            if worst.as_ref().is_none_or(|w| mean < w.0) {
-                worst = Some((mean, t, px.len(), frame.rgba.clone()));
+            let a = lit.frame(t, &view, size, upload)?;
+            let b = unlit.frame(t, &view, size, upload)?;
+            for (slot, want) in [(0, f_hi), (1, f_lo)] {
+                if f == want {
+                    kept[slot] = Some((a.rgba.clone(), b.rgba.clone()));
+                }
             }
         }
-        let (best, worst) = (best.context("no lip pixels")?, worst.context("no lip pixels")?);
-        for (which, (mean, t, n, rgba)) in [("bright", &best), ("dim", &worst)] {
+        for (slot, which, f) in [(0, "bright", f_hi), (1, "dim", f_lo)] {
+            let (on, off) = kept[slot].as_ref().context("a kept frame")?;
+            let (mut n, mut sum_on, mut sum_off) = (0usize, 0.0, 0.0);
+            for (p, q) in on.chunks_exact(4).zip(off.chunks_exact(4)) {
+                if lip_cell(q) {
+                    n += 1;
+                    sum_on += luma(p);
+                    sum_off += luma(q);
+                }
+            }
+            ensure!(n > 0, "{name} {which}: no lip pixels");
+            let (m_on, m_off) = (sum_on / n as f64, sum_off / n as f64);
             let path = run.out.join(format!("glowcap-candle-{name}-{which}.png"));
-            png(&path, size, rgba)?;
-            let want = wants[((t - 1.0) * f64::from(FPS)).round() as usize];
-            run.note(format!("  candle {name} {which}: the lip's mean luma {mean:.1} at {t:.2} s ({n} lip pixels; the candle {want:.2}) -> {}", path.display()));
+            png(&path, size, on)?;
+            run.note(format!(
+                "  candle {name} {which}: the lip's mean luma {m_on:.1} (with emission off {m_off:.1}) at {:.2} s ({n} lip pixels; the candle {:.2}) -> {}",
+                at(f),
+                wants[f],
+                path.display()
+            ));
         }
     }
     Ok(())
@@ -1110,7 +1152,7 @@ fn candle(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke|fruit|handover|candle OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH]";
+    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke|fruit|handover|candle OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH] [--hour H]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1163,7 +1205,7 @@ fn main() -> Result<()> {
         "stills" => stills(&cfg, &mut run)?,
         "fruit" => fruit(&cfg, &mut run)?,
         "handover" => handover(&cfg, &mut run)?,
-        "candle" => candle(&cfg, &mut run)?,
+        "candle" => candle(&cfg, &mut run, flag("--hour").map(|h| h.parse()).transpose()?.unwrap_or(CANDLE_HOUR))?,
         "smoke" => {
             film(&cfg, &mut run, Species::Glowcap, (320, 270), true, None)?;
             cost(&cfg, &mut run, (320, 180), true)?;
