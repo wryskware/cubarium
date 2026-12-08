@@ -39,7 +39,9 @@ def read_spec(path):
 
 def cmd_submit(args, paths):
     """`lab submit SPEC`: the job id alone on the first line, then one line per task group saying where
-    and when it starts (labkit/spread.py placement). `--dry-run`: the same answer, nothing submitted."""
+    and when it starts (labkit/spread.py placement). `--dry-run`: the same answer, nothing submitted.
+    A whole-machine timing whose every host is held past [lab] timing_wait_max_h is refused before anything
+    is spooled (placement_answer)."""
     spec = read_spec(args.spec)
     if args.name:
         spec["name"] = args.name
@@ -123,7 +125,8 @@ def check_spec(spec, paths):
         note = submit_pin_note(spec, kind, ctx)   # a pin the gate let through: is it needed?
         if note:
             print(f"lab: note: {note}", file=sys.stderr)
-    return SimpleNamespace(spec=spec, kind=kind, ctx=ctx, tasks=planned, hosts=hosts)
+    return SimpleNamespace(spec=spec, kind=kind, ctx=ctx, tasks=planned, hosts=hosts,
+                           lab=inventory.lab if inventory is not None else {})
 
 
 def seen_hosts(paths, inventory):
@@ -153,6 +156,7 @@ def stand_in(spec):
 
 
 CONFINE = ("allow", "refuse")
+WAIT = ("allow", "refuse")   # a whole-machine timing's long wait for its host (placement_answer)
 
 
 def submit_gate(spec, tasks, hosts, cfg):
@@ -178,6 +182,10 @@ def submit_gate(spec, tasks, hosts, cfg):
     if why is not None and not isinstance(why, str):
         raise SpecError("why must be a string: the reason this job must run on one host")
     why = (why or "").strip()
+    wait = spec.get("wait")
+    if wait is not None and wait not in WAIT:
+        raise SpecError('wait must be "allow" (accept a whole-machine timing\'s long wait for its host) or '
+                        '"refuse" (the default)')
     if confine == "allow" and not why:
         raise SpecError('confine = "allow" needs why = "<the reason this job must run on one host>"')
     refusals = sizing_refusals(spec, tasks, hosts, cfg)
@@ -208,8 +216,11 @@ def submit_gate(spec, tasks, hosts, cfg):
 
 def placement_answer(checked, paths):
     """The `lab submit` answer: one line per task group (labkit/spread.py placement), from the running
-    tasks labd's store shows and their expected ends. Advice only: it never fails a submit."""
-    from .spread import placement
+    tasks labd's store shows and their expected ends. The same running tasks feed the timing wait gate
+    (labkit/spread.py timing_wait_answer, LAB-TIMING-GATE): a whole-machine timing whose every host is held
+    past [lab] timing_wait_max_h raises SpecError (refused), unless the spec says wait = "allow". Otherwise
+    advice only: an unreadable store or a fault in the answer never fails a submit."""
+    from .spread import TIMING_WAIT_MAX_H, placement, timing_wait_answer
     if not checked.hosts:
         return ["start time unknown: no host inventory to read"]
     if not checked.tasks:
@@ -222,7 +233,19 @@ def placement_answer(checked, paths):
         return [f"start time unknown: cannot read labd's store ({error})"]
     try:
         running = running_ends(store, paths, checked.hosts, now)
+        try:
+            limit_h = float((getattr(checked, "lab", None) or {}).get("timing_wait_max_h", TIMING_WAIT_MAX_H))
+            refusal, notes = timing_wait_answer(checked.spec, checked.tasks, checked.hosts, running, now, limit_h)
+        except Exception as error:  # noqa: BLE001 - a fault in the check never blocks a valid job
+            refusal, notes = None, [f"warning: the timing wait check failed ({type(error).__name__}: {error}); "
+                                    "submitted unjudged"]
+        if refusal:
+            raise SpecError(refusal)
+        for note in notes:
+            print(f"lab: {note}", file=sys.stderr)
         return placement(checked.spec, checked.tasks, checked.hosts, running, now)
+    except SpecError:
+        raise
     except Exception as error:  # noqa: BLE001 - advice only; the job is valid
         return [f"start time unknown: {type(error).__name__}: {error}"]
     finally:
@@ -230,7 +253,7 @@ def placement_answer(checked, paths):
 
 
 def running_ends(store, paths, hosts, now):
-    """labd's running tasks as {job, task, host, group, end}: end from `lab estimate`, the learned
+    """labd's running tasks as {job, name, task, host, group, end} (name: the job's name): end from `lab estimate`, the learned
     eta, else est_h (an overdue end slides to now + overdue_grace_min, as labd plans), or None. Sets
     each host's external_threads from its last load sample less labd's threads there."""
     from .spread import end_of
@@ -245,8 +268,11 @@ def running_ends(store, paths, hosts, now):
         learner, jobs = status_learner(store, paths), {}
     except Exception:  # noqa: BLE001 - no learned etas then
         learner = None
-    out, mine = [], {}
+    out, mine, names = [], {}, {}
     for row in rows:
+        if row["job"] not in names:
+            job = store.one("SELECT name FROM jobs WHERE id=?", row["job"])
+            names[row["job"]] = (job["name"] if job else None) or row["job"]
         task = running_task(store, row, local)
         end = operator_end(row, now)
         if end is None and learner is not None:
@@ -260,7 +286,8 @@ def running_ends(store, paths, hosts, now):
         elif end <= now:
             end = now + grace_h * 3600
         paused = bool(paused_info(row))   # its threads are free for others; its memory and card are not
-        out.append(dict(job=row["job"], task=task, host=row["host"], group=row["grp"], end=end, paused=paused))
+        out.append(dict(job=row["job"], name=names[row["job"]], task=task, host=row["host"], group=row["grp"],
+                        end=end, paused=paused))
         if not paused:
             mine[row["host"]] = mine.get(row["host"], 0) + task.threads
     for name, host in by_name.items():

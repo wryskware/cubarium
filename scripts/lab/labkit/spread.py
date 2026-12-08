@@ -29,11 +29,16 @@ them so), the rest with no card. A cargo-test job asking for a card with est_h a
 gpu_check_max_h (default 1) is refused unless it says confine = "allow" with a why, or is a timing.
 
 `placement` answers where and when a submitted task group starts, from the running tasks and their ends.
+
+Timing wait (`timing_wait_answer`, LAB-TIMING-GATE; Wrysk 2026-12-07): a whole-machine timing whose every host
+is held by running tasks past [lab] timing_wait_max_h (default 1) is refused with the wait, who holds the
+host and the choices, unless the spec says wait = "allow". It reads the same `outlook` as `placement`.
 """
 
 from dataclasses import replace
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 from . import toolchain
 from .core import gpu_lane
@@ -48,6 +53,7 @@ ANY_CARD_LANES = (FALLBACK_FROM, *FALLBACK_LANES)   # the order labd tries (gpug
 RESERVE_GB = 3   # labd keeps this free on a card beside the declared peaks
 L3_HEADROOM = 2  # [lab] l3_headroom_threads: group threads an l3 task leaves for outside load
 GPU_CHECK_MAX_H = 1   # [lab] gpu_check_max_h: the longest est_h a cargo-test may hold a card for
+TIMING_WAIT_MAX_H = 1   # [lab] timing_wait_max_h: the longest a whole-machine timing may wait for a host
 
 
 def owned(hosts):
@@ -284,9 +290,9 @@ def where_now(task, host, usage):
 
 
 def behind(task, host, usage, running):
-    """When the task would fit `host` as its running tasks end, soonest first: (end epoch, job) of the
-    last one that must end; (None, job) when that one has no known end; None when it never fits with
-    them all gone (outside load, or a reservation labd keeps)."""
+    """When the task would fit `host` as its running tasks end, soonest first: the running row ({job,
+    task, end, ...}) of the last one that must end (its end None when it has no estimate); None when it
+    never fits with them all gone (outside load, or a reservation labd keeps)."""
     ends = sorted((r for r in running if r["host"] == host.name), key=lambda r: (r["end"] is None, r["end"] or 0))
     usage = usage.copy()
     for row in ends:
@@ -294,20 +300,56 @@ def behind(task, host, usage, running):
             usage.add(row["task"], row["group"], mem=False)
         usage.remove(row["task"], row["group"])
         if where_now(task, host, usage) is not False:
-            return row["end"], row["job"]
+            return row
+    # A remote host has no one at its keyboard: the load measured there beyond labd's declared threads is
+    # labd's own tasks using more than they asked (bellwing-long, 6 threads asked, eidolon busy 9.3,
+    # 2026-12-07), and it leaves with them. The desktop's outside load is the owner's and stays.
+    if ends and host.kind == "ssh" and host.external_load and host.external_threads >= 1:
+        if where_now(task, replace(host, external_threads=0.0), usage) is not False:
+            return ends[-1]
     return None
+
+
+def usage_of(hosts, running):
+    """Each host's Usage from labd's running tasks (a paused task's threads free, its memory and card held)."""
+    usage = {h.name: Usage() for h in hosts}
+    for row in running:
+        if row["host"] in usage:
+            usage[row["host"]].add(row["task"], row["group"])
+            if row.get("paused"):
+                usage[row["host"]].release(row["task"], row["group"])
+    return usage
+
+
+def outlook(task, hosts, usage, running):
+    """Where the task stands now: `able` the enabled hosts that could ever run it, `down` the names of
+    those down, `order` the up ones in labd's order, `now_on` (host, lane) where it starts now or None,
+    `waits` host name -> behind() for each host in `order` when it starts nowhere now. One computation
+    for the placement line and the timing wait gate (`timing_waits`)."""
+    able = [h for h in hosts if h.enabled and fits(task, h)]
+    up = [h for h in able if h.up]
+    view = SimpleNamespace(able=able, down=[h.name for h in able if not h.up], order=[], now_on=None, waits={})
+    if not up:
+        return view
+
+    def free(h):
+        return h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0)
+
+    view.order = cpu_host_order(task, up, free, usage)
+    for host in view.order:
+        lane = where_now(task, host, usage[host.name])
+        if lane is not False:
+            view.now_on = (host, lane)
+            return view
+    view.waits = {h.name: behind(task, h, usage[h.name], running) for h in view.order}
+    return view
 
 
 def placement(spec, tasks, hosts, running, now):
     """One line per task group: where and when it starts. `hosts`: as labd last saw them (live_hosts,
     with external_threads set); `running`: dicts {job, task, host, group, end} of labd's running tasks
     (end: epoch seconds or None)."""
-    usage = {h.name: Usage() for h in hosts}
-    for row in running:
-        if row["host"] in usage:
-            usage[row["host"]].add(row["task"], row["group"])
-            if row.get("paused"):   # a paused task's threads are free; its memory and card stay held
-                usage[row["host"]].release(row["task"], row["group"])
+    usage = usage_of(hosts, running)
     names = {t.name for t in tasks}
     groups = {}
     for task in tasks:
@@ -329,44 +371,109 @@ def placement(spec, tasks, hosts, running, now):
 
 
 def answer(task, hosts, usage, running, now):
-    able = [h for h in hosts if h.enabled and fits(task, h)]
-    if not able:
+    view = outlook(task, hosts, usage, running)
+    if not view.able:
         return "no host can run it (start time unknown)"
-    up = [h for h in able if h.up]
-    down = [h.name for h in able if not h.up]
-    if not up:
+    down = view.down
+    if not view.order:
         return f"waits: every host that can run it is down ({', '.join(down)}); start time unknown"
-
-    def free(h):
-        return h.usable - usage[h.name].threads - (h.external_threads if h.external_load else 0)
-
-    order = cpu_host_order(task, up, free, usage)
-    for host in order:
-        lane = where_now(task, host, usage[host.name])
-        if lane is not False:
-            card = f" (the {lane} card)" if lane else ""
-            return f"starts now on {host.name}{card}"
-    waits = {h.name: behind(task, h, usage[h.name], running) for h in order}
-    known = [(end, name, job) for name, wait in waits.items() if wait and wait[0] is not None
-             for end, job in [wait]]
+    if view.now_on:
+        host, lane = view.now_on
+        card = f" (the {lane} card)" if lane else ""
+        return f"starts now on {host.name}{card}"
+    order, waits = view.order, view.waits
+    known = [(row["end"], name, row["job"]) for name, row in waits.items() if row and row["end"] is not None]
     note = f" (down: {', '.join(down)})" if down else ""
     if len(order) == 1:
         host = order[0].name
-        wait = waits[host]
-        if wait is None:
+        row = waits[host]
+        if row is None:
             return f"waits on {host}; start time unknown: it does not fit even with labd's work there gone " \
                    f"(outside load or a reservation){note}"
-        end, job = wait
+        end, job = row["end"], row["job"]
         if end is None:
             return f"waits on {host} behind {job}; start time unknown: {job} has no estimate{note}"
         return f"waits on {host} behind {job}, about {clock(max(end, now), now)}{note}"
     listed = ", ".join(h.name for h in order)
     if not known:
-        unknown = [f"{name} behind {wait[1]} (no estimate)" if wait else f"{name} (outside load)"
-                   for name, wait in waits.items()]
+        unknown = [f"{name} behind {row['job']} (no estimate)" if row else f"{name} (outside load)"
+                   for name, row in waits.items()]
         return f"can run on: {listed}; all busy, start time unknown: {'; '.join(unknown)}{note}"
     end, name, job = min(known)
     return f"can run on: {listed}; all busy, earliest about {clock(max(end, now), now)} ({name} behind {job}){note}"
+
+
+# ---- the timing wait gate (LAB-TIMING-GATE)
+
+
+def whole_host_timing(task, spec, hosts):
+    """Is the task part of a whole-machine timing? A task of a timing job (`timing`, `same_host`: the
+    test the one-host gate already uses, `judged`), or one that asks for every thread of each host it
+    names (hosts.threads_hard: a CPU bench owning eidolon)."""
+    if in_timing_job(task, spec) or spec.get("same_host") or task.meta.get("same_host"):
+        return True
+    named = [h for h in hosts if h.name in (task.hosts or ())]
+    return bool(named) and all(task.threads >= h.cpus for h in named)
+
+
+def timing_waits(spec, tasks, hosts, running, now, limit_h):
+    """The whole-machine timing tasks (`whole_host_timing`; first phases only: a later phase starts after
+    them) that start on no host within `limit_h`: [(task, held, free)], `held` [(host name, hours, row)]
+    for every up host that could run it, `free` the names of other owned hosts it would start on now if
+    the spec named them instead. A host whose wait is unknown (a running task with no estimate, outside
+    load) or every able host down means no entry: unknown is never a refusal. Pending jobs queued ahead
+    are not counted (`placement` does not model them either)."""
+    usage = usage_of(hosts, running)
+    names = {t.name for t in tasks}
+    out = []
+    for task in tasks:
+        if any(d in names for d in task.deps) or not whole_host_timing(task, spec, hosts):
+            continue
+        view = outlook(task, hosts, usage, running)
+        if view.now_on or not view.order:
+            continue
+        rows = [(h.name, view.waits[h.name]) for h in view.order]
+        if any(row is None or row["end"] is None for _, row in rows):
+            continue
+        held = sorted(((name, max(0.0, row["end"] - now) / 3600, row) for name, row in rows), key=lambda x: x[1])
+        if held[0][1] <= limit_h:
+            continue
+        mine = {h.name for h in view.able}
+        free = []
+        for host in owned(hosts):
+            if host.name in mine or not host.up:
+                continue
+            moved = replace(task, hosts=[host.name], meta=dict(task.meta))
+            if fits(moved, host) and where_now(moved, host, usage[host.name]) is not False:
+                free.append(host.name)
+        out.append((task, held, free))
+    return out
+
+
+def held_text(held):
+    """'eidolon is held about 5.9 h by bellwing-long (6 threads)', joined for each host."""
+    return "; ".join(f"{name} is held about {hours:.1f} h by {row.get('name') or row['job']} "
+                     f"({row['task'].threads:g} threads)" for name, hours, row in held)
+
+
+def timing_wait_answer(spec, tasks, hosts, running, now, limit_h):
+    """(refusal or None, notes) for `lab submit`: refuse a whole-machine timing whose every host is held
+    past `limit_h` ([lab] timing_wait_max_h), unless the spec says wait = "allow" (then a note)."""
+    found = timing_waits(spec, tasks, hosts, running, now, limit_h)
+    if not found:
+        return None, []
+    if spec.get("wait") == "allow":
+        return None, [f"note: wait allowed: {task.name}: {held_text(held)}; starts about "
+                      f"{clock(now + held[0][1] * 3600, now)}" for task, held, _ in found]
+    parts = []
+    for task, held, free in found:
+        start = clock(now + held[0][1] * 3600, now)
+        other = (f"name another timing host free now: {', '.join(free)} (hosts = [\"{free[0]}\"]; its numbers "
+                 "compare only with runs on that host)") if free else "no other timing host is free now"
+        parts.append(f"{task.name} is a whole-machine timing and {held_text(held)}, past [lab] timing_wait_max_h "
+                     f"= {limit_h:g} h. Choose: submit it later (about {start}); {other}; or accept the wait "
+                     "with wait = \"allow\" in the spec")
+    return "refused: " + " | ".join(parts), []
 
 
 def end_of(started, est_h, now, grace_h):

@@ -39,6 +39,10 @@ stopped_fetch_tries = 3     # a cancelled remote task's failed final fetches bef
 # of these minutes raises one `stuck` event (timing tasks only those of 120 and above); at the first,
 # labd widens what it safely can (a named card to any card, a host pin when another host has room).
 stuck_after_min = [30, 120, 360]
+# Timing wait (LAB-TIMING-GATE, Wrysk 2026-12-07): `lab submit` refuses a whole-machine timing (a timing or
+# same-host job, or a task asking every thread of the host it names) when every host it may run on is held by
+# running jobs for more than this many hours, and says how long; wait = "allow" in the spec accepts the wait.
+timing_wait_max_h = 1
 # kind_paths = ["~/lab-kinds"]   # extra kind plugin dirs (also $LAB_KIND_PATH)
 
 [build]
