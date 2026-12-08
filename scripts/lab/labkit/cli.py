@@ -134,9 +134,13 @@ def seen_hosts(paths, inventory):
     if inventory is None:
         return []
     from .spread import live_hosts
-    store = Store(paths, readonly=True)
+    hosts = list(inventory.hosts.values())
     try:
-        return live_hosts(list(inventory.hosts.values()), lambda name: store.kv_get(f"host:{name}", None))
+        store = Store(paths, readonly=True)
+    except (OSError, sqlite3.Error):   # an unreadable store never blocks a submit: judge the inventory as written
+        return live_hosts(hosts, lambda name: None)
+    try:
+        return live_hosts(hosts, lambda name: store.kv_get(f"host:{name}", None))
     finally:
         store.db.close()
 
