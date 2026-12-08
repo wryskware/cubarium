@@ -68,7 +68,8 @@ fn held_tiles_repaint_before_the_first_read_after_night_or_out_of_view() {
         set_sun(&mut f.rig, daylight);
         f.settle(warm, 3);
         if night {
-            set_sun(&mut f.rig, [1., 0.01, 0.]);
+            // DUSK-SHADOWS: a set sun (one a hair up still casts).
+            set_sun(&mut f.rig, [1., 0., 0.]);
         } else {
             f.view = two_views([30., G, 17.], 2.)[0].1;
         }

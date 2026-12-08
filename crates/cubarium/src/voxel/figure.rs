@@ -1966,10 +1966,10 @@ impl FigureKeep {
     /// [`FigureKeep::margin`]'s value in the app: more than the life pass's own cull margin
     /// (16 voxels) round a tile's sphere.
     pub const MARGIN: f64 = 24.0;
-    /// A light lower than this (the y of the unit vector toward it) casts no animal shadow
-    /// here: below the passes' own cut-off, 0.08 (`fine_sun::LOW_SUN`; the figure sun map's
-    /// is 0.2).
-    pub const LOW_LIGHT: f64 = 0.06;
+    /// A light at or under this height (the y of the unit vector toward it) casts no animal
+    /// shadow here: the horizon. DUSK-SHADOWS: the sun passes draw a sun's shadows however low
+    /// it stands (they had a cut-off at 0.08), so a body is kept for its long low shadow too.
+    pub const LOW_LIGHT: f64 = 0.0;
 
     /// Whether a body centred at `c` that reaches `r` voxels round it, on any copy of a world
     /// `width` round in x and (`depth > 0`, a torus) `depth` round in z, can be in view or cast
@@ -2022,7 +2022,7 @@ impl FigureKeep {
     /// [`Self::shadow_px`], ending at the first copy whose shadow spans `enough`.
     fn shadow_best(&self, c: [f64; 3], r: f64, body: f64, width: f64, depth: f64, enough: f64) -> Option<f64> {
         let t = self.toward;
-        if !(t[1] >= Self::LOW_LIGHT) {
+        if !(t[1] > Self::LOW_LIGHT) {
             return None;
         }
         let rm = r + self.margin;

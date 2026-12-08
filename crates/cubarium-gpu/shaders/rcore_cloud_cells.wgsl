@@ -112,8 +112,8 @@ fn ccSunLeft(depth: f32) -> f32 {
 // and on everything thin seen against the sun (light scattered forward). `cc.jit.w` the strength.
 // CLOUD-VOXELS-LOOK: it follows the sun's own height (`dayL.w`). It was gated by the day sky,
 // which is gone by 6 degrees (`weather::DAY_SKY_FROM_DEG`), so at dusk it was multiplied by 0
-// and never showed; and faded by the light's height, which never goes under 12 degrees
-// (`weather::MIN_SHADOW_DEG`), so it never came in whole.
+// and never showed; and faded by the light's height, which then never went under 12 degrees
+// (the old shadow floor), so it never came in whole.
 fn ccGlow(n: vec3<f32>, depth: f32, against: f32) -> f32 {
     let L = u.sunK.xyz;
     let h = u.dayL.w;

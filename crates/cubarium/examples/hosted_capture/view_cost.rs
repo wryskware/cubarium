@@ -3,8 +3,8 @@
 //!
 //! The four views of [`super::clouds_cost`] (`close`, `middle`, `far`, `horizon`, from the
 //! opening camera, `--start`, needed), each under three suns (`noon`; `sun10` and `sun5`: the
-//! afternoon sun 10 and 5 degrees up, 5 being just over the lowest the sun map is drawn at,
-//! `fine_sun::LOW_SUN`) and two skies (`dry`: patchy cover; `rain`: the storm preset). Per cell,
+//! afternoon sun 10 and 5 degrees up, 5 a low sun; DUSK-SHADOWS took
+//! away the map's floor, so lower suns draw too) and two skies (`dry`: patchy cover; `rain`: the storm preset). Per cell,
 //! at the first of `--cost-sizes`: the frozen frame rendered `--cost-warm` times untimed, then
 //! `--cost-frames` times, each submitted alone and waited for, read from the core's GPU
 //! timestamps (the sun map's four passes, the particles, the frame) and its CPU particle

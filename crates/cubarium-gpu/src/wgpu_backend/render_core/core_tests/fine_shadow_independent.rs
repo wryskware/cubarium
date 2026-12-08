@@ -197,17 +197,16 @@ fn the_fine_shadow_follows_the_suns_direction_and_length() {
     }
 }
 
-/// **A sun below the fade casts no fine shadow; one above it does.** A caster 2 x 8 x 2 box
-/// stands 6 voxels toward the sun from a receiver box of the same size; a point on the
-/// receiver's sun-facing wall is on the caster's sun ray under both a sun 0.5 up and one 0.07
-/// up (under the fade's 0.08). The wall faces the sun, so even the low sun lights it well: a
-/// shadow there would show; and the pass counts no caster. Rejects a map drawn whatever the
-/// sun's height (a dusk shadow stretched round the ring), and a fixture whose wall the low sun
-/// does not light. (In this 40-voxel ring a low sun's footprint covers the whole ring, where
-/// the whole-ring defect below would hide a shadow: the caster count is the check that holds
-/// regardless.)
+/// **A sun a hair over the horizon still casts a fine shadow; a set one casts none.**
+/// DUSK-SHADOWS (Wrysk, 2026-12-07: shadows follow the sun right to the horizon; this test
+/// held the opposite, a cut-off at 0.08, before). A caster 2 x 8 x 2 box stands 6 voxels
+/// toward the sun from a receiver box of the same size; a point on the receiver's sun-facing
+/// wall is on the caster's sun ray under a sun 0.5 up and one 0.07 up. The high sun's shadow
+/// shows on the wall; the low one's caster is counted (in this 40-voxel ring a low sun's
+/// footprint covers the whole ring, so the count is the check that holds regardless); a sun
+/// under the horizon has no caster and leaves the wall as it is.
 #[test]
-fn a_sun_below_the_fade_casts_no_fine_shadow_and_one_above_it_does() {
+fn a_sun_just_over_the_horizon_casts_a_fine_shadow_and_a_set_one_none() {
     let Some(mut rig) = rig() else { return };
     let scene = Scene::empty().floor();
     rig.load(&scene);
@@ -242,12 +241,17 @@ fn a_sun_below_the_fade_casts_no_fine_shadow_and_one_above_it_does() {
                 (lum(&alone, p), lum(&both, p), core.fine_stats().unwrap().casters)
             };
             let (lit_hi, shaded_hi, cast_hi) = under(&mut rig, [0.85, 0.5, -0.12]);
-            let (lit_lo, both_lo, cast_lo) = under(&mut rig, [0.99, 0.07, -0.12]);
+            let (lit_lo, _, cast_lo) = under(&mut rig, [0.99, 0.07, -0.12]);
             let shade = lit_hi - shaded_hi;
             assert!(shade > 12 && cast_hi == 2, "{what}: the sun 0.5 up: the caster does not shade the wall ({shade}, {cast_hi} casting)");
             assert!(lit_lo - shaded_hi > 12, "fixture, {what}: the low sun does not light the wall ({lit_lo} lit, {shaded_hi} shaded under the high sun)");
-            assert_eq!(cast_lo, 0, "{what}: a sun under the fade still has casters");
-            assert!((lit_lo - both_lo).abs() * 4 <= shade, "{what}: a sun under the fade still casts: the wall {lit_lo} -> {both_lo} (shadow {shade}); {cast_lo} casting");
+            assert_eq!(cast_lo, 2, "{what}: a sun 0.07 up has no casters");
+            let mut core = rig.core();
+            core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.clone(), ..Default::default() })).unwrap();
+            set_sun(&mut rig, [0.99, -0.07, -0.12]);
+            core.set_fine_instances(vec![caster(), receiver()], look_now(), Some(0));
+            shoot(&mut rig, &mut core, &scene, v, look);
+            assert_eq!(core.fine_stats().unwrap().casters, 0, "{what}: a set sun still has casters");
             rig.no_errors();
         }
     }

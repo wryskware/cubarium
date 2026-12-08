@@ -65,22 +65,13 @@ impl Frame {
         };
         let side = if small { MAP / 2 } else { MAP };
         let mut laps = Vec::new();
-        let window = (sun[1] >= crate::wgpu_backend::render_core::fine_sun::LOW_SUN).then(|| {
+        // DUSK-SHADOWS: any sun above the horizon, however low: its shadows follow it down.
+        let window = (sun[1] > 0.0).then(|| {
             let (a, b) = (sun[0] / sun[1], sun[2] / sun[1]);
             let (w, h, d) = (w as f32, h as f32, d as f32);
             let z0 = if torus { 0. } else { (-h * b).min(0.) };
             let deep = if torus { d } else { d + h * b.abs() };
-            // Extra room for posed limbs and wind-blown cells crossing a seam.
-            let range = |slope: f32, period: f32| {
-                let shear = slope * h;
-                ((shear.min(0.) - 16.) / period).floor() as i32
-                    ..=((shear.max(0.) + 16.) / period).ceil() as i32
-            };
-            for x in range(a, w) {
-                for z in if torus { range(b, d) } else { 0..=0 } {
-                    laps.push((x, z));
-                }
-            }
+            laps = sun_laps(a, b, w, h, d, torus);
             SunWindow {
                 a,
                 b,
@@ -107,6 +98,42 @@ impl Frame {
             laps,
         })
     }
+}
+
+/// The laps (whole periods `w` in x, `d` in z on a torus) the casters are drawn in for a sun
+/// of slopes `a`, `b` (its x and z over its y) in a world `h` high: a caster at height y lands
+/// `a y`, `b y` from where it stands, give or take 16 voxels for posed limbs and wind-blown
+/// cells crossing a seam. DUSK-SHADOWS: only the laps along the sun's line, not every pair
+/// of the x and z ranges: a low sun's shadow is long one way, so the count grows with the
+/// shadow's length, not with its square.
+pub(crate) fn sun_laps(a: f32, b: f32, w: f32, h: f32, d: f32, torus: bool) -> Vec<(i32, i32)> {
+    let range = |lo: f32, hi: f32, period: f32| {
+        ((lo.min(hi).min(0.) - 16.) / period).floor() as i32..=((lo.max(hi).max(0.) + 16.) / period).ceil() as i32
+    };
+    let range_of = |lo: f32, hi: f32, period: f32| {
+        ((lo.min(hi) - 16.) / period).floor() as i32..=((lo.max(hi) + 16.) / period).ceil() as i32
+    };
+    let mut laps = Vec::new();
+    for x in range(0., a * h, w) {
+        if !torus {
+            laps.push((x, 0));
+            continue;
+        }
+        // The heights whose x shift lies within a period (and the margin) of this lap.
+        let (y0, y1) = if a.abs() < 1e-6 {
+            (0., h)
+        } else {
+            let (p, q) = (((x - 1) as f32 * w - 16.) / a, ((x + 1) as f32 * w + 16.) / a);
+            (p.min(q).max(0.), p.max(q).min(h))
+        };
+        if y0 > y1 {
+            continue;
+        }
+        for z in range_of(b * y0, b * y1, d) {
+            laps.push((x, z));
+        }
+    }
+    laps
 }
 
 pub(crate) fn depth_pass<'a>(
@@ -551,5 +578,47 @@ mod tests {
         assert!((win.z0 + 10. * 4. / 3.).abs() < 0.0001);
         assert!(((50. - win.z0) * win.kz - f.side as f32).abs() < 0.001);
         assert!(f.laps.iter().all(|p| p.1 == 0));
+    }
+
+    /// DUSK-SHADOWS: every lap a caster at any height lands in is drawn, for suns from
+    /// high to a hair over the horizon, and a low sun's laps grow with its shadow's length
+    /// (the line), not its square (every x lap times every z lap).
+    #[test]
+    fn sun_laps_hold_every_lap_a_caster_lands_in_and_run_along_the_line() {
+        let (w, h, d) = (64., 32., 48.);
+        for &(a, b) in &[(0.5f32, -0.3f32), (-3.0, 2.0), (40.0, -25.0), (-120.0, -90.0), (0.0, 60.0)] {
+            let laps = sun_laps(a, b, w, h, d, true);
+            for k in 0..=(h as i32 * 8) {
+                let y = k as f32 / 8.0;
+                // A caster at height y lands a y, b y away: lap i is wanted where i w is
+                // within a period of that (it lands in the window from somewhere in its lap).
+                let want = |shift: f32, period: f32| {
+                    ((shift - period) / period).ceil() as i32..=((shift + period) / period).floor() as i32
+                };
+                for i in want(a * y, w) {
+                    for j in want(b * y, d) {
+                        assert!(laps.contains(&(i, j)), "a {a} b {b}: lap {i},{j} for height {y} missing");
+                    }
+                }
+            }
+            let xs = ((a * h).abs() / w).ceil() as usize + 3;
+            let zs = ((b * h).abs() / d).ceil() as usize + 3;
+            assert!(laps.len() <= 6 * (xs + zs), "a {a} b {b}: {} laps for {xs} x {zs}", laps.len());
+        }
+        // A ring: one row, every x lap the shear crosses.
+        let ring = sun_laps(-50.0, 30.0, w, h, d, false);
+        assert!(ring.iter().all(|p| p.1 == 0));
+        assert!(ring.contains(&(-25, 0)) && ring.contains(&(0, 0)));
+    }
+
+    #[test]
+    fn a_sun_just_over_the_horizon_still_has_a_map_and_one_under_it_none() {
+        let path = SunPath::FILTERED_MAP;
+        let low: [f32; 3] = [0.8, 0.005, -0.6];
+        let n = (low[0] * low[0] + low[1] * low[1] + low[2] * low[2]).sqrt();
+        let f = Frame::new(path, (64, 32, 48), true, low.map(|c| c / n)).unwrap();
+        assert!(f.window.is_some());
+        let set = Frame::new(path, (64, 32, 48), true, [0.8, 0.0, -0.6]).unwrap();
+        assert!(set.window.is_none());
     }
 }

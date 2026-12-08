@@ -39,10 +39,6 @@ pub const HAND_WORDS: usize = 4096;
 pub const HEIGHTS_AT: u64 = (((HAND_AT + HAND_WORDS) * 4) as u64).next_multiple_of(256);
 /// The map's format: a voxel's height over the world's height.
 pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
-/// Below this sun height (the y of the unit vector toward it) the fine models cast no shadow;
-/// over [`LOW_SUN`, `LOW_SUN_FULL`] their shadow eases in, so dusk takes it away gradually.
-pub const LOW_SUN: f32 = 0.08;
-pub const LOW_SUN_FULL: f32 = 0.16;
 /// How far above a point (voxels) a model must reach on its sun ray to shade it.
 pub const HEIGHT_BIAS: f32 = 0.03;
 
@@ -90,9 +86,11 @@ pub struct SunWindow {
 impl SunWindow {
     /// The window over `casters` (each a model's centre in the world, any lap, and its radius,
     /// voxels) under the sun `toward` (unit, toward it), in a world `w` wide and `d` deep
-    /// (`wrap_z`: a torus): `None` for no caster or a sun too low.
+    /// (`wrap_z`: a torus): `None` for no caster or a sun on or under the horizon.
+    /// DUSK-SHADOWS: no floor on the sun's height and no ease of its own: a low sun's shadow
+    /// loses its contrast with the sun's light (`weather::look`), as everything else's does.
     pub fn over(casters: &[([f32; 3], f32)], toward: [f32; 3], w: u32, d: u32, wrap_z: bool) -> Option<SunWindow> {
-        if casters.is_empty() || !(toward[1] >= LOW_SUN) {
+        if casters.is_empty() || !(toward[1] > 0.0) {
             return None;
         }
         let (a, b) = (toward[0] / toward[1], toward[2] / toward[1]);
@@ -118,8 +116,7 @@ impl SunWindow {
         };
         let (kx, kz) = (k(wide), k(deep));
         let snap = |v: f32, k: f32| if k >= 1.0 { (v * k).floor() / k } else { v };
-        let strength = ((toward[1] - LOW_SUN) / (LOW_SUN_FULL - LOW_SUN)).clamp(0.0, 1.0);
-        Some(SunWindow { a, b, x0: snap(x0, kx), z0: snap(z0, kz), kx, kz, strength })
+        Some(SunWindow { a, b, x0: snap(x0, kx), z0: snap(z0, kz), kx, kz, strength: 1.0 })
     }
 
     /// The x (and, on a torus, z) a caster centred at `centre` (any lap) with radius `r` is
@@ -425,16 +422,22 @@ mod tests {
     }
 
     #[test]
-    fn a_slanting_sun_moves_the_footprint_by_the_height_and_a_low_one_casts_nothing() {
+    fn a_slanting_sun_moves_the_footprint_by_the_height_and_a_set_one_casts_nothing() {
         let toward = [0.6, 0.8, 0.0];
         let win = SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], toward, 400, 50, false).unwrap();
         // The centre's ray meets y = 0 at 50 - 8 * 0.75 = 44; the footprint reaches 2 * 1.75 either way.
         assert!(win.x0 <= 44.0 - 3.5 && win.x0 > 44.0 - 3.5 - 1.0 / win.kx, "{win:?}");
         assert_eq!(win.strength, 1.0);
-        assert!(SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], [0.999, 0.04, 0.0], 400, 50, false).is_none());
+        // DUSK-SHADOWS: a sun on the horizon or under it casts nothing; any sun above it does,
+        // at full weight (its light, not the map, takes the contrast away at dusk).
+        assert!(SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], [1.0, 0.0, 0.0], 400, 50, false).is_none());
+        assert!(SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], [0.999, -0.04, 0.0], 400, 50, false).is_none());
         assert!(SunWindow::over(&[], toward, 400, 50, false).is_none());
-        let dusk = SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], [0.995, 0.1, 0.0], 400, 50, false).unwrap();
-        assert!(dusk.strength > 0.0 && dusk.strength < 1.0, "{dusk:?}");
+        let dusk = SunWindow::over(&[([50.0, 8.0, 10.0], 2.0)], [0.9999, 0.01, 0.0], 400, 50, false).unwrap();
+        assert_eq!(dusk.strength, 1.0);
+        // The centre's ray meets y = 0 at 50 - 8 * 99.99 (round the 400 ring: 250.1); the window
+        // starts no later than the footprint's near edge would put it.
+        assert!((dusk.a - 99.99).abs() < 0.01, "{dusk:?}");
     }
 
     #[test]

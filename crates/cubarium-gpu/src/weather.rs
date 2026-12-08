@@ -365,10 +365,10 @@ pub const AZ_SET_DEG: f32 = 60.0;
 /// The share of the day (either side of noon) over which the sun swings from its noon
 /// azimuth to its rising or setting one.
 pub const AZ_SWING: f32 = 0.3;
-/// The lowest the drawn sun goes for shadows, degrees: below it the shadows would run the
-/// length of the world (and the march with them); the sun fades out there instead.
-pub const MIN_SHADOW_DEG: f32 = 12.0;
-/// The sun's strength fades in over this elevation above the horizon, degrees.
+/// The sun's (and the moon's) strength fades in over this much of its height above the
+/// horizon, degrees. DUSK-SHADOWS (Wrysk, 2026-12-07): no floor on the light's height: its
+/// direction is the drawn sun's own right down to the horizon, so the shadows lengthen with
+/// the setting sun and lose their contrast with its light; once it is down there is none.
 pub const SUN_FADE_DEG: f32 = 6.0;
 /// YEAR-SUN: the drawn sun's disc, its angular radius at the year's mean size, degrees
 /// (a red dwarf close by: several times our sun's 0.27°), times `[light] sun_disc`'s gain
@@ -671,8 +671,8 @@ pub struct Look {
     pub sun_disc: [f32; 4],
     pub sun_disc_light: f32,
     /// CLOUD-VOXELS-LOOK: the sine of the sun's height in the day clock (negative under the
-    /// horizon; what the day sky's share follows too). The light's direction, `sun`, never
-    /// goes under [`MIN_SHADOW_DEG`] and is the moon's at night: the clouds' sunset glow and
+    /// horizon; what the day sky's share follows too). The light's direction, `sun`, is the
+    /// drawn sun's (lower than this by the drawn path's scale) and the moon's at night: the clouds' sunset glow and
     /// dusk shade follow this instead.
     pub sun_height: f32,
     /// What a sunlit texel leans toward (`[light] sun_tint`): the palette's light by day,
@@ -841,8 +841,7 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         let s = phase.rem_euclid(1.0) - 0.5;
         let az = az_at(phase);
         let el = (el_view * noon_el / NOON_ELEVATION_DEG.to_radians())
-            .min(top)
-            .max(MIN_SHADOW_DEG.to_radians().min(noon_el));
+            .min(top);
         if s == 0.0 && top <= noon_el && el_view * noon_el / NOON_ELEVATION_DEG.to_radians() >= noon_el {
             // Noon: the configured sun itself.
             return p.sun;
