@@ -422,60 +422,106 @@ impl Level {
         if n == 0 || !self.skin.is_empty() || !by_direction(&self.faces) || n >= 1 << QUAD_FIRST_BITS {
             return;
         }
+        // QUAD-MERGE-2: built where the plant models are built (off the frame, but on the
+        // path from a camera move to a plant drawn fine), so a dense lookup a plane at a time,
+        // each key once: the same quads as a map of every face, at a fraction of the cost.
+        let dims = self.dims.map(|d| d as usize);
+        if self.faces.iter().any(|f| {
+            let c = word_voxel(f[0]);
+            (0..3).any(|a| c[a] as usize >= dims[a])
+        }) {
+            return;
+        }
         let block = i64::from(block.max(1));
-        let dims = self.dims.map(i64::from);
         let spans = direction_spans(&self.faces);
+        let keys: Vec<Option<u32>> = self.faces.iter().map(|&f| key(f)).collect();
+        let at = |i: usize| word_voxel(self.faces[i][0]).map(|x| x as usize);
+        let axis = |a: [i32; 3]| a.iter().position(|&x| x != 0).unwrap_or(0);
+        // One plane's faces of one direction by place (face + 1; 0: none), emptied after it.
+        let plane_cells = (0..3).map(|a| dims[(a + 1) % 3] * dims[(a + 2) % 3]).max().unwrap_or(0);
+        let mut plane = vec![0u32; plane_cells];
         let mut order: Vec<u32> = Vec::with_capacity(n);
         let mut quads: Vec<u32> = Vec::new();
         let mut used = vec![false; n];
+        let mut sorted: Vec<u64> = Vec::new();
         for j in 0..6 {
             let f = DIR_ORDER[j] as usize;
-            let (u, v) = (U[f].map(i64::from), V[f].map(i64::from));
-            let dot = |c: [i64; 3], a: [i64; 3]| c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
-            let normal = N[f].iter().position(|&x| x != 0).unwrap_or(0);
-            let range = spans[j] as usize..spans[j + 1] as usize;
-            let at = |i: usize| word_voxel(self.faces[i][0]).map(i64::from);
-            let mut index: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::with_capacity(range.len());
-            for i in range.clone() {
-                index.insert(at(i), i);
-            }
-            let mut sorted: Vec<usize> = range.collect();
-            sorted.sort_by_key(|&i| {
+            let (ua, va, na) = (axis(U[f]), axis(V[f]), axis(N[f]));
+            let (us, vs) = (i64::from(U[f][ua]), i64::from(V[f][va]));
+            // By plane, then along V, then along U (each as its axis runs), as one word each:
+            // the plane, V and U places (9 bits each, past `MAX_DIM`), then the face (unique).
+            let flip = |x: usize, step: i64| if step > 0 { x as u64 } else { u64::from(MAX_DIM) - 1 - x as u64 };
+            sorted.clear();
+            sorted.extend((spans[j] as usize..spans[j + 1] as usize).map(|i| {
                 let c = at(i);
-                (c[normal], dot(c, v), dot(c, u))
-            });
+                let place = (c[na] as u64) << (2 * COORD_BITS) | flip(c[va], vs) << COORD_BITS | flip(c[ua], us);
+                place << QUAD_FIRST_BITS | i as u64
+            }));
+            sorted.sort_unstable();
+            let face_mask = (1u64 << QUAD_FIRST_BITS) - 1;
+            let sorted: Vec<usize> = sorted.iter().map(|&x| (x & face_mask) as usize).collect();
             // A top or bottom face's quad takes whole rows along V too; a side face's is one row.
             let two_ways = f == 2 || f == 3;
-            for &i in &sorted {
-                if used[i] {
-                    continue;
-                }
-                let c = at(i);
-                let k = key(self.faces[i]);
-                let cell = |p: [i64; 3]| [0, 1, 2].map(|a| (i64::from(min[a]) + p[a]).div_euclid(block));
-                let home = cell(c);
-                // The face at `c + a U + b V` when it joins this quad.
-                let join = |a: i64, b: i64| -> Option<usize> {
-                    let p = [0, 1, 2].map(|x| c[x] + a * u[x] + b * v[x]);
-                    if k.is_none() || (0..3).any(|x| p[x] < 0 || p[x] >= dims[x]) || cell(p) != home {
-                        return None;
-                    }
-                    index.get(&p).copied().filter(|&o| !used[o] && key(self.faces[o]) == k)
+            let du = dims[ua];
+            // How many voxels on from `x` along axis `ax` (by `step`) stay in the box and the block.
+            let reach = |x: usize, ax: usize, step: i64| -> i64 {
+                let abs = i64::from(min[ax]) + x as i64;
+                let (in_box, in_block) = if step > 0 {
+                    (dims[ax] as i64 - 1 - x as i64, block - 1 - abs.rem_euclid(block))
+                } else {
+                    (x as i64, abs.rem_euclid(block))
                 };
-                let mut w = 1i64;
-                while w < i64::from(QUAD_MAX) && join(w, 0).is_some() {
-                    w += 1;
+                in_box.min(in_block)
+            };
+            let mut s = 0;
+            while s < sorted.len() {
+                let depth = at(sorted[s])[na];
+                let e = s + sorted[s..].iter().take_while(|&&i| at(i)[na] == depth).count();
+                let faces = &sorted[s..e];
+                for &i in faces {
+                    let c = at(i);
+                    plane[c[va] * du + c[ua]] = i as u32 + 1;
                 }
-                let mut h = 1i64;
-                while two_ways && h < i64::from(QUAD_MAX) && (0..w).all(|a| join(a, h).is_some()) {
-                    h += 1;
+                for &i in faces {
+                    if used[i] {
+                        continue;
+                    }
+                    let c = at(i);
+                    let k = keys[i];
+                    let most_w = (reach(c[ua], ua, us) + 1).min(i64::from(QUAD_MAX));
+                    let most_h = if two_ways { (reach(c[va], va, vs) + 1).min(i64::from(QUAD_MAX)) } else { 1 };
+                    // The face at `c + a U + b V` when it joins this quad (within `most_w`, `most_h`).
+                    let join = |a: i64, b: i64| -> Option<usize> {
+                        k?;
+                        let (pu, pv) = ((c[ua] as i64 + a * us) as usize, (c[va] as i64 + b * vs) as usize);
+                        let o = plane[pv * du + pu].checked_sub(1)? as usize;
+                        (!used[o] && keys[o] == k).then_some(o)
+                    };
+                    let mut w = 1i64;
+                    while w < most_w && join(w, 0).is_some() {
+                        w += 1;
+                    }
+                    let mut h = 1i64;
+                    while h < most_h && (0..w).all(|a| join(a, h).is_some()) {
+                        h += 1;
+                    }
+                    quads.push(pack_quad(order.len() as u32, w as u32, h as u32));
+                    let start = order.len();
+                    for b in 0..h {
+                        for a in 0..w {
+                            let o = if a == 0 && b == 0 { i } else { join(a, b).expect("a face of the quad") };
+                            order.push(o as u32);
+                        }
+                    }
+                    for &o in &order[start..] {
+                        used[o as usize] = true;
+                    }
                 }
-                quads.push(pack_quad(order.len() as u32, w as u32, h as u32));
-                let members: Vec<usize> = (0..h).flat_map(|b| (0..w).map(move |a| (a, b))).map(|(a, b)| if a == 0 && b == 0 { i } else { join(a, b).expect("a face of the quad") }).collect();
-                for o in members {
-                    used[o] = true;
-                    order.push(o as u32);
+                for &i in faces {
+                    let c = at(i);
+                    plane[c[va] * du + c[ua]] = 0;
                 }
+                s = e;
             }
         }
         if quads.len() == n {
@@ -1501,5 +1547,149 @@ mod tests {
         let j = DIR_RANK[3] as usize;
         assert_eq!(top[j + 1] - top[j], 3);
         assert_eq!(quad_parts(pack_quad(123_456, 32, 7)), (123_456, 32, 7));
+    }
+
+    /// QUAD-MERGE-2: round 1's merge, a map of every face of a direction, kept as the
+    /// reference the plane-at-a-time merge must match quad for quad.
+    fn merge_by_map(l: &mut Level, block: u32, min: [i32; 3], key: impl Fn([u32; 2]) -> Option<u32>) {
+        l.quads.clear();
+        let n = l.faces.len();
+        if n == 0 || !l.skin.is_empty() || !by_direction(&l.faces) || n >= 1 << QUAD_FIRST_BITS {
+            return;
+        }
+        let block = i64::from(block.max(1));
+        let dims = l.dims.map(i64::from);
+        let spans = direction_spans(&l.faces);
+        let mut order: Vec<u32> = Vec::with_capacity(n);
+        let mut quads: Vec<u32> = Vec::new();
+        let mut used = vec![false; n];
+        for j in 0..6 {
+            let f = DIR_ORDER[j] as usize;
+            let (u, v) = (U[f].map(i64::from), V[f].map(i64::from));
+            let dot = |c: [i64; 3], a: [i64; 3]| c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
+            let normal = N[f].iter().position(|&x| x != 0).unwrap_or(0);
+            let range = spans[j] as usize..spans[j + 1] as usize;
+            let at = |i: usize| word_voxel(l.faces[i][0]).map(i64::from);
+            let mut index: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::with_capacity(range.len());
+            for i in range.clone() {
+                index.insert(at(i), i);
+            }
+            let mut sorted: Vec<usize> = range.collect();
+            sorted.sort_by_key(|&i| {
+                let c = at(i);
+                (c[normal], dot(c, v), dot(c, u))
+            });
+            let two_ways = f == 2 || f == 3;
+            for &i in &sorted {
+                if used[i] {
+                    continue;
+                }
+                let c = at(i);
+                let k = key(l.faces[i]);
+                let cell = |p: [i64; 3]| [0, 1, 2].map(|a| (i64::from(min[a]) + p[a]).div_euclid(block));
+                let home = cell(c);
+                let join = |a: i64, b: i64| -> Option<usize> {
+                    let p = [0, 1, 2].map(|x| c[x] + a * u[x] + b * v[x]);
+                    if k.is_none() || (0..3).any(|x| p[x] < 0 || p[x] >= dims[x]) || cell(p) != home {
+                        return None;
+                    }
+                    index.get(&p).copied().filter(|&o| !used[o] && key(l.faces[o]) == k)
+                };
+                let mut w = 1i64;
+                while w < i64::from(QUAD_MAX) && join(w, 0).is_some() {
+                    w += 1;
+                }
+                let mut h = 1i64;
+                while two_ways && h < i64::from(QUAD_MAX) && (0..w).all(|a| join(a, h).is_some()) {
+                    h += 1;
+                }
+                quads.push(pack_quad(order.len() as u32, w as u32, h as u32));
+                let members: Vec<usize> = (0..h).flat_map(|b| (0..w).map(move |a| (a, b))).map(|(a, b)| if a == 0 && b == 0 { i } else { join(a, b).expect("a face of the quad") }).collect();
+                for o in members {
+                    used[o] = true;
+                    order.push(o as u32);
+                }
+            }
+        }
+        if quads.len() == n {
+            return;
+        }
+        l.faces = order.iter().map(|&i| l.faces[i as usize]).collect();
+        l.quads = quads;
+    }
+
+    /// QUAD-MERGE-2: a blob of `count` random voxels in a `size`-voxel box (a fixed xorshift
+    /// from `seed`), each a colour of four and its first voxel at `-off`.
+    fn blob(seed: u64, size: i32, count: usize, off: i32) -> Grid {
+        let mut x = seed.max(1);
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        Grid::from_cells((0..count).map(|_| {
+            let r = next();
+            let p = [0, 1, 2].map(|a| (r >> (a * 16) & 0xFFFF) as i32 % size - off);
+            (p, (r >> 50 & 3) as u16, 0u8)
+        }))
+    }
+
+    /// QUAD-MERGE-2: the plane-at-a-time merge gives round 1's quads and faces exactly, on
+    /// blobs from sparse to solid, with faces that never merge, blocks of 1 to 32 and boxes off
+    /// the blocks' grid.
+    #[test]
+    fn the_merge_matches_a_map_of_every_face() {
+        let some_alone = |f: [u32; 2]| (f[1] & 3 != 3).then_some(f[1] & 1);
+        let all = |_: [u32; 2]| Some(0);
+        let mut merged = 0;
+        for seed in 1..=12u64 {
+            let size = [3, 5, 9, 17, 33][seed as usize % 5];
+            let count = (size * size * size) as usize * [1, 3, 8][seed as usize % 3] / 4;
+            let g = blob(seed, size, count, (seed % 7) as i32);
+            for block in [1u32, 2, 4, 16, 32] {
+                for key in [&some_alone as &dyn Fn([u32; 2]) -> Option<u32>, &all] {
+                    let mut a = level_of(&g);
+                    let before = a.faces.clone();
+                    let mut b = a.clone();
+                    a.merge_quads(block, g.min, key);
+                    merge_by_map(&mut b, block, g.min, key);
+                    assert_eq!((&a.quads, &a.faces), (&b.quads, &b.faces), "seed {seed} block {block}");
+                    if a.quads.is_empty() {
+                        assert_eq!(a.faces, before, "nothing merged, nothing moved");
+                    } else {
+                        merged += 1;
+                        check_quads(&a, &before, i64::from(block), g.min, key);
+                    }
+                }
+            }
+        }
+        assert!(merged > 60, "most cases merge something ({merged} of 120)");
+    }
+
+    /// QUAD-MERGE-2: what the merge costs on a level as large as an umbrellafrond's finest
+    /// (`--ignored --nocapture`, a release build): round 1's map against the plane-at-a-time.
+    #[test]
+    #[ignore]
+    fn merge_cost() {
+        // 45k voxels scattered in a 160-voxel box: about 250k faces.
+        let g = blob(7, 160, 45_000, 0);
+        let l = level_of(&g);
+        let key = |f: [u32; 2]| Some(f[1] & 3);
+        let time = |f: &dyn Fn(&mut Level)| {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let mut m = l.clone();
+                let t = std::time::Instant::now();
+                f(&mut m);
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            best
+        };
+        let map = time(&|m| merge_by_map(m, 16, g.min, key));
+        let plane = time(&|m| m.merge_quads(16, g.min, key));
+        let mut m = l.clone();
+        m.merge_quads(16, g.min, key);
+        println!("merge_cost: {} faces, {} quads; best of 5: map {map:.1} ms, plane {plane:.1} ms", l.faces.len(), m.quads.len());
     }
 }
