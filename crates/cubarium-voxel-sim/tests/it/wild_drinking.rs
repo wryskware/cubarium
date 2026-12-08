@@ -1,4 +1,6 @@
 //! A closed, still pond. Only wild mouths can move its water in the static schedule.
+mod independent;
+
 use cubarium_voxel::{Command as Edit, Config, Material, World, weather::DayClock};
 use cubarium_voxel_fauna::{Activity, Animal, Command, Fauna, FaunaConfig, Founder, StartingStores, State, Steer, heuristic};
 use cubarium_voxel_flora::{Flora, FloraConfig};
