@@ -244,6 +244,22 @@ and prints the same and submits nothing. Kinds planned after submit say `start t
 `labkit/spread.py` (`confined`, `fixes`, `sizing_refusals`, `placement`), `labkit/cli.py` (`check_spec`,
 `submit_gate`, `placement_answer`); tests: `tests/test_lab_gate.py`, `tests/test_lab_portable.py`.
 
+**A timing that would wait hours (LAB-TIMING-GATE, 2026-12-07).** A 26-minute whole-machine bench on eidolon
+was accepted nine minutes after a 9-hour run started there and waited 3 hours. Now `lab submit` (and
+`--dry-run`) refuses a whole-machine timing when every host it may run on is held by labd's running tasks
+for more than `[lab] timing_wait_max_h` (default 1 hour). A whole-machine timing is a task of a timing job
+(`timing`, `same_host`) or a task that asks for every thread of each host it names. The wait is the same
+one the placement line prints: the running tasks' expected ends, soonest first, until the task fits. The
+refusal names it (`eidolon is held about 5.8 h by bellwing-long (6 threads)`) and the choices: submit later
+(about when), name another host that is free now for it (it says which, or that none is), or accept the
+wait with `wait = "allow"` in the spec (then it is a note). It never refuses on an unknown: a running task
+with no estimate, every able host down, or labd's store unreadable means the job is accepted as before.
+Jobs waiting in the queue ahead of it are not counted (the placement line does not count them either), so
+the real wait can be longer. On a remote host the load measured beyond labd's declared threads is taken as
+labd's own tasks using more than they asked, gone when they end; the desktop's outside load is the owner's
+and stays. Code: `labkit/spread.py` (`whole_host_timing`, `timing_waits`, `timing_wait_answer`, `outlook`),
+`labkit/cli.py` (`placement_answer`); tests: `tests/test_lab_timing_gate.py`.
+
 **Waiting on a job (LAB-GATE).** `lab wait --job ID` exits at once (exit 1) when no job has that id; a
 unique prefix of one is taken (the full id goes to stderr), several are named. It returns exit 0 when the
 job is done, 2 when it failed, was aborted or cancelled, and **3 on a `stuck` event** for the job written

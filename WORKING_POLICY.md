@@ -237,6 +237,9 @@ and build job goes through `scripts/lab/lab submit SPEC`.
   says `confine = "allow"` and `why = "<reason>"`; never add that just to get past the refusal. Wrysk,
   2026-10-28: "jobs should be pinned by resource requirements, not by hostname"; 2026-12-07: "STOP
   CONFINING JOBS TO A SINGLE MACHINE".
+- **labd refuses a whole-machine timing that would wait over an hour for its host** (2026-12-07: a 26-minute
+  eidolon bench sat 3 h behind a 9 h run). The refusal says who holds the host and for how long: submit
+  later, name the free host it names, or accept the wait with `wait = "allow"`.
 - **What the daemon owns:** it pins commits at submit, builds each (commit, arch) once in a snapshot tree
   (never the live checkout), places tasks across the desktop, eidolon, wardian, vesper, space-puter and
   approved EC2, and runs preflight, tripwires, liveness and `DONE`. A task that waits gets a `stuck` event
