@@ -1,16 +1,23 @@
-//! **CISTERN-2's picture saves**: a small flat world at the game's 0.25 m voxel with a pond and a
-//! built stone cistern beside it, saved twice: the tank half full and full (its water the world's
-//! own free water in its inside's cells). For the hosted renderer's headless capture
-//! (`hosted_capture --save DIR`), which draws the tank's water with the world's water renderer.
-//! Measurement tooling, never gameplay.
+//! **CISTERN-2's picture saves** (CISTERN-4: at the game's voxel): a flat world at the game's
+//! 0.125 m voxel (the fine models are baked for it) with a pond and a built stone cistern beside
+//! it, a 5 x 5 inside four courses deep (the size the owner is choosing between; 146 l), saved
+//! twice: the tank half full and full (its water the world's own free water in its inside's
+//! cells). For the hosted renderer's headless capture (`hosted_capture --save DIR`), which draws
+//! the tank's water with the world's water renderer. Measurement tooling, never gameplay.
 //!
 //! ```text
 //! cargo run --release -p cubarium-voxel-sim --example cistern_saves -- out=DIR
 //! ```
 //!
 //! Writes `DIR/half` and `DIR/full` (state directories, `cubarium_voxel_sim::saved`) and
-//! `DIR/shots.json`: a `tank` shot (perspective, the game's 45 degrees of pitch, the tank and the
-//! pond in frame) for `hosted_capture --camera-file`.
+//! `DIR/shots.json` for `hosted_capture --camera-file`, both perspective at the app's opening
+//! angles (45 degrees of pitch, 45 of yaw, `game/world/world_view.gd` `MAP_PITCH`, `MAP_YAW`) on
+//! the tank: `opening`, at the app's opening zoom for World 5 (a 512 x 512 map opens with the eye
+//! `max(1.5 h, 512 / 2)` = 256 voxels from its focus, 35 degrees of view: 287 voxels across a
+//! 16:9 picture at the focus; the capture keeps the eye under the clouds as the app does), and
+//! `close`, the tank and its rim filling the picture. The world is World 5's height (256 voxels,
+//! so the cloud layer sits where it does over the game's map) and wide enough (384 x 384 voxels,
+//! 48 m) to fill the opening shot.
 
 use cubarium_voxel::{Command, Config as VoxelConfig, Material, World};
 use cubarium_voxel_colony::{self as colony, blueprints, BuildingKind};
@@ -18,12 +25,20 @@ use cubarium_voxel_fauna::{Fauna, FaunaConfig};
 use cubarium_voxel_flora::{Flora, FloraConfig};
 use cubarium_voxel_sim::{Sim, SimConfig, saved};
 
-const V: f64 = 0.25;
-const W: u32 = 64;
-const D: u32 = 64;
-const H: u32 = 24;
+const V: f64 = 0.125;
+const W: u32 = 384;
+const D: u32 = 384;
+/// World 5's height: the cloud layer, which caps how far out the camera zooms, sits where it
+/// sits over the game's map.
+const H: u32 = 256;
 const ROCK: u32 = 4;
 const TOP: u32 = 8;
+/// The tank: its inside, `inner_x` x `inner_z` cells, and its courses (the floor the first).
+const INNER: (u32, u32) = (5, 5);
+const COURSES: u32 = 4;
+/// The app's opening eye distance for World 5 (voxels) and the free camera's field of view.
+const OPENING_EYE: f32 = 256.0;
+const FOV_Y_DEG: f32 = 35.0;
 
 fn main() -> anyhow::Result<()> {
     let mut out: Option<std::path::PathBuf> = None;
@@ -35,7 +50,7 @@ fn main() -> anyhow::Result<()> {
     }
     let out = out.ok_or_else(|| anyhow::anyhow!("out=DIR"))?;
     std::fs::create_dir_all(&out)?;
-    let origin = [30, TOP, 30];
+    let origin = [188, TOP, 188];
     for (name, share) in [("half", 0.5), ("full", 1.0)] {
         let mut world = World::empty(VoxelConfig { width: W, height: H, depth: D, voxel_m: V, ..VoxelConfig::default() });
         for z in 0..D {
@@ -46,16 +61,20 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        // The pond, 8 x 8 columns two cells deep, beside the tank.
-        for z in 26..34 {
-            for x in 40..48 {
+        // The pond, 16 x 16 columns (2 m) two cells deep, beside the tank.
+        for z in 184..200 {
+            for x in 198..214 {
                 for y in TOP - 1..=TOP {
                     world.apply(Command::SetMaterial { x: i64::from(x), y, z, material: Material::Air });
                     world.apply(Command::AddWater { x: i64::from(x), y, z, volume_m3: V * V * V });
                 }
             }
         }
-        let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
+        let mut config = FaunaConfig::default();
+        config.settlement.cistern.inner_x = INNER.0;
+        config.settlement.cistern.inner_z = INNER.1;
+        config.settlement.cistern.depth = COURSES;
+        let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
         let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin, &sim.world().view());
         for c in &bp.cells {
             sim.world_mut().apply(Command::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
@@ -77,9 +96,14 @@ fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(&dir)?;
         saved::save(&dir, sim.world(), sim.flora(), sim.fauna(), 0).map_err(anyhow::Error::msg)?;
     }
-    let c = FaunaConfig::default().settlement.cistern;
-    let focus = [origin[0] as f32 + 0.5 * (c.inner_x + 2) as f32 + 4.0, TOP as f32 + 2.0, origin[2] as f32 + 0.5 * (c.inner_z + 2) as f32];
-    let shots = serde_json::json!({ "tank": { "focus": focus, "yaw_deg": 30.0, "pitch_deg": 45.0, "across": 24.0, "perspective": true } });
+    // The tank's middle, half way up its walls.
+    let focus = [origin[0] as f32 + 0.5 * (INNER.0 + 2) as f32, TOP as f32 + 1.0 + 0.5 * COURSES as f32, origin[2] as f32 + 0.5 * (INNER.1 + 2) as f32];
+    let opening = 2.0 * OPENING_EYE * (0.5 * FOV_Y_DEG).to_radians().tan() * 16.0 / 9.0;
+    let close = 4.0 * (INNER.0.max(INNER.1) + 2) as f32;
+    let shots = serde_json::json!({
+        "opening": { "focus": focus, "yaw_deg": 45.0, "pitch_deg": 45.0, "across": opening, "perspective": true },
+        "close": { "focus": focus, "yaw_deg": 45.0, "pitch_deg": 45.0, "across": close, "perspective": true },
+    });
     std::fs::write(out.join("shots.json"), serde_json::to_string_pretty(&shots)?)?;
     Ok(())
 }
