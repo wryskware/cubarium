@@ -94,3 +94,21 @@ pub struct Packet<'a> {
     /// Every path an emitter in the set references.
     pub paths: &'a [(PathId, &'a [[f32; 3]])],
 }
+
+/// RS-DRAW: **one rimling swarm** (a pod: a group of tiny insects with one headcount) as the
+/// presenter hands it the renderer each frame. A pod is never a body: the render core draws it
+/// as a small, stable set of dots round `at` (`render_core::pod_dots`), on its own budget beside
+/// the particles'.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pod {
+    /// The sim's pod id (stable for the pod's life; ids never repeat).
+    pub id: u64,
+    /// Where it is drawn this frame, world voxels (x along the ring, y up, z depth), canonical
+    /// lap `0 <= x < W`: the presenter's interpolation between the pod's last two motion steps.
+    pub at: [f32; 3],
+    /// Whole heads (0 draws nothing).
+    pub count: u32,
+    /// In the air (its dots in a ball round `at`) or settled on a host plant (spread over the
+    /// host round its landing point).
+    pub flying: bool,
+}

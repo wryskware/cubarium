@@ -183,6 +183,9 @@ struct FaunaPart {
     larvae: cubarium_voxel_fauna::larva::LarvaField,
     /// REMAINS: the dead bodies, copied whole every fill (a light list, in id order).
     remains: Vec<cubarium_voxel_fauna::Remains>,
+    /// RS-DRAW: the rimling's swarms, copied whole every fill (a light list, in id order) in
+    /// every path, the shared scene's included, so the presenter draws their dots.
+    pods: cubarium_voxel_fauna::pods::PodField,
     colony_events: Vec<cubarium_voxel_fauna::colony::ColonyEvent>,
     ledger: FaunaLedger,
     /// VEILHOUND-DISPLAY: the bodies at a meeting's display, ascending
@@ -235,6 +238,7 @@ impl Default for PackSnapshot {
                 clutches: Vec::new(),
                 larvae: Default::default(),
                 remains: Vec::new(),
+                pods: cubarium_voxel_fauna::pods::PodField::new(),
                 colony_events: Vec::new(),
                 ledger: FaunaLedger::default(),
                 displaying: Vec::new(),
@@ -417,8 +421,8 @@ impl PackSnapshot {
             animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
             clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
             larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
-            // RS-SEAMS: the rimling's pods and eggs reach the snapshot with the drawing package.
-            pods: &cubarium_voxel_fauna::pods::NO_PODS,
+            // RS-DRAW: the rimling's pods (their eggs are not drawn).
+            pods: &a.pods,
             eggs: &cubarium_voxel_fauna::rimling_eggs::NO_EGGS,
             remains: &a.remains,
             ledger: &a.ledger,
@@ -785,6 +789,7 @@ impl SnapshotCopier {
         a.colony_events.extend_from_slice(fauna.colony_events);
         a.remains.clear();
         a.remains.extend_from_slice(fauna.remains);
+        a.pods.clone_from(fauna.pods);
         fauna.displaying_ids(&mut a.displaying);
         lap("copy animals");
         if timed {
@@ -955,6 +960,7 @@ impl SnapshotCopier {
                     a.ledger = *fauna.ledger;
                     a.remains.clear();
                     a.remains.extend_from_slice(fauna.remains);
+                    a.pods.clone_from(fauna.pods);
                     fauna.displaying_ids(&mut a.displaying);
                     rest_ms = ms(t);
                 });
@@ -1598,6 +1604,7 @@ impl cubarium_voxel::memory::HeapBytes for FaunaPart {
         self.animals.heap_bytes(r, &child(path, "animals"));
         self.clutches.heap_bytes(r, &child(path, "clutches"));
         self.config.heap_bytes(r, &child(path, "config"));
+        self.pods.heap_bytes(r, &child(path, "pods"));
     }
 }
 
