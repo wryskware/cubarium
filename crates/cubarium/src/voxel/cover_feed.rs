@@ -634,7 +634,7 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
         let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
         !solid.at(x, y / 8 - 1, z)
     });
-    model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+    model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
     Ok(model)
 }
 

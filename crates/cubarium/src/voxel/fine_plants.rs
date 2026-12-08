@@ -584,6 +584,22 @@ fn faces(grid: &Grid, drawn: &[bool], mask: &[u8], thins: bool, level: u32, per_
     Ok(out)
 }
 
+/// **QUAD-MERGE: what a grown plant's face merges by** (`Level::merge_quads`): `None` for one
+/// that may draw other than whole, so that each face of a quad draws exactly as it would alone in
+/// `rcore_fine.wgsl`'s plant layer. A face merges when its voxel stays whole in every state:
+/// every state holds it (bits 28-31 all set), it never thins (layer 0, bits 12-14) and it is not
+/// a face between world voxels that thin apart (bit 26, drawn by the voxel beyond's state). Its
+/// key is the rest of what the vertex stage reads of the word (bits 15-17, 27); its colour tuple
+/// and crease are read per face by the shade, from the face the sample names. The caller keeps
+/// a quad within one world voxel (the world voxel decides whether a voxel lies in solid ground),
+/// and `merge_quads` a side face's quad within one row of one height (each height sways its own
+/// share).
+fn merge_key(w: [u32; 2]) -> Option<u32> {
+    let y = w[1];
+    let whole = y >> 28 & 0xF == u32::from(ALL_STATES) && y >> 12 & 7 == 0 && y >> 26 & 1 == 0;
+    whole.then_some(y & 0xFC03_F000)
+}
+
 /// **Build a grown plant's model** from its states' sides (FINE-PLANTS-4: a plain model one,
 /// a change chain's up to [`STATES`], oldest first; `None` a state of nothing): the union of
 /// their chains, each voxel's colour tuple (its colour key in each state) and state bits, every
@@ -636,7 +652,7 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         let boxes: Vec<_> = grids.iter().flatten().filter(|g| !g.0.cover.is_empty()).map(|g| (g.0.min, g.0.dims)).collect();
         let size = (1u32 << k) as f32 / f32::from(per) * unit;
         let Some(lo) = (0..3).map(|ax| boxes.iter().map(|b| b.0[ax]).min()).collect::<Option<Vec<_>>>() else {
-            out.push(Level { size, origin: [0.0; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+            out.push(Level { size, origin: [0.0; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
             continue;
         };
         let hi: Vec<i32> = (0..3).map(|ax| boxes.iter().map(|b| b.0[ax] + b.1[ax] as i32).max().unwrap_or(0)).collect();
@@ -680,7 +696,11 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         ensure!(tuples.len() < 4096, "{} colour tuples", tuples.len());
         let faces = faces(&g, &drawn, &mask, thins, k as u32, per)?;
         let origin = [0, 1, 2].map(|ax| (anchor[ax] + lo[ax] as f32 * (1u32 << k) as f32 / f32::from(per)) * unit);
-        out.push(Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() });
+        let mut level = Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
+        level.sort_by_direction();
+        // QUAD-MERGE: the plant layer draws merged quads, each within one world voxel.
+        level.merge_quads(u32::from(per) >> k, g.min, merge_key);
+        out.push(level);
     }
     // Every look's rows: each tuple's colour in each state (a state without the voxel takes the
     // nearest state's that has it, earlier first).
@@ -1576,6 +1596,75 @@ mod tests {
                 (cubarium_gpu::fine::word_voxel(f[0]), part)
             })
             .collect()
+    }
+
+    /// QUAD-MERGE: a single-state model's faces all merge by [`merge_key`], each quad within one
+    /// world voxel (16 finest voxels a side here); a change's leaving and arriving voxels stay
+    /// faces alone, as do a thinning plant's thinned ones.
+    #[test]
+    fn a_plant_level_merges_within_world_voxels_and_keeps_moving_and_thinned_faces_alone() {
+        // Two world voxels of trunk side by side: level 0's top is two 16 x 16 quads.
+        let two: Vec<_> = (0..32).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let b = build(Species::Bloomcrown, 0, false, &[Some(&cells(&two))], 0.125, false).unwrap();
+        let l = &b.model.levels[0];
+        let tops: Vec<_> = l.quads.iter().map(|&q| cubarium_gpu::fine::quad_parts(q)).filter(|&(f, _, _)| word_face(l.faces[f as usize][0]) == 3).collect();
+        assert_eq!(tops.iter().map(|&(_, w, h)| (w, h)).collect::<Vec<_>>(), [(16, 16), (16, 16)]);
+        assert!(l.quads.iter().all(|&q| { let (_, w, h) = cubarium_gpu::fine::quad_parts(q); w <= 16 && h <= 16 }));
+        // The world-voxel level has nothing to merge: its faces stay alone.
+        assert!(b.model.levels.last().unwrap().quads.is_empty());
+        // A change: only faces every state holds merge.
+        let stem: Vec<_> = (0..16).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let grown: Vec<_> = (1..32).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&stem)), Some(&cells(&grown))], 0.125, false).unwrap();
+        let l = &b.model.levels[0];
+        assert!(!l.quads.is_empty());
+        for &q in &l.quads {
+            let (first, w, h) = cubarium_gpu::fine::quad_parts(q);
+            if w * h > 1 {
+                assert!((first..first + w * h).all(|i| l.faces[i as usize][1] >> 28 == 0xF), "a quad of faces that stay");
+            }
+        }
+        // Thinned foliage (layer 1) never merges.
+        let leaf: Vec<_> = (0..16).flat_map(|x| (0..16).map(move |z| ([x, 0, z], Tag::Foliage(0)))).collect();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&leaf))], 0.125, false).unwrap();
+        assert!(b.model.levels[0].quads.is_empty());
+    }
+
+    /// QUAD-MERGE: the face records of the plant models in `assets/voxel-models/fine`, before and
+    /// after the merge (`--ignored --nocapture`): each species' largest model's finest level and
+    /// all its models' finest levels, with what keeping quads within one world voxel costs.
+    #[test]
+    #[ignore]
+    fn quad_counts() {
+        use rayon::prelude::*;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models/fine");
+        let source = Source::new(&dir, 0.125, true);
+        for species in [Species::Umbrellafrond, Species::Bloomcrown, Species::Siphonreed, Species::Glowcap] {
+            let models = source.models(species).unwrap();
+            let thins = models.iter().all(|m| m.2 == 0);
+            // Per model: (faces, quads, faces that never merge, quads without the world-voxel cut), level 0.
+            let counts: Vec<(usize, usize, usize, usize)> = models
+                .par_iter()
+                .map(|&(step, variant, state)| {
+                    let req = Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw: 0, thins };
+                    let b = source.build(&Key::One(req)).unwrap();
+                    let l = &b.model.levels[0];
+                    let quads = if l.quads.is_empty() { l.faces.len() } else { l.quads.len() };
+                    let alone = l.faces.iter().filter(|&&f| merge_key(f).is_none()).count();
+                    let mut free = l.clone();
+                    free.merge_quads(1 << 20, [0; 3], merge_key);
+                    let free_quads = if free.quads.is_empty() { free.faces.len() } else { free.quads.len() };
+                    (l.faces.len(), quads, alone, free_quads)
+                })
+                .collect();
+            let big = counts.iter().max_by_key(|c| c.0).copied().unwrap_or_default();
+            let sum = counts.iter().fold((0, 0, 0, 0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2, a.3 + c.3));
+            let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+            println!(
+                "{:>14} thins {thins:5} models {:3} | largest level 0: faces {:>7} quads {:>7} ({:.1}%), never merge {:>7}, uncut quads {:>7} ({:.1}%) | all level 0: faces {:>9} quads {:>9} ({:.1}%), never merge {:>8}, uncut {:>9} ({:.1}%)",
+                species.name(), counts.len(), big.0, big.1, pct(big.1, big.0), big.2, big.3, pct(big.3, big.0), sum.0, sum.1, pct(sum.1, sum.0), sum.2, sum.3, pct(sum.3, sum.0)
+            );
+        }
     }
 
     #[test]

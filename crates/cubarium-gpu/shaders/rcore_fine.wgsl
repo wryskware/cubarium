@@ -62,7 +62,8 @@ struct FineEntry {
     // began, colour share, look's first palette row and model state; [7 + k] its fills (24 bits).
     grown: array<vec4<u32>, 11>,
     // FINE-PLANTS-3: x, the entry's level's first face in `fineFaces` (a grown plant's sample in
-    // the plant pass names its face from there).
+    // the plant pass names its face from there); QUAD-MERGE: y, 1 when the plant layer draws the
+    // level's quads (`rcFinePlantVert`).
     face: vec4<u32>,
 }
 
@@ -353,7 +354,12 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     let e = fineEntries[instanceIndex];
     let per = select(6u, 4u, pc.k.w == 1);
     let faceIndex = vertexIndex / per;
-    let w = fineFaces[u32(pc.k.x) + faceIndex];
+    return fineCornerOf(e, fineFaces[u32(pc.k.x) + faceIndex], faceIndex, vertexIndex, vec2(1.0));
+}
+
+// `fineCorner` of entry `e`'s face word `w` (face `faceIndex` of the draw: its skin record),
+// QUAD-MERGE: the corner of a quad of `ext` voxels along the face's U and V from `w`'s.
+fn fineCornerOf(e: FineEntry, w: vec2<u32>, faceIndex: u32, vertexIndex: u32, ext: vec2<f32>) -> FineCorner {
     let face = i32((w.x >> FINE_FACE_SHIFT) & 7u);
     let c = vec3(f32(w.x & FINE_COORD_MASK), f32((w.x >> FINE_COORD_BITS) & FINE_COORD_MASK),
         f32((w.x >> (2u * FINE_COORD_BITS)) & FINE_COORD_MASK));
@@ -374,7 +380,7 @@ fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
     var ab = FV_CORNER[vertexIndex % 6u];
     if (pc.k.w == 1) { ab = FV_QUAD[vertexIndex % 4u]; }
     var midLocal = base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size;
-    var cornerLocal = base + (c + FV_O[face] + ab.x * FV_U[face] + ab.y * FV_V[face]) * size;
+    var cornerLocal = base + (c + FV_O[face] + (ab.x * ext.x) * FV_U[face] + (ab.y * ext.y) * FV_V[face]) * size;
     var toRow = e.k.z + i32(w.y & 4095u);
     var fromRow = toRow;
     var share = 1.0;
@@ -556,6 +562,61 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
 // the layer's samples (`vSpan`), and the coarse cells the rest (`rcore_plant.wgsl`'s
 // `plantHandedOver`): one layer, every sample one plant's.
 
+// **QUAD-MERGE**: an entry whose `face.y` is 1 draws its level's quads (`fine::Level::merge_quads`):
+// coplanar faces of one direction that touch, within one world voxel, whose voxels stay whole in
+// every state, a side face's along one row of one height. A quad word (`fine::pack_quad`, two to
+// a face slot) names its first face in the level and its span; each sample names the face it lies
+// on (its place along U and V on the quad, its quad's faces kept in rows), so the shade lights
+// the same face as when each face is drawn alone.
+
+const FINE_QUAD_FIRST_BITS = 22u;
+
+struct FinePlantV {
+    @builtin(position) position: vec4<f32>,
+    @location(0) vWorld: vec3<f32>,
+    // Across the quad 0..its span, and down it from its top edge (`FineV::vFace` a voxel).
+    @location(1) @interpolate(perspective, centroid) vFace: vec2<f32>,
+    // The entry and the quad's first face of its level; the dither share (`FineV`'s).
+    @location(2) @interpolate(flat) vPick: vec2<u32>,
+    @location(3) @interpolate(flat) vSpan: vec2<f32>,
+    // QUAD-MERGE: its span, faces along U and V (1, 1: a face alone).
+    @location(4) @interpolate(flat) vQuad: vec2<u32>,
+}
+
+@vertex
+fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantV {
+    let e = fineEntries[instanceIndex];
+    let per = select(6u, 4u, pc.k.w == 1);
+    let at = u32(pc.k.x) + vertexIndex / per;
+    var w: vec2<u32>;
+    var first: u32;
+    var span = vec2(1u);
+    if (e.face.y != 0u) {
+        // `at` counts quad words.
+        let pair = fineFaces[at >> 1u];
+        let q = select(pair.x, pair.y, (at & 1u) == 1u);
+        first = q & ((1u << FINE_QUAD_FIRST_BITS) - 1u);
+        span = vec2(((q >> FINE_QUAD_FIRST_BITS) & 31u) + 1u, (q >> (FINE_QUAD_FIRST_BITS + 5u)) + 1u);
+        w = fineFaces[e.face.x + first];
+    } else {
+        first = at - e.face.x;
+        w = fineFaces[at];
+    }
+    let fc = fineCornerOf(e, w, vertexIndex / per, vertexIndex, vec2<f32>(span));
+    // One exit (the RTX 3070's rule 1): a face not drawn falls outside the clip volume.
+    var out: FinePlantV;
+    out.position = vec4(2.0, -2.0, 2.0, 1.0);
+    if (!(fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell))) {
+        out.position = lifeCamClip(fc.q);
+        out.vWorld = fc.q;
+        out.vFace = vec2(fc.ab.x * f32(span.x), (1.0 - fc.ab.y) * f32(span.y));
+        out.vPick = vec2(instanceIndex, first);
+        out.vSpan = e.sunCast.zw;
+        out.vQuad = span;
+    }
+    return out;
+}
+
 fn finePlantSample(entry: u32, face: u32, depth: f32, crease: u32) -> vec2<u32> {
     let texel = (6u + (face & 1u)) | (((face >> 1u) & 255u) << 3u);
     let cell1 = ((face >> 9u) & 1023u) | (entry << 10u);
@@ -564,17 +625,22 @@ fn finePlantSample(entry: u32, face: u32, depth: f32, crease: u32) -> vec2<u32> 
 }
 
 @fragment
-fn rcFinePlantVis(f: FineV) -> @location(0) vec2<u32> {
+fn rcFinePlantVis(f: FinePlantV) -> @location(0) vec2<u32> {
     if (f.vSpan.x > 0.0 || f.vSpan.y < 1.0) {
         let p = vec2<u32>(f.position.xy) & vec2(3u);
         let t = (f32(FINE_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
         if (t < f.vSpan.x || t >= f.vSpan.y) { discard; }
     }
-    // FINE-PLANTS-4: the sample's place on its face's 4 x 4 crease grid (as `rcFineFrag` draws
-    // it), in the depth word's next four bits (an error under 2^-16 of the depth).
-    let du = u32(clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1));
-    let dv = u32(clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1));
-    return finePlantSample(f.vPick.x, f.vPick.y, lifeDepth(f.vWorld), du | (dv << 2u));
+    // QUAD-MERGE: the face of its quad the sample lies on (column `i` along U, row `r` down from
+    // the top edge), and FINE-PLANTS-4 its place on that face's 4 x 4 crease grid (as
+    // `rcFineFrag` draws it), in the depth word's next four bits (an error under 2^-16 of the
+    // depth). A face alone (span 1, 1) is column and row 0.
+    let i = u32(clamp(i32(floor(f.vFace.x)), 0, i32(f.vQuad.x) - 1));
+    let r = u32(clamp(i32(floor(f.vFace.y)), 0, i32(f.vQuad.y) - 1));
+    let du = u32(clamp(i32(floor((f.vFace.x - f32(i)) * f32(FV_CREASE))), 0, FV_CREASE - 1));
+    let dv = u32(clamp(i32(floor((f.vFace.y - f32(r)) * f32(FV_CREASE))), 0, FV_CREASE - 1));
+    let face = f.vPick.y + (f.vQuad.y - 1u - r) * f.vQuad.x + i;
+    return finePlantSample(f.vPick.x, face, lifeDepth(f.vWorld), du | (dv << 2u));
 }
 
 // --- MODELS-SHADOW: the fine sun map (`render_core/fine_sun.rs`) ------------------------------

@@ -844,7 +844,7 @@ fn moss_brick(look: &dyn CoverLook, occupancy: f32, faces: &[(FaceIn, Neighbours
     let (mid_cells, far_cells) = (model.levels[1].voxels, model.levels[2].voxels);
     if !key.quarter { model.levels.remove(1); }
     if !key.near { model.levels.remove(0); }
-    model.levels.push(cubarium_gpu::fine::Level { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+    model.levels.push(cubarium_gpu::fine::Level { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
     let quads = model.levels.iter().map(|l| l.faces.len()).collect();
     Ok(Some(Brick { pos: [key.x as f32, 0.0, key.z as f32], model, faces: faces.len(), near_cells, mid_cells, far_cells, quads }))
 }
