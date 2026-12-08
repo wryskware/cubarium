@@ -840,8 +840,8 @@ fn place_on_wall(f: &Fixture, ticks: &mut [Vec<Animal>], k: usize, run: &mut Run
     run.note(format!("wall: no bellwing clings to a wall in this run; body {id} put on the covered face {face:?} (the camera {facing:.2} in front of it), anchor {p:?}"));
 }
 
-fn perch(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
-    let mut f = fixture(cfg, 1.0, WARM_S, run)?;
+fn perch(cfg: &VoxelConfig, run: &mut Run, warm_s: f64) -> Result<()> {
+    let mut f = fixture(cfg, 1.0, warm_s, run)?;
     let mut ticks = record(&mut f, 2 * HZ as usize);
     let k = ticks.len() - 1;
     place_on_wall(&f, &mut ticks, k, run);
@@ -1229,7 +1229,7 @@ fn main() -> Result<()> {
         "film" => film(&cfg, &mut run, gain, false)?,
         "world5" => world5(&cfg, &mut run, Path::new(&flag("--save").context("world5 needs --save DIR")?), false)?,
         "sips" => sips(&cfg, &mut run, flag("--warm").map_or(Ok(600.0), |s| s.parse())?, flag("--seconds").map_or(Ok(300.0), |s| s.parse())?)?,
-        "perch" => perch(&cfg, &mut run)?,
+        "perch" => perch(&cfg, &mut run, flag("--warm").map_or(Ok(WARM_S), |s| s.parse())?)?,
         "perch-world5" => perch_world5(&cfg, &mut run, Path::new(&flag("--save").context("perch-world5 needs --save DIR")?))?,
         "perch-film" => perch_film(&cfg, &mut run)?,
         "probe" => probe(&cfg, &mut run, flag("--seconds").map_or(Ok(80.0), |s| s.parse())?, flag("--every").map_or(Ok(1.0), |s| s.parse())?)?,
