@@ -231,6 +231,8 @@ struct Dirty {
 #[derive(Clone)]
 struct Entry {
     field: DrinkField,
+    // Water last checked on a private walking graph (before movement supplies one).
+    graph_water: Option<Key>,
     pending: Option<Pending>,
     catching_up: bool,
 }
@@ -242,6 +244,7 @@ impl Entry {
                 graph, terrain, water, reach,
                 distances: Vec::new(), sources: FxHashMap::default(), bricks: FxHashMap::default(),
             },
+            graph_water: water,
             pending: Some(Pending::Build(VecDeque::new())),
             catching_up: false,
         }
@@ -393,6 +396,7 @@ impl DrinkingFields {
         }
 
         let e = entry.as_mut().expect("initialized above");
+        e.graph_water = water;
         if e.pending.is_none() && (e.field.water != water || water.is_none()) {
             e.refresh(view, water, work);
             e.catching_up = false;
@@ -410,6 +414,34 @@ impl DrinkingFields {
 }
 
 impl FaunaCore {
+    // Observing a bank must not take a walker's staggered water turn. When movement
+    // has not built a graph for this terrain yet, keep a masked graph in the field itself.
+    fn drinking_graph(&self, founder: Founder, view: &VoxelView<'_>, reach: Reach, water: Option<Key>) -> Arc<RouteGraph> {
+        let i = founder.index();
+        let terrain = view.solid_cache_key();
+        if let Some(c) = self.pack_routes.get(&i).filter(|c| Some(c.terrain_key) == terrain) {
+            return c.graph.clone();
+        }
+        let view = crate::passage_view(view, founder.passes_doors());
+        if let Some(e) = self.maps.drinking.fields[i].as_ref()
+            .filter(|e| terrain.is_some() && e.field.terrain == terrain && e.field.reach == reach)
+        {
+            let graph = &e.field.graph;
+            if water.is_some() && e.graph_water == water {
+                return graph.clone();
+            }
+            let flips: Vec<_> = graph.faces.iter().enumerate().filter_map(|(i, face)| {
+                let deep = view.water_depth_m(i64::from(face.x), face.y, face.z) > reach.wade;
+                (deep == graph.is_node(i)).then_some((i as u32, deep))
+            }).collect();
+            return if flips.is_empty() { graph.clone() } else { Arc::new(graph.rewet(&flips).0) };
+        }
+        let shape = self.config.walking_terrain(&view, self.config.founder(founder));
+        let mut keep = Vec::new();
+        shape.wadeable(&view, &mut keep);
+        Arc::new(shape.graph(&keep))
+    }
+
     /// The latest complete drinking field; absent while a rebuild or repair is in progress.
     pub fn drinking_field(&self, founder: Founder) -> Option<&DrinkField> {
         let entry = self.maps.drinking.fields[founder.index()].as_ref()?;
@@ -460,7 +492,7 @@ impl FaunaCore {
             let physiology = self.config.founder(founder);
             let adult = physiology.adult_body();
             let reach = Reach::new(&adult, physiology.wade_depth_m(&adult), cfg.min_drink_depth_m, view.config.voxel_m);
-            let graph = self.routes(view, founder);
+            let graph = self.drinking_graph(founder, view, reach, water);
             let allowance = (budget - work.work_items).div_ceil(left);
             self.maps.drinking.warm_one(i, view, graph, terrain, water, reach, allowance, &mut work);
             left -= 1;

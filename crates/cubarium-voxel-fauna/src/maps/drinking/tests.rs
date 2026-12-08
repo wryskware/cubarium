@@ -120,6 +120,24 @@ fn sources(x: u32, z: u32) -> [(Site, WaterCell); 5] {
 }
 
 #[test]
+fn warming_a_bank_preserves_saved_state_before_and_after_walkers_prepare_routes() {
+    let mut w = floor(Topology::Ring);
+    let mut f = grazer(config(), &w, site(9, 9));
+    let cell = [10, 2, 9];
+    water(&mut w, cell, 0.0625);
+    for prepared in [false, true] {
+        if prepared {
+            f.prepare_routes(&w.view(), 1);
+            w.advance_tick();
+        }
+        let before = f.save();
+        warm(&mut f, &w, &FxHashSet::default());
+        assert_eq!(f.drinking_field(GRAZER).unwrap().route(site(9, 9)), Some(DrinkRoute::Drink { cell }));
+        assert!(f.save() == before, "warming changed saved fauna with prepared routes = {prepared}");
+    }
+}
+
+#[test]
 fn pond_appears_grows_shrinks_and_vanishes_with_bounded_repairs() {
     let mut w = floor(Topology::Ring);
     let mut c = config();
