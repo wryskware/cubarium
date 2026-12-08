@@ -1,7 +1,7 @@
 ---
 design_status: decided
 decision_refs: [D-0006]
-last_reviewed: 2026-10-09
+last_reviewed: 2026-12-08
 ---
 
 # Game UI design language
@@ -10,11 +10,18 @@ Wrysk's picks from UI rounds 1–3 (2026-10-08/09), for the Godot app's menus: t
 
 Recorded as D-0006, a living direction: when Wrysk changes something, update this page. The mockups are `round1/`, `round2/` and `round3/index.html`. `round2/godot/` draws the type in Godot.
 
+D-0006 decides the look. The layout picks and the calls on play (from round 5 on, and "In play" below) are
+Wrysk's direction moved from `design/direction.md`: each keeps the strength Wrysk gave it, and a leaning is
+called one.
+
 ## Direction
 
 The direction is **pixel Neon diorama**. In his words: "something around pixel neon diorama lands best for me". He ruled out hybrid pixel/smooth.
 
 The UI is a 1920×1080 layout drawn at native pixels, with no stretch. On a 1440p screen it sits centred. The window opens at 1920×1080, clamped to a smaller screen's usable area (his 2560×720 display: 1920×720). A window smaller than 1920×1080 shrinks the whole UI, and there Gridlite text draws solid: each dot zone and the letters fill their cells flat at the dotted version's light per area (Wrysk, 2026-10-11: "when we scale, we default back to solid").
+
+The whole interface, the map editor included, is designed together, so that every screen keeps one design
+language. The round with every screen in it is `design/ui/round5/index.html`.
 
 ## Type
 
@@ -131,6 +138,15 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     - From a pause-menu shortcut, the world runs while the page is open, unless the player paused it with Select or P.
     - Back in the pause menu, it's paused again.
 
+- **The loading screen is a neon panel over the dimmed world**, and the menu goes away while it shows (Wrysk,
+  2026-10-09). The world behind it is the save being opened: its own picture (see "The save's own picture"
+  below).
+
+- **The save's own picture.** The picture of the save being opened is the background of the loading screen, and
+  of the main screen when Continue is offered (Wrysk, 2026-12-07). The 320×160 thumbnail is too small for a full
+  screen, so each save also keeps a larger picture. It stays modest in bytes, since it lives in players' cloud
+  saves, and is scaled up smoothly for display.
+
 - **The plan view uses cyber-native frames.** Wrysk, 2026-11-23, on round 5's three plan view layouts (side panel,
   bottom bar, cyber-native frames): "yeah i really like the cyber-frames".
   - Translucent bracket frames, no dithered panels in this view: the tabs (Build, Beacons, Orders) along the top, the
@@ -154,7 +170,7 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Mockup: `design/ui/round5/index.html`, frame backing B (now its default); the three values side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/backing-f.png` (not in git).
 
-- **The colony HUD is the rail layout, in cyber frames.** Wrysk, 2026-11-23, on round 5's second HUD round (D cyber
+- **The colony HUD is the rail layout, in cyber frames** (a leaning). Wrysk, 2026-11-23, on round 5's second HUD round (D cyber
   dock, E calm corners, F rail): "i think i prefer F". Earlier the same day: "im leaning towards the cyber look but
   like its definitely a little too busy", and "i dont love the colonist chips; i think a table format like in C is
   better, particularly because it can then be scrollable or even later sorted by various things".
@@ -212,9 +228,9 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - The world shows undimmed. A large title sits over it at the top left, the hub's buttons (Continue, Load, New
     world, Map editor, Settings, Quit) are in a dark box under it, and a card at the bottom right shows the save
     that Continue opens: its picture, name, day, colonists and when it was saved.
-  - The world behind it is the save Continue opens (Wrysk, 2026-12-07, design/direction.md "The save's own picture
-    behind loading and Continue"): the save's `backdrop.webp`, else its thumbnail, else the stand-in
-    `ui/neon/art/world.png`. The loading screen shows the save being opened the same way behind its scrim.
+  - The world behind it is the save Continue opens (see "The save's own picture" above): the save's
+    `backdrop.webp`, else its thumbnail, else the stand-in `ui/neon/art/world.png`. The loading screen shows the
+    save being opened the same way behind its scrim.
   - Open: the line under the title (the mockup's is a placeholder), and what the card shows with no save.
   - Mockup: `design/ui/round5/index.html`, main screen C; side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/title-abc.png` (not in git).
@@ -269,7 +285,8 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
     I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`
     (not in git).
-  - Unsaved changes (Wrysk, 2026-11-30, `design/direction.md` "Map Editor unsaved-changes prompt"): while the
+  - Unsaved changes (Wrysk, 2026-11-30): the editor asks before it drops unsaved edits, matching the app Quit
+    prompt. While the
     map has unsaved changes, or an edit or a map request is still in flight, Back to title, Esc (and the pad's
     Start or B), Load, Blank and Generate ask first, in the app Quit prompt's dialog and form: "This map has
     unsaved changes." over "Leave without saving?" (Back to title, Esc), "Load "<name>" without saving?",
@@ -283,8 +300,41 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".
 
 - **No F keys.** Wrysk, 2026-11-26: "can we not use the F keys? i dont have any keyboards that have them, and
-  prefer better hotkeys." No function is bound to F1–F12. Keys sit on the main block (letters, digits,
+  prefer better hotkeys." No function is bound to F1–F12, dev functions included. Keys sit on the main block (letters, digits,
   punctuation), clear of the camera's W, A, S, D. The keys in the mockups are proposals.
+
+## In play
+
+- **A top bar shows with every world** (a leaning, Wrysk 2026-12-07), at the top right, whether or not the world
+  has colonists (the colony HUD, which holds the clock, shows only with colonists). It holds the sim speed
+  controls, the time of day, and other facts such as the season, to the extent the game has them. The speeds are
+  1x, 2x and 3x. Until the colony senses weather (below), the player's bar shows the day, the time and the speed,
+  and the season and weather sit behind the dev switch. The wording, the icons and which facts sit in the bar
+  are still Wrysk's to pick.
+- **The dev panel shows the sim's tick speed and its ms** (the same leaning). A dev setting probably shows the
+  full season and weather, in place of the limited information the colony has sensed.
+- **The weather and the season are earned by the colony** (a leaning, Wrysk 2026-12-01). The UI should probably
+  show the season, though maybe not until the colonists have built a weather beacon. The readout could start as
+  plain felt words ("warm" "cold" "downpour" "drizzle") and grow more detailed (temperature in °C, rain rate)
+  once they build beacons. The season cannot be shown until they have done more research into it. Open: where
+  the cutoff for detail sits, and what research reveals the season. No read-out says when the dry season is
+  coming: `design/colony.md`, "The dry season's coming has no read-out".
+- **A click on grass, moss or a building picks the ground under it** (Wrysk, 2026-12-07). Naming the cover plant
+  itself may follow later as separate work.
+- **The camera** (Wrysk, 2026-12-01 and 12-02, after playing).
+  - Panning: "panning should feel 1:1 with the mouse movement at all zoom levels", by drag and by the movement
+    keys. The movement keys' panning needs no other adjustment.
+  - The orbit (free) camera is always the world default. The fixed camera is a setting, not a key: the checkbox
+    "Lock the view", with a note that it is for ambient mode. The settings' other checkbox words: "Show the zoom
+    scope", "Use fine models".
+  - The camera's focus is kept on the ground, so the wheel zooms toward what is seen.
+  - A wrapping world opens on a closer view, so the opening view does not show the world twice.
+  - The camera should not pass into solid ground; passing into water is fine.
+  - Zoom and orbit should agree about how near the ground the camera can get, and what the camera is anchored to
+    should be easy to read. How is open.
+  - The anchor: a leaning to try no marker, with the pointer becoming an orbit or zoom glyph at the anchor while
+    the gesture runs. Whether any marker stays is undecided until Wrysk has played it.
+  - Orbit drag left and right was inverted and confusing; its direction is flipped (be8e87b1b).
 
 ## Godot notes
 
@@ -312,3 +362,11 @@ These come from `round2/godot/specimen.gd`.
 - Long field-guide entries.
 - Palette review.
 - Sound.
+
+## Pointers to direction that lives elsewhere
+
+- How the dry season arrives (not announced; rain thins into it, and whether its length is shown once it is
+  plainly under way is not settled): `design/direction.md`, "The dry season is not announced; rain thins into
+  it, on three time scales" (to move to `design/weather-and-year.md`).
+- How far the camera tilts up (to the world's horizon and a little past it, so the sky shows in normal play):
+  `design/direction.md`, "Showing a year pass" (to move to `design/weather-and-year.md`).
