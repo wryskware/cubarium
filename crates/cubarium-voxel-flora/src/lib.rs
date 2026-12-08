@@ -4200,16 +4200,19 @@ impl FloraConfig {
     }
 
     /// [`FloraConfig::transpiration_scale`] of the air `view` shows: its RH and
-    /// temperature. 1 under the open budget, which has no air.
+    /// temperature (1 under the open budget, which has no air), times the drying the near
+    /// sun brings under either budget (SEASONS-YEAR, `WeatherView::life_heat`: 1 at a heat
+    /// effect of 0, so above 1 only while a near sun's heat is on).
     pub fn transpiration_scale_of(&self, view: &VoxelView) -> f64 {
+        let heat = f64::from(view.weather.life_heat);
         if !view.config.closed_water_budget {
-            return 1.0;
+            return heat;
         }
         self.transpiration_scale(
             &view.config.climate,
             f64::from(view.weather.rh),
             f64::from(view.weather.temperature_c),
-        )
+        ) * heat
     }
 
     pub fn rescaled_to(mut self, voxel_m: f64) -> FloraConfig {

@@ -82,6 +82,10 @@ pub struct WeatherView {
     /// the distance season ([`crate::year::Season`]).
     pub sun_size: f32,
     pub sun_brightness: f32,
+    /// SEASONS-YEAR: the drying the near sun brings, a share of today's rate
+    /// ([`crate::year::YearSky::distance_heat_effect`]): an amount the simulation reads (like
+    /// `rh` and `temperature_c`), 1 at a heat effect of 0 or with no season.
+    pub life_heat: f32,
     /// The most recent lightning strike, if the world has had one.
     pub last_strike: Option<Strike>,
 }
@@ -102,6 +106,7 @@ impl WeatherView {
         noon_elevation: 1.221_730_5,
         sun_size: 1.0,
         sun_brightness: 1.0,
+        life_heat: 1.0,
         last_strike: None,
     };
 }
@@ -2216,6 +2221,7 @@ pub(crate) fn view(w: &World) -> WeatherView {
         noon_elevation: season.noon_elevation_deg.to_radians() as f32,
         sun_size: season.size as f32,
         sun_brightness: season.brightness as f32,
+        life_heat: suns.heat as f32,
         last_strike: wx.last_strike,
     }
 }
@@ -2238,7 +2244,8 @@ impl World {
     }
 
     /// YEAR-SUN: what the simulation's readers see of the season now
-    /// ([`crate::year::YearSky::life_effect`]): today's sun at a life effect of 0.
+    /// ([`crate::year::YearSky::for_life`]): today's day length and noon height at a life
+    /// effect of 0, today's size and light at a distance light effect of 0.
     pub fn life_season(&self) -> Option<crate::year::Season> {
         crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).life_season
     }
@@ -2327,15 +2334,35 @@ impl World {
                 .capacity_m3(self.ledger.expected_total(), self.weather.temp_c)
     }
 
-    /// The simulation's daylight, 0..1 — the amount of light plants (and a drying body)
-    /// live by; the animals wake and sleep by [`World::drawn_daylight`] (WAKE-SUN). Always 1
-    /// with the day clock off, whatever the picture shows.
+    /// The simulation's daylight, 0..1 — the life sun's share of the day's light: whether
+    /// and how far it is day for plants (and a drying body); what plants earn by is this
+    /// times the near sun's light ([`World::life_light`], SEASONS-YEAR). The animals wake
+    /// and sleep by [`World::drawn_daylight`] (WAKE-SUN). Always 1 with the day clock off,
+    /// whatever the picture shows.
     pub fn life_daylight(&self) -> f64 {
         if self.config.day.mode == DayMode::Off {
             1.0
         } else {
             self.weather.sun.daylight
         }
+    }
+
+    /// The plants' light, 0..: the life sun's daylight ([`World::life_daylight`]) times the
+    /// light the near sun brings, a share of today's (SEASONS-YEAR,
+    /// [`crate::year::YearSky::distance_light_effect`]; exactly the daylight at a light
+    /// effect of 0). What photosynthesis earns by; gates that ask only whether it is day read
+    /// [`World::life_daylight`].
+    pub fn life_light(&self) -> f64 {
+        let share = crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).light;
+        self.life_daylight() * share
+    }
+
+    /// The drying the near sun brings, a share of today's rate (SEASONS-YEAR,
+    /// [`crate::year::YearSky::distance_heat_effect`]): what open water's evaporation, the
+    /// plants' transpiration and a body's drying by day are multiplied by. Exactly 1 at a heat
+    /// effect of 0 and with no season.
+    pub fn life_heat(&self) -> f64 {
+        crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).heat
     }
 
     /// **The sun in the sky** (WAKE-SUN; Wrysk 2026-12-07, `design/direction.md` "Animals
