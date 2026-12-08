@@ -148,8 +148,8 @@ fn main() {
             c.fixed_per_s * 3600.0, c.leaf_per_s * 3600.0, c.fixed_per_s * 3600.0 * scale, c.leaf_per_s * 3600.0 * scale
         );
         println!(
-            "  Eaten by animals {:.1} kg/h of leaf, of which bellwing larvae {:.1} kg/h (census leaf_eaten, larva_leaf_eaten).",
-            c.leaf_eaten_per_s * 3600.0, c.larva_leaf_per_s * 3600.0
+            "  Eaten by animals {:.1} kg/h of leaf, including {:.3} kg/h of vine leaf.",
+            c.leaf_eaten_per_s * 3600.0, c.vine_eaten_per_s * 3600.0
         );
         println!("  {:<20} {:>9} {:>11}  basis", "food", "kg/h", "kg/year");
         for l in Level::PLANT {
@@ -167,6 +167,9 @@ fn main() {
     let audit = cubarium_webmodel::lint::audit_params(&p, "pyramid");
     let mut rows: Vec<Lineage> = Vec::new();
     for f in Founder::ALL {
+        if matches!(f, Founder::Rimling | Founder::Skewgaze) {
+            continue; // Their cohort and pair budgets are below.
+        }
         let Some(level) = tool::level_of(f) else { continue };
         let ph = p.fauna.founder(f);
         let sc = &ph.core;
@@ -184,8 +187,13 @@ fn main() {
         let tool::Brood { per_event, breeders, is_egg } = tool::brood(&p, f);
         let pregnancy = if r.mode == BirthMode::Gestation { r.gestation_s } else { 0.0 };
         let cycle = pregnancy + r.birth_interval_s + r.surplus_hold_s;
-        let young = if r.breeds { py::young_per_adult_year(year_s, r.litters_per_year, per_event, cycle, breeders) } else { 0.0 };
-        let unit = if is_egg { r.egg_organic } else { sc.birth_cost };
+        let (young, unit, interval) = if let Some(nest) = ph.nest {
+            let broods = if nest.brood_interval_s > 0.0 { year_s / nest.brood_interval_s } else { 0.0 };
+            (per_event * breeders * broods, nest.fledge_fraction * body, nest.brood_interval_s)
+        } else {
+            let young = if r.breeds { py::young_per_adult_year(year_s, r.litters_per_year, per_event, cycle, breeders) } else { 0.0 };
+            (young, if is_egg { r.egg_organic } else { sc.birth_cost }, r.birth_interval_s)
+        };
         let young_cost = young * unit;
         let food_yield = ph.yield_for(food);
         let swallowed = py::swallowed_need(spend, young_cost, food_yield);
@@ -217,7 +225,7 @@ fn main() {
             spill,
             per_event,
             pregnancy_h: if r.mode == BirthMode::Gestation { r.gestation_s / 3600.0 } else { r.incubation_s / 3600.0 },
-            interval_h: r.birth_interval_s / 3600.0,
+            interval_h: interval / 3600.0,
             first_breed_h,
             life_h: sc.lifespan_median_s / 3600.0,
             founding,
@@ -245,6 +253,34 @@ fn main() {
 
     if production.is_empty() {
         return;
+    }
+
+    println!("\n## Rimling and skewgaze");
+    let (_, census) = prod.as_ref().expect("production comes from a census");
+    let cfg = &p.fauna.founding.arrival;
+    let leaf = production[&Level::LeafAll];
+    let supply = leaf * cfg.rimling_take_share;
+    let cohort = tool::founding_bodies(&p, Founder::Rimling, land).0
+        .min(p.fauna.founder(Founder::Rimling).arrival_group as f64);
+    let cohort_need = py::rimling_leaf_need(cohort, year_s / clocks.day_s, cfg);
+    println!("  Rimling cohort of {cohort:.0} eggs and young needs {cohort_need:.3} kg leaf/year. Its {:.1}% share of all leaf supplies {supply:.3} kg/year.",
+        100.0 * cfg.rimling_take_share);
+    if let Some(r) = &census.rimlings {
+        let [stand, vine, field] = r.leaf_per_s.map(|rate| rate * 3600.0);
+        println!("  Rimling leaf eaten {:.3} kg/h (stands {stand:.3}, vines {vine:.3}, field {field:.3}).", stand + vine + field);
+        println!("  Rimling stocks at window end: {:.0} eggs, {:.1} young, {:.0} landed, {:.0} flying.", r.eggs, r.young, r.landed, r.flying);
+        for (eater, take) in tool::RIMLING_EATERS.into_iter().zip(r.catches) {
+            println!("  {eater} took {:.2} rimlings/h ({:.4} kg/h).", take.heads_per_s * 3600.0, take.organic_per_s * 3600.0);
+        }
+        let emerged = r.emergence.heads_per_s * year_s * scale;
+        let tissue = r.emergence.organic_per_s * year_s * scale;
+        let pair_need = py::skewgaze_pair_need(&p.fauna, year_s);
+        let pairs = py::bodies_supported(tissue, cfg.hunter_take_share, pair_need);
+        println!("  Rimling emergence on this ground: {emerged:.0} heads/year, {tissue:.3} kg/year.");
+        println!("  Skewgaze needs {pair_need:.3} kg rimling/year per pair. The hunters' {:.1}% take share feeds {pairs:.2} pairs.", 100.0 * cfg.hunter_take_share);
+        println!("  Census at window end: {:.0} skewgaze pairs, {:.0} nest grounds, {:.0} nests, {:.0} chicks. Deliveries {:.2}/h ({:.4} kg/h).",
+            r.skewgaze_pairs, r.skewgaze_grounds, r.skewgaze_nests, r.skewgaze_chicks,
+            r.skewgaze_deliveries.heads_per_s * 3600.0, r.skewgaze_deliveries.organic_per_s * 3600.0);
     }
 
     // ---- Level 1: plant-eaters.
