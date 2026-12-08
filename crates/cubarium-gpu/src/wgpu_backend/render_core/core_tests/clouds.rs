@@ -106,17 +106,20 @@ fn sky_draws_todays_picture_whatever_the_volume_knobs() {
     rig.load(&floor());
     let mut core = sky_core(&rig);
     assert_eq!(CoreLook::default().clouds, Clouds::SKY, "today's look is the default");
-    for cam in [above(), under()] {
-        let today = draw(&mut rig, &mut core, &cam, 0.9, Clouds::SKY);
+    // Under the slab the cells can only shade the floor, and their shadow eases out as the
+    // cover closes in (`clShadowAt`: about 7% of its strength at 0.9, gone by 0.97), so a
+    // 0.9 shadow is about one 8-bit step: there the cover is 0.6, where it is whole.
+    for (cam, cover) in [(above(), 0.9), (under(), 0.6)] {
+        let today = draw(&mut rig, &mut core, &cam, cover, Clouds::SKY);
         let knobs = Clouds { shadow: 1.0, view: CloudView::ClearView, base: 0.0, thickness: 4.0, size: 8.0, far: false, ..Clouds::SKY };
-        let sky = draw(&mut rig, &mut core, &cam, 0.9, knobs);
+        let sky = draw(&mut rig, &mut core, &cam, cover, knobs);
         assert_eq!(differ(&today, &sky), 0, "the painted sky's look ignores the volume knobs");
         assert!(core.cloud_layer.cells().grid().is_none(), "the painted sky stores no cells");
-        let cells = draw(&mut rig, &mut core, &cam, 0.9, volumes(CloudLook::Blocky));
+        let cells = draw(&mut rig, &mut core, &cam, cover, volumes(CloudLook::Blocky));
         let n = differ(&today, &cells);
         assert!(n * 10 > today.len() / 4, "the cells change the picture ({n} pixels)");
         assert!(core.cloud_layer.cells().grid().is_some() && !core.cloud_layer.cells().quads().is_empty());
-        let again = draw(&mut rig, &mut core, &cam, 0.9, Clouds::SKY);
+        let again = draw(&mut rig, &mut core, &cam, cover, Clouds::SKY);
         assert_eq!(differ(&today, &again), 0, "back to the painted sky: today's picture");
         assert!(core.cloud_layer.cells().grid().is_none() && core.cloud_layer.cells().quads().is_empty(), "and no cells kept");
     }

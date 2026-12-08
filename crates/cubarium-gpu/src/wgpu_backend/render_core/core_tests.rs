@@ -1204,6 +1204,7 @@ fn adaptive_antialiasing_refines_steps_over_four_and_matches_the_3x3_reference()
     rig.load(&sparse());
     let mut core = rig.core();
     let (w, h) = (PIC.0 as i32, PIC.1 as i32);
+    let mut grain_seen = 0;
     for (i, view) in [
         CoreCamera::perspective([20.0, 4.0, 12.0], 30.0, 15.0, 40.0, 60.0).view(PIC),
         CoreCamera::orthographic([38.0, 4.0, 12.0], 230.0, 40.0, 30.0).view(PIC),
@@ -1252,9 +1253,13 @@ fn adaptive_antialiasing_refines_steps_over_four_and_matches_the_3x3_reference()
         // 0.1% of the refined pixels may be more than a step off. The picture's border is the
         // DEFECT below, also inside this allowance.
         assert!(off.len() * 1000 <= listed.len(), "view {i}: {} of {} refined pixels are off the 3x3 reference: {off:?}", off.len(), listed.len());
-        // The views have both: edges to refine and grain to leave alone.
-        assert!(edges > 100 && grain >= 10, "view {i}: {edges} edges, {grain} grain pixels");
+        // Each view has edges to refine; the views between them have grain to leave alone
+        // (under real light's N·L the first view's faint steps are 3 or more: it has none).
+        assert!(edges > 100, "view {i}: {edges} edges");
+        eprintln!("view {i}: {edges} edges, {grain} grain pixels");
+        grain_seen += grain;
     }
+    assert!(grain_seen >= 10, "the views have {grain_seen} grain pixels between them");
     rig.no_errors();
 }
 

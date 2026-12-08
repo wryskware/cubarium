@@ -262,7 +262,12 @@ fn one_mesh_sample_meets_and_shades_what_the_centre_ray_does_with_stamped_cells(
 /// antialiasing accounts for (the mean).
 #[test]
 fn the_mesh_at_4x_keeps_the_mean_bound_and_differs_only_on_outlines_with_stamped_cells() {
-    let Some(mut rig) = rig() else { return };
+    // The mean bound's margin at 96 x 64, where outlines are a large share of the picture, was
+    // measured in the lean light's contrast (real light's N·L raises every view's outline
+    // mean by a fifth to a third; the inner pixels are the same).
+    let mut p = params();
+    p.real.model = crate::weather::LightModel::Lean;
+    let Some(mut rig) = rig_with_params(p) else { return };
     let scene = stamped_scene();
     rig.load(&scene);
     let mut core = rig.core();

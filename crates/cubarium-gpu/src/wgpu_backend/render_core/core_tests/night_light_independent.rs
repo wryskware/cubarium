@@ -271,7 +271,8 @@ fn with_no_sky_light_ground_away_from_emitters_is_black() {
 /// Requirement 3: the emitters' light on the ground does not shrink as the ambient is
 /// lowered. Measured with no directional light as the west's soil minus the east's in linear
 /// light (the same soil under the same open sky; the east has no emitter light), today's
-/// ambient against none; slack: one 8-bit step at the west's level.
+/// ambient against none; slack: the 8-bit readback's rounding, half a step at each of the
+/// four levels read (a brighter level's step is wider in linear light).
 #[test]
 fn the_emitters_light_on_the_ground_does_not_shrink_with_the_ambient() {
     let today = NightLight::default();
@@ -279,16 +280,16 @@ fn the_emitters_light_on_the_ground_does_not_shrink_with_the_ambient() {
         let added = |n: NightLight| {
             let s = find(&shots, n);
             let (w, e) = (s.mean_linear(&s.west), s.mean_linear(&s.east));
-            let m = s.mean(&s.west);
-            let step = [0, 1, 2].map(|c| linear((m[c].round() as u8).saturating_add(1)) - linear(m[c].round() as u8));
-            ([0, 1, 2].map(|c| w[c] - e[c]), step)
+            let half = |m: [f64; 3]| [0, 1, 2].map(|c| 0.5 * (linear((m[c].round() as u8).saturating_add(1)) - linear(m[c].round() as u8)));
+            let (hw, he) = (half(s.mean(&s.west)), half(s.mean(&s.east)));
+            ([0, 1, 2].map(|c| w[c] - e[c]), [0, 1, 2].map(|c| hw[c] + he[c]))
         };
-        let (with_ambient, _) = added(NightLight { direct: 0.0, ..today });
-        let (without, step) = added(NightLight { direct: 0.0, ambient: 0.0, ..today });
+        let (with_ambient, round_with) = added(NightLight { direct: 0.0, ..today });
+        let (without, round_without) = added(NightLight { direct: 0.0, ambient: 0.0, ..today });
         assert!(with_ambient.iter().any(|&c| c > 0.01), "{what}: the glow adds nothing visible ({with_ambient:?}): the test is blind");
         for c in 0..3 {
             assert!(
-                without[c] >= with_ambient[c] - step[c],
+                without[c] >= with_ambient[c] - (round_with[c] + round_without[c]),
                 "{what}: channel {c}: the emitters add {} with no ambient, {} with today's",
                 without[c], with_ambient[c]
             );
