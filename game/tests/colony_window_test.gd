@@ -321,7 +321,7 @@ func test_building_at() -> void:
 	s.replies["building_at"] = fixture("reply_building_at_grill.json")
 	w.picked_building = 9
 	hud.pick_building_at(Vector3i(40, 9, 12))
-	check(s.queries.back() == ["building_at", [40, 9, 12]], "asks building_at with the cell (%s)" % str(s.queries.back()))
+	check(s.queries.back() == ["building_at", {"cell": [40, 9, 12]}], "asks building_at with the cell (%s)" % str(s.queries.back()))
 	await process_frame
 	check(w.visible and w.tab == "crafting" and w.picked_building == 7, "the grill's panel opens")
 	check(text(w.panel, "Title") == "Grill #7" and hud.crafting_row.button_pressed, "on the grill, the row selected")

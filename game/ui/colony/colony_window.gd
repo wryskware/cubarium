@@ -167,7 +167,7 @@ func ask_building_at(cell: Vector3i) -> void:
 	if hud == null or hud.session == null:
 		return
 	# A newer click wins: the older answer is never taken.
-	_building_ticket = hud.session.query_send("building_at", [cell.x, cell.y, cell.z])
+	_building_ticket = hud.session.query_send("building_at", {"cell": [cell.x, cell.y, cell.z]})
 	poll()
 
 
