@@ -6,13 +6,10 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   gate, shore fix. Wrysk 2026-12-03. Status: built on an unmerged branch, still rare in runs; not on main.
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion"; design/direction.md Ideas not decided.
 
-- Animal thirst: water from food plus drinking; grazers drink more as turf cures, so the dry season holds them
-  near water. Wrysk 2026-12-08. Status: planned, waiting for Wrysk's go; balanced in the rebalance below. Detail:
-  design/thirst-plan-2026-12-08.md; design/direction.md "Animals get thirst".
-
 ## Planned
 - Ecology rebalance from the food pyramid down, orchestrated by an agent thread, not by Wrysk picking dials.
-  Wrysk 2026-12-03; 2026-12-08: now, in one pass with the rimling, the skewgaze and thirst. Status: planning.
+  Wrysk 2026-12-03; 2026-12-08: now, in one pass with the rimling, the skewgaze and thirst (thirst shipped
+  3ae4354e8, unbalanced). Status: first probes running; plan design/thirst-plan-2026-12-08.md (package F).
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
