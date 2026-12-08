@@ -236,9 +236,11 @@ fn books_balance(fauna: &Fauna, flora: &Flora, when: &str) {
         let eggs_in = sum(&[b.eggs_founded, b.eggs_laid], k);
         let eggs = eggs_in - sum(&[b.eggs_hatched], k) - sum(&b.eggs_died, k);
         assert!(near(eggs_now[k], eggs, eggs_in), "{when}: the eggs' book {k}: {} against {eggs}", eggs_now[k]);
-        // Respired matter carries no heads and no mineral; excretion no heads.
+        // Respired matter carries no heads and no mineral; excretion no heads. Laying pays matter
+        // out of the pods but no adult heads: `adults_laid.heads` counts the eggs (RimlingBooks).
         let adults_in = sum(&[b.adults_founded, b.adults_emerged, b.adults_leaf], k);
-        let adults = adults_in - sum(&[b.adults_respired, b.adults_excreted, b.adults_laid], k) - sum(&b.adults_died, k) - sum(&b.adults_caught, k);
+        let laid = if k == 0 { 0.0 } else { sum(&[b.adults_laid], k) };
+        let adults = adults_in - sum(&[b.adults_respired, b.adults_excreted], k) - laid - sum(&b.adults_died, k) - sum(&b.adults_caught, k);
         assert!(near(pods_now[k], adults, adults_in), "{when}: the adults' book {k}: {} against {adults}", pods_now[k]);
     }
     let l = &v.ledger.larva;
@@ -308,9 +310,15 @@ fn dry_eggs_wait_and_wet_eggs_hatch_after_rain() {
     assert_eq!((fauna.view().eggs.eggs(), on(&fauna, host)), (40, 0.0), "a shower that does not wet the soil hatches nothing");
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * dry_world.config().voxel_volume();
+    // Free water cannot be added into a solid voxel (it is refused): wet the column as
+    // `world(true)` does, the water into the cell before it is soil again.
     for y in 1..=2 {
+        dry_world.apply(WorldCommand::SetMaterial { x: 10, y, z: 10, material: Material::Air });
         dry_world.apply(WorldCommand::AddWater { x: 10, y, z: 10, volume_m3: m.field_capacity(Material::Soil) * cap });
+        dry_world.apply(WorldCommand::SetMaterial { x: 10, y, z: 10, material: Material::Soil });
     }
+    let wetted = crate::body::ground_moisture(&dry_world.view(), 10, 2, 10);
+    assert!(wetted >= 0.5 * moist, "fixture: the egg cell's soil is wetted ({wetted} against {})", 0.5 * moist);
     eggs_step(&mut fauna, &dry_world, &mut flora);
     assert_eq!(fauna.view().eggs.eggs(), 40, "wetted later, they wait for the next rain");
     shower(&mut fauna);
