@@ -77,11 +77,10 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Breeding and the dry season
 
-- **Breeding follows the dry season** (a leaning): a litter is conceived after a dry season ends, and a pack has
-  one litter a year at most. It is not after every dry season: a dry-season cycle is shorter than the year.
-- A second litter in one pack, from a helper pair, needs real abundance ("Dens and litters" above). That rule is
-  newer than the once-a-year limit, and whether the limit is per pack or per breeding pair is not settled
-  (asked of Wrysk, 2026-12-08).
+- **Breeding follows the dry season** (a leaning): a litter is conceived after a dry season ends, and each breeding
+  pair has one litter a year at most (Wrysk, 2026-12-08: the limit is per pair, not per pack). It is not after
+  every dry season: a dry-season cycle is shorter than the year.
+- A second pair in one pack breeds only in real abundance ("Dens and litters" above).
 
 ## Hunting and feeding
 
