@@ -324,7 +324,7 @@ impl<'a> VoxelView<'a> {
     /// The Core's dry-season clock state at this view's tick
     /// ([`crate::weather::Climate::dry_season_clock`]).
     pub fn dry_season_clock(&self) -> crate::weather::DrySeasonClock {
-        self.config.climate.dry_season_clock(&self.config.day, self.tick)
+        self.config.climate.dry_season_clock(&self.config.day, self.config.seed, self.tick)
     }
 
     /// **DOOR-ROUTE: this view as a lineage that passes doors reads it** (the colonist's):
@@ -2435,7 +2435,8 @@ impl World {
     }
 
     /// Whether [`World::set_loaded_knob`] admits the world knob `name` (`world.<field>...`):
-    /// the fields read by the running water solver. A knob with retired defaults
+    /// the fields read by the running water solver, and climate knobs read afresh at each use
+    /// (`climate.dry_season_rain`). A knob with retired defaults
     /// ([`crate::registry::Row::retired`]) must be one of these, so that a save loading at
     /// its new default is a change a loaded world can take (the load builds the solver's
     /// sleep cache afresh, as [`World::set_loaded_knob`] resets it).
@@ -2448,6 +2449,11 @@ impl World {
                 | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
                 | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
                 | "reentry_floor_head_m" | "lake_drain_m2_per_s")
+        ) || matches!(
+            name,
+            // WEATHER-TIMING: the dry season's rain multiplier, read afresh at every rain
+            // draw (no state built from it), so a save holding the old default 1 follows 0.3.
+            "world.climate.dry_season_rain"
         )
     }
 

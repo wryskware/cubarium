@@ -104,7 +104,7 @@ fn run(threads: usize, fanless: bool) -> (Vec<Tick>, Vec<u64>, crate::FaunaLedge
         });
     }
     FANLESS_OFF.with(|c| c.set(false));
-    (ticks, casts, *fauna.ledger, (a, b))
+    (ticks, casts, **fauna.ledger, (a, b))
 }
 
 fn mode(t: &Tick, id: u64) -> MobilityMode {

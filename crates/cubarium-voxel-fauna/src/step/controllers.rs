@@ -823,6 +823,16 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
             src = crate::Steer::Nest;
         }
     }
+    // RS-SEAMS: the skewgaze's own steering over its heuristic (its hunting, territory and
+    // nest: [`crate::skewgaze::steer_own`], the next package's); a looming threat's flight wins.
+    if driven && !fled && founder == crate::Founder::Skewgaze {
+        if let Some((go, up, why)) = crate::skewgaze::steer_own(fauna, view, &fv, if sky.clock_on { sky.daylight } else { 1.0 }) {
+            actions = go;
+            lift = up;
+            lure = 0.0;
+            src = why;
+        }
+    }
     // The stay-on-food readout: a heuristic body holding still to feed.
     if driven && prey && actions.feed > 0.5 && actions.forward <= fauna.config.teachers.forage_stay_forward {
         fauna.claim(move |f| f.ledger_mut().feed_still_ticks_by_founder[founder.index()] += 1);

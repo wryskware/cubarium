@@ -19,6 +19,14 @@ fn calm() -> Climate {
         m.g_cool = 0.0;
         m.g_front = 0.0;
     }
+    // These tests pin the machinery as it ran before WEATHER-TIMING: the once-a-minute draw,
+    // no day-scale trend, the dry season on its schedule with a step at each edge.
+    // WEATHER-TIMING's own tests cover those knobs.
+    c.rain_draw_s = 60.0;
+    c.wet_trend_sd = 0.0;
+    c.dry_season_jitter_days = 0.0;
+    c.dry_season_lead_days = 0.0;
+    c.dry_season_lag_days = 0.0;
     c
 }
 
@@ -76,10 +84,10 @@ fn the_season_opens_and_shuts_on_the_exact_ticks_of_its_knobs() {
         for k in [0.0, 1.0, 7.0] {
             let open = exact_tick(&clock, phase + k * every);
             let shut = exact_tick(&clock, phase + k * every + len);
-            assert!(!c.in_dry_season(&clock, open - 1), "{clock:?} period {k}: the tick before the season");
-            assert!(c.in_dry_season(&clock, open), "{clock:?} period {k}: its first tick");
-            assert!(c.in_dry_season(&clock, shut - 1), "{clock:?} period {k}: its last tick");
-            assert!(!c.in_dry_season(&clock, shut), "{clock:?} period {k}: the tick after");
+            assert!(!c.in_dry_season(&clock, 0, open - 1), "{clock:?} period {k}: the tick before the season");
+            assert!(c.in_dry_season(&clock, 0, open), "{clock:?} period {k}: its first tick");
+            assert!(c.in_dry_season(&clock, 0, shut - 1), "{clock:?} period {k}: its last tick");
+            assert!(!c.in_dry_season(&clock, 0, shut), "{clock:?} period {k}: the tick after");
         }
     }
 }
@@ -95,7 +103,7 @@ fn the_season_counts_world_days_from_tick_zero_whatever_the_start_hour() {
     let step = (span / 997).max(1);
     let mut t = 0;
     while t < span {
-        assert_eq!(c.in_dry_season(&a, t), c.in_dry_season(&b, t), "tick {t}");
+        assert_eq!(c.in_dry_season(&a, 0, t), c.in_dry_season(&b, 0, t), "tick {t}");
         t += step;
     }
 }

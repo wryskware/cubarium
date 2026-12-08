@@ -2174,6 +2174,23 @@ impl FineRig {
         }
     }
 
+    /// The skewgaze's jay-size rig, with an authored-rate wingbeat and a held folded pose.
+    /// The root mesh is the flying sculpt. Its `perched/` bind reproduces the
+    /// separate folded sculpt on the same bones. The drawing package assigns the lineage.
+    pub fn skewgaze() -> FineRig {
+        FineRig {
+            dir: "assets/fine-rigs/skewgaze".into(),
+            per_world: 64,
+            levels: 7,
+            walk_clip: "hover".into(),
+            eat_clip: "feed".into(),
+            rest_clip: "idle".into(),
+            walk_rate_min: 1.0,
+            walk_rate_max: 1.0,
+            ..FineRig::default()
+        }
+    }
+
     /// The Veilhound's entry (VEILHOUND-FINE, from `art/gen/tools/veilhound_rig.py`: Wrysk
     /// 2026-12-06, "detail 125 mm / 16"): 7.8125 mm voxels, five levels down to the world
     /// voxel; the `old` rig (the same skeleton with mane and beard) for old bodies.

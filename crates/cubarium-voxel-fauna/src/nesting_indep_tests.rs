@@ -536,7 +536,7 @@ fn floater_scene(extra: bool, float_col: i64) -> (World, Flora, Fauna, u64, u64,
         fauna.body_mut(id).eating = true;
     }
     let centre = 0.5 * (crown_x(8) + crown_x(14));
-    fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: centre, z_m: crown_x(i64::from(ROW)), r_m: 1.5, low_s: 0.0, male: Some(male) });
+    fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: centre, z_m: crown_x(i64::from(ROW)), r_m: 1.5, low_s: 0.0, male: Some(male), nest_at: None });
     fauna.body_mut(male).nesting.seat = Some(holder);
     (world, flora, fauna, floater, holder, male)
 }

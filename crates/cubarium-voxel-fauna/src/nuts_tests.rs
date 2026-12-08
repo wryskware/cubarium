@@ -245,7 +245,7 @@ fn a_nut_bite_moves_the_mineral_share_and_its_energy_from_the_stand_into_the_eat
     assert_eq!(perched_on(&f, id), Some(site), "fixture: perched on the crown");
     let sc = flora.config().species(Plant::Vaulttree).clone();
     let s0 = *flora.view().stand_at(site).expect("the stand");
-    let l0 = f.ledger;
+    let l0 = **f.ledger;
     first_bite(&mut f, &w, &mut flora, 400);
     let s1 = *flora.view().stand_at(site).expect("the stand");
     let took = s0.fruit - s1.fruit;
@@ -447,7 +447,7 @@ fn the_checks_order_drops_remembered_empty_trees_until_the_memory_lapses_and_put
     let (h7, h9) = (crate::larva::LarvaHost::Stand(7), crate::larva::LarvaHost::Stand(9));
     let cands = [(4.0, h7, ()), (4.0, h9, ())];
     let recall_of = |seen: Vec<Checked>| move |host: crate::larva::LarvaHost| seen.iter().find(|c| c.host == host && now.saturating_sub(c.tick) < memory).copied();
-    let ids = |v: Vec<(f64, crate::larva::LarvaHost, ())>| v.into_iter().map(|c| match c.1 { crate::larva::LarvaHost::Stand(n) => n, crate::larva::LarvaHost::Vine(_) => unreachable!("stands only") }).collect::<Vec<_>>();
+    let ids = |v: Vec<(f64, crate::larva::LarvaHost, ())>| v.into_iter().map(|c| match c.1 { crate::larva::LarvaHost::Stand(n) => n, crate::larva::LarvaHost::Vine(_) | crate::larva::LarvaHost::Field { .. } => unreachable!("stands only") }).collect::<Vec<_>>();
     // Empty within the memory: dropped; lapsed: back, as unchecked.
     assert_eq!(ids(order(&cands, None, recall_of(vec![Checked { host: h7, tick: now - 10, held_food: false }]))), vec![9]);
     assert_eq!(ids(order(&cands, None, recall_of(vec![Checked { host: h7, tick: now - memory, held_food: false }]))), vec![7, 9]);

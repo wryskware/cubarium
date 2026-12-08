@@ -139,7 +139,7 @@ fn after_failed_cyan_visits_a_bellwing_chooses_a_nir_flower_over_a_brighter_glow
     let world = clock_off(41);
     let flora = Flora::new(FloraConfig::default());
     let c = config(0.3, 1e9);
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
     let (flower, glowcap) = scene(&mut fauna, &world, &flora, bw);
     assert!(glowcap.contrast(&c.light, 1.0) > flower.contrast(&c.light, 1.0), "fixture: the glowcap is the brighter");
@@ -172,7 +172,7 @@ fn a_sip_raises_the_expectation_of_its_class() {
     let world = clock_off(43);
     let flora = Flora::new(FloraConfig::default());
     let c = config(0.3, 1e9);
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
     scene(&mut fauna, &world, &flora, bw);
     let i = index(&fauna, bw);
@@ -194,7 +194,7 @@ fn the_preference_relaxes_back_toward_innate_over_the_forgetting_time() {
     let flora = Flora::new(FloraConfig::default());
     let forget_s = 60.0;
     let c = config(0.3, forget_s);
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
     let (flower, glowcap) = scene(&mut fauna, &world, &flora, bw);
     let n = failures_to_flip(&c, &flower, &glowcap);
@@ -241,7 +241,7 @@ fn a_naive_bellwing_approaches_a_still_lit_lure() {
         a.speed_m_s = 0.0;
     };
     // Naive.
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
     fauna.beacons.fixed(&world.view(), &flora.view(), Vec::new());
     lure_scene(&mut fauna);
@@ -250,7 +250,7 @@ fn a_naive_bellwing_approaches_a_still_lit_lure() {
     assert!(l.beacon && l.beacon_kind == BeaconKind::Lure.index() as u8, "the lure is its beacon: {l:?}");
     assert!(act.turn > 0.0, "toward it, on its right: {act:?}");
     // Experienced: cyan failures at a glowcap elsewhere until the class is under expect_min.
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
     let y = eye_y(&fauna, bw);
     let glowcap = beacon(BeaconKind::Glowcap, MID_X + 6.0, y, 0.0);
@@ -282,7 +282,7 @@ fn with_learning_off_s3s_behaviour_returns() {
     let world = clock_off(59);
     let flora = Flora::new(FloraConfig::default());
     let on = config(0.3, 1e9);
-    let mut off = on;
+    let mut off = on.clone();
     off.light.learn = false;
     let run = |c: FaunaConfig, failures: bool| {
         let mut fauna = Fauna::new(c);
@@ -300,9 +300,9 @@ fn with_learning_off_s3s_behaviour_returns() {
     };
     let (off_after, kind) = run(off, true);
     assert_eq!(kind, BeaconKind::Glowcap.index() as u8, "learning off: still the brighter glowcap");
-    let (naive_on, _) = run(on, false);
+    let (naive_on, _) = run(on.clone(), false);
     assert_eq!(off_after, naive_on, "the same steer as a naive bellwing");
-    let (learned_on, kind) = run(on, true);
+    let (learned_on, kind) = run(on.clone(), true);
     assert_eq!(kind, BeaconKind::Flower.index() as u8, "control: learning on, the same failures turn it to the flower");
     assert_ne!(learned_on, off_after);
 }
@@ -319,7 +319,7 @@ fn a_beacon_it_cannot_reach_is_given_up() {
     let c = config(0.3, 1e9);
     let stall = cubarium_voxel::ticks_at_least_one(c.light.visit_s);
     let arm = |still_ticks: u64| {
-        let mut fauna = Fauna::new(c);
+        let mut fauna = Fauna::new(c.clone());
         let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
         let y = eye_y(&fauna, bw);
         fauna.beacons.fixed(&world.view(), &flora.view(), vec![beacon(BeaconKind::Flower, MID_X + SIDE_M, y, 1.0)]);
@@ -352,7 +352,7 @@ fn a_moving_body_looms_only_while_it_closes_in() {
     assert!(tau > 0.0, "fixture: the closing rule is on");
     let d = 0.5 * loom_m;
     let arm = |heading: f64, speed: f64| {
-        let mut fauna = Fauna::new(c);
+        let mut fauna = Fauna::new(c.clone());
         let bw = bellwing(&mut fauna, &world, MID_X, LANE_Z, NORTH);
         fauna.beacons.fixed(&world.view(), &flora.view(), Vec::new());
         let g = introduce(&mut fauna, &world, Founder::Browser, StartingStores::FULL);

@@ -92,7 +92,7 @@ pub(super) fn desiccation(fauna: &mut crate::Fauna, view: &VoxelView<'_>, sky: &
 }
 
 /// The drying clock's weather for this tick: whether it is day and whether rain falls; a
-/// rain marks [`FaunaCore::last_rain_tick`]. WAKE-SUN: the day is twice, the life sun's for
+/// rain marks [`FaunaCore::last_rain_tick`] and a rain's start counts a rain episode. WAKE-SUN: the day is twice, the life sun's for
 /// how fast a body dries (an amount, evaporation) and the drawn sun's for when it turns back
 /// to the water (behaviour).
 pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (DryDay, bool) {
@@ -102,6 +102,9 @@ pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &
     if raining {
         fauna.last_rain_tick = Some(fauna.tick);
     }
+    // RS-SEAMS: the rimling's eggs count each rain that begins, so a shower between two of
+    // their steps is never missed ([`crate::rimling_eggs::EggBank::note_rain`]).
+    fauna.eggs.note_rain(raining);
     (day, raining)
 }
 
@@ -228,10 +231,13 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
     let (day, raining) = drying_weather(fauna, view, sky);
     let threads = fauna.pool_threads.max(1);
     let config: &crate::FaunaConfig = &fauna.config;
+    let day_s = crate::thirst::day_s(view);
     let fates = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, Fate>| {
         if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
             out.push(Fate::Dried(night, ashore));
         }
+        // CISTERN-2: a colonist's thirst, its own record only (`crate::thirst`).
+        crate::thirst::tick(config, day_s, a);
         if let Some(cause) = death_check(config, view, a) {
             out.push(Fate::Dies(cause));
         }
@@ -301,7 +307,8 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
         Some(Departure::Starved)
     } else if drowning {
         Some(Departure::Drowned)
-    } else if desiccated(config, a) {
+    } else if desiccated(config, a) || crate::thirst::lethal(config, a) {
+        // CISTERN-2: a colonist dead of thirst is desiccated too: it died for want of water.
         Some(Departure::Desiccation)
     } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
         Some(Departure::Aged)

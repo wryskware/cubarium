@@ -111,14 +111,14 @@ fn only_the_colonists_mouth_refuses_ground_carrion_and_old_configs_read_as_befor
     }
     let old = config_without_the_switch();
     for &f in &eaters {
-        let (bites, lost) = feeding_on_carrion(shipped, f);
+        let (bites, lost) = feeding_on_carrion(shipped.clone(), f);
         if f == Founder::Colonist {
             assert_eq!(bites, 0, "the shipped colonist's mouth bites no ground carrion");
             assert_eq!(lost, 0.0, "the carcass pools under the colonist are untouched");
         } else {
             assert!(bites > 0 && lost > 0.0, "a {f:?} still eats ground carrion (bites {bites}, lost {lost})");
         }
-        let (bites, lost) = feeding_on_carrion(old, f);
+        let (bites, lost) = feeding_on_carrion(old.clone(), f);
         assert!(bites > 0 && lost > 0.0, "a config without the switch: a {f:?} eats ground carrion as before (bites {bites}, lost {lost})");
     }
 }

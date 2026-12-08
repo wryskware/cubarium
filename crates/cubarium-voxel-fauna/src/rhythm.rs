@@ -354,7 +354,8 @@ pub fn rhythm_of(founder: Founder) -> Rhythm {
             ..r
         },
         // COLONY C1: the colony keeps no leaning (it is never in the circadian stage).
-        Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => r,
+        // RS-SEAMS: the rimling has no body; the skewgaze is diurnal by its activity, no leaning.
+        Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony | Founder::Rimling | Founder::Skewgaze => r,
     }
 }
 
@@ -378,7 +379,7 @@ pub fn cadence_of(founder: Founder) -> Cadence {
         Founder::Chorister => paced(12.0, 1.0, 3.0),
         // COLONY C5: no pace; the colony samples its controller in its own phase, on its
         // manifest's period (the larva field's clock, `colony::step`).
-        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony => Cadence::default(),
+        Founder::Bellwing | Founder::Lanternjaw | Founder::RippleSnail | Founder::Colony | Founder::Rimling | Founder::Skewgaze => Cadence::default(),
     }
 }
 

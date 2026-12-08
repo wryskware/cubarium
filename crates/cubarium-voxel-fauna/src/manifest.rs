@@ -187,10 +187,22 @@ pub enum Founder {
     /// 37-input v2 prefix (a cone that counts fruit) on its own ground-walking body. Placed only by
     /// a god tool (`founding_count` 0); the colony layer's components attach to it.
     Colonist,
+    /// **The rimling** (RS-SEAMS, `design/rimling-bird-bellwing-2026-12-03.md`; plan
+    /// `/build/scratch/RIMLING-PLAN/plan.md`): a tiny leaf-eating insect pest, about 1 g live,
+    /// 0.3 g dry. A **counted lineage** ([`crate::Founding::Pods`]): it never has an animal
+    /// body. Its eggs are counts per soil cell ([`crate::rimling_eggs::EggBank`]), its young
+    /// counts on their host plants (the larva field), its flying adults pods
+    /// ([`crate::pods::PodField`]). The manifest exists so per-founder tables stay complete;
+    /// no controller ever reads it. `founding_count` 0.
+    Rimling,
+    /// **The skewgaze** (RS-SEAMS, working name): a jay-size territorial bird, 80 g live,
+    /// 24 g dry, that hunts flying rimlings by day ([`crate::skewgaze`]). Ordinary animal
+    /// bodies; the bellwing's flyer layout on its own body. `founding_count` 0.
+    Skewgaze,
 }
 
 impl Founder {
-    pub const ALL: [Founder; 11] = [
+    pub const ALL: [Founder; 13] = [
         Founder::Blind,
         Founder::Browser,
         Founder::Lanternjaw,
@@ -202,6 +214,8 @@ impl Founder {
         Founder::Chorister,
         Founder::Colony,
         Founder::Colonist,
+        Founder::Rimling,
+        Founder::Skewgaze,
     ];
     pub const COUNT: usize = Founder::ALL.len();
 
@@ -220,6 +234,8 @@ impl Founder {
             Founder::Chorister => 8,
             Founder::Colony => 9,
             Founder::Colonist => 10,
+            Founder::Rimling => 11,
+            Founder::Skewgaze => 12,
         }
     }
 
@@ -237,6 +253,8 @@ impl Founder {
             Founder::Chorister => "chorister",
             Founder::Colony => "colony",
             Founder::Colonist => "colonist",
+            Founder::Rimling => "rimling",
+            Founder::Skewgaze => "skewgaze",
         }
     }
 
@@ -254,6 +272,8 @@ impl Founder {
             Founder::Chorister => "pack_hunter",
             Founder::Colony => "tree_guard",
             Founder::Colonist => "settler",
+            Founder::Rimling => "pest",
+            Founder::Skewgaze => "bird_hunter",
         }
     }
 
@@ -274,6 +294,8 @@ impl Founder {
             Founder::Chorister => Manifest::chorister(),
             Founder::Colony => Manifest::colony(),
             Founder::Colonist => Manifest::colonist(),
+            Founder::Rimling => Manifest::rimling(),
+            Founder::Skewgaze => Manifest::skewgaze(),
         }))[self.index()]
     }
 }
@@ -1719,6 +1741,55 @@ impl Manifest {
         }
     }
 
+    /// **The rimling's manifest** (RS-SEAMS): the bellwing's flyer layout on the rimling's body.
+    /// A counted lineage has no body, so no controller reads it; it keeps the per-founder
+    /// tables complete.
+    pub fn rimling() -> Manifest {
+        Manifest::flyer_like(Founder::Rimling)
+    }
+
+    /// **The skewgaze's manifest** (RS-SEAMS): the bellwing's flyer layout, actions and taste
+    /// on the skewgaze's own body and `Self` references, so a flyer heuristic reading the
+    /// bellwing's slots by name reads the same slots here.
+    pub fn skewgaze() -> Manifest {
+        Manifest::flyer_like(Founder::Skewgaze)
+    }
+
+    /// The bellwing's flyer layout on `founder`'s own anchors and references.
+    fn flyer_like(founder: Founder) -> Manifest {
+        let a = anchors(founder);
+        let r = SelfReferences::of(founder);
+        Manifest {
+            founder,
+            body_length_m: a.length,
+            body_width_m: a.width,
+            body_height_m: a.height,
+            eye_height_fraction: a.eye,
+            mouth_ceiling_fraction: a.mouth_ceiling,
+            mouth_floor_fraction: a.mouth_floor,
+            contact_height_fraction: a.contact,
+            step_up_m: a.step_up,
+            step_down_m: a.step_down,
+            climbs_walls: a.walls,
+            wade_height_fraction: a.wade,
+            drown_height_fraction: a.drown,
+            drown_after_s: a.drown_after,
+            body_reference: r.body,
+            adult_energy_reference: r.energy,
+            adult_reserve_reference: r.reserve,
+            structural_reference: r.body,
+            cruise_m_per_s: a.cruise,
+            yaw_cap_rad_per_s: a.yaw,
+            forward_reference_m: a.cruise * FLYER_CONTROLLER_PERIOD_S,
+            mouth_reach_body_lengths: a.reach,
+            mass_scale: a.mass,
+            slot_range_m: a.slot_range,
+            taste_reference: a.taste_ref,
+            // The bellwing's menu and slots, so its v3 blocks sit where the bellwing's do.
+            ..Manifest::bellwing()
+        }
+    }
+
     /// The seedporter (F3): the browser's 37-input v2 prefix, its v3 blocks and sprint
     /// action, its own anchors and `Self` references, and a cone that counts the fruit stock in view
     /// (lanternberry stands and latticevine faces in fruit) where the browser's counts
@@ -2188,7 +2259,7 @@ mod tests {
             Founder::Blind => &BLIND_MODULES_V2,
             Founder::Capgnawer => &CAPGNAWER_MODULES_V2,
             Founder::RippleSnail => &RIPPLE_SNAIL_MODULES_V2,
-            Founder::Bellwing => &BELLWING_MODULES_V2,
+            Founder::Bellwing | Founder::Rimling | Founder::Skewgaze => &BELLWING_MODULES_V2,
             _ => &BROWSER_MODULES_V2,
         }
     }

@@ -67,7 +67,9 @@ pub fn lineage_horizon(founder: Founder) -> u64 {
         | Founder::Chorister
         // COLONY C5: the colony's hours-long windows (colony plan §5's training note).
         | Founder::Colony
-        | Founder::Colonist => {
+        | Founder::Colonist
+        | Founder::Rimling
+        | Founder::Skewgaze => {
             LANDSCAPE_HORIZON_TICKS
         }
     }

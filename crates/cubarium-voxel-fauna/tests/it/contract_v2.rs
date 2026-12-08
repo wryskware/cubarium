@@ -274,7 +274,8 @@ fn a_contact_probe_past_the_z_edge_reads_solid() {
 #[test]
 fn birth_readiness_is_zero_during_the_refractory_and_while_surplus_is_held() {
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body to give birth.
+    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
         let world = flat(8, 4);
         let mut flora = Flora::new(FloraConfig::default());
         let mut fauna = empty_fauna();
@@ -302,7 +303,7 @@ fn birth_readiness_is_zero_during_the_refractory_and_while_surplus_is_held() {
                 energy: 0.1,
             },
         ));
-        let config = *fauna.config();
+        let config = fauna.config().clone();
         let adult = fauna.view().animals[0];
         let rule = config.founder(founder).core.reproduction;
         let hold = rule.hold_ticks();

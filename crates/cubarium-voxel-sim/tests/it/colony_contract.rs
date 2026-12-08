@@ -911,7 +911,7 @@ fn the_audit_closes_on_a_feed_and_a_dig_and_names_an_injected_mismatch() {
 #[test]
 fn needs_read_hunger_from_the_stores_and_fear_from_flight() {
     let (sim, ids) = colony_sim(32, &[(6, 6)], SettlementConfig::default(), ScheduleMode::Static);
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     let full = sim.fauna().view().animal(ids[0]).copied().unwrap();
     let mut lean = full;
     lean.reserve *= 0.25;

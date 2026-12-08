@@ -159,6 +159,7 @@ fn targets(goal: LarvaGoal, host: LarvaHost) {
     match goal {
         LarvaGoal::Here(at) => assert_eq!(at.key, host, "wrong laying host"),
         LarvaGoal::Fly(p) => match host {
+            LarvaHost::Field { .. } => unreachable!("no field hosts here"),
             LarvaHost::Stand(_) => {
                 assert_eq!(p.x, (f64::from(TREE.x) + 0.5) * V, "flight must target crown x");
                 assert_eq!(p.z, (f64::from(TREE.z) + 0.5) * V, "flight must target crown z");

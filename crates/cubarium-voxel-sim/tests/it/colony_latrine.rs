@@ -68,6 +68,9 @@ fn sim_with(s: &Setup) -> Sim {
     k.latrine.use_s = USE_S;
     k.latrine.away_m = s.away_m;
     k.latrine.users = 1;
+    // CISTERN-2: thirst runs on the day clock, and some cases here shrink the day to under a
+    // second; the latrine is this fixture's subject, so its colonists never thirst.
+    k.thirst.on = false;
     let mut config = FaunaConfig { settlement: k, ..FaunaConfig::default() };
     config.life.gut_void_s = GUT_VOID_S;
     let b = &mut config.founders[Founder::Colonist.index()].bowel;
@@ -394,7 +397,7 @@ fn daily_due_backs_up_from_the_deadline() {
     let mut a = body(&sim, me);
     a.bowel.mineral = 0.01;
     a.bowel_since = 1000;
-    let mut config = *sim.fauna().config();
+    let mut config = sim.fauna().config().clone();
     config.settlement.latrine.urgent_after_s = 2.0; // game seconds
     config.settlement.latrine.hold_s = 3.0; // game seconds
     let day_s = 10.0; // game seconds

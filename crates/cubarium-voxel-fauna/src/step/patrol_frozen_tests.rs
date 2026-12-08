@@ -162,11 +162,11 @@ fn the_frozen_patrol_answers_and_writes_as_the_live_one_in_every_branch() {
         for case in CASES {
             let what = format!("{case:?}, reachable_only {reachable_only}");
             let (world, flora, fauna, lj) = scene(case, reachable_only);
-            let before = fauna.ledger;
+            let before = **fauna.ledger;
             let (go, after) = frozen_equals_live(&world, &flora, fauna, lj, &what);
             let (act, _) = go.unwrap_or_else(|| panic!("{what}: the patrol answers"));
             let m = animal(&after, lj).hunt;
-            let l = after.ledger;
+            let l = **after.ledger;
             match case {
                 Case::Fed => assert_eq!((act, m.mode), (Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, HuntMode::Idle), "{what}: fed, it stands"),
                 Case::CarcassAtMouth => {

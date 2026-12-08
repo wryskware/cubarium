@@ -141,9 +141,10 @@ range = [0.25, 8.0]
 "#,
     );
     let names = each.names();
-    // Every lineage the shipped table founds (a lineage at count 0 has no gene).
-    let founded = Params::defaults().fauna.founder_counts();
-    for f in Founder::ALL.into_iter().filter(|f| founded[f.index()] > 0) {
+    // Every lineage the shipped table searches ([`Params::searched`]: founded, and neither
+    // counted nor the skewgaze; a lineage at count 0 has no gene).
+    let defaults = Params::defaults();
+    for f in Founder::ALL.into_iter().filter(|&f| defaults.searched(f)) {
         assert!(
             names.contains(&format!("lifespan@{}", f.name())),
             "{names:?}"
@@ -384,7 +385,8 @@ fn a_genome_file_round_trips() {
 
 /// Roster R0: **a lineage a world founds none of has no gene.** With the lanternjaw's
 /// `founding_count` at 0, a `tie = "each"` over `fauna.founders.*` splits over the other
-/// two lineages only; the shipped table (every lineage founded) still splits over all.
+/// two lineages only; the shipped table still splits over every searched lineage
+/// ([`Params::searched`]: founded, and neither counted nor the skewgaze, RS-ARRIVAL).
 #[test]
 fn a_lineage_at_founding_count_zero_has_no_gene() {
     let text = r#"
@@ -396,8 +398,12 @@ range = [0.5, 2.0]
 "#;
     let file = || cubarium_voxel::genome::SearchFile::parse(text).expect("a search file");
     let shipped = Params::defaults().expand_genome(file()).expect("expands");
-    let founded = Params::defaults().fauna.founder_counts().iter().filter(|&&n| n > 0).count();
+    let founded = Founder::ALL.into_iter().filter(|&f| Params::defaults().searched(f)).count();
     assert_eq!(shipped.names().len(), founded, "{:?}", shipped.names());
+    for f in [Founder::Rimling, Founder::Skewgaze] {
+        assert!(Params::defaults().fauna.founder(f).founding_count > 0, "{f:?} is founded by default");
+        assert!(!shipped.names().contains(&format!("upkeep@{}", f.name())), "{f:?} has a gene: {:?}", shipped.names());
+    }
     let mut p = Params::defaults();
     p.fauna.founders[Founder::Lanternjaw.index()].founding_count = 0;
     let names = p.expand_genome(file()).expect("expands").names();

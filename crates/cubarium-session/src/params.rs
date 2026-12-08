@@ -239,7 +239,7 @@ impl SimParams {
             }
             EcologyParams::Resolved { flora, fauna } => {
                 p.flora = (**flora).clone();
-                p.fauna = **fauna;
+                p.fauna = (**fauna).clone();
                 eprintln!("--params {}: a resolved parameter file", file.display());
             }
         }

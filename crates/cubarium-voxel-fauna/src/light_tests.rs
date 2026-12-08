@@ -92,7 +92,7 @@ fn a_bellwing_approaches_a_still_lit_lure_only() {
         let bw = bellwing(&mut fauna, &world, 2.0, LANE_Z, 0.3, NORTH);
         lanternjaw(&mut fauna, &world, 5.0, LANE_Z, WEST, lure, moving);
         let got = steer(&mut fauna, &world, &flora, bw, 0.0);
-        (got, light_of(&fauna, bw), fauna.ledger)
+        (got, light_of(&fauna, bw), **fauna.ledger)
     };
     let (still, l, ledger) = arm(1.0, false);
     assert!(l.beacon && l.beacon_kind == BeaconKind::Lure.index() as u8, "the still lit lure is its beacon: {l:?}");
@@ -141,7 +141,7 @@ fn smell_leads_and_brightness_steers() {
         let mut fauna = Fauna::new(c);
         let bw = bellwing(&mut fauna, &world, x, (f64::from(fz) + 0.5) * VOXEL_M, 0.5, NORTH);
         let got = steer(&mut fauna, &world, &flora, bw, daylight);
-        (got, light_of(&fauna, bw), fauna.ledger)
+        (got, light_of(&fauna, bw), **fauna.ledger)
     };
     // Farther than its light reaches (the short way round is +x).
     let far = flower_x - light_m - 0.5;
@@ -308,7 +308,7 @@ fn a_bellwing_hovering_in_reach_is_takeable_and_one_above_reach_is_not() {
     let world = clock_off(13);
     let mut fauna = Fauna::new(config());
     let lj = lanternjaw(&mut fauna, &world, 5.0, LANE_Z, WEST, 0.0, false);
-    let c = *fauna.config;
+    let c = (*fauna.config).clone();
     let h = c.founder(LJ).hunter.expect("a hunter");
     let band = h.jaw_band_height_fraction * crate::body_of(&c, &animal(&fauna, lj)).expect("a body").height_m;
     let bw = bellwing(&mut fauna, &world, 4.2, LANE_Z, 0.25 * band, WEST);
@@ -337,7 +337,7 @@ fn live_off_restores_s1() {
     c.founders[CAP.index()].senses.live = false;
     c.founders[LJ.index()].active = Activity::Always;
     // The steers stand back.
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let bw = bellwing(&mut fauna, &world, 2.0, LANE_Z, 0.3, NORTH);
     lanternjaw(&mut fauna, &world, 5.0, LANE_Z, WEST, 1.0, false);
     assert!(steer(&mut fauna, &world, &flora0, bw, 0.0).is_none(), "the bellwing's steer stands back");
@@ -365,12 +365,12 @@ fn live_off_restores_s1() {
         }
         (out, fauna.ledger.beacon_samples[BW.index()] + fauna.ledger.repel_samples[BW.index()] + fauna.ledger.loom_samples[BW.index()])
     };
-    let (lit, n) = held(c, 1.0);
-    let (dark, _) = held(c, 0.0);
+    let (lit, n) = held(c.clone(), 1.0);
+    let (dark, _) = held(c.clone(), 0.0);
     assert_eq!(n, 0, "no light steering while not live");
     let mut on = c;
     on.founders[BW.index()].senses.live = true;
-    let (lit_on, n_on) = held(on, 1.0);
+    let (lit_on, n_on) = held(on.clone(), 1.0);
     let (dark_on, _) = held(on, 0.0);
     assert!(n_on > 0 && lit_on != dark_on, "control: live, the lit lure steers it ({n_on} samples)");
     assert_eq!(lit, dark, "the lit lure changes nothing");

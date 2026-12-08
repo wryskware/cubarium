@@ -41,6 +41,8 @@ fn seasonal(year_phase: f64, phase: f64) -> World {
             eccentricity: 0.0,
             precession: 0.0,
             life_effect: 0.0,
+            distance_light_effect: 0.0,
+            distance_heat_effect: 0.0,
         },
         ..VoxelConfig::default()
     });
@@ -78,7 +80,7 @@ fn jobs_at(year_phase: f64, phase: f64, ticks: usize) -> (Vec<(JobKind, Option<D
     let world = seasonal(year_phase, phase);
     let flora = Flora::new(FloraConfig::default());
     let c = config();
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let spec = BodySpec { fullness: Some(1.0), ..BodySpec::default() };
     let id = match fauna.place_body(&world, &flora, Founder::Browser, Spot::Face(Site { x: 6, y: TOP, z: 6 }), spec) {
         Ok(Placed::Body { id, .. }) => id,

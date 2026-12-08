@@ -96,7 +96,7 @@ fn flora(world: &World) -> (Flora, u64, u64) {
 fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site) {
     let sc = fauna.config().founder(Founder::Bellwing).core;
     let (count, organic) = (400.0, 400.0 * 2e-4);
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(Founder::Bellwing, host, site, None, c);
 }
 
@@ -255,6 +255,8 @@ pub(super) fn main_fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, vie
                 continue;
             };
             match *host {
+                // RS-RIMLING: no field hosts in these worlds.
+                crate::larva::LarvaHost::Field { .. } => continue,
                 crate::larva::LarvaHost::Stand(id) => {
                     let Some(stand) = fv.stand_in(h.site, cubarium_voxel_flora::FaceLayer::Plant).filter(|s| s.id == id) else { continue };
                     if !climbable(fv, stand, &glider) {

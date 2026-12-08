@@ -76,7 +76,7 @@ fn knobs(load: f64) -> SettlementConfig {
 /// full (sated: its eating latch stays off); any other is introduced with an empty stomach
 /// (hungry: the body's own rule latches it on).
 fn bodies(world: &World, flora: &Flora, at: &[(i64, u32, bool)], config: FaunaConfig) -> (Fauna, Vec<u64>) {
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let mut ids = Vec::new();
     for &(x, z, full) in at {
         if full {

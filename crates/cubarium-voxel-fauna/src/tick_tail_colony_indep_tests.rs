@@ -41,6 +41,7 @@ fn ref_fraction(fv: &FloraView<'_>, host: LarvaHost) -> Option<f64> {
             }
             if n > 0 { Some(sum / n as f64) } else { None }
         }
+        LarvaHost::Field { .. } => None,
     }
 }
 
@@ -58,6 +59,7 @@ fn ref_topup(fv: &FloraView<'_>, host: LarvaHost) -> bool {
     match host {
         LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && s.reserve > 0.0),
         LarvaHost::Vine(id) => fv.cover.iter().any(|f| f.owner == id && f.fruit > 0.0),
+        LarvaHost::Field { .. } => false,
     }
 }
 

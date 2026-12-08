@@ -21,8 +21,10 @@ pub mod build;
 pub mod butcher;
 pub mod craft;
 pub mod dig;
+pub mod drink;
 pub mod eat;
 pub mod fell;
+pub mod fetch;
 pub mod gather;
 pub mod haul;
 pub mod hunt;
@@ -69,10 +71,14 @@ pub enum JobKind {
     Muster,
     /// LATRINE: go, at a latrine, off away from camp or where it stands ([`relieve`]).
     Relieve,
+    /// CISTERN: carry water from the world's water to a cistern with room ([`fetch`]).
+    Fetch,
+    /// CISTERN-2: a thirsty colonist drinks at the nearest reachable water ([`drink`]).
+    Drink,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 15] = [
+    pub const ALL: [JobKind; 17] = [
         JobKind::Idle,
         JobKind::WalkTo,
         JobKind::Haul,
@@ -88,6 +94,8 @@ impl JobKind {
         JobKind::Kit,
         JobKind::Muster,
         JobKind::Relieve,
+        JobKind::Fetch,
+        JobKind::Drink,
     ];
 
     pub fn name(self) -> &'static str {
@@ -107,6 +115,8 @@ impl JobKind {
             JobKind::Kit => "kit",
             JobKind::Muster => "muster",
             JobKind::Relieve => "relieve",
+            JobKind::Fetch => "fetch",
+            JobKind::Drink => "drink",
         }
     }
 
@@ -127,6 +137,8 @@ impl JobKind {
             JobKind::Kit => kit::READY,
             JobKind::Muster => muster::READY,
             JobKind::Relieve => relieve::READY,
+            JobKind::Fetch => fetch::READY,
+            JobKind::Drink => drink::READY,
         }
     }
 }
@@ -199,6 +211,8 @@ pub enum Dest {
     Away(Cell),
     /// LATRINE: where it stands; `accident` when it could not hold it.
     InPlace { accident: bool },
+    /// CISTERN-2: a cistern (its building): its pouring spot, to pour water in or drink.
+    Cistern(u64),
 }
 
 /// A fleeing colonist's yield (§2.5.2): since when, and whether its reservations went.
@@ -365,6 +379,8 @@ pub(crate) fn goal(f: &Frozen<'_>, me: &Seat) -> Option<Goal> {
         JobKind::Kit => kit::goal(f, me),
         JobKind::Muster => muster::goal(f, me),
         JobKind::Relieve => relieve::goal(f, me),
+        JobKind::Fetch => fetch::goal(f, me),
+        JobKind::Drink => drink::goal(f, me),
     }
 }
 
@@ -419,6 +435,8 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         JobKind::Kit => kit::plan(f, me, body, out),
         JobKind::Muster => muster::plan(f, me, body, out),
         JobKind::Relieve => relieve::plan(f, me, body, out),
+        JobKind::Fetch => fetch::plan(f, me, body, out),
+        JobKind::Drink => drink::plan(f, me, body, out),
     }
 }
 

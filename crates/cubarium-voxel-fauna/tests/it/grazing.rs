@@ -130,7 +130,7 @@ fn a_full_animal_takes_nothing_and_the_plant_keeps_its_foliage() {
     g.digestion_s = [2.0; Food::COUNT];
     g.bite_per_body_s = 2.0 * g.stomach_k / 2.0;
     let sc = config.founder(Founder::Browser).core;
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let id = feeding_browser(&mut fauna, &world, StartingStores::FULL);
     assert!(
         browser_mouth_foliage(
@@ -230,7 +230,7 @@ fn a_hungry_bite_is_capped_by_its_room_and_none_of_it_is_respired_as_surplus() {
 /// The edible foliage a fresh hungry browser's mouth reaches at the fixture, `E`.
 fn edible_at_the_mouth(world: &World, flora: &Flora) -> f64 {
     let config = still_browser(|_| {});
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let id = feeding_browser(
         &mut fauna,
         world,
@@ -301,7 +301,7 @@ fn a_turf_at_its_floor_is_not_food_to_a_mouth() {
     assert!(floor > 0.0, "the refuge stays on the plant");
 
     let config = still_browser(|_| {});
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let id = feeding_browser(
         &mut fauna,
         &world,

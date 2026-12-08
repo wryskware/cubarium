@@ -58,7 +58,7 @@ fn the_three_numbers_fall_with_the_browsers_mass() {
     let spec = spec();
     let flora = FloraConfig::for_voxel_size(VOXEL_M);
     let light = FaunaConfig::default();
-    let mut heavy = light;
+    let mut heavy = light.clone();
     heavy.founders[Founder::Browser.index()].scale_mass(2.0);
     let (a, b) = (
         rsf(&flora, &light, VOXEL_M, &spec),

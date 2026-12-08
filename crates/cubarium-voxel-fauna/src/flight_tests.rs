@@ -404,7 +404,11 @@ fn the_bellwing_table_is_a_diurnal_nectar_flyer() {
     assert!(f.span_m > 0.0 && f.band_max_m > 0.0 && f.takeoff_s > 0.0);
     assert!(f.climb_work_per_m > 0.0, "lift work is paid going up");
     assert!(f.shower_rain_reference_m_per_s > 0.0);
-    for other in Founder::ALL.into_iter().filter(|&o| o != BW) {
+    // RS-SEAMS: the skewgaze is a flyer by design (a bird) and the rimling never has a body.
+    for other in Founder::ALL
+        .into_iter()
+        .filter(|&o| o != BW && o != Founder::Skewgaze && !FounderPhysiology::frozen(o).counted())
+    {
         assert!(FounderPhysiology::frozen(other).flight.is_none(), "{other:?} walks");
     }
 
@@ -413,8 +417,12 @@ fn the_bellwing_table_is_a_diurnal_nectar_flyer() {
     assert_eq!(m.actions[3].name, "lift_effort");
     assert_eq!((m.actions[3].low, m.actions[3].high), (-1.0, 1.0));
     assert_eq!(m.actions[3].transfer, crate::Transfer::Tanh);
-    // Contract v3: no other lineage has a lift.
-    for other in Founder::ALL.into_iter().filter(|&o| o != BW) {
+    // Contract v3: no other walking lineage has a lift (RS-SEAMS: the skewgaze and the
+    // rimling share the bellwing's flyer layout by design).
+    for other in Founder::ALL
+        .into_iter()
+        .filter(|&o| o != BW && o != Founder::Skewgaze && !FounderPhysiology::frozen(o).counted())
+    {
         assert!(other.manifest().actions.iter().all(|a| a.name != "lift_effort"), "{other:?} lifts");
     }
 }

@@ -223,7 +223,7 @@ fn a_stronger_or_faster_weapon_lowers_danger_and_bold_is_not_in_the_odds() {
 
     let mut sim = scene(Knobs { width: 32, power: 0.5, cycle_c: 2.65, cycle_h: 3.0, danger_allow: 0.5, danger_radius_m: 0.0, kin_radius_m: 10.0 }, |_| {});
     let me = colonist(&mut sim, 6, EAST);
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     let mut shy = body(&sim, me);
     let mut bold = shy;
     shy.temperament = Temperament { bold: -1.0, ..Temperament::NEUTRAL };
@@ -337,7 +337,7 @@ fn an_unsensed_quarry_is_weighed_as_an_unhurt_adult() {
         let mut sim = scene(k, |_| {});
         let me = colonist(&mut sim, 6, WEST);
         let hound = animal(&mut sim, HOUND, 54);
-        let config = *sim.fauna().config();
+        let config = sim.fauna().config().clone();
         let (col, hd) = (config.founder(Founder::Colonist), config.founder(HOUND));
         let power = 0.6 * hd.size(hd.core.body_max) / col.size(body(&sim, me).body);
         sim.fauna_mut().config_mut().settlement.wood_meat.strike.power = power;
@@ -396,7 +396,7 @@ fn can_hunt_and_readiness_huntable_follow_the_rule_for_every_lineage() {
         });
         let g = animal(&mut sim, GRAZER, 10);
         let template = body(&sim, g);
-        let config = *sim.fauna().config();
+        let config = sim.fauna().config().clone();
         let least = 0.1 * config.founder(Founder::Colonist).core.body_max;
         let mut seen_hunter_dropped = false;
         for &f in Founder::ALL.iter() {

@@ -248,6 +248,19 @@ pub const RIPPLE_SNAIL_VOLUME_RATIO: f64 = (0.19 * 0.19 * 0.063) / (0.375 * 0.12
 /// as every body of that size should (Wrysk's food-budget decision: animals eat a real share).
 /// The knobs are the scaled `fauna.founders.colonist.core.*` stocks this builds.
 pub const COLONIST_MASS_RATIO: f64 = 13.0 / 20.0;
+/// **The rimling's mass over the bellwing's** (RS-SEAMS; design note 2026-12-03: about 1 g
+/// live, 0.3 g dry, against the bellwing's 3 g dry): 0.1, so its shipped adult is 0.3 g dry.
+pub const RIMLING_MASS_RATIO: f64 = 0.0003 / 0.003;
+/// **The skewgaze's mass over the bellwing's** (RS-SEAMS; design note 2026-12-03: "blue jay
+/// ... around 80g" live, 24 g dry, against the bellwing's 3 g dry): 8, so its shipped adult
+/// is 24 g dry. Its box is the bellwing's at twice the length (8 = 2³).
+pub const SKEWGAZE_MASS_RATIO: f64 = 0.024 / 0.003;
+
+/// **The skewgaze's flight ceiling** over the support face below, metres (RS-SKEWGAZE-FIX):
+/// the full-grown vaulttree's height (`flora.species.vaulttree.crown_height_m` top, 6.5 m), so
+/// a pair reaches every point of the crown its nest is in. Shipped as
+/// `fauna.founders.skewgaze.flight.band_max_m`.
+pub const SKEWGAZE_BAND_MAX_M: f64 = 6.5;
 
 pub const LOFTSTRIDER_VOLUME_RATIO: f64 = (1.5 * 0.55 * 0.45) / (0.75 * 0.375 * 0.375);
 
@@ -1955,6 +1968,13 @@ pub enum Founding {
     /// latticevine ([`crate::Fauna::found_colonies`]) while `fauna.colony.found_per_host` is
     /// on; `founding_count` is not read.
     PerHost,
+    /// **A counted lineage** (RS-SEAMS, the rimling): it never has an animal body. Its eggs
+    /// are counts per soil cell ([`crate::rimling_eggs::EggBank`]), its young counts on host
+    /// plants (the larva field), its flying adults pods ([`crate::pods::PodField`]). The
+    /// generic body placement ([`crate::Fauna`]'s arrival), the founding's body, pack and
+    /// clutch paths and a parent's laying all refuse it; its own founding places counts, not
+    /// bodies (a later package). `founding_count` 0 by default.
+    Pods,
 }
 
 /// Where a founding body goes ([`FounderPhysiology::founding_site`]). Both read the
@@ -2092,6 +2112,8 @@ pub fn arrival_group_of(founder: Founder) -> usize {
         Founder::Blind | Founder::Capgnawer | Founder::RippleSnail | Founder::Seedporter => 4,
         Founder::Lanternjaw => 2,
         Founder::Chorister => 1,
+        Founder::Rimling => 200,
+        Founder::Skewgaze => 2,
         Founder::Loftstrider | Founder::Colony | Founder::Colonist => 0,
     }
 }
@@ -2143,7 +2165,10 @@ impl Hunter {
         // The colony (9, COLONY C1) is on no hunter's list: an anchored body is never prey.
         // The colonist (10, COLONIST-BODY) is on it like any animal: the size window decides
         // (a grown colonist is far outside it), no weight, age or shore rule of its own.
-        prey: [true, true, false, true, false, true, true, true, false, false, true],
+        // RS-SEAMS: the rimling (11) has no body to strike (its fliers are pods, caught at the
+        // lure by a later package); the skewgaze (12) is on no list until Wrysk says who eats
+        // it (plan §5.3).
+        prey: [true, true, false, true, false, true, true, true, false, false, true, false, false],
         strike_power: 0.7,
         prey_max_ratio: 1.5,
         prey_min_body_ratio: 0.0,
@@ -2160,10 +2185,10 @@ impl Hunter {
         // Main prey (bellwing, capgnawer) at 1; the littershredder and an ashore snail at
         // half; a young grazer or seedporter a quarter ("occasionally"). Not-listed lineages
         // carry 1, unread. Order: shredder, grazer, lanternjaw, capgnawer, loftstrider,
-        // ripple-snail, bellwing, seedporter, Veilhound, colony, colonist.
-        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0],
-        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false, false],
-        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false, false],
+        // ripple-snail, bellwing, seedporter, Veilhound, colony, colonist, rimling, skewgaze.
+        prey_weight: [0.5, 0.25, 1.0, 1.0, 1.0, 0.5, 1.0, 0.25, 1.0, 1.0, 1.0, 1.0, 1.0],
+        prey_juveniles_only: [false, true, false, false, false, false, false, true, false, false, false, false, false],
+        prey_ashore_only: [false, false, false, false, false, true, false, false, false, false, false, false, false],
         lunge_blocks: false,
         leaves_own_dead: false,
     };
@@ -2301,6 +2326,12 @@ fn default_scavenge_carrion() -> bool {
 }
 
 impl FounderPhysiology {
+    /// **A counted lineage** ([`Founding::Pods`], the rimling): it lives as counts and pods,
+    /// never as animal bodies.
+    pub fn counted(&self) -> bool {
+        self.founding == Founding::Pods
+    }
+
     /// **The hunter table behaviour reads**: [`FounderPhysiology::hunter`], except that an
     /// [`opportunist`](FounderPhysiology::opportunist)'s table is there only while its
     /// [`catch_bellwings`](FounderPhysiology::catch_bellwings) switch is on. Every
@@ -3215,7 +3246,7 @@ impl FounderPhysiology {
                     hunter: Some(Hunter {
                         // COLONIST-BODY: no colonist (it catches small prey; the colonist is a
                         // 1 m body).
-                        prey: [true, false, true, false, false, false, true, false, false, false, false],
+                        prey: [true, false, true, false, false, false, true, false, false, false, false, false, false],
                         strike_power: 4.0,
                         prey_max_ratio: 1.0,
                         prey_min_body_ratio: 0.0,
@@ -3316,7 +3347,7 @@ impl FounderPhysiology {
                     // bellwing at rest in reach. COLONIST-BODY: the colonist, like any
                     // animal, in its size window.
                     hunter: Some(Hunter {
-                        prey: [false, true, true, false, true, false, true, true, false, false, true],
+                        prey: [false, true, true, false, true, false, true, true, false, false, true, false, false],
                         lure_power: 0.0,
                         vertical_reach_m: 2.25,
                         // The lanternjaw's strike, not its diet (LANTERNJAW-DIET).
@@ -3485,6 +3516,111 @@ impl FounderPhysiology {
                     gut: Gut::of(0.05, 60.0),
                     organ_structure_fraction: 0.10,
                     ..sp
+                }
+            }
+            // **The rimling** (RS-SEAMS; design note 2026-12-03): a counted lineage
+            // ([`Founding::Pods`]) that never has a body, so most of this table is never read
+            // by a body rule; it is the lineage's numbers for its stocks (the larva field, the
+            // soil eggs and the pods) and keeps the per-founder tables complete. The bellwing's
+            // flyer table at a tenth of its mass ([`RIMLING_MASS_RATIO`]: 0.3 g dry); a leaf
+            // eater keeping leaf at the other leaf-eaters' yield (the note's 0.45); its own
+            // upkeep and its short adult life ([`derive::animal_spec`]); it never breeds by
+            // the animal rule; its young live in the larva field (RS-RIMLING).
+            Founder::Rimling => {
+                let bellwing = FounderPhysiology::derived(Founder::Bellwing, clocks);
+                let spec = derive::animal_spec(Founder::Rimling).expect("Rimling has an AnimalSpec");
+                let mut core = bellwing.core;
+                core.scale_mass(RIMLING_MASS_RATIO);
+                core.lifespan_median_s = derive::lifespan_median_s(spec, clocks);
+                core.maintenance_per_s = derive::maintenance_per_s(spec, clocks);
+                core.growth_max_per_s = derive::growth_max_per_s(core.body_max, core.body_min, spec, clocks);
+                core.reproduction.breeds = false;
+                FounderPhysiology {
+                    core,
+                    // About 1.5 cm long: a small beetle or a leafhopper.
+                    adult_length_m: 0.015,
+                    adult_width_m: 0.01,
+                    adult_height_m: 0.006,
+                    // 80 lengths a second, 1.2 m/s: a small insect's flight (unread by a pod,
+                    // which has its own speed knob).
+                    cruise_body_lengths_per_s: 80.0,
+                    yield_by_food: [FOLIAGE_YIELD; crate::Food::COUNT],
+                    diet: crate::Diet::only(crate::Food::Foliage),
+                    active: crate::Activity::Diurnal,
+                    active_window: crate::ActiveWindow::default(),
+                    founding: Founding::Pods,
+                    founding_site: FoundingSite::AtFood,
+                    founding_count: arrival_group_of(founder),
+                    // Its eggs lie in the soil ([`crate::rimling_eggs`]), never laid by a body.
+                    egg_site: EggSite::Litter,
+                    // RS-RIMLING: its young on any leafy plant ([`crate::larva::Larva::RIMLING`]).
+                    larva: Some(crate::larva::Larva::RIMLING),
+                    nest: None,
+                    sleep_upkeep: derive::sleep_upkeep(spec.endotherm, clocks),
+                    motor_respiration_per_s: derive::motor_respiration_per_s(spec, clocks),
+                    ..bellwing
+                }
+            }
+            // **The skewgaze** (RS-SEAMS; design note 2026-12-03; plan §2 "Skewgaze"): a jay-size
+            // bird, 80 g live and 24 g dry, as ordinary animal bodies. The bellwing's flyer table
+            // at eight times its mass ([`SKEWGAZE_MASS_RATIO`]) on a box twice as long; an
+            // endotherm by day ([`derive::animal_spec`]: upkeep, motor, a 3-year median life);
+            // diet rimlings (taken as [`crate::Food::Larva`], kept at the note's 0.80) and fruit
+            // (its fallback, at the fruit yield). Generic reproduction off: it nests, as the
+            // bellwing does, and its nest table (`nest`) is left for the next package. Every
+            // number is a starting knob in the registry (`fauna.founders.skewgaze.*`).
+            Founder::Skewgaze => {
+                let bellwing = FounderPhysiology::derived(Founder::Bellwing, clocks);
+                let spec = derive::animal_spec(Founder::Skewgaze).expect("Skewgaze has an AnimalSpec");
+                let mut core = bellwing.core;
+                core.scale_mass(SKEWGAZE_MASS_RATIO);
+                core.lifespan_median_s = derive::lifespan_median_s(spec, clocks);
+                core.maintenance_per_s = derive::maintenance_per_s(spec, clocks);
+                core.growth_max_per_s = derive::growth_max_per_s(core.body_max, core.body_min, spec, clocks);
+                // It breeds only through its nest (the next package), as the bellwing does.
+                core.reproduction.breeds = false;
+                FounderPhysiology {
+                    core,
+                    // Twice the bellwing's box (8x its mass): 0.25 x 0.25 x 0.125 m.
+                    adult_length_m: 0.25,
+                    adult_width_m: 0.25,
+                    adult_height_m: 0.125,
+                    // 12 lengths a second, 3 m/s: fast enough to close on a pod (a starting knob).
+                    cruise_body_lengths_per_s: 12.0,
+                    yield_by_food: {
+                        let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
+                        // The note's kept share of a rimling (0.80) and of fruit.
+                        y[crate::Food::Larva.index()] = 0.80;
+                        y[crate::Food::Fruit.index()] = FRUIT_YIELD;
+                        // RS-SKEWGAZE: a small animal it takes (a littershredder, a free
+                        // lanternjaw young) is eaten from its kill, booked as carrion: kept at
+                        // the rimling's 0.80 (the note's carrion-eaters, 0.75 to 0.82).
+                        y[crate::Food::Carrion.index()] = 0.80;
+                        y
+                    },
+                    diet: crate::Diet::of(&[crate::Food::Larva, crate::Food::Fruit]),
+                    active: crate::Activity::Diurnal,
+                    active_window: crate::ActiveWindow::default(),
+                    founding: Founding::Bodies,
+                    founding_site: FoundingSite::NearNectar,
+                    founding_per_world: true,
+                    founding_count: arrival_group_of(founder),
+                    // Unread: it never lays by the animal rule.
+                    egg_site: EggSite::Litter,
+                    larva: None,
+                    // RS-SEAMS: the nest table is the next package's (`crate::nesting`).
+                    nest: None,
+                    sleep_upkeep: derive::sleep_upkeep(spec.endotherm, clocks),
+                    motor_respiration_per_s: derive::motor_respiration_per_s(spec, clocks),
+                    // Fruit and prey: k 0.05, tau 60 s (the fruit eaters' gut).
+                    gut: Gut::of(0.05, 60.0),
+                    heal_cost: None,
+                    // RS-SKEWGAZE-FIX: its nest is in a crowned vaulttree's crown (up to 6.5 m
+                    // tall, the flora's `crown_height_m`), so its ceiling over the ground is a
+                    // full-grown vaulttree's height, not the hummingbird's 2.5 m: under that it
+                    // could not be placed at, fly to or feed at its own nest (a starting knob).
+                    flight: bellwing.flight.map(|f| Flight { band_max_m: SKEWGAZE_BAND_MAX_M, ..f }),
+                    ..bellwing
                 }
             }
             Founder::RippleSnail => {
@@ -7869,6 +8005,11 @@ pub fn senses_of(founder: Founder) -> SenseTable {
             loom_m: 1.0,
             ..t
         },
+        // RS-SEAMS: a counted lineage has no body to sense with (its pods sense nothing).
+        Founder::Rimling => t,
+        // RS-SEAMS: a day bird that hunts fliers by eye: the seedporter's senses with sight to
+        // 18 m by day (a starting knob; the next package tunes it with its hunting).
+        Founder::Skewgaze => SenseTable { sight_m: 18.0, ..senses_of(Founder::Seedporter) },
         // The review raises it to the Veilhound's 16 m by day (3 m at night), the best still
         // recognition in the community, about 180° with a forward binocular centre; predator
         // movement heard around 6 m; branch movement ~0.5 m; odour ~2 m.
@@ -7984,6 +8125,9 @@ pub fn burr_coat_of(founder: Founder) -> f64 {
         Founder::Colony => 0.0,
         // The colonist: clothes and legs through the grass, the seedporter's half.
         Founder::Colonist => 0.5,
+        // RS-SEAMS: the rimling has no body; the skewgaze is a flyer, as the bellwing.
+        Founder::Rimling => 0.0,
+        Founder::Skewgaze => 0.3,
     }
 }
 
@@ -8002,8 +8146,9 @@ fn gut_mass_gut(founder: Founder, p: &mut FounderPhysiology) {
         Founder::Bellwing => (0.030, 0.65, 10.0),
         Founder::RippleSnail => (0.020, 0.55, 7.0),
         Founder::Blind | Founder::Capgnawer => (0.025, 0.55, 7.0),
-        Founder::Seedporter | Founder::Colonist => (0.050, 0.75, 7.0),
-        Founder::Browser | Founder::Loftstrider => (0.060, 0.75, 7.0),
+        // RS-SEAMS: the skewgaze on the fruit eaters' gut, the rimling on the leaf eaters'.
+        Founder::Seedporter | Founder::Colonist | Founder::Skewgaze => (0.050, 0.75, 7.0),
+        Founder::Browser | Founder::Loftstrider | Founder::Rimling => (0.060, 0.75, 7.0),
         // Lanternjaw includes first-instar carrion throughput factor (0.25 at hatch) so
         // juveniles still reach breeding size in ~12-15% of their 16 h lifespan.
         Founder::Lanternjaw => (0.150, 0.65, 21.18),
@@ -8020,7 +8165,9 @@ fn gut_mass_gut(founder: Founder, p: &mut FounderPhysiology) {
         Founder::RippleSnail => crate::Food::Film,
         Founder::Bellwing => crate::Food::Nectar,
         Founder::Seedporter => crate::Food::Fruit,
-        Founder::Browser | Founder::Loftstrider => crate::Food::Foliage,
+        Founder::Browser | Founder::Loftstrider | Founder::Rimling => crate::Food::Foliage,
+        // RS-SEAMS: rimlings, taken as larva-class prey, are its main food.
+        Founder::Skewgaze => crate::Food::Larva,
         Founder::Lanternjaw | Founder::Chorister | Founder::Colonist => crate::Food::Carrion,
         Founder::Colony => return,
     };

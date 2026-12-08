@@ -898,7 +898,7 @@ fn a_capgnawer_circling_a_day_lure_gives_up_and_resumes_foraging() {
     c.founders[cap.index()].senses.nir = false;
     c.founders[cap.index()].senses.light_m = 8.0;
     c.founders[cap.index()].senses.light_min = 0.00001;
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let lj = waiting_lanternjaw(&mut fauna, &world, 5.0);
     animal_mut(&mut fauna, lj).founder_state.lure = 1.0;
     let (lx, lz, _) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).unwrap();
@@ -1018,7 +1018,7 @@ fn a_capgnawer_circling_outside_the_near_band_marks_a_failed_approach() {
     let search_s = c.light.visit_s + c.founder(cap).senses.light_m / manifest.cruise_m_per_s;
     let cadence_s = manifest.cadence_ticks() as f64 / f64::from(crate::TICK_HZ);
     let budget = (search_s / cadence_s).ceil() as usize;
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let lj = waiting_lanternjaw(&mut fauna, &world, 5.0);
     animal_mut(&mut fauna, lj).founder_state.lure = 1.0;
     let (lx, lz, _) = light::lure_point(&fauna.config, &animal(&fauna, lj), VOXEL_M).unwrap();

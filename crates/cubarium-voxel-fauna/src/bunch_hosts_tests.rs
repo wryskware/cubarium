@@ -112,6 +112,7 @@ fn a_vine_without_a_bunch_of_its_own_is_still_a_larvae_host() {
         age_s: sc.reproduction.incubation_s + 1.0,
         unfed_s: 0.0,
         mother: None,
+        dose: 0.0,
     };
     fauna.introduce_larvae_on(&flora, Founder::Bellwing, LarvaHost::Vine(a), Site { x: 5, y: 2, z: col }, Some(wf(5, col)), cohort);
     assert!(

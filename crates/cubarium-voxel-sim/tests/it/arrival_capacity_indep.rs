@@ -114,14 +114,16 @@ fn arrival_day(cfg: FaunaConfig, step: f64, days: u32) -> Option<u32> {
 /// **The default mode founds no roster lineage; at founding places them as before.** The
 /// app's own parameters (`Params::defaults()`, the mode left as shipped): every lineage the
 /// founding would place is pending with no body or egg in the world. The same parameters in
-/// the at-founding mode place every one of those lineages at minute 0 and open no roster.
+/// the at-founding mode place every one of those lineages at minute 0 and open no roster: the
+/// rimling as soil eggs and young (its stocks, never bodies), the skewgaze as a pair when a
+/// free crowned vaulttree is open (RS-ARRIVAL).
 #[test]
 fn the_default_parameters_found_no_roster_lineage_and_at_founding_places_them() {
     let defaults = cubarium_voxel_sim::params::Params::defaults().fauna;
-    let (_, _, by, seeded_by) = found(defaults);
+    let (_, _, by, seeded_by) = found(defaults.clone());
     let mut at_cfg = defaults;
     at_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
-    let (_, _, at, seeded_at) = found(at_cfg);
+    let (at_world, at_flora, at, seeded_at) = found(at_cfg);
     let roster: Vec<Founder> =
         Founder::ALL.into_iter().filter(|f| by.arrivals().of(*f).state != ArrivalState::Off).collect();
     assert!(!roster.is_empty(), "fixture: the default parameters found some animal lineage");
@@ -133,7 +135,23 @@ fn the_default_parameters_found_no_roster_lineage_and_at_founding_places_them() 
     }
     assert!(!at.arrivals().on(), "the at-founding mode opens no roster");
     for f in &roster {
-        let present = bodies_of(&at, *f) + at.view().clutches.iter().filter(|c| c.lineage == *f).count();
+        // The skewgaze (RS-ARRIVAL) is founded only as one pair at a free crowned vaulttree:
+        // both birds where such a site is open at minute 0, else neither and no free site
+        // left (none yet: not a refusal).
+        if *f == Founder::Skewgaze {
+            let birds = bodies_of(&at, *f);
+            let free = cubarium_voxel_fauna::skewgaze::arrival_site(&at, &at_world, &at_flora).is_some();
+            assert!(birds == 2 || (birds == 0 && !free), "{birds} skewgazes at minute 0, a free nest site: {free}");
+            continue;
+        }
+        // A counted lineage (the rimling) is present as its stocks, never as bodies.
+        let counted = if at.config().founder(*f).counted() {
+            let s = at.view().rimling_stocks();
+            usize::from(s.eggs > 0 || s.young > 0.0 || s.adults > 0)
+        } else {
+            0
+        };
+        let present = bodies_of(&at, *f) + at.view().clutches.iter().filter(|c| c.lineage == *f).count() + counted;
         assert!(present > 0, "{f:?} is not present at minute 0 in the at-founding mode: {:?}", seeded_at.founders);
     }
 }
@@ -147,7 +165,7 @@ fn the_default_parameters_found_no_roster_lineage_and_at_founding_places_them() 
 #[test]
 fn a_plant_eater_arrives_once_a_share_of_the_days_growth_covers_its_groups_take() {
     let cfg = shredder_config(4, 0.2, 0.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let day = day_s(&world);
     let year = world.config().ecology_clocks().bio_year_s;
     let star = threshold(&cfg, 4, 0.2, day);
@@ -209,7 +227,7 @@ fn standing_leaf_that_does_not_grow_admits_no_plant_eater() {
 #[test]
 fn readiness_must_hold_for_the_sustain_time_and_a_failed_check_resets_the_wait() {
     let cfg = shredder_config(3, 0.2, 2.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let day = day_s(&world);
     let founded = fauna.arrivals().founded_s;
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day);
@@ -237,7 +255,7 @@ fn readiness_must_hold_for_the_sustain_time_and_a_failed_check_resets_the_wait()
 #[test]
 fn an_arrived_lineage_is_not_topped_up_and_without_rearrival_stays_gone() {
     let cfg = shredder_config(3, 0.2, 0.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day_s(&world));
     check_after_a_day(&mut world, &mut flora, &mut fauna, plenty);
     let n = bodies_of(&fauna, SHREDDER);
@@ -261,7 +279,7 @@ fn an_arrived_lineage_is_not_topped_up_and_without_rearrival_stays_gone() {
 #[test]
 fn with_rearrival_a_lineage_that_died_out_waits_and_passes_readiness_again() {
     let cfg = shredder_config(3, 0.2, 1.0, true);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day_s(&world));
     check_after_a_day(&mut world, &mut flora, &mut fauna, plenty);
     assert_eq!(bodies_of(&fauna, SHREDDER), 0, "sustain one day: not on the first ready check");
@@ -415,7 +433,7 @@ fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending(
     let cfg = live_config();
     let hound = cfg.founder(Founder::Chorister);
     assert!(hound.hunter.as_ref().is_some_and(|h| h.prey[Founder::Browser.index()]), "fixture: the Veilhound hunts frondgrazers");
-    let mut sim = live_sim(cfg);
+    let mut sim = live_sim(cfg.clone());
     let clocks = sim.world().config().ecology_clocks();
     let b = arrival::budget(Founder::Browser, cfg.founder(Founder::Browser), &clocks, &cfg.founding.arrival);
     let birth_body = cfg.founder(Founder::Browser).core.birth_body;

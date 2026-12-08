@@ -82,7 +82,10 @@ fn saved_fixture() -> Fauna {
     let world = plain();
     let mut f = Fauna::new(FaunaConfig::default());
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for lineage in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body; its stocks are counts.
+    let walkers: Vec<Founder> =
+        Founder::ALL.into_iter().filter(|l| *l != Founder::Colony && !f.config.founder(*l).counted()).collect();
+    for lineage in walkers {
         let body = f.config.founder(lineage).core.body_max;
         let site = Site { x: 3, y: 1, z: 3 };
         assert!(f.introduce_body(
@@ -160,7 +163,7 @@ fn saved_fixture() -> Fauna {
 }
 
 fn scaled_config(f: &Fauna, ratio: f64) -> FaunaConfig {
-    let mut config = *f.config;
+    let mut config = (*f.config).clone();
     for lineage in Founder::ALL {
         config.founders[lineage.index()].scale_mass(ratio);
     }
@@ -255,7 +258,7 @@ fn an_unchanged_mass_preserves_saved_stocks_bit_for_bit() {
     let animals = loaded.animals().to_vec();
     let clutches = loaded.clutches.clone();
     let ledger = loaded.ledger.clone();
-    let config = *loaded.config;
+    let config = (*loaded.config).clone();
     loaded.replace_config(config).unwrap();
     for (before, after) in animals.iter().zip(loaded.animals()) {
         assert_eq!(
@@ -279,7 +282,7 @@ fn changing_one_lineage_preserves_other_lineages_and_their_eggs() {
     let mut loaded = saved_fixture();
     let animals = loaded.animals().to_vec();
     let clutches = loaded.clutches.clone();
-    let mut config = *loaded.config;
+    let mut config = (*loaded.config).clone();
     config.founders[Founder::Browser.index()].scale_mass(3.0);
     loaded.replace_config(config).unwrap();
     for (before, after) in animals.iter().zip(loaded.animals()) {
@@ -311,7 +314,7 @@ fn loaded_bodies_survive(ratio: f64) {
         ));
     }
     let mut loaded = Fauna::load(&fauna.save()).unwrap();
-    let mut config = *loaded.config;
+    let mut config = (*loaded.config).clone();
     config.founders[Founder::Browser.index()].scale_mass(ratio);
     loaded.replace_config(config).unwrap();
     let minimum = loaded.config.founder(Founder::Browser).core.body_min;

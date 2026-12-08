@@ -49,6 +49,7 @@ fn stock(fauna: &Fauna, n: f64, age_s: f64) -> Cohort {
     Cohort {
         count: n, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic,
         age_s, unfed_s: 0.0, mother: None,
+        dose: 0.0,
     }
 }
 
