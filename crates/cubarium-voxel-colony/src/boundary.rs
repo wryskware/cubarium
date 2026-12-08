@@ -570,7 +570,7 @@ impl ColonyParam<'_, '_> {
                             {
                                 d.target_gone();
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
                                 && d.status == crate::designate::Status::Claimed(seat.id)
                             {
@@ -618,7 +618,7 @@ impl ColonyParam<'_, '_> {
                                 state.shunned.insert((seat.id, Target::Item(load.id)), until);
                                 state.haul_blocked.insert(load.id, why);
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
                         }
                         Out::Yield => match job.yielded {

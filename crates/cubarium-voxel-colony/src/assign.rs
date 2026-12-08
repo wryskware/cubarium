@@ -114,6 +114,17 @@ pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, m: crate::st
     s.capacity_of(m) - s.held(m) - state.reservations.inbound(store, by, m)
 }
 
+/// **The stores a haul of `items` in `m` may go to** for colonist `by`: those with room for it.
+/// CISTERN: water goes to a cistern ("the water store is its own thing", Wrysk 2026-12-07) while
+/// one has room; another store takes it only when none has.
+pub(crate) fn haul_stores(state: &ColonyState, by: Option<u64>, m: crate::stock::Measure, items: f64) -> Vec<(u64, [f64; 3])> {
+    let room = |s: &&crate::Store| store_room(state, s.id, by, m) + 1e-12 >= items;
+    let cistern = |s: &&crate::Store| state.buildings.get(s.building).is_some_and(|b| b.kind == crate::BuildingKind::Cistern);
+    let all: Vec<&crate::Store> = state.stores.0.iter().filter(room).collect();
+    let pick: Vec<&crate::Store> = if m == crate::stock::Measure::M3 && all.iter().any(cistern) { all.into_iter().filter(cistern).collect() } else { all };
+    pick.into_iter().map(|s| (s.id, s.at)).collect()
+}
+
 /// A candidate's job and goal.
 struct Candidate {
     /// Its tie-break id (designation or item).
@@ -297,9 +308,7 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         // LATRINE: an urgent need to go comes first (the load goes along, and home after).
         if let Some(load) = seat.carry.load.as_ref().filter(|_| !crate::jobs::relieve::urgent(f, &seat.urge, &seat.body)) {
             let (items, measure) = (load.stock.qty(), load.stock.measure());
-            let stores = state.stores.0.iter()
-                .filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items)
-                .map(|s| (s.id, s.at)).collect();
+            let stores = haul_stores(state, Some(seat.id), measure, items);
             let dest = if state.shunned.contains_key(&(seat.id, Target::Item(load.id))) {
                 // Reuse haul's destinationless SetDown transaction: the parcel keeps its id
                 // and remains shunned after it becomes a loose haul item again.
@@ -557,7 +566,7 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                         .map(|(c, _)| Dest::Dump(c)).ok_or(Blocked::NoStoreRoom)
                 }
                 Some(source) => {
-                    let stores = state.stores.0.iter().filter(|s| store_room(state, s.id, Some(seat.id), measure) + 1e-12 >= items).map(|s| (s.id, s.at)).collect();
+                    let stores = haul_stores(state, Some(seat.id), measure, items);
                     routes.haul_store(founder, item.stock.id, source, stores, reach, f.wrap, f.knobs.route_fields_max as usize).map(Dest::Store)
                 }
             };

@@ -136,6 +136,20 @@ pub(crate) fn candidate(f: &Ctx<'_>, state: &ColonyState, routes: &RouteCache, f
     Some((job, stand_goal(face, f.voxel_m, f.knobs.reach_m), reservation, Target::Site(cell)))
 }
 
+/// **A job's end, its water still in hand** (CISTERN): its claims released, and for a fetch
+/// with its water in hand (dropped by the travel watchdog, or given up blocked) the room it
+/// reserved in its cistern kept for that water, so the hands-go-home haul still finds it (the next
+/// assignment pass replaces the reservation); else everything released, as `crate::release`.
+pub(crate) fn release_keeping_room(state: &mut ColonyState, by: u64, job: &Job, carry: &crate::Carry) {
+    let keep = (job.kind == JobKind::Fetch && carry.load.as_ref().is_some_and(|h| h.stock.key() == LotKey::Water))
+        .then(|| state.reservations.0.get(&by).copied())
+        .flatten();
+    crate::release(state, by);
+    if let Some(r) = keep {
+        state.reservations.0.insert(by, r);
+    }
+}
+
 /// The face it stands on to draw from `cell` (the dig's rule: in reach, on its own component).
 fn stand(f: &Frozen<'_>, body: &Animal, cell: Cell) -> Option<Site> {
     stand_for(f, body, cell, Stand::Dig, &|_| false)
