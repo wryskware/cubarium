@@ -237,6 +237,9 @@ fn founder_rows() -> Vec<Row> {
         r("larva.cover_full", "share", fraction, "BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured").optional(),
         r("larva.cover_shape", "exponent", Range::positive(), "BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear").optional(),
         r("larva.lay_least_loaded", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, spread clutches to unused leafy crowns): a layer takes the crown in her nest search with the fewest larvae (eggs included) per unit of edible leaf, the nearest among equals, and lays where she is only at that crown; no cap, with every crown loaded she lays on the least loaded (false: the nearest crown)").optional().prov("decision"),
+        r("larva.any_leafy_host", "switch", fraction, "RS-RIMLING (Wrysk 2026-12-03, any leaf will do): the young live on every photosynthetic stand with edible leaf (not the glowcap), on latticevines, and on ground-cover patches in field mode (false: crowned vaulttrees and vines only; the colony's anchor stays the crowned vaulttree)").optional().prov("decision"),
+        r("larva.vine_reach_m", "m", nonneg, "RS-RIMLING (a mouth never feeds across the map): a vine host's young feed only on its leafy faces within this of their anchor face, the anchor following the leafiest (0: the whole vine, in proportion to each face's leaf)").optional(),
+        r("larva.field_patch_m", "m", nonneg, "RS-RIMLING: the side (and height band) of a ground-cover patch host in field mode, one host per patch and cover species (0: no field hosts)").optional(),
         r("larva.lay_feed_first", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, let starving bellwings feed before a laying trip; with no food in reach she searches; full of eggs she may lay before eating): a layer whose emergency latch is on (starving: on at wake_hunger, off below emergency_clear_hunger) and who is not full of eggs (what she holds for eggs, her brood or with no brood her reserve, short of her full clutch plus the floor) flies to no host she is not at; her own steering feeds her or searches and the flight waits; at a host she is at she still lays; adds no threshold of its own (false: she flies whatever her reserve)").optional().prov("decision"),
         r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
@@ -960,6 +963,7 @@ fn knob_rows() -> Vec<Row> {
         c("big_vine_leaf", "x full vaulttree crown foliage", nonneg, "COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown"),
         c("defend_cost", "workers per deterred bite", nonneg, "COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3)"),
         // `found_per_host` (world founding per host, on by default) is a switch: no row.
+        c("hunt_home_only", "switch", fraction, "RS-RIMLING (plan §2 Eaters: the tree-guard takes young on its own anchored tree only, never soil eggs or neighbours'): a colony hunts the larvae on its home host alone (false: every host in its territory within forage_m, the rule before)").prov("decision"),
     ]);
 
     // `fauna.settlement.*` (colony P1 CONTRACT, `design/colony-p1-plan-2026-10-21.md` §3.1):
@@ -1397,6 +1401,39 @@ fn knob_rows() -> Vec<Row> {
         rk("egg_cohorts_max", "cohorts", nonneg, "RS-SEAMS: egg cohorts one soil face holds at most (plan: 4)"),
         rk("pod_age_bins", "bins", nonneg, "RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young)"),
         rk("pod_bin_m", "m", pos, "RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology)").search(0.5, 8.0).log(),
+        // RS-RIMLING: the pods' flight, feeding, laying, lift and the eggs (plan §2; Neon's and
+        // the note's starting numbers).
+        rk("cruise_m_s", "m/s", pos, "RS-RIMLING: a flying pod's speed (a small insect's flight)").search(0.3, 4.0).log(),
+        rk("cruise_height_m", "m", nonneg, "RS-RIMLING: the height a flying pod cruises at over the ground under it").search(0.2, 3.0),
+        rk("band_min_m", "m", nonneg, "RS-RIMLING: a flying pod never flies lower than this over the ground"),
+        rk("band_max_m", "m", pos, "RS-RIMLING: a flying pod never flies higher than this over the ground").search(1.0, 8.0),
+        rk("land_m", "m", pos, "RS-RIMLING: a flying pod lands this near its goal host's landing point"),
+        rk("eat_per_head_s", "kg dry leaf/s per head", nonneg, "RS-RIMLING: leaf one adult eats at most (the note's 0.12 g a 720-s world day)").search(5e-8, 5e-7).log(),
+        rk("reserve_max", "x structure", nonneg, "RS-RIMLING: the reserve an adult keeps at most"),
+        rk("death_per_s", "1/s", nonneg, "RS-RIMLING: an adult's background death rate (disease, accidents; the hunters' catches are their own), whole heads by keyed draws to litter").search(1e-5, 1e-3).log(),
+        rk("starve_s", "s", nonneg, "RS-RIMLING: a pod whose reserve is gone and whose upkeep comes off its structure dies whole after this long (a world day)"),
+        rk("lay_every_s", "s", nonneg, "RS-RIMLING: a settled pod lays at most this often").search(60.0, 1440.0).log(),
+        rk("eggs_per_head", "eggs per head per laying", nonneg, "RS-RIMLING: eggs one adult lays at a laying at most, paid from its reserve above lay_reserve_floor").search(0.2, 5.0).log(),
+        rk("lay_reserve_floor", "x structure", nonneg, "RS-RIMLING: the reserve an adult keeps back from laying"),
+        rk("lay_moisture_min", "pore fill", fraction, "RS-RIMLING: topsoil under the host this damp or wetter (and under no standing water) takes eggs"),
+        rk("lift_leaf_s", "s", nonneg, "RS-RIMLING: a settled pod lifts when its host's edible leaf is under this long of its heads' eating (half a world day)").search(60.0, 1440.0).log(),
+        rk("hop_s", "s", nonneg, "RS-RIMLING: a healthy pod lifts after staying this long on one host (short hops that put residents in the air where birds catch them; 0.35 world days)").search(60.0, 1440.0).log(),
+        rk("sense_m", "m", nonneg, "RS-RIMLING: a lifting pod considers the hosts within this"),
+        rk("row_hop_m", "m", nonneg, "RS-RIMLING: the nearest host within this that can hold the whole pod takes it whole (a dense row)"),
+        rk("split_ways", "pods", nonneg, "RS-RIMLING: a lifting pod no near host takes whole splits at most this many ways by spare leaf"),
+        rk("split_min_heads", "heads", nonneg, "RS-RIMLING: a split's child holds at least this many heads"),
+        rk("drift_s", "s", nonneg, "RS-RIMLING: heads no host takes drift this long before they look again (a flying pod short of its goal this long looks again too)"),
+        rk("merge_m", "m", nonneg, "RS-RIMLING: flying pods this near with similar headings merge"),
+        rk("merge_heading_deg", "degrees", nonneg, "RS-RIMLING: flying pods merge when their headings lie within this"),
+        rk("max_heads", "heads", nonneg, "RS-RIMLING: a merge of flying pods never makes one of more heads than this"),
+        rk("lure_draw_m", "m", nonneg, "RS-RIMLING: a lit lanternjaw lure draws a flying pod within this (\"within a few metres\")"),
+        rk("lure_strike_m", "m", nonneg, "RS-RIMLING: a hungry jaw whose lure a pod comes this near strikes and takes one head"),
+        rk("egg_mature_s", "s", nonneg, "RS-RIMLING: soil eggs this old can hatch (a world day)"),
+        rk("egg_viability_per_s", "1/s", nonneg, "RS-RIMLING: soil eggs lose viability at this rate (about 40 world days to half)").log(),
+        rk("egg_drown_per_s", "1/s", nonneg, "RS-RIMLING: ... and this much faster under standing water (about 2 world days to egg_viable_min)").log(),
+        rk("egg_viable_min", "fraction", fraction, "RS-RIMLING: an egg cohort whose viability falls under this dies to litter"),
+        rk("egg_hatch_moisture", "pore fill", fraction, "RS-RIMLING: mature eggs hatch after a rain once their soil's moisture reaches this"),
+        rk("hatch_reach_m", "m", nonneg, "RS-RIMLING: hatchlings climb onto the nearest leafy host within this"),
     ]);
 
     // `fauna.founding.*`: the seeder's founders.

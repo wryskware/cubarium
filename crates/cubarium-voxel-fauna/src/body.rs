@@ -3518,7 +3518,7 @@ impl FounderPhysiology {
             // flyer table at a tenth of its mass ([`RIMLING_MASS_RATIO`]: 0.3 g dry); a leaf
             // eater keeping leaf at the other leaf-eaters' yield (the note's 0.45); its own
             // upkeep and its short adult life ([`derive::animal_spec`]); it never breeds by
-            // the animal rule; no larva table yet (the next package gives it one).
+            // the animal rule; its young live in the larva field (RS-RIMLING).
             Founder::Rimling => {
                 let bellwing = FounderPhysiology::derived(Founder::Bellwing, clocks);
                 let spec = derive::animal_spec(Founder::Rimling).expect("Rimling has an AnimalSpec");
@@ -3546,7 +3546,8 @@ impl FounderPhysiology {
                     founding_count: 0,
                     // Its eggs lie in the soil ([`crate::rimling_eggs`]), never laid by a body.
                     egg_site: EggSite::Litter,
-                    larva: None,
+                    // RS-RIMLING: its young on any leafy plant ([`crate::larva::Larva::RIMLING`]).
+                    larva: Some(crate::larva::Larva::RIMLING),
                     nest: None,
                     sleep_upkeep: derive::sleep_upkeep(spec.endotherm, clocks),
                     motor_respiration_per_s: derive::motor_respiration_per_s(spec, clocks),

@@ -53,6 +53,7 @@ fn pod(count: u32, x: f64, z: f64) -> RimlingPod {
         unfed_s: 0.0,
         lay_s: 0.0,
         dose: 0.0,
+        trip: Default::default(),
     }
 }
 

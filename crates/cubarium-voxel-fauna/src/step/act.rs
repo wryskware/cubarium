@@ -211,9 +211,8 @@ fn resolve_pod_catches(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fl
     for c in mine {
         let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else { return };
         let Some(parcel) = fauna.pods.take_one(c.pod) else { continue };
-        let books = &mut fauna.ledger_mut().rimling;
-        books.caught += 1;
-        books.caught_organic += parcel.organic;
+        // RS-RIMLING: booked by the eater, every currency (`RimlingBooks::adults_caught`).
+        crate::pods::book_catch(&mut fauna.ledger_mut().rimling, crate::pods::CAUGHT_HUNTER, parcel);
         crate::skewgaze::deliver_catch(fauna, view, flora, i, parcel, c.for_nest);
     }
 }

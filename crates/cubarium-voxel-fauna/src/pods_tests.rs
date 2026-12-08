@@ -24,6 +24,7 @@ fn pod(count: u32, x: f64, z: f64, per: f64) -> RimlingPod {
         unfed_s: 0.0,
         lay_s: 0.0,
         dose: n * per / 100.0,
+        trip: Default::default(),
     }
 }
 

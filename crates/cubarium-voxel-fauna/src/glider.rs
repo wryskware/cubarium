@@ -1462,10 +1462,63 @@ pub(crate) fn glider_larva_in_reach(
     }
     let mut near = flight::vine_faces_within(view, fv, p, p, reach, |c| (c.leafiness > 0.0).then_some(0.0));
     near.sort_by(|x, y| x.d.total_cmp(&y.d).then(x.face.cmp(&y.face)));
-    near.into_iter().find_map(|r| {
+    let vine = near.into_iter().find_map(|r| {
         let host = crate::larva::LarvaHost::Vine(fv.cover.face(r.face)?.owner);
         crate::larva::visible(fauna, host).map(|(_, stock)| (host, stock))
-    })
+    });
+    if vine.is_some() {
+        return vine;
+    }
+    // RS-RIMLING: on the ground, the young on a low host its mouth reaches.
+    if a.mobility.mode == MobilityMode::Ground {
+        return ground_larva_in_reach(fauna, view, fv, p, reach);
+    }
+    None
+}
+
+/// **The young on a low host a grounded mouth reaches** (RS-RIMLING, plan §2 "Eaters": the
+/// seedporter takes exposed young on reachable low field patches, and on any stand): on the
+/// support face under the mouth `p` (within `reach` of its surface), a stand whose lowest leaves
+/// come within `reach` of the mouth, else a ground-cover patch of a species growing there. Only
+/// young it would see ([`crate::larva::visible`]).
+fn ground_larva_in_reach(
+    fauna: &crate::live::See<'_>,
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    p: (f64, f64, f64),
+    reach: f64,
+) -> Option<(crate::larva::LarvaHost, f64)> {
+    let v = view.config.voxel_m;
+    let site = flight::support_below(view, p.0, p.2, p.1 + v)?;
+    if p.1 - crate::surface_m(site.y, v) > reach + v {
+        return None;
+    }
+    for s in fv.stands_on(site) {
+        if s.place == cubarium_voxel_flora::FaceLayer::Fungus {
+            continue;
+        }
+        let host = crate::larva::LarvaHost::Stand(s.id);
+        if crate::larva::crown_band(fv, s).is_some_and(|(low, _)| low <= p.1 + reach)
+            && let Some((_, stock)) = crate::larva::visible(fauna, host)
+        {
+            return Some((host, stock));
+        }
+    }
+    let cell = fv.field.cell_at(site)?;
+    for f in crate::Founder::ALL {
+        let Some(t) = fauna.config.founder(f).larva else { continue };
+        let n = crate::larva::patch_cells(&t, v);
+        if n == 0 {
+            continue;
+        }
+        for st in &cell.stocks {
+            let host = crate::larva::LarvaHost::Field { anchor: crate::larva::patch_anchor(site, n), species: st.species };
+            if let Some((_, stock)) = crate::larva::visible(fauna, host) {
+                return Some((host, stock));
+            }
+        }
+    }
+    None
 }
 
 /// **The vine a glider's mouth is at** (ECO-INT, the tree check's look): the vine of the
@@ -1508,7 +1561,7 @@ fn glider_larva_feed(
     };
     let key = match host {
         crate::larva::LarvaHost::Stand(id) => Some(id),
-        crate::larva::LarvaHost::Vine(_) => None,
+        crate::larva::LarvaHost::Vine(_) | crate::larva::LarvaHost::Field { .. } => None,
     };
     super::forage::note_bite(fauna, i, phys, Food::Larva, manifest.controller_period_s, effort, stock, key);
     let bite = gut_bite(&fauna.animals[i], phys, Food::Larva, manifest.controller_period_s, effort, stock);
@@ -2232,6 +2285,12 @@ fn face_has_food(fauna: &(impl crate::live::AsSee + ?Sized), f: &cubarium_voxel_
     f.fruit > 0.0 || f.leafiness > 0.0 && crate::larva::visible(fauna, crate::larva::LarvaHost::Vine(f.owner)).is_some()
 }
 
+/// RS-RIMLING: a ground-cover patch's young, walked to at the cell they sit on: a key in its own
+/// namespace (apart from stand ids and vine faces' keys).
+fn field_key(view: &VoxelView<'_>, site: Site) -> u64 {
+    (1 << 63) | (1 << 61) | ((view.config.index(i64::from(site.x), site.y, site.z) as u64) << 3)
+}
+
 // Face food keys use a separate namespace from stand IDs and vine ledge walks.
 // The flat cell address and orientation distinguish individual fruiting faces.
 fn vine_fruit_key(view: &VoxelView<'_>, face: VineFace) -> u64 {
@@ -2477,11 +2536,15 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
             };
             match *host {
                 crate::larva::LarvaHost::Stand(id) => {
-                    let Some(stand) = fv.stand_in(h.site, cubarium_voxel_flora::FaceLayer::Plant).filter(|s| s.id == id) else { continue };
-                    if !climbable(fv, stand, &glider) {
+                    let Some(stand) = fv.stands_on(h.site).iter().find(|s| s.id == id && s.place != cubarium_voxel_flora::FaceLayer::Fungus) else { continue };
+                    let Some((low, high)) = crate::larva::crown_band(fv, stand) else { continue };
+                    // RS-RIMLING: a stand it cannot climb is food when its leaves come within its
+                    // mouth's reach from the ground (a low plant).
+                    let g = phys.body_at(a.body);
+                    let low_enough = low - crate::surface_m(stand.site.y, v) <= g.height_m + g.mouth_reach_m;
+                    if !(stand.place == cubarium_voxel_flora::FaceLayer::Plant && climbable(fv, stand, &glider)) && !low_enough {
                         continue;
                     }
-                    let Some((low, high)) = crate::larva::crown_band(fv, stand) else { continue };
                     let sx = (f64::from(stand.site.x) + 0.5) * v;
                     let sz = (f64::from(stand.site.z) + 0.5) * v;
                     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
@@ -2502,6 +2565,29 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                     let mut fare = Fare::default();
                     fare.larvae(fauna, &phys, h.lineage, tissue);
                     seen.push((d3, id, stand.site, (sx, my, sz), fare));
+                }
+                crate::larva::LarvaHost::Field { .. } => {
+                    // RS-RIMLING: a patch's young are seen at the cell they sit on, low on the
+                    // ground, and walked to as a low plant's are.
+                    let (sx, sz) = ((f64::from(h.site.x) + 0.5) * v, (f64::from(h.site.z) + 0.5) * v);
+                    let my = crate::surface_m(h.site.y, v);
+                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
+                    let dh = dx.hypot(dz);
+                    let d3 = dh.hypot(my - origin.1);
+                    if d3 > near || (dh > 0.0 && (dx * fx + dz * fz) / dh < cos_half) {
+                        continue;
+                    }
+                    let key = field_key(view, h.site);
+                    if let Some(k) = seen.iter().position(|s| s.1 == key) {
+                        match held.get_mut(&k) {
+                            Some(p) => p.larvae.push((h.lineage, tissue)),
+                            None => seen[k].4.larvae(fauna, &phys, h.lineage, tissue),
+                        }
+                        continue;
+                    }
+                    let mut fare = Fare::default();
+                    fare.larvae(fauna, &phys, h.lineage, tissue);
+                    seen.push((d3, key, h.site, (sx, my, sz), fare));
                 }
                 crate::larva::LarvaHost::Vine(owner) => {
                     let Some(&(d3, face, foot, (sx, my, sz))) = vine_faces.get(&owner) else { continue };

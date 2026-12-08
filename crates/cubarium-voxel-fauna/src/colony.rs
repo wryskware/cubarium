@@ -102,6 +102,11 @@ pub struct ColonyTable {
     /// coordinator's call 2026-10-18: the colonies are the bellwing's decided regulator,
     /// with its larval background death at 0.3/h); off for colony-off experiments.
     pub found_per_host: bool,
+    /// **Its own tree only** (RS-RIMLING, plan §2 "Eaters": the tree-guard takes young on its
+    /// own anchored tree, never soil eggs or its neighbours'), a switch: a colony hunts the
+    /// young on its home host alone, so a nearby crop, vine or patch is out of its reach;
+    /// false: every larva host in its territory ([`ColonyTable::forage_m`], the rule before).
+    pub hunt_home_only: bool,
 }
 
 impl Default for ColonyTable {
@@ -136,6 +141,7 @@ impl Default for ColonyTable {
             // workers/s, about three times a 100-worker colony's turnover, while it stays.
             defend_cost: 0.01,
             found_per_host: true,
+            hunt_home_only: true,
         }
     }
 }
@@ -299,6 +305,8 @@ pub(crate) fn anchor_pose(fv: &FloraView<'_>, host: LarvaHost, voxel_m: f64) -> 
             let root = fv.cover.vine(id)?.root;
             Some((root, Pose::at_site(root, voxel_m)))
         }
+        // RS-RIMLING: a ground-cover patch is never a colony's home.
+        LarvaHost::Field { .. } => None,
     }
 }
 
@@ -308,6 +316,7 @@ fn host_stands(fv: &FloraView<'_>, host: LarvaHost) -> bool {
     match host {
         LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && is_stand_host(s)),
         LarvaHost::Vine(id) => fv.cover.vine(id).is_some(),
+        LarvaHost::Field { .. } => false,
     }
 }
 
@@ -345,6 +354,7 @@ fn host_leaf(fv: &FloraView<'_>, vines: &BTreeMap<VineId, f64>, host: LarvaHost,
     match host {
         LarvaHost::Stand(id) => fv.stand_by_id_near(id, site).map_or(0.0, |s| fv.edible_foliage(s)),
         LarvaHost::Vine(id) => vines.get(&id).copied().unwrap_or(0.0),
+        LarvaHost::Field { .. } => 0.0,
     }
 }
 
@@ -616,10 +626,12 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
         }
         let w = workers(config, a);
         let mut hunt = Hunt { index: i, id: a.id, home, nest: a.site, workers: w, reach: Vec::new() };
+        // RS-RIMLING: with `hunt_home_only` (the default) its own tree's young alone.
         let reach: Vec<(LarvaHost, Site, f64, f64)> = held
             .get(&a.id)
             .map_or(&[][..], Vec::as_slice)
             .iter()
+            .filter(|&&(k, _, _)| !t.hunt_home_only || k == home)
             .map(|&(k, s, n)| (k, s, if k == home { 1.0 } else { t.vine_efficiency.max(0.0) }, n))
             .collect();
         if reach.is_empty() {
@@ -967,6 +979,7 @@ impl HostReads {
                 (cap > 0.0).then(|| (s.foliage.max(0.0) / cap).max(0.0))
             }
             LarvaHost::Vine(id) => self.vines.get(&id).and_then(|v| (v.faces > 0).then(|| v.leafiness / v.faces as f64)),
+            LarvaHost::Field { .. } => None,
         }
     }
 
@@ -981,6 +994,7 @@ impl HostReads {
         match host {
             LarvaHost::Stand(id) => self.stand(id).is_some_and(|s| s.1),
             LarvaHost::Vine(id) => self.vines.get(&id).is_some_and(|v| v.fruit),
+            LarvaHost::Field { .. } => false,
         }
     }
 }
@@ -1420,7 +1434,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 debug_assert_eq!(set.contains(&id), host_stands(&fv, host));
                 set.contains(&id)
             }
-            LarvaHost::Vine(_) => host_stands(&flora.view(), host),
+            LarvaHost::Vine(_) | LarvaHost::Field { .. } => host_stands(&flora.view(), host),
         };
         if stands {
             continue;
@@ -1524,6 +1538,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             match host {
                 LarvaHost::Stand(_) => l.kills_tree += count,
                 LarvaHost::Vine(_) => l.kills_vine += count,
+                // RS-RIMLING: a patch is never a colony's home, and with `hunt_home_only` never
+                // in its reach; counted with the vines (not a tree) if a territory takes one.
+                LarvaHost::Field { .. } => l.kills_vine += count,
             }
             for (i, h) in takers {
                 add(kills.entry(i).or_default(), scaled(books_of(got), h / sum));
@@ -1597,7 +1614,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                     debug_assert!(match (s, fv.stand_by_id_near(id, None)) { (Some(a), Some(b)) => std::ptr::eq(a, b), (a, b) => a.is_none() && b.is_none() }, "TICK-TAIL-2: stand {id}'s first place");
                     s.map_or(0.0, |s| fv.edible_foliage(s))
                 }
-                LarvaHost::Vine(_) => host_leaf(&fv, &vines, home, None),
+                LarvaHost::Vine(_) | LarvaHost::Field { .. } => host_leaf(&fv, &vines, home, None),
             };
             leaf * t.leaf_m2_per_foliage.max(0.0)
         };
@@ -1612,6 +1629,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                     let faces: Vec<_> = flora.view().cover.iter().filter(|f| f.owner == id).map(|f| f.face).collect();
                     flora.take_fruit_patch(&faces, want).map(|g| (g, false))
                 }
+                LarvaHost::Field { .. } => None,
             };
             if let Some((g, sap)) = got {
                 let l = fauna.ledger_mut();
@@ -1775,6 +1793,7 @@ pub fn foliage_fraction(fv: &FloraView<'_>, host: LarvaHost) -> Option<f64> {
             let (n, leaf) = fv.cover.iter().filter(|f| f.owner == id).fold((0usize, 0.0), |(n, l), f| (n + 1, l + f.leafiness.max(0.0)));
             (n > 0).then(|| leaf / n as f64)
         }
+        LarvaHost::Field { .. } => None,
     }
 }
 
@@ -1874,7 +1893,7 @@ pub fn census(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>) ->
         match a.anchor.map(|x| x.host) {
             Some(LarvaHost::Stand(_)) => c.on_trees += 1,
             Some(LarvaHost::Vine(_)) => c.on_vines += 1,
-            None => {}
+            Some(LarvaHost::Field { .. }) | None => {}
         }
         if let Some(x) = a.anchor {
             guarded.insert(x.host);
