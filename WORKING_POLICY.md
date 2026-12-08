@@ -168,8 +168,10 @@ main checkout, worktree sessions included.
   depends on, branches and jobs in flight, and next steps. State now, not history: at most 60 lines and
   6000 bytes, lines under 160 characters.
 - **Update it** whenever a decision, branch, job or open question changes, and before handing off.
-- **Commit after every update** (Wrysk, 2026-12-08), on its own, by explicit path:
+- **Commit once per turn** (Wrysk, 2026-12-08: "once per turn is fine"): at the end of any turn that changed
+  the ledger, one commit, on its own, by explicit path:
   `git commit -m "ledger(<topic>): <what changed>" -- design/ledgers/<topic>.md`. Never sweep other files in.
+  `git log -- ':!design/ledgers'` hides ledger commits.
 - **Prune on every update.** Delete merged branches, answered questions, finished jobs and superseded facts;
   git keeps them. Delete the ledger (and commit the deletion) when its work is done.
 - **Move durable material out to a document Lore can rank, and leave a one-line pointer behind:**

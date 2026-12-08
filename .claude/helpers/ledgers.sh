@@ -28,8 +28,8 @@ hard_b="${LEDGER_HARD_BYTES:-7000}"
 echo "WORKING LEDGERS ($dir, tracked in git): current notes for this work area. Read the one for your"
 echo "topic before acting. On every update, delete what is done: merged branches, answered"
 echo "questions, finished jobs, superseded facts. State now, not history; at most $soft lines and $soft_b bytes each, lines under 160 characters."
-echo "Decided-but-unshipped items come first and must not be parked. Commit the ledger by explicit path after"
-echo "every update. Plans and parked items go to design docs, not ledgers: rules in WORKING_POLICY.md \"Working ledgers\"."
+echo "Decided-but-unshipped items come first and must not be parked. Commit the ledger by explicit path once"
+echo "per turn that changed it. Plans and parked items go to design docs, not ledgers: rules in WORKING_POLICY.md \"Working ledgers\"."
 for f in "${files[@]}"; do
   n=$(wc -l < "$f")
   echo
