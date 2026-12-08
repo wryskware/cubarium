@@ -3707,11 +3707,15 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
     out.extend(fauna.animals.iter()
         .filter_map(|a| {
             let founder = a.founder?;
-            // RS-DRAW: a lineage with no coarse model (the skewgaze) has no size bins: every
-            // body of it may be drawn fine (a fine rig draws at its own size).
+            // RS-DRAW: the skewgaze has no coarse model and so no size bins: every body of it
+            // is drawn fine (its rig draws at its own size). Any other lineage without a coarse
+            // model (the colonist, drawn by the figure pass) stays out of the fine pass.
             let length = fauna.config.founder(founder).body_at(a.body).length_m;
-            lib.animal(founder).is_none_or(|model| crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
-                .is_some_and(|i| i + 1 == model.bins.len()))
+            match lib.animal(founder) {
+                Some(model) => crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                    .is_some_and(|i| i + 1 == model.bins.len()),
+                None => founder == cubarium_voxel_fauna::Founder::Skewgaze,
+            }
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
                 .then_some(FineAnimal {
