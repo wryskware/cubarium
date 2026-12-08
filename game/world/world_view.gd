@@ -34,6 +34,8 @@ extends Control
 ##   starts if it has not yet. `particle_level()` is the level in force ("" before it starts
 ##   with none asked).
 ## - `capture(size) -> Image`: the latest frame as framed, fitted into `size`.
+## - `capture_pair_async(size, done)`: `capture_async`'s thumbnail and, from the same frame,
+##   the makings of the save's backdrop (`backdrop_source`), without waiting on the GPU.
 ## - `problem() -> String`: why nothing is drawn yet, when the renderer did not start or
 ##   gave up ("" otherwise), so a thumbnail can say so instead of staying blank.
 ##
@@ -326,6 +328,9 @@ var _mouse := Vector2(-1, -1)
 ## The newest frame as an Image: the CPU path's, or read back from the GPU texture on demand
 ## ([method frame_image]).
 var _image: Image
+## SAVE-BACKDROP-FIX: `_image` was handed to a save (`capture_pair_async`), whose backdrop is made
+## from it later off the app's thread: the next CPU frame goes into a fresh Image, never into it.
+var _image_lent := false
 var _texture: Texture2D
 ## FRAME-HANDOFF: the RenderingDevice, the texture the shared slots are copied into, its size,
 ## and the Texture2DRD over it this view draws while frames come that way.
@@ -1080,6 +1085,77 @@ func capture_async(target_size: Vector2i, done: Callable) -> void:
 		done.call(_capture_or_null(plan, frame_image()))
 
 
+## `capture_async` for a save (SAVE-BACKDROP): `done(thumb, backdrop)` gets the thumbnail of
+## `target_size` and, from the same frame, the makings of the save's larger picture
+## (`backdrop_source`; {} with no frame), at most `backdrop_width` across. The frame is read back
+## once, as `capture_async` reads it; the backdrop is made from it later, off the app's thread
+## (save_files.gd `backdrop_bytes`). The frame handed over is the save's own: the view never
+## draws a later frame into it (`_image_lent`), so both pictures are of the one moment.
+func capture_pair_async(target_size: Vector2i, done: Callable, backdrop_width := 1280) -> void:
+	var plan := _capture_plan(target_size)
+	if _image != null or _texture == null or _texture != _rd_texture or _rd == null \
+			or not _rd_texture.texture_rd_rid.is_valid():
+		_pair_now(plan, done, backdrop_width)
+		return
+	var rid := _rd_texture.texture_rd_rid
+	var backdrop_plan := _backdrop_plan(backdrop_width, _display_size.x)
+	var arrived := WorldView._pair_arrived.bind(_display_size.x, _display_size.y, plan, backdrop_plan, done)
+	capture_reads += 1
+	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
+		capture_reads -= 1
+		_pair_now(plan, done, backdrop_width)
+
+
+## `capture_pair_async` from the frame the view holds: the thumbnail at once, and the frame lent
+## to the backdrop (the next CPU frame goes into a fresh Image).
+func _pair_now(plan: Dictionary, done: Callable, backdrop_width: int) -> void:
+	var frame := frame_image()
+	var source := {}
+	if frame != null and not frame.is_empty():
+		source = backdrop_source(_backdrop_plan(backdrop_width, frame.get_width()), frame)
+		if frame == _image and not source.is_empty():
+			_image_lent = true
+	done.call(_capture_or_null(plan, frame), source)
+
+
+## How the backdrop is taken from a frame: the free camera's frame is the whole view, so the
+## frame itself ({"aspect"}: the view's width over its height, which the frame is drawn
+## stretched to; scaled down with Lanczos off the app's thread); any other framing is copied as
+## `capture` copies it ({"plan"}), at the view's shape and at most `width` across (the plan is
+## made here, on the app's thread: one column and row each, so it is kept to the backdrop's size).
+## Never wider than the frame (`frame_width`) it is made from: `width` is a ceiling, and a small
+## frame is never scaled up to it.
+func _backdrop_plan(width: int, frame_width: int) -> Dictionary:
+	if size.x <= 0.0 or size.y <= 0.0 or frame_width <= 0:
+		return {}
+	if frame_free:
+		return {"aspect": size.x / size.y}
+	var w := mini(mini(maxi(width, 1), maxi(int(size.x), 1)), frame_width)
+	return {"plan": _capture_plan(Vector2i(w, maxi(roundi(w * size.y / size.x), 1)))}
+
+
+## The makings of a save's backdrop from `frame` (save_files.gd `backdrop_bytes` makes the
+## picture): {"frame", and the `_backdrop_plan` keys}; {} with no frame.
+static func backdrop_source(backdrop_plan: Dictionary, frame: Image) -> Dictionary:
+	if frame == null or frame.is_empty() or backdrop_plan.is_empty():
+		return {}
+	var src := backdrop_plan.duplicate()
+	src["frame"] = frame
+	return src
+
+
+## A `capture_pair_async` readback has come back: as `_capture_arrived`, with the backdrop's
+## makings from the same frame ({} when the readback failed).
+static func _pair_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, backdrop_plan: Dictionary, done: Callable) -> void:
+	if not done.is_valid():
+		return
+	if data.size() != w * h * 4:
+		done.call(null, {})
+		return
+	var frame := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
+	done.call(_capture_from(plan, frame), backdrop_source(backdrop_plan, frame))
+
+
 ## The plan's picture from `image`, or null with no frame to take it from: a capture that
 ## failed hands on nothing, so a save keeps the thumbnail it has rather than a black one.
 static func _capture_or_null(plan: Dictionary, image: Image) -> Image:
@@ -1485,9 +1561,10 @@ func _take_frame() -> void:
 	if not handed:
 		var uploading := Time.get_ticks_usec()
 		# The CPU way: one Image reused through set_data (BRIDGE-REUSE), a fresh one after a
-		# GPU frame (that left _image null) or when reuse is off.
-		if _image == null or not reuse_image:
+		# GPU frame (that left _image null), when reuse is off, or once a save has the last one.
+		if _image == null or not reuse_image or _image_lent:
 			_image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
+			_image_lent = false
 		else:
 			_image.set_data(w, h, false, Image.FORMAT_RGBA8, f["rgba"])
 		if not (_texture is ImageTexture) or Vector2i(w, h) != raster_size:
