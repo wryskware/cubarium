@@ -420,6 +420,9 @@ fn ground_world() -> (World, Flora, Fauna) {
     }
     let mut cfg = FaunaConfig::default();
     cfg.colony.forage_m = 4.0;
+    // The trail test needs a colony hunting two trees; the colony keeps to its own tree by
+    // default since the rimling (RS-RIMLING `hunt_home_only`).
+    cfg.colony.hunt_home_only = false;
     // The fixture gives the bellwing its larvae itself: no lineage lays them by default.
     cfg.founders[Founder::Bellwing.index()].larva = Some(Larva::BELLWING);
     let mut fauna = Fauna::new(cfg);
@@ -438,6 +441,7 @@ fn ground_world() -> (World, Flora, Fauna) {
             age_s: sc.reproduction.incubation_s + 100.0,
             unfed_s: 0.0,
             mother: None,
+            dose: 0.0,
         };
         fauna.introduce_larvae(Founder::Bellwing, host, site, None, cohort);
     }

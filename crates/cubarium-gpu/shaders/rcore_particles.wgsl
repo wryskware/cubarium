@@ -25,7 +25,8 @@ struct PartCam {
 struct PInst {
     pos: vec4<f32>,      // world voxels (this lap's copy), radius voxels
     rgb: vec4<f32>,      // premultiplied radiance; coverage
-    bloom: vec4<f32>,    // premultiplied light to the bloom; -
+    bloom: vec4<f32>,    // premultiplied light to the bloom; voxels behind the front surface it
+                         // is still drawn within (RS-DRAW: a swarm's dot on its crown's leaves)
 }
 
 @group(2) @binding(11) var pSurface: texture_2d<u32>;
@@ -87,7 +88,7 @@ fn rpVert(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> P
     o.local = c * half / drawn;
     o.centre = vec4(p.pos.xyz, drawn * vpp);
     o.rgb = vec4(p.rgb.rgb * amp, p.rgb.a * amp);
-    o.bloom = vec4(p.bloom.rgb * amp, 0.0);
+    o.bloom = vec4(p.bloom.rgb * amp, p.bloom.w);
     return o;
 }
 
@@ -131,11 +132,13 @@ fn rpFrag(v: PVary) -> POut {
     // Visibility over a cross: the pixel's own test, half; each edge neighbour's, an eighth.
     let px = vec2<i32>(q);
     let soft = max(pc.knobs.x, 1e-3);
-    var vis = 0.5 * clamp((pFront(px) - z) / soft, 0.0, 1.0);
-    vis += 0.125 * clamp((pFront(px + vec2(1, 0)) - z) / soft, 0.0, 1.0);
-    vis += 0.125 * clamp((pFront(px - vec2(1, 0)) - z) / soft, 0.0, 1.0);
-    vis += 0.125 * clamp((pFront(px + vec2(0, 1)) - z) / soft, 0.0, 1.0);
-    vis += 0.125 * clamp((pFront(px - vec2(0, 1)) - z) / soft, 0.0, 1.0);
+    // RS-DRAW: a swarm's dot within its reach behind the front surface is drawn on it.
+    let zt = z - max(v.bloom.w, 0.0);
+    var vis = 0.5 * clamp((pFront(px) - zt) / soft, 0.0, 1.0);
+    vis += 0.125 * clamp((pFront(px + vec2(1, 0)) - zt) / soft, 0.0, 1.0);
+    vis += 0.125 * clamp((pFront(px - vec2(1, 0)) - zt) / soft, 0.0, 1.0);
+    vis += 0.125 * clamp((pFront(px + vec2(0, 1)) - zt) / soft, 0.0, 1.0);
+    vis += 0.125 * clamp((pFront(px - vec2(0, 1)) - zt) / soft, 0.0, 1.0);
     var k = cone * vis;
     // The slicer: faded in a band below an active cut, at this fragment's place on the quad.
     let wp = v.centre.xyz + (v.local.x * pc.right.xyz + v.local.y * pc.up.xyz) * v.centre.w;
@@ -156,7 +159,7 @@ fn rpFrag(v: PVary) -> POut {
         let tb = min(strip.y, z / max(dot(d, cam.fwd.xyz), 1e-4));
         if (tb > strip.x) {
             let tr = exp(-skFogDepth(o, d, strip.x, tb));
-            let fl = u.fogC.rgb + u.rainC.w * u.dayL.y * u.sunLean.rgb;
+            let fl = u.fogC.rgb + u.rainC.w * sunInAirC();
             rgb = rgb * tr + fl * ((1.0 - tr) * a);
             bloom *= tr;
         }

@@ -83,6 +83,7 @@ fn hatched(fauna: &Fauna, n: f64) -> Cohort {
         age_s: sc.reproduction.incubation_s + 1.0,
         unfed_s: 0.0,
         mother: None,
+        dose: 0.0,
     }
 }
 
@@ -173,7 +174,7 @@ fn a_field_step_reads_the_host_crown_and_a_stripped_crown_hides_almost_nothing()
     let _ = flora.take_foliage_by_insects(site, 1.0e9);
     let thin = fullness_now(&flora, match host {
         LarvaHost::Stand(id) => id,
-        LarvaHost::Vine(_) => unreachable!(),
+        LarvaHost::Vine(_) | LarvaHost::Field { .. } => unreachable!(),
     });
     assert!(thin < full * 0.5, "fixture: stripped: {thin} of {full}");
     turn(&mut fauna, &world, &mut flora);

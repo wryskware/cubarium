@@ -231,7 +231,7 @@ fn patch_kinds(
             &[PatchKind::Seedling, PatchKind::Rosette]
         }
         (Founder::Lanternjaw, _) => panic!("the sensing arena is built for the two grazing lineages; the lanternjaw has none until P2"),
-        (Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist, _) => unreachable!("refused by Arena::has_layout"),
+        (Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze, _) => unreachable!("refused by Arena::has_layout"),
     };
     let mut rng = Rng::new(layout_seed ^ PATCH_KIND_SALT);
     let rotation = rng.below(palette.len());
@@ -757,7 +757,7 @@ impl Arena {
                 (Founder::Blind, LayoutKind::Reacquisition(_)) => REACQUISITION_LITTER_PER_PATCH,
                 (Founder::Browser, _) => BROWSER_FOLIAGE_PER_STAND,
                 (Founder::Lanternjaw, _) => panic!("the sensing arena is built for the two grazing lineages; the lanternjaw has none until P2"),
-                (Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist, _) => unreachable!("refused by Arena::has_layout"),
+                (Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze, _) => unreachable!("refused by Arena::has_layout"),
             };
             let organic = if Some(planned) == initial_patch {
                 REACQUISITION_INITIAL_PATCH_FRACTION * full
@@ -846,7 +846,7 @@ impl Arena {
                         toward + (2.0 * rng.unit() - 1.0) * std::f64::consts::FRAC_PI_2
                     }
                     Founder::Lanternjaw => panic!("the sensing arena is built for the two grazing lineages; the lanternjaw has none until P2"),
-                    Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist => unreachable!("refused by Arena::has_layout"),
+                    Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => unreachable!("refused by Arena::has_layout"),
                 }
             };
             // In the fauna's own `[0, 2pi)`, which its motion step wraps every heading
@@ -864,7 +864,7 @@ impl Arena {
             Founder::Blind => Founder::Browser,
             Founder::Browser => Founder::Blind,
             Founder::Lanternjaw => panic!("the sensing arena is built for the two grazing lineages; the lanternjaw has none until P2"),
-            Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist => unreachable!("refused by Arena::has_layout"),
+            Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => unreachable!("refused by Arena::has_layout"),
         };
         let mut brng = Rng::new(layout_seed ^ BYSTANDER_SALT);
         let mut pool: Vec<Site> = candidates
@@ -899,7 +899,7 @@ impl Arena {
             grid,
             world,
             flora,
-            fauna: Fauna::new(layers.fauna),
+            fauna: Fauna::new(layers.fauna.clone()),
             resources: resources.iter().map(|&r| laid(r)).collect(),
             resource_kinds: kinds,
             start,
@@ -923,7 +923,7 @@ impl Arena {
                 .iter()
                 .map(|p| (*p, cubarium_voxel_fauna::StartingStores::HUNGRY)),
         );
-        let (fauna, ids) = populate(&self.world, self.fauna_config, bodies);
+        let (fauna, ids) = populate(&self.world, self.fauna_config.clone(), bodies);
         let mut ids = ids.into_iter();
         self.animal_id = if self.start.is_some() {
             ids.next().flatten()
@@ -1012,7 +1012,7 @@ impl Arena {
                 add(&mut got, t.map(|t| t.taken));
             }
             Founder::Lanternjaw => add(&mut got, self.flora.take_carrion(site, want)),
-            Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist => unreachable!("refused by Arena::has_layout"),
+            Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => unreachable!("refused by Arena::has_layout"),
         }
         (got.organic > 0.0).then_some(got)
     }
@@ -1325,7 +1325,7 @@ mod tests {
                     .sin()
                     .atan2((animal.pose.heading_rad - toward).cos());
                 match founder {
-                    Founder::Lanternjaw | Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist => {
+                    Founder::Lanternjaw | Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => {
                         unreachable!("no arena for this lineage")
                     }
                     Founder::Blind => blind_errors.push(error),
@@ -1949,7 +1949,7 @@ mod tests {
                 let arena = build(founder, seed);
                 let id = arena.animal_id.expect("the Stage A founder is placed");
                 match founder {
-                    Founder::Lanternjaw | Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist => {
+                    Founder::Lanternjaw | Founder::Capgnawer | Founder::Loftstrider | Founder::RippleSnail | Founder::Bellwing | Founder::Seedporter | Founder::Chorister | Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => {
                         unreachable!("no arena for this lineage")
                     }
                     Founder::Blind => {
@@ -2261,7 +2261,7 @@ mod tests {
         flora.decomposition *= 3.0;
         let layers = LayerConfig {
             flora: flora.clone(),
-            fauna,
+            fauna: fauna.clone(),
         };
         let mut a = Arena::build(Founder::Browser, 1, grid, layers.clone());
         assert_eq!(a.flora.config(), &flora);

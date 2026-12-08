@@ -111,7 +111,7 @@ fn warm(f: &mut Fauna, w: &World, flora: &Flora) {
 }
 
 fn night() -> Sky {
-    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 0.0 }
+    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 0.0, life_daylight: 0.0 }
 }
 
 /// The walk key the water reflex's walk takes (`None`: no thirst walk at all).
@@ -221,7 +221,7 @@ fn water_fields_indep_targets_past_detour_times_reach_are_not_chosen() {
     for (pond, steps, want) in [(face(14, 15), 5, None), (face(12, 16), 4, Some(key(face(12, 16))))] {
         let mut w = flat(Topology::Torus);
         flood(&mut w, pond);
-        let mut f = introduce(&w, c, START, true);
+        let mut f = introduce(&w, c.clone(), START, true);
         let g = f.probe_routes(&w.view(), SNAIL);
         let from = g.face(face(START.0, START.1)).unwrap();
         assert_eq!(g.distances(from, 100).get(&g.face(pond).unwrap()), Some(&steps), "fixture walk");
@@ -234,7 +234,7 @@ fn water_fields_indep_targets_past_detour_times_reach_are_not_chosen() {
         let mut w = flat(Topology::Torus);
         moisten(&mut w, bank, 0.9);
         flood(&mut w, face(START.0, START.1));
-        let mut cb = c;
+        let mut cb = c.clone();
         cb.founders[SNAIL.index()].amphibious.as_mut().unwrap().step_moisture_min = 0.5;
         let mut f = introduce(&w, cb, START, false);
         warm(&mut f, &w, &flora);

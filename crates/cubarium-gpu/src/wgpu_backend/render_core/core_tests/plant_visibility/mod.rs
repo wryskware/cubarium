@@ -62,6 +62,7 @@ fn stand(cell: Cell, tip: f32) -> Plant {
 }
 
 mod far_cover;
+mod plant_cap_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 

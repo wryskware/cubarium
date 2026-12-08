@@ -112,6 +112,8 @@ fn host(host: LarvaHost, fauna: FaunaView<'_>, flora: FloraView<'_>) -> Option<[
                 .find(|s| s.id == id)
                 .map(|s| site(s.site)),
             LarvaHost::Vine(id) => flora.cover.vine(id).map(|v| site(v.root)),
+            // RS-RIMLING: a ground-cover patch, at its corner cell.
+            LarvaHost::Field { anchor, .. } => Some(site(anchor)),
         })
 }
 /// A host's crown, voxels of height: the lowest and highest of its foliage-bearing layers' bands
@@ -240,7 +242,7 @@ pub(super) struct Trunk {
 fn stand_at_host<'a>(host: LarvaHost, hint: Option<Site>, flora: FloraView<'a>) -> Option<&'a Stand> {
     match host {
         LarvaHost::Stand(id) => flora.stand_by_id_near(id, hint),
-        LarvaHost::Vine(_) => None,
+        LarvaHost::Vine(_) | LarvaHost::Field { .. } => None,
     }
 }
 
@@ -494,7 +496,7 @@ pub(super) fn observe(
         let home_crown = crown(home_stand, flora, v);
         let home = match ground.home {
             LarvaHost::Stand(_) => Some(Trunk { x: nest[0], z: nest[2], ground_y: site(ground.nest)[1], top_y: nest[1], radius: trunk_radius(home_stand, flora) }),
-            LarvaHost::Vine(_) => None,
+            LarvaHost::Vine(_) | LarvaHost::Field { .. } => None,
         };
         for hunted in &ground.hosts {
             let share = hunted.kills_per_h.max(0.0) / total;
@@ -549,6 +551,8 @@ pub(super) fn observe(
             let b = match hunted.host {
                 LarvaHost::Stand(id) => id,
                 LarvaHost::Vine(id) => id,
+                // RS-RIMLING: a patch (never a colony's ground today) by its corner cell.
+                LarvaHost::Field { anchor, .. } => (u64::from(anchor.x) << 40) ^ (u64::from(anchor.y) << 20) ^ u64::from(anchor.z),
             };
             let emitter = Emitter {
                 id: EmitterId(0),

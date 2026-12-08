@@ -428,6 +428,10 @@ fn provisioning_still_uses_the_den_radius_rather_than_the_feast_radius() {
 
 #[test]
 fn digestion_uses_explicit_meat_yield_without_changing_other_classes_or_lineages() {
+    // A distinct yield per (lineage, food), spread over [0.1, 0.9) so it stays a valid
+    // fraction however many lineages and food classes there are (RS-SEAMS added two).
+    let distinct_yield =
+        |f: Founder, food: Food| 0.1 + 0.8 * (f.index() * Food::COUNT + food.index()) as f64 / (Founder::COUNT * Food::COUNT) as f64;
     let world = plain();
     let mut cfg = config();
     for f in Founder::ALL {
@@ -438,14 +442,16 @@ fn digestion_uses_explicit_meat_yield_without_changing_other_classes_or_lineages
         p.gut.digestion_s = [cubarium_voxel::DT / 100.0; Food::COUNT];
         for food in Food::ALL {
             p.yield_by_food[food.index()] =
-                0.1 + 0.01 * (f.index() * Food::COUNT + food.index()) as f64;
+                distinct_yield(f, food);
         }
     }
     cfg.founders[C.index()].yield_by_food[Food::Carrion.index()] = 0.6;
     let mut fauna = Fauna::new(cfg);
     found_in(&mut fauna, &world, site(4, 6));
     let id = fauna.animals()[0].id;
-    for f in Founder::ALL {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body to digest with.
+    let bodied: Vec<Founder> = Founder::ALL.into_iter().filter(|f| !fauna.config.founder(*f).counted()).collect();
+    for f in bodied {
         for food in Food::ALL {
             let phys = *fauna.config.founder(f);
             {
@@ -467,7 +473,7 @@ fn digestion_uses_explicit_meat_yield_without_changing_other_classes_or_lineages
             let yield_fraction = if f == C && food == Food::Carrion {
                 0.6
             } else {
-                0.1 + 0.01 * (f.index() * Food::COUNT + food.index()) as f64
+                distinct_yield(f, food)
             };
             let expected = 0.01 * yield_fraction;
             assert!(

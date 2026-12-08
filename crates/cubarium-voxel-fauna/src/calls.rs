@@ -41,6 +41,9 @@ pub fn kinds_of(founder: Founder) -> &'static [&'static str] {
         Founder::Loftstrider => &["alarm_snort", "distress_bleat"],
         Founder::Chorister => &["hunt_cue", "regroup_howl"],
         Founder::Seedporter => &["alarm", "distress"],
+        // RS-SKEWGAZE: the territorial call a resident gives as it chases a stranger off its
+        // pair's ground.
+        Founder::Skewgaze => &["territory_call"],
         _ => &[],
     }
 }
@@ -203,6 +206,10 @@ pub fn calls_of(founder: Founder) -> CallTable {
             arrive_m: 0.5,
             ..d
         },
+        // RS-SKEWGAZE: a jay's territorial call carries well; it is recorded (with the caller's
+        // relation by the hearer's bonds: its mate's voice is known) and no hearer reacts to it
+        // yet. Placeholders, untuned.
+        Founder::Skewgaze => CallTable { range_m: 30.0, loudness: [1.0, 0.0], keep_s: 10.0, ..d },
         _ => d,
     }
 }
@@ -405,6 +412,9 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
         let Ok(c) = fauna.animals.binary_search_by_key(&e.caller, |a| a.id) else { continue };
         let caller = fauna.animals[c];
         let social = crate::bonds::Rules::of(&fauna.config, e.lineage);
+        // RS-SKEWGAZE: a bird with no social table knows a voice by its own bonds: its mate's
+        // as one of its own, any other it holds a tie to as a neighbour's.
+        let pair = (e.lineage == Founder::Skewgaze).then(|| crate::skewgaze::rules(&fauna.config));
         let who = |id: u64| crate::odour::Who { id, odour: fauna.side.odour.get(&id), bonds: fauna.side.bonds.get(&id), kin: fauna.side.kin.get(&id) };
         let mut got: Vec<(u64, CallRecord)> = Vec::new();
         for h in fauna.animals.iter() {
@@ -439,7 +449,18 @@ pub(crate) fn hear(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
                     loudness: heard_loud,
                     proximity: if reach > 0.0 { (1.0 - d / reach).clamp(0.0, 1.0) } else { 0.0 },
                     tick: e.tick,
-                    relation: relation(&t, social.as_ref().map(|r| crate::odour::relation(r, now, who(h.id), who(caller.id))), h, &caller),
+                    relation: relation(
+                        &t,
+                        social.as_ref().map(|r| crate::odour::relation(r, now, who(h.id), who(caller.id))).or_else(|| {
+                            pair.as_ref().map(|r| match fauna.side.bonds.get(&h.id) {
+                                Some(b) if b.mate(now, r) == Some(caller.id) => crate::odour::Relation::Packmate,
+                                Some(b) if b.get(caller.id, now, r).is_some() => crate::odour::Relation::Neighbour,
+                                _ => crate::odour::Relation::Stranger,
+                            })
+                        }),
+                        h,
+                        &caller,
+                    ),
                     asleep,
                     heading: 0.0,
                 },

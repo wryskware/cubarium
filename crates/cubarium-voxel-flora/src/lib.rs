@@ -105,6 +105,8 @@ mod groundcover_tests;
 #[cfg(test)]
 mod groundcover_consumer_tests;
 #[cfg(test)]
+mod cover_insects_indep_tests;
+#[cfg(test)]
 mod groundcover_parity_tests;
 pub use film::{FilmWet, film_light_response, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
@@ -173,6 +175,8 @@ mod plant_threads_worlds;
 mod plant_finish_tests;
 #[cfg(test)]
 mod plant_threads_indep_tests;
+#[cfg(test)]
+mod wake_sun_growth_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -4198,16 +4202,19 @@ impl FloraConfig {
     }
 
     /// [`FloraConfig::transpiration_scale`] of the air `view` shows: its RH and
-    /// temperature. 1 under the open budget, which has no air.
+    /// temperature (1 under the open budget, which has no air), times the drying the near
+    /// sun brings under either budget (SEASONS-YEAR, `WeatherView::life_heat`: 1 at a heat
+    /// effect of 0, so above 1 only while a near sun's heat is on).
     pub fn transpiration_scale_of(&self, view: &VoxelView) -> f64 {
+        let heat = f64::from(view.weather.life_heat);
         if !view.config.closed_water_budget {
-            return 1.0;
+            return heat;
         }
         self.transpiration_scale(
             &view.config.climate,
             f64::from(view.weather.rh),
             f64::from(view.weather.temperature_c),
-        )
+        ) * heat
     }
 
     pub fn rescaled_to(mut self, voxel_m: f64) -> FloraConfig {
@@ -4728,6 +4735,12 @@ pub struct FloraLedger {
     /// Organic matter the vines sent to litter: leaf fall, spent fruit, dropped runners
     /// and dead vines' reserves. A diagnostic; the litter itself is in the ground totals.
     pub vine_litter: f64,
+    /// Dry kg of latticevine leaf built on faces by regrowth and spread.
+    #[serde(default)]
+    pub vine_foliage_built: f64,
+    /// Dry kg of latticevine leaf withdrawn by eaters.
+    #[serde(default)]
+    pub vine_foliage_taken: f64,
     /// Ground covers killed by a seedling coming up through them, per
     /// **cover** species: a death, counted in `deaths` too, with its tissue booked to
     /// dead wood and litter like any other.
@@ -7523,6 +7536,18 @@ impl Flora {
         layers: &std::ops::RangeInclusive<i64>,
     ) -> Option<Taken> {
         let (organic, mineral, energy) = groundcover::bite(&self.config, &mut self.field, site, species, want, layers)?;
+        self.ledger.foliage_taken[species.index()] += organic;
+        Some(self.book_consumed(Taken { organic, mineral, energy }))
+    }
+
+    /// **Leaf eaten by insects on the ground-cover field** (RS-SEAMS, the rimling's young on a
+    /// cover): up to `want` of `species`' foliage on the field cell `site`, from every foliage
+    /// layer above its grazing floor, outside the induced defence (neither met nor raised), as
+    /// [`Flora::take_foliage_by_insects_in`] is for a stand. Booked as every consumer's take:
+    /// `consumed_*_out` and `foliage_taken`; the cell's showing refreshed. `None`, booking
+    /// nothing, when there is nothing to take.
+    pub fn take_field_foliage_by_insects(&mut self, site: Site, species: Species, want: f64) -> Option<Taken> {
+        let (organic, mineral, energy) = groundcover::bite_by_insects(&self.config, &mut self.field, site, species, want)?;
         self.ledger.foliage_taken[species.index()] += organic;
         Some(self.book_consumed(Taken { organic, mineral, energy }))
     }

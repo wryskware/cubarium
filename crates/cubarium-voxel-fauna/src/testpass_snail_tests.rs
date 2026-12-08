@@ -59,7 +59,7 @@ fn plain_raining(seed: u64, rain: bool) -> World {
 }
 
 fn sky(day: bool) -> Sky {
-    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: true, daylight: if day { 1.0 } else { 0.0 } }
+    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: true, daylight: if day { 1.0 } else { 0.0 }, life_daylight: if day { 1.0 } else { 0.0 } }
 }
 
 fn dryness(fauna: &Fauna, id: u64) -> f64 {
@@ -80,7 +80,7 @@ fn the_drying_clock_takes_the_day_and_rain_factors_each_and_together() {
     let am = amph(&c);
     for (day, rain) in [(false, false), (true, false), (false, true), (true, true)] {
         let world = plain_raining(401, rain);
-        let mut fauna = Fauna::new(c);
+        let mut fauna = Fauna::new(c.clone());
         fauna.set_births_enabled(false);
         let id = snail(&mut fauna, &world);
         let s = animal(&fauna, id).site;
@@ -117,7 +117,7 @@ fn the_day_return_line_holds_only_on_a_dry_day() {
     }
     for (day, rain, thirsty) in [(true, false, true), (false, false, false), (true, true, false)] {
         let world = plain_raining(402, rain);
-        let mut fauna = Fauna::new(c);
+        let mut fauna = Fauna::new(c.clone());
         fauna.set_births_enabled(false);
         let id = snail(&mut fauna, &world);
         animal_mut(&mut fauna, id).mobility.dryness = 0.3;
@@ -175,7 +175,7 @@ fn a_snail_retracts_at_a_fresh_threat_seen_or_felt_and_not_at_one_only_heard() {
         (perception::SIGHT, 0, true),
         (perception::TREMOR, window, true),
     ] {
-        let mut fauna = Fauna::new(c);
+        let mut fauna = Fauna::new(c.clone());
         fauna.set_births_enabled(false);
         let id = snail(&mut fauna, &world);
         fauna.tick = 1000;

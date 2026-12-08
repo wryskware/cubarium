@@ -264,7 +264,7 @@ impl ColonyParam<'_, '_> {
         flora: &Flora,
         stands: &[(u64, cubarium_voxel_flora::Site)],
     ) -> Vec<u64> {
-        let config = *fauna.core().config();
+        let config = fauna.core().shared_config();
         let raw: Vec<_> = self
             .colonists
             .iter()
@@ -307,10 +307,11 @@ impl ColonyParam<'_, '_> {
         let wc = world.config();
         let voxel_m = wc.voxel_m;
         let wrap = wc.wrap_m();
+        // WAKE-SUN: the colony keeps its hours by the sun in the sky (the drawn sun).
         let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
             cubarium_voxel_fauna::Horizon::NOON
         } else {
-            cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
+            cubarium_voxel_fauna::Horizon::of(&world.drawn_sun())
         };
         let cx = Ctx {
             view: fauna.ext_view(),
@@ -360,7 +361,7 @@ impl ColonyParam<'_, '_> {
         if raw.is_empty() && self.state.designations.list.is_empty() && self.state.beacons.0.is_empty() && self.state.piles.list.is_empty() {
             return;
         }
-        let config = *fauna.core().config();
+        let config = fauna.core().shared_config();
         let tick = world.tick();
         let wc = world.config();
         let (voxel_m, wrap) = (wc.voxel_m, wc.wrap_m());
@@ -412,7 +413,11 @@ impl ColonyParam<'_, '_> {
             // BEACONS: a working beacon's scan may open orders this boundary.
             || self.state.beacons.working()
             // LATRINE: a colonist whose need to go is due takes the job.
-            || seats.iter().any(|s| jobs::relieve::due(&s.urge));
+            || seats.iter().any(|s| jobs::relieve::due(&s.urge))
+            // CISTERN: a built cistern with room wants water fetched.
+            || (jobs::JobKind::Fetch.ready() && jobs::fetch::wanted(&world.view(), &config.settlement, &self.state))
+            // CISTERN-2: a colonist thirsty enough to drink looks for water.
+            || seats.iter().any(|s| s.job.kind == jobs::JobKind::Idle && jobs::drink::thirsty_body(&config, &s.body));
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -423,10 +428,11 @@ impl ColonyParam<'_, '_> {
         }
         lap.book(|t| &mut t.routes_ns);
         let view = fauna.ext_view();
+        // WAKE-SUN: the colony keeps its hours by the sun in the sky (the drawn sun).
         let horizon = if wc.day.mode == cubarium_voxel::weather::DayMode::Off {
             cubarium_voxel_fauna::Horizon::NOON
         } else {
-            cubarium_voxel_fauna::Horizon::of(&world.weather().sun())
+            cubarium_voxel_fauna::Horizon::of(&world.drawn_sun())
         };
         let cx = Ctx { view, world: world.view(), flora, config: &config, knobs: &config.settlement, tick, voxel_m, wrap, horizon, day_s: wc.day.day_s() };
         // 3. The scavenge pass (FOOD-STAPLE: carcass pools near a store get butcher
@@ -566,7 +572,7 @@ impl ColonyParam<'_, '_> {
                             {
                                 d.target_gone();
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
                                 && d.status == crate::designate::Status::Claimed(seat.id)
                             {
@@ -614,7 +620,7 @@ impl ColonyParam<'_, '_> {
                                 state.shunned.insert((seat.id, Target::Item(load.id)), until);
                                 state.haul_blocked.insert(load.id, why);
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
                         }
                         Out::Yield => match job.yielded {

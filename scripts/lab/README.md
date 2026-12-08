@@ -438,6 +438,15 @@ apparent: each cargo-test tree carried a reflink seed of an older tree's `target
 never read; snaprun no longer seeds a tree whose build goes to `--target-dir`), eidolon 260 trees,
 a 251 GB target and 65 GB of artifacts.
 
+- **One tree at a time in the shared target (LABD-STALE, 2026-12-08).** Cargo names a workspace
+  crate's units by its path inside the workspace, so every tree's crate is the same unit there, fresh
+  when no source file is newer than its build; an archive's files carry the commit's time, so a newer
+  commit ran an older tree's code (1207-230351-weather-timing-fauna-vox-99bb). snaprun now holds
+  `target/.labd-hold.lock` from before cargo to the end of the job's command (the command inherits
+  it), and first gives each tree file the mtime its content was first presented with and stamps every
+  other file now (`target/.labd-sources.json`; snaprun `present_tree`). A warm job rebuilds only the
+  crates that differ from the tree before it; jobs of different commits on one host's target run one
+  after another (the waiting one logs who holds it). Tests: `tests/test_shared_target.py`.
 - Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
   source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
   oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree

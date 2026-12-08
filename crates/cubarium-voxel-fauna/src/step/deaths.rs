@@ -92,20 +92,35 @@ pub(super) fn desiccation(fauna: &mut crate::Fauna, view: &VoxelView<'_>, sky: &
 }
 
 /// The drying clock's weather for this tick: whether it is day and whether rain falls; a
-/// rain marks [`FaunaCore::last_rain_tick`].
-pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (bool, bool) {
-    let day = sky.clock_on && sky.daylight >= fauna.config.life.day_line;
+/// rain marks [`FaunaCore::last_rain_tick`] and a rain's start counts a rain episode. WAKE-SUN: the day is twice, the life sun's for
+/// how fast a body dries (an amount, evaporation) and the drawn sun's for when it turns back
+/// to the water (behaviour).
+pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (DryDay, bool) {
+    let line = fauna.config.life.day_line;
+    let day = DryDay { dries: sky.clock_on && sky.life_daylight >= line, seen: sky.clock_on && sky.daylight >= line };
     let raining = view.is_raining();
     if raining {
         fauna.last_rain_tick = Some(fauna.tick);
     }
+    // RS-SEAMS: the rimling's eggs count each rain that begins, so a shower between two of
+    // their steps is never missed ([`crate::rimling_eggs::EggBank::note_rain`]).
+    fauna.eggs.note_rain(raining);
     (day, raining)
+}
+
+/// The drying clock's day ([`drying_weather`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DryDay {
+    /// The life sun is up: a body ashore dries at its day rate.
+    pub dries: bool,
+    /// The drawn sun is up: a body turns back at its day threshold.
+    pub seen: bool,
 }
 
 /// [`desiccation`] on one body, its own record only: `Some((by night, ashore))` for the
 /// readout when the body is amphibious and on land (the
 /// [`crate::FaunaLedger::amphibious_ticks`] cell it counts in), else `None`.
-pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: bool, raining: bool, me: &mut Animal) -> Option<(usize, usize)> {
+pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: DryDay, raining: bool, me: &mut Animal) -> Option<(usize, usize)> {
     let a = *me;
     let f = a.founder?;
     let phys = config.founder(f);
@@ -123,8 +138,10 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: b
         m.dryness = (m.dryness - amph.rehydrate_per_s * DT).max(0.0);
     } else {
         let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
-        if day {
-            rate *= amph.day_drying_factor;
+        if day.dries {
+            // A near sun dries harder (SEASONS-YEAR, `WeatherView::life_heat`: 1 at a heat
+            // effect of 0).
+            rate *= amph.day_drying_factor * f64::from(view.weather.life_heat);
         }
         if raining {
             rate *= amph.rain_drying_factor;
@@ -136,9 +153,9 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: b
         }
     }
     m.ashore = !in_water;
-    let back_at = if day && !raining { amph.day_return_fraction } else { amph.return_fraction };
+    let back_at = if day.seen && !raining { amph.day_return_fraction } else { amph.return_fraction };
     m.thirsty = m.dryness > back_at;
-    Some((usize::from(!day), usize::from(!in_water)))
+    Some((usize::from(!day.dries), usize::from(!in_water)))
 }
 
 /// **Set the anchored bodies aside** (COLONY C1, colony plan §2): every colony body leaves
@@ -214,10 +231,13 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
     let (day, raining) = drying_weather(fauna, view, sky);
     let threads = fauna.pool_threads.max(1);
     let config: &crate::FaunaConfig = &fauna.config;
+    let day_s = crate::thirst::day_s(view);
     let fates = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, Fate>| {
         if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
             out.push(Fate::Dried(night, ashore));
         }
+        // CISTERN-2: a colonist's thirst, its own record only (`crate::thirst`).
+        crate::thirst::tick(config, day_s, a);
         if let Some(cause) = death_check(config, view, a) {
             out.push(Fate::Dies(cause));
         }
@@ -287,7 +307,8 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
         Some(Departure::Starved)
     } else if drowning {
         Some(Departure::Drowned)
-    } else if desiccated(config, a) {
+    } else if desiccated(config, a) || crate::thirst::lethal(config, a) {
+        // CISTERN-2: a colonist dead of thirst is desiccated too: it died for want of water.
         Some(Departure::Desiccation)
     } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
         Some(Departure::Aged)

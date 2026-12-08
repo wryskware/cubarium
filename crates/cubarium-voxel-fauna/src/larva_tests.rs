@@ -126,7 +126,7 @@ fn n_tissue(fauna: &Fauna) -> f64 {
 fn cohort(fauna: &Fauna, count: f64, body: f64, age_s: f64) -> Cohort {
     let organic = count * body;
     let sc = fauna.config().founder(BW).core;
-    Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0, mother: None }
+    Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s, unfed_s: 0.0, mother: None, dose: 0.0 }
 }
 
 fn put(fauna: &mut Fauna, host: LarvaHost, site: Site, anchor: Option<Face>, (n, body, age): (f64, f64, f64)) {

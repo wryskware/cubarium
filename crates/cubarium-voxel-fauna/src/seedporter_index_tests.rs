@@ -85,6 +85,8 @@ fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &Flora
                 continue;
             };
             match *host {
+                // RS-RIMLING: no field hosts in these worlds.
+                crate::larva::LarvaHost::Field { .. } => continue,
                 crate::larva::LarvaHost::Stand(id) => {
                     let Some(stand) = fv.stand_in(h.site, cubarium_voxel_flora::FaceLayer::Plant).filter(|s| s.id == id) else { continue };
                     if !climbable(fv, stand, &glider) {

@@ -26,3 +26,4 @@ mod stand_zero_indep;
 mod summon_ages_indep;
 mod world_cli;
 mod remains_feed_contract;
+mod pods_feed_indep;

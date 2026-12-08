@@ -1666,6 +1666,105 @@ pub fn night_light() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// REAL-LIGHT's `[light]` numbers (Wrysk, 2026-12-07, "do A": sunlight becomes real light,
+/// behind `[light] model = "real"`). Interim: Wrysk picks the colours and strengths from
+/// pictures. The renderer's `cubarium_gpu::weather::RealLight` holds the same defaults (the
+/// desktop config's tests check them). `model` and the colours (`real_sun_colour`,
+/// `winter_sun_colour`, `winter_sky_colour`: sRGB byte triples) are not numbers and are not
+/// here.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RealLightConfig {
+    pub real_sun: f32,
+    pub real_sky: f32,
+    pub real_air: [f32; 3],
+    pub real_balance: f32,
+    pub real_sky_scatter: f32,
+    pub winter_tint: f32,
+    pub winter_span_deg: f32,
+    pub winter_sky_gain: f32,
+    pub exposure_key: f32,
+    pub exposure_adapt: f32,
+    pub exposure_min: f32,
+    pub exposure_max: f32,
+    pub exposure_adapt_s: f32,
+    pub tone_start: f32,
+    pub tone_desaturate: f32,
+}
+
+impl Default for RealLightConfig {
+    fn default() -> Self {
+        Self {
+            real_sun: 1.0,
+            real_sky: 0.6,
+            real_air: [0.2, 0.45, 0.8],
+            real_balance: 1.0,
+            real_sky_scatter: 0.03,
+            winter_tint: 0.4,
+            winter_span_deg: 20.0,
+            winter_sky_gain: 1.0,
+            exposure_key: 1.6,
+            exposure_adapt: 0.75,
+            exposure_min: 0.25,
+            exposure_max: 4.0,
+            exposure_adapt_s: 2.0,
+            tone_start: 0.76,
+            tone_desaturate: 0.15,
+        }
+    }
+}
+
+impl RealLightConfig {
+    /// Every knob in its registry range.
+    pub fn check(&self) -> Result<(), String> {
+        real_light().check(self)?;
+        if self.exposure_max < self.exposure_min {
+            return Err(format!(
+                "light.exposure_max ({}) is under light.exposure_min ({})",
+                self.exposure_max, self.exposure_min
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// REAL-LIGHT's numbers in `[light]`.
+pub fn real_light() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.real_sun", "light units", Range::nonneg(),
+            "real light: the sun's light overhead before the air, at the season's unit brightness (the moon's is night_direct of it)"),
+        Row::new("light.real_sky", "x sky colour", Range::nonneg(),
+            "real light: the sky's soft light, the sky's own colour (as drawn) times this"),
+        Row::new("light.real_air.*", "optical depth an air mass", Range::nonneg(),
+            "real light: how much of the sun's red, green, blue one air mass takes out (more blue: a low sun is redder and dimmer)"),
+        Row::new("light.real_balance", "air masses", Range::nonneg(),
+            "real light: air masses the camera's white balance takes out of the sun's colour (1: a sun overhead shows its own colour, only a lower sun reddens)"),
+        Row::new("light.real_sky_scatter", "fraction", Range::nonneg(),
+            "real light: share of the light the air takes from the sun's beam that lights the shade as sky light (the sky's share rises as the sun sinks)"),
+        Row::new("light.winter_tint", "fraction", Range::fraction(),
+            "real light, the winter lever: at the tilt season's midwinter, how far the sun's colour moves to deep red and the sky's light to violet and up (0: physics only)"),
+        Row::new("light.winter_span_deg", "deg under the mean noon", Range::positive(),
+            "real light, the winter lever: how far under the mean noon height (70 deg) the noon sun stands at full midwinter (the year's noon swing)"),
+        Row::new("light.winter_sky_gain", "x", Range::nonneg(),
+            "real light, the winter lever: how much brighter the sky's light is at full lever and full midwinter (1: twice)"),
+        Row::new("light.exposure_key", "linear", Range::positive(),
+            "real light: how bright open flat ground is drawn (white, linear) once the exposure has adapted to it"),
+        Row::new("light.exposure_adapt", "fraction", Range::fraction(),
+            "real light: how far the exposure adapts to the light (1 every hour and season at the key, 0 a fixed exposure)"),
+        Row::new("light.exposure_min", "x", Range::positive(),
+            "real light: the lowest exposure (how far a bright noon is dimmed)"),
+        Row::new("light.exposure_max", "x", Range::positive(),
+            "real light: the highest exposure (how far a dark night is lifted)"),
+        Row::new("light.exposure_adapt_s", "seconds", Range::nonneg(),
+            "real light: seconds the exposure takes to move a factor e toward a new light (0: at once)"),
+        Row::new("light.tone_start", "linear", Range::closed(0.0, 0.99),
+            "real light: the tone curve keeps colours under this as they are and bends brighter ones toward white without clipping"),
+        Row::new("light.tone_desaturate", "fraction", Range::nonneg(),
+            "real light: how far a bent bright colour leans toward white"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
 /// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1846,6 +1945,7 @@ impl Default for FineConfig {
                 ("littershredder".to_string(), FineRig::littershredder()),
                 ("bellwing".to_string(), FineRig::bellwing()),
                 ("chorister".to_string(), FineRig::veilhound()),
+                ("skewgaze".to_string(), FineRig::skewgaze()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1941,6 +2041,21 @@ pub struct FineRig {
     /// VEILHOUND-CLIPS: the one-shot clips into and out of a state's clip ([`FineLead`]).
     /// Empty: every state is entered and left by the cross-fade alone.
     pub leads: Vec<FineLead>,
+    /// RS-DRAW: the landing (`cubarium_gpu::fine_pose::PerchClips`): a one-shot clip from the
+    /// flying pose to the landed one, played forward over `land_s` as a body comes to rest and
+    /// backward before it flies, walks or eats again. Empty: none (the bellwing's landing is
+    /// `render.fine.bellwing_perch`'s).
+    pub land_clip: String,
+    /// Seconds the landing takes, each way.
+    pub land_s: f64,
+    /// The looped clip a landed body plays, one loop every `landed_s` seconds (its first frame
+    /// `land_clip`'s last). Empty: the landing's end is held.
+    pub landed_clip: String,
+    pub landed_s: f64,
+    /// RS-DRAW: a second rig folder (the same bones by name) whose bind is the landed pose: a
+    /// landed body draws its mesh, from touchdown until it starts to take off. Relative to the
+    /// checkout's root as `dir`. Empty: not used (a landed body draws `dir`'s mesh folded).
+    pub perched_dir: std::path::PathBuf,
 }
 
 /// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
@@ -1991,6 +2106,11 @@ impl Default for FineRig {
             howl_calls: Vec::new(),
             howl_loops: 1,
             leads: Vec::new(),
+            land_clip: String::new(),
+            land_s: 0.35,
+            landed_clip: String::new(),
+            landed_s: 4.0,
+            perched_dir: std::path::PathBuf::new(),
         }
     }
 }
@@ -2075,6 +2195,37 @@ impl FineRig {
         }
     }
 
+    /// The skewgaze's jay-size rig, with an authored-rate wingbeat and a held folded pose.
+    /// The root mesh is the flying sculpt. Its `perched/` bind reproduces the
+    /// separate folded sculpt on the same bones.
+    ///
+    /// RS-DRAW (the owner's accepted model, drawn as it is): `Founder::Skewgaze`'s entry.
+    /// - **Size**: its own (scale 1), about 29 cm long flying, 21 cm folded.
+    /// - **Clips**: `hover`, the wing beat, in flight whether it moves or not, at its authored
+    ///   rate; `feed` while it eats in the air. Landing (`perch`/`Perched`) plays `perch` over
+    ///   its own 0.4 s (25 frames at 60 fps) and holds `idle` (`perch`'s last frame) landed,
+    ///   perched or at the nest; taking off plays `perch` backward.
+    /// - **Perched mesh**: from touchdown (the landing's end) until it starts to take off it
+    ///   draws `perched/`, the folded sculpt with its grasping toes.
+    pub fn skewgaze() -> FineRig {
+        FineRig {
+            dir: "assets/fine-rigs/skewgaze".into(),
+            per_world: 64,
+            levels: 7,
+            walk_clip: "hover".into(),
+            eat_clip: "feed".into(),
+            rest_clip: "idle".into(),
+            walk_rate_min: 1.0,
+            walk_rate_max: 1.0,
+            land_clip: "perch".into(),
+            land_s: 0.4,
+            landed_clip: "idle".into(),
+            landed_s: 4.0,
+            perched_dir: "assets/fine-rigs/skewgaze/perched".into(),
+            ..FineRig::default()
+        }
+    }
+
     /// The Veilhound's entry (VEILHOUND-FINE, from `art/gen/tools/veilhound_rig.py`: Wrysk
     /// 2026-12-06, "detail 125 mm / 16"): 7.8125 mm voxels, five levels down to the world
     /// voxel; the `old` rig (the same skeleton with mane and beard) for old bodies.
@@ -2130,6 +2281,7 @@ impl FineRig {
             howl_calls: vec!["regroup_howl".into()],
             howl_loops: 1,
             leads: vec![FineLead::new("asleep", "lie-down", "get-up"), FineLead::new("upright", "rise", "settle"), FineLead::new("display", "rise", "settle")],
+            ..FineRig::default()
         }
     }
 }
@@ -2196,6 +2348,8 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
         Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
         Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
+        Row::new("render.fine.rigs.*.land_s", "s", Range::positive(), "a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off"),
+        Row::new("render.fine.rigs.*.landed_s", "s", Range::positive(), "a species' rig: one loop of its landed clip"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
@@ -2704,6 +2858,9 @@ mod assets_home_tests {
             paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
             if !r.old_dir.as_os_str().is_empty() {
                 paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            }
+            if !r.perched_dir.as_os_str().is_empty() {
+                paths.push((format!("render.fine.rigs.{name}.perched_dir"), r.perched_dir.clone()));
             }
         }
         assert!(paths.len() >= 2, "the defaults name a model folder and at least one rig");

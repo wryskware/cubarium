@@ -237,6 +237,9 @@ fn founder_rows() -> Vec<Row> {
         r("larva.cover_full", "share", fraction, "BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured").optional(),
         r("larva.cover_shape", "exponent", Range::positive(), "BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear").optional(),
         r("larva.lay_least_loaded", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, spread clutches to unused leafy crowns): a layer takes the crown in her nest search with the fewest larvae (eggs included) per unit of edible leaf, the nearest among equals, and lays where she is only at that crown; no cap, with every crown loaded she lays on the least loaded (false: the nearest crown)").optional().prov("decision"),
+        r("larva.any_leafy_host", "switch", fraction, "RS-RIMLING (Wrysk 2026-12-03, any leaf will do): the young live on every photosynthetic stand with edible leaf (not the glowcap), on latticevines, and on ground-cover patches in field mode (false: crowned vaulttrees and vines only; the colony's anchor stays the crowned vaulttree)").optional().prov("decision"),
+        r("larva.vine_reach_m", "m", nonneg, "RS-RIMLING (a mouth never feeds across the map): a vine host's young feed only on its leafy faces within this of their anchor face, the anchor following the leafiest (0: the whole vine, in proportion to each face's leaf)").optional(),
+        r("larva.field_patch_m", "m", nonneg, "RS-RIMLING: the side (and height band) of a ground-cover patch host in field mode, one host per patch and cover species (0: no field hosts)").optional(),
         r("larva.lay_feed_first", "switch", fraction, "ECO-BW (Wrysk 2026-11-30, let starving bellwings feed before a laying trip; with no food in reach she searches; full of eggs she may lay before eating): a layer whose emergency latch is on (starving: on at wake_hunger, off below emergency_clear_hunger) and who is not full of eggs (what she holds for eggs, her brood or with no brood her reserve, short of her full clutch plus the floor) flies to no host she is not at; her own steering feeds her or searches and the flight waits; at a host she is at she still lays; adds no threshold of its own (false: she flies whatever her reserve)").optional().prov("decision"),
         r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
@@ -268,9 +271,9 @@ fn founder_rows() -> Vec<Row> {
             .prov("decision"),
         r("bite_spill_fraction", "fraction of a bite", fraction, "share of each bite's withdrawn tissue spilt as litter at the standing face")
             .prov("decision"),
-        r("founding_count", "bodies (clutches for an egg bank)", nonneg, "how many a fresh world founds (a new lineage's default 0)")
+        r("founding_count", "bodies (clutches, packs or counted heads)", nonneg, "how many a fresh world founds or puts on the arrival roster (0: leave out)")
             .prov("decision"),
-        r("arrival_group", "bodies (clutches, packs)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
+        r("arrival_group", "bodies (clutches, packs or counted heads)", nonneg, "arrival by capacity: the smallest viable group, what readiness tests and the fewest that arrive (arrival.fill brings up to the founding count when the supply carries them), in founding_count's units (a pack lineage's unit is one group of pack.arrival_size adults), never scaled by land (0: the founding count the world would have placed)")
             .prov("decision"),
         r("arrival_effort", "fraction of cruise motor", nonneg, "arrival by capacity: the movement an awake body is costed at before any body exists (the pyramid tool's effort); the Veilhound's reproduces its measured spend")
             .prov("measured"),
@@ -960,6 +963,7 @@ fn knob_rows() -> Vec<Row> {
         c("big_vine_leaf", "x full vaulttree crown foliage", nonneg, "COLONY: a non-dormant vine this leafy (leafiness x leaf_mass) is founded and budded on; against a full crown's edible foliage from the flora config (alpha x wood_max x (1 - graze_refuge)), so vine colonies exist before any crown"),
         c("defend_cost", "workers per deterred bite", nonneg, "COLONY C4: the workers a defending colony loses per foliage bite its crown deters (to the host's litter); defence costs only where it deters (plan §12.3)"),
         // `found_per_host` (world founding per host, on by default) is a switch: no row.
+        c("hunt_home_only", "switch", fraction, "RS-RIMLING (plan §2 Eaters: the tree-guard takes young on its own anchored tree only, never soil eggs or neighbours'): a colony hunts the larvae on its home host alone (false: every host in its territory within forage_m, the rule before)").prov("decision"),
     ]);
 
     // `fauna.settlement.*` (colony P1 CONTRACT, `design/colony-p1-plan-2026-10-21.md` §3.1):
@@ -980,7 +984,6 @@ fn knob_rows() -> Vec<Row> {
         s("pursue_steps", "route steps", pos, "COLONY P1: how far ahead along its route a travelling colonist steers"),
         s("store_organic", "org-units", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals"),
         s("store_cells", "cells", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil"),
-        s("store_m3", "m3", nonneg, "COLONY P1 FOOD-STAPLE: a store's capacity for water"),
         s("trip_margin", "x trip cost", nonneg, "COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost"),
         s("travel_progress_s", "s", pos, "COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress)"),
         s("travel_progress_steps", "route steps", pos, "COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s"),
@@ -1025,6 +1028,16 @@ fn knob_rows() -> Vec<Row> {
         s("latrine.away_m", "m", nonneg, "LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints"),
         s("latrine.users", "colonists", pos, "LATRINE: colonists one latrine takes at once (others go to the next latrine, or away)"),
         s("latrine.screen_cells", "cells", nonneg, "LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once)"),
+        s("cistern.inner_x", "cells", pos, "CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x (depth - 1) cells of water)"),
+        s("cistern.inner_z", "cells", pos, "CISTERN: the stone tank's inside along z"),
+        s("cistern.depth", "cells", pos, "CISTERN: the tank's stone walls above the floor face; its stone floor is the first course, so the water stands depth - 1 cells deep"),
+        s("cistern.load_m3", "m3", nonneg, "CISTERN: water one fetch trip carries without a water carrier (a bottle from the ship's kit)"),
+        s("cistern.fill_s", "s", nonneg, "CISTERN: game seconds a colonist takes to fill its vessel at the water's edge"),
+        s("thirst.drink_m3_per_day", "m3 per colonist-day", nonneg, "CISTERN-2: what one colonist drinks in a world day, its thirst's rate (Holliday-Segar for a ~13 kg body, 1.15 l an Earth day, x 1.5 Earth days of metabolism a world day)"),
+        s("thirst.drink_days", "days of need", nonneg, "CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day)"),
+        s("thirst.weak_days", "days of need", nonneg, "CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock)"),
+        s("thirst.lethal_days", "days of need", pos, "CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock)"),
+        s("thirst.weak_slow", "fraction", fraction, "CISTERN-2: a colonist at the lethal point moves at 1 - this of its speed, rising from weak_days (a wound's wound_slow)"),
         s("stations.rack_cells", "cells", nonneg, "STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once)"),
         s("landing.ready.reach_m", "m", nonneg, "SUMMON-READY: food within this horizontal distance of a landing site counts as in reach"),
         s("landing.ready.days", "world days", nonneg, "SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock"),
@@ -1386,6 +1399,87 @@ fn knob_rows() -> Vec<Row> {
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
+    // `fauna.rimling.*` (RS-SEAMS, `crate::pods::RimlingConfig`): the rimling's clocks and bounds.
+    let rk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.rimling.{path}"), unit, range, what)
+    };
+    rows.extend([
+        rk("pod_move_s", "s", pos, "RS-SEAMS: the flying rimling pods' motion clock (plan: 4 Hz)").search(0.05, 1.0).log(),
+        rk("pod_step_s", "s", pos, "RS-SEAMS: the rimling pods' ecology clock: feeding, upkeep, laying, ageing, lift, split, landing, merging (plan: 2 s)").search(0.5, 10.0).log(),
+        rk("egg_step_s", "s", pos, "RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s)").search(1.0, 60.0).log(),
+        rk("egg_cohorts_max", "cohorts", nonneg, "RS-SEAMS: egg cohorts one soil face holds at most (plan: 4)"),
+        rk("pod_age_bins", "bins", nonneg, "RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young)"),
+        rk("pod_bin_m", "m", pos, "RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology)").search(0.5, 8.0).log(),
+        // RS-RIMLING: the pods' flight, feeding, laying, lift and the eggs (plan §2; Neon's and
+        // the note's starting numbers).
+        rk("cruise_m_s", "m/s", pos, "RS-RIMLING: a flying pod's speed (a small insect's flight)").search(0.3, 4.0).log(),
+        rk("cruise_height_m", "m", nonneg, "RS-RIMLING: the height a flying pod cruises at over the ground under it").search(0.2, 3.0),
+        rk("band_min_m", "m", nonneg, "RS-RIMLING: a flying pod never flies lower than this over the ground"),
+        rk("band_max_m", "m", pos, "RS-RIMLING: a flying pod never flies higher than this over the ground").search(1.0, 8.0),
+        rk("land_m", "m", pos, "RS-RIMLING: a flying pod lands this near its goal host's landing point"),
+        rk("eat_per_head_s", "kg dry leaf/s per head", nonneg, "RS-RIMLING: leaf one adult eats at most (the note's 0.12 g a 720-s world day)").search(5e-8, 5e-7).log(),
+        rk("reserve_max", "x structure", nonneg, "RS-RIMLING: the reserve an adult keeps at most"),
+        rk("death_per_s", "1/s", nonneg, "RS-RIMLING: an adult's background death rate (disease, accidents; the hunters' catches are their own), whole heads by keyed draws to litter").search(1e-5, 1e-3).log(),
+        rk("starve_s", "s", nonneg, "RS-RIMLING: a pod whose reserve is gone and whose upkeep comes off its structure dies whole after this long (a world day)"),
+        rk("lay_every_s", "s", nonneg, "RS-RIMLING: a settled pod lays at most this often").search(60.0, 1440.0).log(),
+        rk("eggs_per_head", "eggs per head per laying", nonneg, "RS-RIMLING: eggs one adult lays at a laying at most, paid from its reserve above lay_reserve_floor").search(0.2, 5.0).log(),
+        rk("lay_reserve_floor", "x structure", nonneg, "RS-RIMLING: the reserve an adult keeps back from laying"),
+        rk("lay_moisture_min", "pore fill", fraction, "RS-RIMLING: topsoil under the host this damp or wetter (and under no standing water) takes eggs"),
+        rk("lift_leaf_s", "s", nonneg, "RS-RIMLING: a settled pod lifts when its host's edible leaf is under this long of its heads' eating (half a world day)").search(60.0, 1440.0).log(),
+        rk("hop_s", "s", nonneg, "RS-RIMLING: a healthy pod lifts after staying this long on one host (short hops that put residents in the air where birds catch them; 0.35 world days)").search(60.0, 1440.0).log(),
+        rk("sense_m", "m", nonneg, "RS-RIMLING: a lifting pod considers the hosts within this"),
+        rk("row_hop_m", "m", nonneg, "RS-RIMLING: the nearest host within this that can hold the whole pod takes it whole (a dense row)"),
+        rk("split_ways", "pods", nonneg, "RS-RIMLING: a lifting pod no near host takes whole splits at most this many ways by spare leaf"),
+        rk("split_min_heads", "heads", nonneg, "RS-RIMLING: a split's child holds at least this many heads"),
+        rk("drift_s", "s", nonneg, "RS-RIMLING: heads no host takes drift this long before they look again (a flying pod short of its goal this long looks again too)"),
+        rk("merge_m", "m", nonneg, "RS-RIMLING: flying pods this near with similar headings merge"),
+        rk("merge_heading_deg", "degrees", nonneg, "RS-RIMLING: flying pods merge when their headings lie within this"),
+        rk("max_heads", "heads", nonneg, "RS-RIMLING: a merge of flying pods never makes one of more heads than this"),
+        rk("lure_draw_m", "m", nonneg, "RS-RIMLING: a lit lanternjaw lure draws a flying pod within this (\"within a few metres\")"),
+        rk("lure_strike_m", "m", nonneg, "RS-RIMLING: a hungry jaw whose lure a pod comes this near strikes and takes one head"),
+        rk("egg_mature_s", "s", nonneg, "RS-RIMLING: soil eggs this old can hatch (a world day)"),
+        rk("egg_viability_per_s", "1/s", nonneg, "RS-RIMLING: soil eggs lose viability at this rate (about 40 world days to half)").log(),
+        rk("egg_drown_per_s", "1/s", nonneg, "RS-RIMLING: ... and this much faster under standing water (about 2 world days to egg_viable_min)").log(),
+        rk("egg_viable_min", "fraction", fraction, "RS-RIMLING: an egg cohort whose viability falls under this dies to litter"),
+        rk("egg_hatch_moisture", "pore fill", fraction, "RS-RIMLING: mature eggs hatch after a rain once their soil's moisture reaches this"),
+        rk("hatch_reach_m", "m", nonneg, "RS-RIMLING: hatchlings climb onto the nearest leafy host within this"),
+    ]);
+
+    // `fauna.skewgaze.*` (RS-SKEWGAZE, `crate::skewgaze::SkewgazeConfig`): the skewgaze's pairs,
+    // grounds, hunting and nests. Starting knobs from the design note (2026-12-03), untuned.
+    let sk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.skewgaze.{path}"), unit, range, what)
+    };
+    rows.extend([
+        sk("step_s", "s", pos, "RS-SKEWGAZE: the pair life's clock: pairing, grounds, laying, the nest, deliveries, fruit bites and small-prey takes").search(0.5, 10.0).log(),
+        sk("mature_s", "s", nonneg, "RS-SKEWGAZE: a fledged bird pairs and breeds this long after fledging (one biological year: the note's first breeding at 1 year); a founded or arrived bird is grown"),
+        sk("meet_m", "m", nonneg, "RS-SKEWGAZE: two birds this near meet: unpaired grown birds of opposite sex may pair (mutual first choice, the least related first), mates refresh their tie").search(2.0, 20.0),
+        sk("bond_slots", "slots", nonneg, "RS-SKEWGAZE: the most bonds one bird keeps (the mate's slot is never replaced)"),
+        sk("bond_half_fade_days", "world days", pos, "RS-SKEWGAZE: the half-life of a tie while apart, the mate tie included (mates near each other refresh it)").search(2.0, 100.0).log(),
+        sk("ground_radius_m", "m", pos, "RS-SKEWGAZE: a pair's ground is a disc of this radius round its nest tree (5.08: the note's about 81 m2 a pair)").search(2.0, 12.0),
+        sk("site_search_m", "m", nonneg, "RS-SKEWGAZE: a pair with no ground claims the free crowned vaulttree nearest its female within this").search(8.0, 128.0).log(),
+        sk("nest_height_share", "fraction of the crown band", fraction, "RS-SKEWGAZE: the nest's height in its tree's crown band, from its bottom (0.5: a sheltered fork at mid-crown; parent's interim pick)"),
+        sk("chase_s", "s", nonneg, "RS-SKEWGAZE: a resident flies at a stranger it saw inside its ground this long (non-lethal; each pays the motor it flies)").search(1.0, 10.0),
+        sk("shun_s", "s", nonneg, "RS-SKEWGAZE: a chased stranger shuns the ground this long (1 world day)"),
+        sk("young_grace_s", "s", nonneg, "RS-SKEWGAZE: the residents tolerate their own fledged young inside the ground this long after fledging (1 world day)"),
+        sk("hunt_light_min", "fraction", fraction, "RS-SKEWGAZE: it hunts rimlings only while the daylight is at least this"),
+        sk("bill_reach_m", "m", pos, "RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle)").search(0.1, 1.0),
+        sk("catch_cooldown_s", "s", nonneg, "RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood)").search(4.0, 120.0).log(),
+        sk("nest_reach_m", "m", pos, "RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D)").search(0.2, 2.0),
+        sk("prey_max_ratio", "x own structure", nonneg, "RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big)").search(0.05, 0.5),
+        sk("brood", "eggs", nonneg, "RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots"),
+        sk("egg_fraction", "x body_max", pos, "RS-SKEWGAZE: one egg's organic matter").search(0.03, 0.3),
+        sk("fledge_fraction", "x body_max", pos, "RS-SKEWGAZE: a chick fledges as a body at this organic matter (the note: a fledged young is 24 g of tissue)").search(0.5, 1.2),
+        sk("fledge_body_share", "fraction", fraction, "RS-SKEWGAZE: the share of a fledgling's matter built as structure; the rest is its reserve"),
+        sk("lay_floor", "x reserve cap", fraction, "RS-SKEWGAZE: the mother lays only from reserve above this share of her cap"),
+        sk("incubation_s", "s", pos, "RS-SKEWGAZE: eggs incubate this long (the note: 5 world days)"),
+        sk("nestling_s", "s", pos, "RS-SKEWGAZE: chicks are fed toward fledging over this; a chick under its share of the way from egg to fledging at its age is hungry (the note: 10 world days)"),
+        sk("brood_interval_s", "s", nonneg, "RS-SKEWGAZE: no new clutch sooner than this after the last was laid, when it fledged a young (one biological year: the note's one brood a year); after a failed brood, retry_s"),
+        sk("retry_s", "s", nonneg, "RS-SKEWGAZE: after a brood none of whose young fledged, a new clutch no sooner than this after it ended (1 world day)"),
+        sk("chick_upkeep_share", "x awake maintenance", nonneg, "RS-SKEWGAZE: a chick's upkeep on its own matter, as a share of the lineage's awake maintenance rate (the note: about 16 g of upkeep a fledged young)").search(0.25, 2.0),
+        sk("chick_starve_s", "s", nonneg, "RS-SKEWGAZE: a hungry chick unfed this long dies to the litter at the nest (1 world day)"),
+    ]);
+
     // `fauna.founding.*`: the seeder's founders.
     let f = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.founding.{path}"), unit, range, what)
@@ -1402,6 +1496,15 @@ fn knob_rows() -> Vec<Row> {
         f("reference_land_m2", "m2", nonneg, "dry support area the founding counts are written for; positive scales counts and plant founder caps by the world's own area (0: counts as written)").prov("decision"),
         // Arrival by capacity (Wrysk 2026-12-03; `mode` is a switch by name: no row).
         f("arrival.plant_take_share", "fraction of yearly production", fraction, "arrival by capacity: the share of its reachable foods' yearly production a plant-eater's group may take").prov("decision"),
+        f("arrival.rimling_take_share", "fraction of all yearly leaf production", fraction, "rimling arrival: its separate share of the leaf built by stands, field patches and vines"),
+        f("arrival.rimling_leaf_per_emergence", "kg dry leaf per emerged head", Range::positive(), "rimling arrival budget: leaf spent per mature rimling, including losses"),
+        f("arrival.rimling_emergence_share", "fraction of founding heads", fraction, "rimling arrival budget: the share of an entering cohort that matures"),
+        f("arrival.rimling_generation_days", "world days per generation", Range::positive(), "rimling arrival budget: time for a cohort to replace itself"),
+        f("arrival.rimling_eggs_per_host", "eggs per soil face", Range::positive(), "rimling arrival: largest egg cohort seeded under one leafy host"),
+        f("arrival.rimling_young_per_host", "young per host", nonneg, "rimling arrival: largest young cohort placed on one host (0: found eggs only)"),
+        f("arrival.skewgaze_spend_kg_yr", "kg dry per bird per year", nonneg, "skewgaze arrival budget: yearly adult upkeep and movement"),
+        f("arrival.skewgaze_fledgling_kg", "kg dry per fledgling", nonneg, "skewgaze arrival budget: growth and upkeep a chick needs to fledge"),
+        f("arrival.skewgaze_rimling_share", "fraction of adult spend", fraction, "skewgaze arrival budget: the share of adult spend paid by rimlings; all chick costs are paid by rimlings"),
         f("arrival.hunter_take_share", "fraction of yearly prey yield", fraction, "arrival by capacity: the share of its prey's yearly yield a hunter's group may take").prov("decision"),
         f("arrival.sustain_days", "world days", nonneg, "arrival by capacity: how long a lineage must stay ready before its group arrives").prov("decision"),
         f("arrival.check_days", "world days", Range::positive(), "arrival by capacity: world days between readiness checks; production is metered over each interval").prov("decision"),
@@ -1423,8 +1526,11 @@ pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.
         // BELLWING-LIFE: a nesting lineage's animal rule lays nothing (its eggs are the nest's,
-        // grown by the mother's feeding, `nest.egg_fraction`).
-        let not_a_hatchling = c.founder(f).larva.is_some() || c.founder(f).nest.is_some();
+        // grown by the mother's feeding, `nest.egg_fraction`). RS-SEAMS: nor does a lineage
+        // that does not breed by the animal rule (the rimling's eggs are the soil bank's, the
+        // skewgaze's the nest's).
+        let p = c.founder(f);
+        let not_a_hatchling = p.larva.is_some() || p.nest.is_some() || !p.core.reproduction.breeds;
         species_rules(&format!("fauna.founders.{}.core", f.name()), &c.founder(f).core, not_a_hatchling)?;
     }
     knob_rules(c)

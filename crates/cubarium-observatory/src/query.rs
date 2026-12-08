@@ -148,7 +148,8 @@ pub struct WorldClock {
     /// Sunrise and sunset as day phases.
     pub sunrise_phase: f64,
     pub sunset_phase: f64,
-    /// The daylight plants and animals live by, 0 (night) to 1 (day).
+    /// The daylight plants live by (the life sun), 0 (night) to 1 (day); animals wake by
+    /// the drawn sun (`World::drawn_daylight`).
     pub daylight: f64,
     /// Whether the sun is down.
     pub night: bool,
@@ -186,7 +187,12 @@ fn season(world: &World) -> Option<SeasonInfo> {
             state: "before_first".into(),
             cycle: 0,
             days_in: world.tick() as f64 * DT / day_s.max(f64::MIN_POSITIVE),
-            days_long: world.config().climate.dry_season_phase_days,
+            // The first dry season's day as the world's seed shifted it (WEATHER-TIMING).
+            days_long: world
+                .config()
+                .climate
+                .first_dry_season_day(&world.config().day, world.config().seed)
+                .unwrap_or(world.config().climate.dry_season_phase_days),
         },
         DrySeasonClock::Cycle(c) if c.in_dry => SeasonInfo {
             state: "dry".into(),

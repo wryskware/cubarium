@@ -140,7 +140,8 @@ fn ccGlow(n: vec3<f32>, depth: f32, against: f32) -> f32 {
 // the face's brightness, so on the dark dusk faces it only re-hued them brown), brighter still
 // toward the sun.
 fn ccGlowColour(against: f32) -> vec3<f32> {
-    let sun = u.sunLean.rgb / max(max(u.sunLean.r, max(u.sunLean.g, u.sunLean.b)), 1e-4);
+    let h = sunHueC();
+    let sun = h / max(max(h.r, max(h.g, h.b)), 1e-4);
     return sun * (0.85 + 0.4 * pow(clamp(against, 0.0, 1.0), 4.0));
 }
 

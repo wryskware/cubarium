@@ -150,7 +150,7 @@ fn young_alone_yield_nothing_however_many_and_clutches_add_nothing() {
     let mut cfg = hound_config(&prey);
     set_prey(&mut cfg, GRAZER, 0.5, 3);
     set_prey(&mut cfg, LANTERNJAW, 0.5, 2);
-    let (world, mut flora, mut fauna) = found(cfg);
+    let (world, mut flora, mut fauna) = found(cfg.clone());
     assert_fresh(&fauna, &prey);
     place(&world, &mut fauna, GRAZER, (0..24).map(|k| 2 + 2 * k), 0.3);
     place(&world, &mut fauna, LANTERNJAW, [51, 53, 55, 57], 0.3);
@@ -184,7 +184,7 @@ fn adults_yield_exactly_the_share_of_their_lineages_summed_yield() {
     let mut cfg = hound_config(&prey);
     set_prey(&mut cfg, GRAZER, 0.5, 3);
     set_prey(&mut cfg, SHREDDER, 0.5, 2);
-    let (world, mut flora, mut fauna) = found(cfg);
+    let (world, mut flora, mut fauna) = found(cfg.clone());
     assert_fresh(&fauna, &prey);
     place(&world, &mut fauna, GRAZER, [4, 8, 12], 1.0);
     place(&world, &mut fauna, SHREDDER, [30, 34], 0.75);
@@ -205,7 +205,7 @@ fn a_mixed_population_counts_only_its_adults() {
     let mut cfg = hound_config(&prey);
     set_prey(&mut cfg, GRAZER, 0.5, 3);
     set_prey(&mut cfg, LANTERNJAW, 0.5, 2);
-    let (world, mut flora, mut fauna) = found(cfg);
+    let (world, mut flora, mut fauna) = found(cfg.clone());
     assert_fresh(&fauna, &prey);
     place(&world, &mut fauna, GRAZER, [4, 8], 1.0);
     place(&world, &mut fauna, GRAZER, [12, 14, 16, 18, 20], 0.2);
@@ -230,7 +230,7 @@ fn a_body_exactly_at_birth_body_counts_and_one_just_below_does_not() {
     let mut cfg = hound_config(&prey);
     set_prey(&mut cfg, GRAZER, 0.5, 3);
     let birth_body = cfg.founder(GRAZER).core.birth_body;
-    let (world, mut flora, mut fauna) = found(cfg);
+    let (world, mut flora, mut fauna) = found(cfg.clone());
     assert_fresh(&fauna, &prey);
     place(&world, &mut fauna, GRAZER, [10], 0.5 * (1.0 - 1e-9));
     assert!(fauna.view().animals.iter().all(|a| a.founder != Some(GRAZER) || a.body < birth_body), "fixture: just below");
@@ -260,7 +260,7 @@ fn each_body_is_judged_by_its_own_lineages_birth_body() {
     set_prey(&mut cfg, SHREDDER, 0.8, 2);
     cfg.founders[GRAZER.index()].mass_scale = 4.0;
     cfg.founders[SHREDDER.index()].mass_scale = 0.25;
-    let (world, mut flora, mut fauna) = found(cfg);
+    let (world, mut flora, mut fauna) = found(cfg.clone());
     assert_fresh(&fauna, &prey);
     place(&world, &mut fauna, GRAZER, [6], 0.6);
     place(&world, &mut fauna, SHREDDER, [20], 0.6);

@@ -1691,6 +1691,70 @@ pub fn lure_point(config: &FaunaConfig, a: &Animal, voxel_m: f64) -> Option<(f64
     ))
 }
 
+/// **A lit lure as a flying rimling pod meets it** (RS-RIMLING, plan §2 "Eaters": at night a lit
+/// lure within a few metres turns flying pods toward it; a strike takes one head): the jaw's
+/// body, its lure's point `[x, height, z]`, and whether it can strike now (its eating latch on,
+/// no strike under way).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PodLure {
+    pub(crate) body: u64,
+    pub(crate) at: [f64; 3],
+    pub(crate) ready: bool,
+}
+
+/// **The lit lures for the pods** (RS-RIMLING): every lure lit now ([`lures`]: awake, free, its
+/// lure lit, which the lanternjaw does at night), in body order, with its jaw's readiness.
+pub(crate) fn pod_lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<PodLure> {
+    let fauna = &fauna.see();
+    let mut out: Vec<PodLure> = lures_from(&fauna.config, fauna.animals.iter(), view)
+        .into_iter()
+        .map(|b| {
+            let ready = fauna
+                .animals
+                .iter()
+                .find(|a| a.id == b.body)
+                .is_some_and(|a| a.eating && a.strike.is_none() && a.state != crate::State::Asleep);
+            PodLure { body: b.body, at: [b.x, b.y_m, b.z], ready }
+        })
+        .collect();
+    out.sort_by_key(|l| l.body);
+    out
+}
+
+/// **A lure's strike on a pod** (RS-RIMLING): jaw `body` takes one head of `pod`
+/// ([`crate::pods::take_one_of`]) into its stomach as meat ([`crate::Food::Carrion`], booked
+/// swallowed), its dose into the jaw, and recovers as after any strike (its table's
+/// `recovery_s`); booked a lure kill of the rimling and a catch at the lure. `false`, changing
+/// nothing, for a body no longer in the lane or with no hunter table.
+pub(crate) fn strike_pod(fauna: &mut crate::live::Cx<'_>, body: u64, pod: &mut crate::pods::RimlingPod) -> bool {
+    let Ok(j) = fauna.animals.binary_search_by_key(&body, |a| a.id) else { return false };
+    let Some(f) = fauna.animals[j].founder else { return false };
+    let Some(h) = fauna.config.founder(f).active_hunter() else { return false };
+    if pod.count == 0 {
+        return false;
+    }
+    let parcel = crate::pods::take_one_of(pod);
+    let meat = cubarium_voxel_flora::Taken { organic: parcel.organic, mineral: parcel.mineral, energy: parcel.energy };
+    crate::step::swallow(fauna, j, crate::Food::Carrion, meat);
+    let a = &mut fauna.animals[j];
+    a.dose += parcel.dose;
+    let ticks = crate::Hunter::ticks(h.recovery_s);
+    if ticks > 0 {
+        a.strike = Some(crate::Strike {
+            phase: crate::StrikePhase::Recovery,
+            ticks_left: ticks,
+            prey: body,
+            from_x: a.pose.x,
+            from_z: a.pose.z,
+            lure: true,
+        });
+    }
+    let l = fauna.ledger_mut();
+    l.lure_kills[crate::Founder::Rimling.index()] += 1;
+    crate::pods::book_catch(&mut l.rimling, crate::pods::CAUGHT_LURE, parcel);
+    true
+}
+
 /// The lit lures now: every awake, free body with a lure lit ([`crate::FounderState::lure`]).
 pub fn lures(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>) -> Vec<Beacon> {
     let fauna = &fauna.see();

@@ -14,5 +14,18 @@
       "Bash(graft-dev:*)",
       "Bash(node dist/cli.js:*)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/helpers/ledgers.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

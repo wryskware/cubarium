@@ -156,6 +156,43 @@ command sets no `SLOT_GPU`. Never set `MESA_VK_DEVICE_SELECT` yourself.
 - **The integrator reads skeletons and diff stats, not source.** Reading a whole file into the top-level
   context is the most expensive single act.
 
+## Ledgers and tasks
+
+Two layers with different content (Wrysk, 2026-12-08: "one affects the game itself, the other is a different
+layer entirely"). Never mix them.
+
+**Working ledgers: the working layer, local.** `.claude/ledgers/<topic>.md`, gitignored, not indexed. A thread's
+memory across compactions and new threads: sessions and workers, branches and jobs in flight, scratch paths,
+Wrysk's one-off answers to task questions, the facts current work depends on, next steps. The SessionStart hook
+(`.claude/helpers/ledgers.sh`) prints every ledger touched in the last 3 days from the main checkout (worktree
+sessions included) and names the task files.
+- Update it whenever a decision, branch, job or open question changes, and before handing off.
+- Prune on every update: delete merged branches, answered questions, finished jobs, superseded facts. State now,
+  not history: at most 60 lines and 6000 bytes, lines under 160 characters. Delete the ledger when its work is done.
+
+**Game tasks: the game layer, in git.** `design/tasks/<area>.md`, tracked and indexed by Lore. What the game itself
+still has to get: changes to the game decided but not shipped, and plan items. One to three lines each: what,
+who decided and when (Wrysk + date, or a D-entry), status, and the design doc that holds the detail. No session
+names, job ids, branches or scratch paths: those are ledger state.
+- **An item goes here** when it must outlive the thread, or another checkout or a future thread needs it.
+  Everything else stays in the ledger.
+- Remove an item when it ships (name the commit in the commit message) or Wrysk drops it.
+- Commit once per turn that changed it, alone, by explicit path:
+  `git commit -m "tasks(<area>): <what changed>" -- design/tasks/<area>.md`.
+- Nothing here binds: decisions go through `design/0_Canon/`.
+- Detail lives in design docs. A plan or design longer than about 3 lines goes to a design doc
+  (`design/<topic>-plan-YYYY-MM-DD.md` or the topic's existing doc); the task line points to it.
+- Parked or pinned game work ("not now", "don't start until I raise it") gets its own design doc headed
+  `PARKED (Wrysk, date): <the condition>` and one line in `design/parked.md`, not a task line.
+- Measurements and findings other work will cite go to a handoff in `design/handoffs/`.
+- Lasting game-design direction from Wrysk goes to `design/direction.md`, in their words. A one-off answer to a
+  task question ("yes raise it to 65k") is ledger state. Wrysk, 2026-12-08, on such quotes: "these are all random
+  esotera. idk why they even get recorded".
+- Tooling work (labd, hooks, agent workflow) is not the game: its state stays in ledgers, its durable plans in its
+  own design docs (`design/lab-daemon.md`).
+
+Memories hold rules, never task state.
+
 ## Art direction
 
 `design/art-direction/Cubarium_Art_Direction_v0.1.md` is the art direction. Every brief touching the

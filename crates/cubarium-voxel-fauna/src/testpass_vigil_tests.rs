@@ -171,7 +171,7 @@ fn a_flight_ends_after_the_last_hunter_is_removed() {
     let sample = |fauna: &mut Fauna| {
         fauna.tick += 1;
         animal_mut(fauna, g).age_ticks = GRAZER.manifest().cadence_ticks();
-        let sky = super::Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 1.0 };
+        let sky = super::Sky { downpour: false, rain_m_per_s: 0.0, clock_on: false, daylight: 1.0, life_daylight: 1.0 };
         fauna.with_parts(|core, bodies| {
             super::controllers(core, bodies, &world.view(), &flora, None, &sky, 1, Some(&[g]));
         });

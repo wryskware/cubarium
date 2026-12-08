@@ -24,6 +24,14 @@
 //!    each whole larva the pool then holds emerges at that host as one adult body with a
 //!    pool larva's share. No fractional adult is lost (LARVA-FIX).
 //!
+//! **RS-RIMLING**: the rimling's young live here too ([`Larva::RIMLING`]), hatched from the
+//! soil eggs ([`crate::rimling_eggs`], [`hatch_onto`]) rather than laid by a body. Its table
+//! hosts every leafy photosynthetic stand ([`hosts_stand`]), a vine's faces near the young's
+//! anchor ([`Larva::vine_reach_m`]) and, in field mode, ground-cover patches
+//! ([`LarvaHost::Field`], [`Larva::field_patch_m`]). Being a counted lineage, its ready young
+//! leave as whole heads into a pod at their host ([`crate::pods::emerge`]); the fraction of a
+//! head stays, ready, at the host.
+//!
 //! A host that no longer exists (its stand gone, its vine gone from the cover) drops its
 //! larvae to litter. A host that stands but offers no leaf this step (a dormant or leafless
 //! vine, a vaulttree with no edible leaf) keeps them: they pay upkeep from tissue and starve
@@ -151,6 +159,28 @@ pub struct Larva {
     /// own knobs; this adds none.
     #[serde(default = "yes")]
     pub lay_feed_first: bool,
+    /// **Any leafy plant is a host** (RS-RIMLING; Wrysk 2026-12-03, "just any leaves will be
+    /// fine"), a switch: the lineage's young live on every photosynthetic stand with edible
+    /// leaf ([`leafy_stand`]: never the glowcap's fungal cap), on latticevines, and, with the
+    /// ground cover in field mode, on its patches ([`Larva::field_patch_m`]). false: crowned
+    /// vaulttrees and latticevines only ([`stand_hosts`], the reference table's rule). The
+    /// tree-guard colony's own anchor stays the crowned vaulttree whatever this says.
+    #[serde(default)]
+    pub any_leafy_host: bool,
+    /// **Face-local feeding on a vine** (RS-RIMLING: a mouth never feeds across the map),
+    /// metres: a vine host's young feed only on its leafy faces within this of their anchor
+    /// face, and the anchor follows the leafiest of those each step (so they move along the
+    /// vine with the leaf, never farther than this a step). 0: the whole vine feeds them, in
+    /// proportion to each face's leaf (the reference table's rule). 0.5 for the rimling: a
+    /// leafhopper's reach over a few minutes of crawling (a plausible start, not measured).
+    #[serde(default)]
+    pub vine_reach_m: f64,
+    /// **Ground-cover patches** (RS-RIMLING, plan §2 "Attached young"), metres: with the cover
+    /// in field mode, the side of the square (and its height band) a patch host covers; one
+    /// host per patch and cover species ([`LarvaHost::Field`]), so a meadow holds a patch key
+    /// where it would hold thousands of cell keys. 0: no field hosts. 2 for the rimling.
+    #[serde(default)]
+    pub field_patch_m: f64,
 }
 
 fn yes() -> bool {
@@ -209,6 +239,47 @@ impl Larva {
         cover_shape: 2.0,
         lay_least_loaded: true,
         lay_feed_first: true,
+        any_leafy_host: false,
+        vine_reach_m: 0.0,
+        field_patch_m: 0.0,
+    };
+
+    /// **The rimling's young** (RS-RIMLING; design note `design/rimling-bird-bellwing-2026-12-03.md`
+    /// Table 3 and the plan's §2): attached under the leaves of any leafy plant about 3 world
+    /// days, keeping leaf at the other leaf eaters' 0.45; half of those hatched die before
+    /// flight, half of these to their eaters, so a background death of about a quarter over the
+    /// period. They arrive hatched from the soil ([`crate::rimling_eggs`]) and leave as whole
+    /// heads into a pod at their host ([`crate::pods`]); no body ever lays here. Every number a
+    /// starting knob (`fauna.founders.rimling.larva.*`).
+    pub const RIMLING: Larva = Larva {
+        // Unread: no body lays into the field (the soil eggs hatch onto the nearest host).
+        vaulttree_share: 1.0,
+        // About 3 world days (the note).
+        period_s: 3.0 * 720.0,
+        // A quarter of those hatched over the period: -ln(0.75) / 2160 s.
+        death_per_s: 1.3e-4,
+        crowd_death_per_s: 0.0,
+        crowd_per_m2: 0.0,
+        emerge_body_fraction: 1.0,
+        emerge_reserve_fraction: 1.0 / 6.0,
+        // The other leaf eaters' yield (the note's 0.45).
+        foliage_yield: 0.45,
+        cohorts_max: 3,
+        visible_count: 1.0,
+        step_s: 10.0,
+        lay_reach_m: 0.25,
+        // Founding is explicit for the rimling ([`crate::pods`]'s founding), never this.
+        founding_emerge_per_h: 0.0,
+        founding_hosts: 0,
+        // Half a world day unfed (the reference table's eighth of the period, rounded up).
+        starve_s: 360.0,
+        cover_full: 0.7,
+        cover_shape: 2.0,
+        lay_least_loaded: true,
+        lay_feed_first: true,
+        any_leafy_host: true,
+        vine_reach_m: 0.5,
+        field_patch_m: 2.0,
     };
 }
 
@@ -217,8 +288,84 @@ impl Larva {
 pub enum LarvaHost {
     /// A latticevine, by its id.
     Vine(VineId),
-    /// A crowned vaulttree, by its stand id.
+    /// A stand, by its stand id (a crowned vaulttree for the reference table; any leafy stand
+    /// for a table with [`Larva::any_leafy_host`]). The id is never reused, so a new stand on
+    /// the same face never inherits the young.
     Stand(u64),
+    /// **A ground-cover patch** (RS-RIMLING): the field-mode cover of one `species` in the
+    /// patch whose grid corner is `anchor` ([`patch_anchor`]: a cube [`Larva::field_patch_m`]
+    /// on a side, so terraces one above another never alias).
+    Field { anchor: Site, species: Plant },
+}
+
+/// **The patch a field cell belongs to** (RS-RIMLING): the corner of its cube of `n` voxels a
+/// side, on a grid from the world's origin.
+pub fn patch_anchor(site: Site, n: u32) -> Site {
+    let n = n.max(1);
+    Site { x: site.x / n * n, y: site.y / n * n, z: site.z / n * n }
+}
+
+/// A patch's side in voxels for table `t` on voxels of `voxel_m`: 0 when it has no field hosts.
+pub fn patch_cells(t: &Larva, voxel_m: f64) -> u32 {
+    if !(t.field_patch_m > 0.0) || !(voxel_m > 0.0) {
+        return 0;
+    }
+    ((t.field_patch_m / voxel_m).round() as u32).max(1)
+}
+
+/// One cell of a field patch: its site, the species' edible leaf there and what it would hold
+/// above its floors at full foliage, its mineral and organic matter.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PatchCell {
+    pub(crate) site: Site,
+    pub(crate) edible: f64,
+    pub(crate) full: f64,
+    pub(crate) mineral: f64,
+    pub(crate) organic: f64,
+}
+
+/// **The cells of a field patch** (RS-RIMLING): every field cell of `species` in the cube of
+/// `n` voxels at `anchor` (none past the world's edges), in site order, with its edible leaf
+/// ([`cubarium_voxel_flora::groundcover::stock_reach`]). A cell whose stock has no cover is
+/// left out.
+pub(crate) fn patch_cells_of(fv: &FloraView<'_>, anchor: Site, species: Plant, n: u32) -> Vec<PatchCell> {
+    let mut out = Vec::new();
+    if fv.field.is_empty() || n == 0 {
+        return out;
+    }
+    // Columns past the world's edge hold no cells.
+    let x1 = anchor.x.saturating_add(n);
+    let z1 = anchor.z.saturating_add(n - 1);
+    let y1 = anchor.y.saturating_add(n);
+    for x in anchor.x..x1 {
+        for cell in fv.field.column_window(x, anchor.z, z1) {
+            if cell.site.y < anchor.y || cell.site.y >= y1 {
+                continue;
+            }
+            let Some(s) = cell.stock(species) else { continue };
+            if !(s.cover > 0.0) {
+                continue;
+            }
+            let (edible, full) = cubarium_voxel_flora::groundcover::stock_reach(fv.config, cell.site, cell.faces, s, None);
+            out.push(PatchCell { site: cell.site, edible: edible.max(0.0), full: full.max(0.0), mineral: s.mineral, organic: s.organic() });
+        }
+    }
+    out.sort_by_key(|c| c.site);
+    out
+}
+
+/// **A leafy stand** (RS-RIMLING): a plant (not the fungal place) of a photosynthetic species
+/// holding edible leaf. Every such stand hosts a lineage with [`Larva::any_leafy_host`].
+pub fn leafy_stand(fv: &FloraView<'_>, s: &Stand) -> bool {
+    s.place != FaceLayer::Fungus
+        && fv.config.species(s.species).trophic == cubarium_voxel_flora::Trophic::Photo
+        && fv.edible_foliage(s) > 0.0
+}
+
+/// **Whether stand `s` hosts table `t`'s young**: any leafy stand ([`leafy_stand`]) for a table
+/// with [`Larva::any_leafy_host`], else a crowned vaulttree with leaves ([`stand_hosts`]).
+pub fn hosts_stand(t: &Larva, fv: &FloraView<'_>, s: &Stand) -> bool {
+    if t.any_leafy_host { leafy_stand(fv, s) } else { stand_hosts(fv, s) }
 }
 
 /// The stand species larvae live on (his decision 1: latticevine and vaulttree).
@@ -242,6 +389,10 @@ pub struct Cohort {
     /// larvae ([`pick_mother`]), never a blend. A founding cohort carries a fresh draw. Its
     /// adults are born of her ([`crate::temperament::at_birth`]); `None` draws them fresh.
     pub mother: Option<crate::Temperament>,
+    /// **Its pesticide dose** (RS-SEAMS, the dose seam): the poison the cohort holds in all; 0
+    /// in every world today (the colony cannot spray yet).
+    #[serde(default)]
+    pub dose: f64,
 }
 
 impl Cohort {
@@ -265,10 +416,28 @@ impl Cohort {
         self.organic -= out.1.organic;
         self.mineral -= out.1.mineral;
         self.energy -= out.1.energy;
+        // The dose leaves with its share (RS-RIMLING: the dose seam; a caller that carries it
+        // on reads it first).
+        self.dose -= self.dose * s;
         if s >= 1.0 {
             *self = Cohort { age_s: self.age_s, unfed_s: self.unfed_s, mother: self.mother, ..Cohort::default() };
         }
         out
+    }
+
+    /// A cohort of `count` young hatched from the soil (RS-RIMLING): `paid` their whole
+    /// matter, aged past the lineage's incubation (they arrive hatched), with `dose`.
+    pub(crate) fn hatched(count: f64, paid: Taken, incubation_s: f64, dose: f64) -> Cohort {
+        Cohort {
+            count,
+            organic: paid.organic,
+            mineral: paid.mineral,
+            energy: paid.energy,
+            age_s: incubation_s.max(0.0),
+            unfed_s: 0.0,
+            mother: None,
+            dose,
+        }
     }
 }
 
@@ -424,10 +593,11 @@ impl LarvaField {
     }
 
     /// Larvae standing (eggs included), by host kind: `(vine, vaulttree)`.
+    /// RS-RIMLING: a stand or a field patch is counted with the stands (not a vine).
     pub fn count_by_kind(&self) -> (f64, f64) {
         self.hosts.iter().fold((0.0, 0.0), |(v, s), (k, h)| match k {
             LarvaHost::Vine(_) => (v + h.count(), s),
-            LarvaHost::Stand(_) => (v, s + h.count()),
+            LarvaHost::Stand(_) | LarvaHost::Field { .. } => (v, s + h.count()),
         })
     }
 
@@ -459,7 +629,7 @@ impl Books {
 }
 
 /// **The larva field's books** ([`crate::FaunaLedger::larva`]), cumulative. Over any
-/// interval, for each currency: field change = `eggs_in + founded_in + leaf_in −
+/// interval, for each currency: field change = `eggs_in + founded_in + hatched_in + leaf_in −
 /// emerged_out − eaten_seedporter_out − eaten_browser_out − eaten_colony_out − litter_out −
 /// respired`
 /// (organic: `respired_out`; energy: `heat_out`; mineral: none respired).
@@ -474,6 +644,16 @@ pub struct LarvaLedger {
     pub leaf_in: Books,
     pub leaf_vine: f64,
     pub leaf_vaulttree: f64,
+    /// RS-RIMLING: leaf eaten on ground-cover field patches (organic); `leaf_vaulttree` is every
+    /// stand's (the reference table's hosts are vaulttrees).
+    #[serde(default)]
+    pub leaf_field: f64,
+    /// RS-RIMLING: young hatched into the field from the soil eggs ([`crate::rimling_eggs`]),
+    /// and what they carried in.
+    #[serde(default)]
+    pub hatched: f64,
+    #[serde(default)]
+    pub hatched_in: Books,
     pub emerged: u64,
     pub emerged_out: Books,
     /// Larvae eaten (count) and what they carried.
@@ -541,10 +721,15 @@ pub fn stand_hosts(fv: &FloraView<'_>, s: &Stand) -> bool {
 /// seedporter's tree check ([`crate::treecheck::may_hold_hidden_food`] takes it in): a
 /// crowned vaulttree with leaves ([`stand_hosts`]), or a latticevine that is not dormant, as
 /// found at one of its leafy faces.
-pub(crate) fn may_hold_hidden_larvae(fv: &FloraView<'_>, host: crate::treecheck::Host<'_>) -> bool {
+///
+/// RS-RIMLING: a stand is such a host when any larva lineage's table hosts it ([`hosts_stand`]:
+/// any leafy stand for the rimling).
+pub(crate) fn may_hold_hidden_larvae(config: &crate::FaunaConfig, fv: &FloraView<'_>, host: crate::treecheck::Host<'_>) -> bool {
     match host {
         crate::treecheck::Host::Vine(v, face) => !v.dormant && face.owner == v.id && face.leafiness > 0.0,
-        crate::treecheck::Host::Stand(s) => stand_hosts(fv, s),
+        crate::treecheck::Host::Stand(s) => {
+            config.founders.iter().filter_map(|p| p.larva).any(|t| hosts_stand(&t, fv, s))
+        }
     }
 }
 
@@ -602,11 +787,21 @@ pub fn crown_fullness(fv: &FloraView<'_>, s: &Stand) -> f64 {
     if cap > 0.0 && s.foliage > 0.0 { (s.foliage / cap).clamp(0.0, 1.0) } else { 0.0 }
 }
 
-fn host_fullness(fv: &FloraView<'_>, site: Site, host: LarvaHost) -> f64 {
+/// A host's fullness for its cover: a stand's crown ([`crown_fullness`]); a field patch's leaf
+/// above its floors over what it holds there at full foliage (`n` its side in voxels,
+/// RS-RIMLING); 0 for a vine (vines carry no cover).
+fn host_fullness(fv: &FloraView<'_>, site: Site, host: LarvaHost, n: u32) -> f64 {
     match host {
         LarvaHost::Stand(id) => host_stand(fv, site, id).map_or(0.0, |s| crown_fullness(fv, s)),
         LarvaHost::Vine(_) => 0.0,
+        LarvaHost::Field { anchor, species } => patch_fullness(&patch_cells_of(fv, anchor, species, n)),
     }
+}
+
+/// A patch's fullness: its edible leaf over its full-foliage leaf above the floors, 0..1.
+fn patch_fullness(cells: &[PatchCell]) -> f64 {
+    let (e, f) = cells.iter().fold((0.0, 0.0), |(e, f), c| (e + c.edible, f + c.full));
+    if f > 0.0 { (e / f).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// **Cover** at a crown's `fullness` (BW-COVER): the share of its larvae a searching eater
@@ -670,14 +865,15 @@ pub(crate) fn lay_eggs(
     fauna.ledger_mut().larva.eggs_in.add(paid);
     let tissue = if n > 0.0 { paid.organic.min(paid.mineral / n) } else { paid.organic }.max(0.0);
     let energy = if paid.organic > 0.0 { paid.energy * tissue / paid.organic } else { 0.0 };
-    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother };
+    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother, dose: 0.0 };
     let excess = Taken {
         organic: (paid.organic - cohort.organic).max(0.0),
         mineral: (paid.mineral - cohort.mineral).max(0.0),
         energy: (paid.energy - cohort.energy).max(0.0),
     };
     insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
-        host_fullness(&flora.view(), site, host)
+        let fv = flora.view();
+        host_fullness(&fv, site, host, patch_cells(&t, fv.config.voxel_m))
     });
     to_litter(fauna, flora, site, excess);
 }
@@ -688,8 +884,12 @@ const DOMAIN_LARVA_MOTHER: u64 = 0x1A2_7A05_B3E0_0001;
 /// A host as a key for the keyed streams: a vine's id, a stand's id with the top bit set.
 fn host_key(host: LarvaHost) -> u64 {
     match host {
-        LarvaHost::Vine(id) => id & !(1 << 63),
+        LarvaHost::Vine(id) => id & !(3 << 62),
         LarvaHost::Stand(id) => id | (1 << 63),
+        // RS-RIMLING: a patch by its corner and species, in its own space.
+        LarvaHost::Field { anchor, species } => {
+            ((u64::from(anchor.x) << 40) ^ (u64::from(anchor.y) << 20) ^ u64::from(anchor.z) ^ ((species as u64) << 56)) & !(3 << 62) | (1 << 62)
+        }
     }
 }
 
@@ -764,6 +964,7 @@ fn insert_cohort(
         a.organic += b.organic;
         a.mineral += b.mineral;
         a.energy += b.energy;
+        a.dose += b.dose;
     }
 }
 
@@ -793,43 +994,246 @@ fn respire(l: &mut crate::FaunaLedger, o: f64, e: f64, maintenance: bool) {
     l.larva.heat_out += e;
 }
 
-/// What the host offers this step: its leafy vine faces with their leaf, or the stand.
-enum Offer {
+/// What the host offers this step: its leafy vine faces with their leaf, the stand, or a field
+/// patch's cells of its species with their edible leaf (RS-RIMLING).
+pub(crate) enum Offer {
     Vine(Vec<(VineFace, f64)>),
     Stand(Site, FaceLayer),
+    Field(Plant, Vec<(Site, f64)>),
+}
+
+/// **A host as it is now** (RS-RIMLING: one reading for the young's field step and the pods'
+/// feeding, [`host_now`]).
+pub(crate) struct HostNow {
+    /// The plant still stands: a stand with its id on its site, a vine in the cover, a patch
+    /// holding any cell of its species. A host that does not drops what lives on it.
+    pub(crate) exists: bool,
+    /// What it offers this step; `None` for one that stands but offers no leaf (a dormant or
+    /// leafless vine, or none of its leaf within the young's reach; a stand with no edible
+    /// leaf; a patch cropped to its floors).
+    pub(crate) offer: Option<Offer>,
+    /// The leaf's mineral per unit of organic matter.
+    pub(crate) mf: f64,
+    /// Its litter site now: a stand's site, a vine's root, a patch's leafiest cell (or the
+    /// one given, when it has none).
+    pub(crate) site: Site,
+    /// A vine host's anchor face now (it follows the leaf, [`Larva::vine_reach_m`]).
+    pub(crate) anchor: Option<VineFace>,
+    /// Its fullness for the cover ([`cover`]); `None` for a vine.
+    pub(crate) fullness: Option<f64>,
+}
+
+impl HostNow {
+    fn gone(site: Site, anchor: Option<VineFace>) -> HostNow {
+        HostNow { exists: false, offer: None, mf: 0.0, site, anchor, fullness: None }
+    }
+
+    /// The leaf it offers in all (a stand's edible foliage read from `fv`).
+    pub(crate) fn leaf(&self, fv: &FloraView<'_>) -> f64 {
+        match &self.offer {
+            None => 0.0,
+            Some(Offer::Vine(faces)) => faces.iter().map(|(_, l)| *l).sum(),
+            Some(Offer::Field(_, cells)) => cells.iter().map(|(_, l)| *l).sum(),
+            Some(Offer::Stand(site, place)) => fv.stand_in(*site, *place).map_or(0.0, |s| fv.edible_foliage(s)),
+        }
+    }
+}
+
+/// The centre of vine face `face`, metres `(x, height, z)`.
+pub(crate) fn face_centre(face: VineFace, v: f64) -> (f64, f64, f64) {
+    let (dx, dy, dz) = face.dir.offset();
+    (
+        (f64::from(face.x) + 0.5 + 0.5 * dx as f64) * v,
+        (f64::from(face.y) + 0.5 + 0.5 * dy as f64) * v,
+        (f64::from(face.z) + 0.5 + 0.5 * dz as f64) * v,
+    )
+}
+
+/// **The leafy faces of vine `id` within `reach` metres of face `at`** (centre to centre, the
+/// world's wrapped distance; RS-RIMLING's face-local feeding), with their leaf, in face order.
+/// A scan of the solid voxels in the box around `at`: no face elsewhere on the vine is read.
+pub(crate) fn vine_faces_near(view: &VoxelView<'_>, fv: &FloraView<'_>, id: VineId, at: VineFace, reach: f64) -> Vec<(VineFace, f64)> {
+    let mut out = Vec::new();
+    let c = view.config;
+    let v = c.voxel_m;
+    if !(reach >= 0.0) || !reach.is_finite() || !(v > 0.0) || fv.cover.face_count() == 0 {
+        return out;
+    }
+    let leaf_mass = fv.config.latticevine.leaf_mass;
+    let ring = c.wrap_m();
+    let wrap = c.wrap();
+    let k = (reach / v).ceil() as i64 + 1;
+    let p = face_centre(at, v);
+    let (ax, ay, az) = (i64::from(at.x), i64::from(at.y), i64::from(at.z));
+    // The columns: at most the world's width and depth of them, each once.
+    let kx = k.min((i64::from(c.width) - 1) / 2).max(0);
+    let kz = k.min((i64::from(c.depth) - 1) / 2).max(0);
+    for y in (ay - k).max(0)..=(ay + k).min(i64::from(c.height) - 1) {
+        for dz in -kz..=kz {
+            let Some(z) = wrap.z(az + dz) else { continue };
+            for dx in -kx..=kx {
+                let x = i64::from(wrap.x(ax + dx));
+                if !view.is_solid(x, y as u32, z) {
+                    continue;
+                }
+                for dir in cubarium_voxel_flora::FaceDir::ALL {
+                    let face = VineFace::new(x as u32, y as u32, z, dir);
+                    let Some(cf) = fv.cover.face(face) else { continue };
+                    if cf.owner != id || !(cf.leafiness > 0.0) {
+                        continue;
+                    }
+                    let q = face_centre(face, v);
+                    let d2 = ring.dist2((p.0, p.2), (q.0, q.2)) + (q.1 - p.1) * (q.1 - p.1);
+                    if d2 <= reach * reach + 1e-12 {
+                        out.push((face, cf.leafiness * leaf_mass));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+/// **What host `key` of table `t`'s young is now** (RS-RIMLING; [`HostNow`]). `site` and
+/// `anchor` are what the caller last knew; `whole_vine` a vine host's leafy faces with their
+/// leaf when the table feeds on the whole vine ([`Larva::vine_reach_m`] 0, read in one pass by
+/// the field step), else unread.
+pub(crate) fn host_now(
+    t: &Larva,
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    key: LarvaHost,
+    site: Site,
+    anchor: Option<VineFace>,
+    whole_vine: Option<&[(VineFace, f64)]>,
+) -> HostNow {
+    match key {
+        LarvaHost::Stand(id) => match host_stand(fv, site, id) {
+            None => HostNow::gone(site, anchor),
+            Some(s) => {
+                let fullness = Some(crown_fullness(fv, s));
+                if hosts_stand(t, fv, s) {
+                    let mat = s.material();
+                    let mf = if mat > 0.0 { s.mineral / mat } else { 0.0 };
+                    HostNow { exists: true, offer: Some(Offer::Stand(s.site, s.place)), mf, site: s.site, anchor, fullness }
+                } else {
+                    HostNow { exists: true, offer: None, mf: 0.0, site: s.site, anchor, fullness }
+                }
+            }
+        },
+        LarvaHost::Vine(id) => match fv.cover.vine(id) {
+            None => HostNow::gone(site, anchor),
+            Some(vine) => {
+                let mf = fv.config.latticevine.mineral_fraction;
+                let mut now = HostNow { exists: true, offer: None, mf, site: vine.root, anchor, fullness: None };
+                if vine.dormant {
+                    return now;
+                }
+                let leafiest = |faces: &[(VineFace, f64)]| faces.iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|(f, _)| *f);
+                if t.vine_reach_m > 0.0 {
+                    // Face-local: the leafy faces near the anchor, and the anchor follows the
+                    // leafiest of them. With no anchor yet, the vine's leafiest face.
+                    let at = match anchor {
+                        Some(a) => a,
+                        None => {
+                            let all: Vec<(VineFace, f64)> = fv
+                                .cover
+                                .faces_of(id)
+                                .iter()
+                                .filter(|f| f.leafiness > 0.0)
+                                .map(|f| (f.face, f.leafiness * fv.config.latticevine.leaf_mass))
+                                .collect();
+                            match leafiest(&all) {
+                                Some(f) => f,
+                                None => return now,
+                            }
+                        }
+                    };
+                    let near = vine_faces_near(view, fv, id, at, t.vine_reach_m);
+                    now.anchor = Some(leafiest(&near).unwrap_or(at));
+                    if !near.is_empty() {
+                        now.offer = Some(Offer::Vine(near));
+                    }
+                } else {
+                    let faces = whole_vine.unwrap_or(&[]);
+                    if !faces.is_empty() {
+                        if anchor.is_none_or(|a| !faces.iter().any(|(f, _)| *f == a)) {
+                            now.anchor = leafiest(faces);
+                        }
+                        now.offer = Some(Offer::Vine(faces.to_vec()));
+                    }
+                }
+                now
+            }
+        },
+        LarvaHost::Field { anchor: corner, species } => {
+            let cells = patch_cells_of(fv, corner, species, patch_cells(t, view.config.voxel_m));
+            if cells.is_empty() {
+                return HostNow::gone(site, anchor);
+            }
+            let fullness = Some(patch_fullness(&cells));
+            let (m, o) = cells.iter().fold((0.0, 0.0), |(m, o), c| (m + c.mineral, o + c.organic));
+            let mf = if o > 0.0 { m / o } else { 0.0 };
+            let leafy: Vec<(Site, f64)> = cells.iter().filter(|c| c.edible > 0.0).map(|c| (c.site, c.edible)).collect();
+            let at = leafy.iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map_or(site, |c| c.0);
+            let offer = (!leafy.is_empty()).then_some(Offer::Field(species, leafy));
+            HostNow { exists: true, offer, mf, site: at, anchor, fullness }
+        }
+    }
+}
+
+/// A host's class for the books: 0 a stand, 1 a vine, 2 a field patch.
+pub(crate) fn host_class(key: LarvaHost) -> usize {
+    match key {
+        LarvaHost::Stand(_) => 0,
+        LarvaHost::Vine(_) => 1,
+        LarvaHost::Field { .. } => 2,
+    }
 }
 
 /// **The field's tick** (inside [`crate::step`]'s reproduction, births on): on each larva
 /// lineage's clock, every host's deaths, growth and emergence. Emerged adults go into
-/// `newborns`.
+/// `newborns` (a counted lineage's go into pods, [`crate::pods`]).
 pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
     if fauna.larvae.hosts.is_empty() {
         return;
     }
-    let keys: Vec<LarvaHost> = fauna.larvae.hosts.keys().copied().collect();
-    // Each vine host's leafy faces, in one pass over the cover (only when one is due). TICK-TAIL:
-    // a hash map, as the pass looks a vine up for every leafy face and the hosts read their
-    // own list by id (each list is put in face order below; nothing walks the map in order).
+    // RS-RIMLING: which lineages are due, read before any host key is collected, so a tick with
+    // none due costs a lookup per lineage (TICK-TAILS: on the larva clock's own phase,
+    // `cubarium_voxel::cadence::LARVA`).
+    let mut due = [false; Founder::COUNT];
+    let mut whole = [false; Founder::COUNT];
+    for f in Founder::ALL {
+        if let Some(t) = fauna.config.founder(f).larva {
+            due[f.index()] =
+                cubarium_voxel::cadence::on_phase(fauna.tick, cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)), cubarium_voxel::cadence::LARVA);
+            whole[f.index()] = !(t.vine_reach_m > 0.0);
+        }
+    }
+    if !due.iter().any(|d| *d) {
+        return;
+    }
+    let keys: Vec<LarvaHost> =
+        fauna.larvae.hosts.iter().filter(|(_, h)| due[h.lineage.index()]).map(|(k, _)| *k).collect();
+    // Each whole-vine host's leafy faces, in one pass over the cover (only when one is due).
+    // TICK-TAIL: a hash map, as the pass looks a vine up for every leafy face and the hosts read
+    // their own list by id (each list is put in face order below; nothing walks the map in
+    // order). A face-local table reads only the faces near its anchor ([`host_now`]).
     #[cfg(feature = "profile")]
     let _spot = cubarium_voxel::profile::spot::start("larva.vine_faces");
     let mut vine_faces: rustc_hash::FxHashMap<VineId, Vec<(VineFace, f64)>> = rustc_hash::FxHashMap::default();
-    let due = |fauna: &FaunaCore, lineage: Founder| {
-        fauna.config.founder(lineage).larva.is_some_and(|t| {
-            // TICK-TAILS: on the larva clock's own phase (`cubarium_voxel::cadence::LARVA`).
-            cubarium_voxel::cadence::on_phase(fauna.tick, cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)), cubarium_voxel::cadence::LARVA)
-        })
-    };
-    let any_vine_due = keys.iter().any(|k| {
-        matches!(k, LarvaHost::Vine(_)) && fauna.larvae.hosts.get(k).is_some_and(|h| due(fauna, h.lineage))
-    });
-    if any_vine_due {
+    for k in &keys {
+        if let LarvaHost::Vine(id) = k
+            && fauna.larvae.hosts.get(k).is_some_and(|h| whole[h.lineage.index()])
+        {
+            vine_faces.entry(*id).or_default();
+        }
+    }
+    if !vine_faces.is_empty() {
         let leaf_mass = flora.config().latticevine.leaf_mass;
         let fv = flora.view();
-        for k in &keys {
-            if let LarvaHost::Vine(id) = k {
-                vine_faces.entry(*id).or_default();
-            }
-        }
         for f in fv.cover.iter() {
             if f.leafiness > 0.0
                 && let Some(list) = vine_faces.get_mut(&f.owner)
@@ -855,9 +1259,6 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     cubarium_voxel::voxel_seq!(spots, "larva.hosts");
     for key in keys {
         let Some(lineage) = fauna.larvae.hosts.get(&key).map(|h| h.lineage) else { continue };
-        if !due(fauna, lineage) {
-            continue;
-        }
         step_host(fauna, view, flora, key, &vine_faces, density[lineage.index()], newborns);
     }
 }
@@ -888,37 +1289,28 @@ fn step_host(
     let phys = *fauna.config.founder(lineage);
     let sc = phys.core;
     let dt = cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) as f64 * DT;
+    if phys.counted() {
+        // RS-RIMLING: the cost counter, hosts the field steps for the rimling.
+        fauna.ledger_mut().rimling.work_young_hosts += 1;
+    }
     // The host, and what it offers. A host that no longer exists drops its larvae; one that
     // stands but offers no leaf this step (a dormant or leafless vine, a vaulttree with no
     // edible leaf) keeps them, unfed (LARVA-FIX).
     let (exists, offer, mf) = {
         let fv = flora.view();
-        match key {
-            LarvaHost::Stand(id) => match host_stand(&fv, host.site, id).inspect(|s| host.crown_fullness = crown_fullness(&fv, s)) {
-                Some(s) if stand_hosts(&fv, s) => {
-                    let mat = s.material();
-                    (true, Some(Offer::Stand(s.site, s.place)), if mat > 0.0 { s.mineral / mat } else { 0.0 })
-                }
-                Some(_) => (true, None, 0.0),
-                None => (false, None, 0.0),
-            },
-            LarvaHost::Vine(id) => match fv.cover.vine(id) {
-                None => (false, None, 0.0),
-                Some(v) => {
-                    host.site = v.root;
-                    let faces = vine_faces.get(&id).cloned().unwrap_or_default();
-                    if !v.dormant && !faces.is_empty() {
-                        if host.anchor.is_none_or(|a| !faces.iter().any(|(f, _)| *f == a)) {
-                            host.anchor =
-                                faces.iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|(f, _)| *f);
-                        }
-                        (true, Some(Offer::Vine(faces)), flora.config().latticevine.mineral_fraction)
-                    } else {
-                        (true, None, 0.0)
-                    }
-                }
-            },
+        let whole = match key {
+            LarvaHost::Vine(id) => vine_faces.get(&id).map(Vec::as_slice),
+            _ => None,
+        };
+        let now = host_now(&t, view, &fv, key, host.site, host.anchor, whole);
+        if now.exists {
+            host.site = now.site;
+            host.anchor = now.anchor;
+            if let Some(f) = now.fullness {
+                host.crown_fullness = f;
+            }
         }
+        (now.exists, now.offer, now.mf)
     };
     if !exists {
         drop_host(fauna, flora, host);
@@ -974,8 +1366,9 @@ fn step_host(
         Some(o) if total > 0.0 => take_leaf(flora, o, total),
         _ => Taken::default(),
     };
-    if leaf.organic > 0.0 && matches!(key, LarvaHost::Stand(_)) {
-        host.crown_fullness = host_fullness(&flora.view(), site, key);
+    if leaf.organic > 0.0 && !matches!(key, LarvaHost::Vine(_)) {
+        let fv = flora.view();
+        host.crown_fullness = host_fullness(&fv, site, key, patch_cells(&t, fv.config.voxel_m));
     }
     if leaf.organic > 0.0 || leaf.mineral > 0.0 {
         let l = fauna.ledger_mut();
@@ -987,6 +1380,10 @@ fn step_host(
         match key {
             LarvaHost::Vine(_) => l.larva.leaf_vine += leaf.organic,
             LarvaHost::Stand(_) => l.larva.leaf_vaulttree += leaf.organic,
+            LarvaHost::Field { .. } => l.larva.leaf_field += leaf.organic,
+        }
+        if phys.counted() {
+            l.rimling.young_leaf[host_class(key)] += leaf.organic;
         }
     }
     for (k, c) in host.cohorts.iter_mut().enumerate() {
@@ -1049,42 +1446,89 @@ fn step_host(
             }
         }
     }
-    // 3. Emergence: a ready cohort joins its lineage's pool of ready larvae (LARVA-FIX), and
-    // each whole larva the pool then holds emerges here, at the host that completed it, with
-    // a pool larva's share of tissue, mineral and energy.
-    let mut k = 0;
-    while k < host.cohorts.len() {
-        let c = host.cohorts[k];
-        let ready = c.count > 0.0 && c.age_s >= inc && c.body() >= target * (1.0 - 1e-9);
-        if !ready {
-            k += 1;
-            continue;
-        }
-        host.cohorts.remove(k);
-        {
-            let tick = fauna.tick;
-            let pool = fauna.larvae.pool_mut(lineage);
-            // The stream is the pool's count before, so two joins in one tick draw apart.
-            pool.mother =
-                pick_mother((pool.mother, pool.count), (c.mother, c.count), host_key(key), tick, 1 + pool.count.to_bits());
-            pool.count += c.count;
-            pool.organic += c.organic;
-            pool.mineral += c.mineral;
-            pool.energy += c.energy;
-        }
-        loop {
-            let pool = fauna.larvae.pool_mut(lineage);
-            if pool.count < 1.0 - 1e-9 {
-                break;
+    // 3. Emergence.
+    let is_ready = |c: &Cohort| c.count > 0.0 && c.age_s >= inc && c.body() >= target * (1.0 - 1e-9);
+    if phys.counted() {
+        // RS-RIMLING: a counted lineage's ready young at this host, together; their whole heads
+        // leave as one pod here ([`crate::pods::emerge`]) and the fraction of a head stays at
+        // the host, ready, for the next step.
+        let mut ready: Option<Cohort> = None;
+        let mut k = 0;
+        while k < host.cohorts.len() {
+            if !is_ready(&host.cohorts[k]) {
+                k += 1;
+                continue;
             }
-            let share = if pool.count > 1.0 { 1.0 / pool.count } else { 1.0 };
-            let mother = pool.mother;
-            let parcel = pool.take_share(share);
-            let adult =
-                emerge(fauna, view, &flora.view(), lineage, key, &host, emerge_body.min(parcel.organic), parcel, mother);
-            fauna.ledger_mut().larva.emerged += 1;
-            fauna.ledger_mut().larva.emerged_out.add(parcel);
-            newborns.push(adult);
+            let c = host.cohorts.remove(k);
+            ready = Some(match ready {
+                None => Cohort { mother: None, ..c },
+                Some(r) => Cohort {
+                    count: r.count + c.count,
+                    organic: r.organic + c.organic,
+                    mineral: r.mineral + c.mineral,
+                    energy: r.energy + c.energy,
+                    age_s: r.age_s.max(c.age_s),
+                    unfed_s: r.unfed_s.min(c.unfed_s),
+                    mother: None,
+                    dose: r.dose + c.dose,
+                },
+            });
+        }
+        if let Some(mut r) = ready {
+            let heads = (r.count + 1e-9).floor();
+            if heads >= 1.0 && heads <= f64::from(u32::MAX) {
+                let share = (heads / r.count).min(1.0);
+                let dose = r.dose * share;
+                let (_, parcel) = r.take_share(share);
+                let fv = flora.view();
+                crate::pods::emerge(fauna, view, &fv, lineage, key, (site, host.anchor), heads as u32, parcel, dose);
+                let l = fauna.ledger_mut();
+                l.larva.emerged += heads as u64;
+                l.larva.emerged_out.add(parcel);
+            }
+            if r.count > 1e-9 && r.organic > 0.0 {
+                host.cohorts.push(r);
+            } else {
+                add(&mut litter, Taken { organic: r.organic.max(0.0), mineral: r.mineral.max(0.0), energy: r.energy.max(0.0) });
+            }
+        }
+    } else {
+        // A ready cohort joins its lineage's pool of ready larvae (LARVA-FIX), and each whole
+        // larva the pool then holds emerges here, at the host that completed it, with a pool
+        // larva's share of tissue, mineral and energy.
+        let mut k = 0;
+        while k < host.cohorts.len() {
+            let c = host.cohorts[k];
+            if !is_ready(&c) {
+                k += 1;
+                continue;
+            }
+            host.cohorts.remove(k);
+            {
+                let tick = fauna.tick;
+                let pool = fauna.larvae.pool_mut(lineage);
+                // The stream is the pool's count before, so two joins in one tick draw apart.
+                pool.mother =
+                    pick_mother((pool.mother, pool.count), (c.mother, c.count), host_key(key), tick, 1 + pool.count.to_bits());
+                pool.count += c.count;
+                pool.organic += c.organic;
+                pool.mineral += c.mineral;
+                pool.energy += c.energy;
+            }
+            loop {
+                let pool = fauna.larvae.pool_mut(lineage);
+                if pool.count < 1.0 - 1e-9 {
+                    break;
+                }
+                let share = if pool.count > 1.0 { 1.0 / pool.count } else { 1.0 };
+                let mother = pool.mother;
+                let parcel = pool.take_share(share);
+                let adult =
+                    emerge(fauna, view, &flora.view(), lineage, key, &host, emerge_body.min(parcel.organic), parcel, mother);
+                fauna.ledger_mut().larva.emerged += 1;
+                fauna.ledger_mut().larva.emerged_out.add(parcel);
+                newborns.push(adult);
+            }
         }
     }
     // Spent cohorts leave their dust to litter.
@@ -1113,28 +1557,45 @@ fn drop_host(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, host: HostLarva
     to_litter(fauna, flora, host.site, all);
 }
 
-/// Up to `want` of leaf off the host: a vaulttree's crown (lowest layer first, no browse
-/// defence raised: [`Flora::take_foliage_by_insects`]), or a vine's leafy faces in
-/// proportion to their leaf ([`Flora::crop`]).
-fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
+/// Up to `want` of leaf off the host: a stand's foliage (lowest layer first, no browse
+/// defence raised: [`Flora::take_foliage_by_insects`]), a vine's leafy faces in proportion to
+/// their leaf ([`Flora::crop`]), or a field patch's cells in proportion to their edible leaf
+/// ([`Flora::take_field_foliage_by_insects`], RS-RIMLING: no defence raised either).
+pub(crate) fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
+    let mut got = Taken::default();
+    let mut add = |t: Taken| {
+        got.organic += t.organic;
+        got.mineral += t.mineral;
+        got.energy += t.energy;
+    };
     match offer {
-        Offer::Stand(site, place) => flora.take_foliage_by_insects_in(*site, *place, want).map(|t| t.taken).unwrap_or_default(),
+        Offer::Stand(site, place) => {
+            if let Some(t) = flora.take_foliage_by_insects_in(*site, *place, want) {
+                add(t.taken);
+            }
+        }
         Offer::Vine(faces) => {
             let sum: f64 = faces.iter().map(|(_, l)| *l).sum();
-            let mut got = Taken::default();
-            if !(sum > 0.0) {
-                return got;
-            }
-            for (face, l) in faces {
-                if let Some(t) = flora.crop(*face, want * l / sum) {
-                    got.organic += t.organic;
-                    got.mineral += t.mineral;
-                    got.energy += t.energy;
+            if sum > 0.0 {
+                for (face, l) in faces {
+                    if let Some(t) = flora.crop(*face, want * l / sum) {
+                        add(t);
+                    }
                 }
             }
-            got
+        }
+        Offer::Field(species, cells) => {
+            let sum: f64 = cells.iter().map(|(_, l)| *l).sum();
+            if sum > 0.0 {
+                for (site, l) in cells {
+                    if let Some(t) = flora.take_field_foliage_by_insects(*site, *species, want * l / sum) {
+                        add(t);
+                    }
+                }
+            }
         }
     }
+    got
 }
 
 /// One emerging adult: on its vine where it clings ([`crate::flight::vine_cling`]),
@@ -1169,6 +1630,8 @@ fn emerge(
                 cling = Some(face);
             }
         }
+        // RS-RIMLING: a patch's adults (a counted lineage's) never emerge as bodies.
+        LarvaHost::Field { .. } => {}
         LarvaHost::Stand(id) => {
             if let (Some(s), Some(flight)) = (host_stand(fv, host.site, id), phys.flight)
                 && let Some((low, _)) = crown_band(fv, s)
@@ -1222,6 +1685,7 @@ pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, frac
         return None;
     }
     let h = fauna.larvae.hosts.get_mut(&host)?;
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     for c in &mut h.cohorts {
@@ -1238,7 +1702,11 @@ pub(crate) fn colony_take(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, frac
     if !(got.organic > 0.0 || got.mineral > 0.0 || got.energy > 0.0) {
         return None;
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_COLONY].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_colony += count;
     l.eaten_colony_out.add(got);
     book_found(l, host, fullness, count);
@@ -1260,6 +1728,7 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     let fullness = h.crown_fullness;
     let inc = core.config.founder(h.lineage).core.reproduction.incubation_s;
     h.cohorts.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     // Only the hatched larvae it can find (BW-COVER): the bite takes no more than those.
@@ -1283,7 +1752,11 @@ pub(crate) fn take_larvae(fauna: &mut crate::live::Cx<'_>, host: LarvaHost, want
     if !(got.organic > 0.0) {
         return None;
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_SEEDPORTER].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_seedporter += count;
     l.eaten_seedporter_out.add(got);
     book_found(l, host, fullness, count);
@@ -1304,6 +1777,7 @@ pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, frac
         return None;
     }
     let h = fauna.larvae.hosts.get_mut(&key)?;
+    let rimling = h.lineage == Founder::Rimling;
     let mut got = Taken::default();
     let mut count = 0.0;
     for c in &mut h.cohorts {
@@ -1317,7 +1791,11 @@ pub(crate) fn browse_larvae(fauna: &mut crate::live::Cx<'_>, stand_id: u64, frac
     if h.cohorts.is_empty() {
         fauna.larvae.hosts.remove(&key);
     }
-    let l = &mut fauna.ledger_mut().larva;
+    let ledger = fauna.ledger_mut();
+    if rimling {
+        ledger.rimling.young_caught[crate::pods::CAUGHT_BROWSER].add(count, got);
+    }
+    let l = &mut ledger.larva;
     l.eaten_browser += count;
     l.eaten_browser_out.add(got);
     book_found(l, key, fullness, count);
@@ -1451,13 +1929,14 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
                 unfed_s: 0.0,
                 // A founding cohort's mother is a fresh draw, as a founder's scores are.
                 mother: Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ ((c as u64) << 48))),
+                dose: 0.0,
             };
             added.organic += cohort.organic;
             added.mineral += cohort.mineral;
             added.energy += cohort.energy;
             larvae += count;
             insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
-                host_fullness(&fv, site, host)
+                host_fullness(&fv, site, host, patch_cells(&t, fv.config.voxel_m))
             });
         }
     }
@@ -1490,8 +1969,32 @@ pub(crate) fn introduce(
     l.larva.founded += cohort.count;
     l.larva.founded_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
     insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
-        flora.map_or(0.0, |flora| host_fullness(&flora.view(), site, host))
+        flora.map_or(0.0, |flora| {
+            let fv = flora.view();
+            host_fullness(&fv, site, host, patch_cells(&t, fv.config.voxel_m))
+        })
     });
+}
+
+/// **Young hatched from the soil** (RS-RIMLING, [`crate::rimling_eggs`]): `cohort` onto `host`
+/// (its litter site `site`, a vine's face `anchor`), booked `hatched` and `hatched_in`: matter
+/// moving inside this layer. `false`, changing nothing, for a lineage with no larva table.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hatch_onto(
+    fauna: &mut crate::live::Cx<'_>,
+    fv: &FloraView<'_>,
+    lineage: Founder,
+    host: LarvaHost,
+    site: Site,
+    anchor: Option<VineFace>,
+    cohort: Cohort,
+) -> bool {
+    let Some(t) = table(fauna, lineage) else { return false };
+    let l = &mut fauna.ledger_mut().larva;
+    l.hatched += cohort.count;
+    l.hatched_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
+    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || host_fullness(fv, site, host, patch_cells(&t, fv.config.voxel_m)));
+    true
 }
 
 crate::memory::owner!(HostLarvae { vectors [cohorts] maps [] fields [] });
@@ -1526,5 +2029,11 @@ pub(crate) fn insect_life(p: &mut crate::FounderPhysiology) -> Larva {
 pub(crate) fn insect_config() -> crate::FaunaConfig {
     let mut c = crate::FaunaConfig::default();
     insect_life(&mut c.founders[crate::Founder::Bellwing.index()]);
+    // RS-RIMLING: the colonies hunted their whole territory when these tests were written; the
+    // rimling's own-tree rule (`fauna.colony.hunt_home_only`) is tested on its own fixtures.
+    c.colony.hunt_home_only = false;
+    // RS-RIMLING: the reference world's only larva lineage is the bellwing (the rimling's young,
+    // on any leafy plant, are tested on their own fixtures).
+    c.founders[crate::Founder::Rimling.index()].larva = None;
     c
 }

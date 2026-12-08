@@ -112,6 +112,7 @@ fn independent_reflex_roam_target_ties_and_bank_fallback() {
         rain_m_per_s: 0.0,
         clock_on: false,
         daylight: 0.0,
+        life_daylight: 0.0,
     };
     let first = Site { x: 12, y: 2, z: 11 };
     let film_target = Site { x: 14, y: 2, z: 12 };
@@ -422,6 +423,7 @@ mod local_queries {
             rain_m_per_s: 0.0,
             clock_on: false,
             daylight: 0.0,
+            life_daylight: 0.0,
         }
     }
 

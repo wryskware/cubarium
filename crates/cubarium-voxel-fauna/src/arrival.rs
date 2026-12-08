@@ -72,6 +72,11 @@ pub struct ProductionMeter {
     /// Foliage built (and cap tissue, for a fungus) per plant species.
     #[serde(with = "crate::keys::by_plant")]
     pub foliage_built: [f64; cubarium_voxel_flora::Species::COUNT],
+    /// Dry kg of vine leaf built, separate from stand and field foliage.
+    pub vine_foliage_built: f64,
+    /// Cumulative heads and dry kg of rimlings that emerged into pods.
+    pub rimling_emerged_heads: f64,
+    pub rimling_emerged_organic: f64,
     /// Litter shed: foliage senescence and the vines' litter.
     pub litter: f64,
     /// Fruit made, stands and vines.

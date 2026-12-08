@@ -70,6 +70,7 @@ pub use vigil::{Hunker, Vigil, VigilLedger, VigilMode, Vigilance};
 pub mod herding;
 pub use herding::{HerdTally, Herding};
 pub mod bowel;
+pub mod thirst;
 pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
@@ -157,7 +158,7 @@ mod keys;
 pub mod ecs;
 /// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
 pub mod settlement;
-pub use settlement::{BeaconKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs};
+pub use settlement::{BeaconKnobs, CisternKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -255,6 +256,19 @@ mod roost_rain_tests;
 mod flight;
 pub mod larva;
 pub mod nesting;
+/// RS-SEAMS: the rimling's flying adults as pods, and the soil egg bank.
+pub mod pods;
+pub mod rimling_eggs;
+/// RS-SEAMS: the skewgaze's hooks.
+pub mod skewgaze;
+#[cfg(test)]
+mod rs_seams_tests;
+#[cfg(test)]
+mod rs_seams_indep_tests;
+#[cfg(test)]
+mod rimling_indep_tests;
+#[cfg(test)]
+mod skewgaze_indep_tests;
 #[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
@@ -1357,6 +1371,14 @@ pub struct Animal {
     /// "at least once a game day" counts from here). Meaningless while the bowel is empty.
     #[serde(default)]
     pub bowel_since: u64,
+    /// **CISTERN-2: its thirst**, m³: the water its body has run short of since it last drank
+    /// its fill ([`crate::ThirstKnobs`]; a colonist only, [`crate::thirst`]). It rises every tick
+    /// at `fauna.settlement.thirst.drink_m3_per_day` a world day and falls by what it drinks
+    /// (the colony's drink, [`crate::ecs::ColonyLane::drink`]). Not matter it holds: a clock in
+    /// m³, as the snail's drying clock is a clock. 0 for every other body, and in a save from
+    /// before it.
+    #[serde(default)]
+    pub thirst_m3: f64,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -1508,6 +1530,11 @@ pub struct Animal {
     /// fledging. Default for every body of a lineage with no nesting table.
     #[serde(default)]
     pub nesting: nesting::NestState,
+    /// **Its pesticide dose** (RS-SEAMS, the dose seam): what it holds of the poison sprayed
+    /// rimlings carry, gained with the prey it eats ([`skewgaze::deliver_catch`]). Zero in
+    /// every world today (the colony cannot spray yet); no fade, weakness or death reads it.
+    #[serde(default)]
+    pub dose: f64,
 }
 
 /// **A colony's anchor** (COLONY C1, colony plan §2): the larva host its nest is in. The body
@@ -2871,10 +2898,73 @@ impl SpeciesConfig {
     }
 }
 
+/// **Every lineage's [`FounderPhysiology`]**, in [`Founder::ALL`] order, held on the heap
+/// (RS-SEAMS-STACK): one physiology is about 5 kB, so the table inline made [`FaunaConfig`]
+/// about 70 kB, and a load's frames (the config's default inside the core's reader, the
+/// envelope, the defaults' merge) each held copies of it until the two lineages of RS-SEAMS
+/// pushed a load past a thread's 2 MiB stack. Reads as the array it was (`founders[i]`,
+/// `.iter()`, `for p in &mut founders`); saves as the same sequence.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct FounderTable(Box<[FounderPhysiology; Founder::COUNT]>);
+
+impl FounderTable {
+    /// The table of `f` of each lineage, built on the heap.
+    pub fn from_fn(f: impl FnMut(Founder) -> FounderPhysiology) -> FounderTable {
+        let rows: Vec<FounderPhysiology> = Founder::ALL.into_iter().map(f).collect();
+        match rows.into_boxed_slice().try_into() {
+            Ok(table) => FounderTable(table),
+            Err(_) => unreachable!("Founder::ALL has Founder::COUNT lineages"),
+        }
+    }
+}
+
+impl std::ops::Deref for FounderTable {
+    type Target = [FounderPhysiology; Founder::COUNT];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for FounderTable {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a FounderTable {
+    type Item = &'a FounderPhysiology;
+    type IntoIter = std::slice::Iter<'a, FounderPhysiology>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut FounderTable {
+    type Item = &'a mut FounderPhysiology;
+    type IntoIter = std::slice::IterMut<'a, FounderPhysiology>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl<'de> Deserialize<'de> for FounderTable {
+    /// Read as a sequence straight into the heap (a fixed array would be built on the stack
+    /// first); a table of any other length is refused, as the array was.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<FounderTable, D::Error> {
+        let rows = Vec::<FounderPhysiology>::deserialize(d)?;
+        let n = rows.len();
+        match rows.into_boxed_slice().try_into() {
+            Ok(table) => Ok(FounderTable(table)),
+            Err(_) => Err(serde::de::Error::invalid_length(n, &"one physiology per lineage")),
+        }
+    }
+}
+
 /// The whole layer's numbers: one [`SpeciesConfig`] per species, and nothing else. There is
 /// no global constant in this layer — no decomposition, no cap, no lottery — because every
 /// rule it has belongs to an animal.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 // A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
 #[serde(default)]
 pub struct FaunaConfig {
@@ -2883,7 +2973,7 @@ pub struct FaunaConfig {
     /// ([`FounderPhysiology`], frozen for the first pilots). A body carrying a
     /// [`Founder`] marker runs its founder's numbers instead of its placeholder
     /// species'; [`effective_config`] is the one lookup every rule uses.
-    pub founders: [FounderPhysiology; Founder::COUNT],
+    pub founders: FounderTable,
     /// The chance a dormant egg past its footfall gate hatches at one dusk
     /// ([`hatch_draw`]; default two thirds, LJ-GROW (Wrysk 2026-10-10, was a third): the
     /// bank still bet-hedges across nights, and an egg left unhatched mostly dies of its
@@ -3006,6 +3096,14 @@ pub struct FaunaConfig {
     /// route's centres). Below [`FaunaConfig::route_clearance_m`] it changes nothing.
     #[serde(default = "default_route_line_clearance_m")]
     pub route_line_clearance_m: f64,
+    /// **The rimling's clocks and bounds** (RS-SEAMS, [`pods::RimlingConfig`]): its pods'
+    /// motion and ecology, its soil egg bank.
+    #[serde(default)]
+    pub rimling: pods::RimlingConfig,
+    /// **The skewgaze's life** (RS-SKEWGAZE, [`skewgaze::SkewgazeConfig`]): its pairs, grounds,
+    /// hunting and nests.
+    #[serde(default)]
+    pub skewgaze: skewgaze::SkewgazeConfig,
 }
 
 fn default_route_clearance_m() -> f64 {
@@ -3043,6 +3141,8 @@ pub const COMMON_MASS_SCALE: f64 = 1.0;
 /// - Littershredder (`Blind`): 0.12 kg dry (0.0125 × 9.6)
 /// - Ripple-snail: 0.0466 kg dry (exact volume ratio of littershredder at 9.6×)
 /// - Bellwing: 0.003 kg dry (3 g dry)
+/// - Skewgaze: 0.024 kg dry (24 g dry, 80 g live)
+/// - Rimling: 0.0003 kg dry (0.3 g dry, about 1 g live; a counted lineage, no bodies)
 /// - Colony: 1.0 (placeholder already built in kg dry from `colony.worker_organic`)
 pub fn gut_mass_factor(founder: Founder) -> f64 {
     match founder {
@@ -3053,6 +3153,9 @@ pub fn gut_mass_factor(founder: Founder) -> f64 {
         Founder::Lanternjaw => 0.42 / 0.035,
         Founder::Blind | Founder::Capgnawer | Founder::RippleSnail => 0.12 / 0.0125,
         Founder::Bellwing => 0.003 / 0.001,
+        // RS-SEAMS: built from the bellwing's x1 table ([`crate::body::RIMLING_MASS_RATIO`],
+        // [`crate::body::SKEWGAZE_MASS_RATIO`]), shipped at its factor: 0.3 g and 24 g dry.
+        Founder::Rimling | Founder::Skewgaze => 0.003 / 0.001,
         Founder::Colony => 1.0,
     }
 }
@@ -3086,7 +3189,7 @@ impl FaunaConfig {
         life.ecological_day_s = clocks.day_s;
         FaunaConfig {
             frondgrazer,
-            founders: Founder::ALL.map(|f| FounderPhysiology::frozen_for(f, clocks)),
+            founders: FounderTable::from_fn(|f| FounderPhysiology::frozen_for(f, clocks)),
             hatch_chance_per_dusk: 2.0 / 3.0,
             parasite_attach_radius_m: 0.30,
             parasite_max_per_host: 1,
@@ -3120,6 +3223,8 @@ impl FaunaConfig {
             // ROUTE-WALK: the bare disc, as the motor walks; lines keep the founding's 3 cm.
             route_clearance_m: 0.0,
             route_line_clearance_m: 0.03,
+            rimling: pods::RimlingConfig::default(),
+            skewgaze: skewgaze::SkewgazeConfig::derived(clocks),
         }
     }
 
@@ -3153,7 +3258,7 @@ impl FaunaConfig {
     pub fn placeholder() -> FaunaConfig {
         FaunaConfig {
             frondgrazer: SpeciesConfig::frondgrazer(),
-            founders: Founder::ALL.map(FounderPhysiology::placeholder),
+            founders: FounderTable::from_fn(FounderPhysiology::placeholder),
             ..FaunaConfig::default()
         }
     }
@@ -3287,7 +3392,9 @@ pub enum Departure {
     /// with a carcass record, killed by a body of lineage `by`.
     Killed { by: Founder },
     /// An amphibious body's drying clock reached its lineage's `lethal_fraction`
-    /// ([`crate::Amphibious`], AMPHIBIOUS-SNAIL). A corpse.
+    /// ([`crate::Amphibious`], AMPHIBIOUS-SNAIL), or (CISTERN-2) a colonist's thirst reached
+    /// `fauna.settlement.thirst.lethal_days` ([`crate::thirst`]): it died for want of water. A
+    /// corpse.
     Desiccation,
     /// DROP: its wound reached 1 on a jump down ([`crate::DropRule`]). A corpse.
     Fell,
@@ -3772,6 +3879,12 @@ pub struct FaunaLedger {
     /// BELLWING-LIFE: the nesting life's books ([`nesting::NestBooks`]).
     #[serde(default)]
     pub nesting: nesting::NestBooks,
+    /// RS-SEAMS: the rimling's books ([`pods::RimlingBooks`]).
+    #[serde(default)]
+    pub rimling: pods::RimlingBooks,
+    /// RS-SKEWGAZE: the skewgaze's books ([`skewgaze::SkewgazeBooks`]).
+    #[serde(default)]
+    pub skewgaze: skewgaze::SkewgazeBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
@@ -4718,6 +4831,9 @@ pub struct FaunaView<'a> {
     pub clutches: &'a [Clutch],
     /// The larva field (LARVA): young this layer owns on their hosts' leaves.
     pub larvae: &'a larva::LarvaField,
+    /// RS-SEAMS: the rimling's pods and soil eggs.
+    pub pods: &'a pods::PodField,
+    pub eggs: &'a rimling_eggs::EggBank,
     /// REMAINS: the dead bodies still lying in the world, in id order ([`Remains`]).
     pub remains: &'a [Remains],
     pub ledger: &'a FaunaLedger,
@@ -4793,7 +4909,8 @@ impl<'a> FaunaView<'a> {
     }
 
     /// Organic matter this layer holds: every animal's full stored inventory (including
-    /// escrow), the standing clutches, and the larva field including its ready pools.
+    /// escrow), the standing clutches, the larva field including its ready pools, the
+    /// rimling's pods and soil eggs, and the dead bodies.
     /// This is the stock the ledger's `expected_organic` is checked against, so every
     /// package the layer owns has to be in it or a paid offspring would read as matter
     /// created or destroyed.
@@ -4801,6 +4918,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_organic).sum::<f64>()
             + self.clutches.iter().map(|c| c.organic).sum::<f64>()
             + self.larvae.organic()
+            + self.pods.organic()
+            + self.eggs.organic()
             + self.remains.iter().map(|r| r.held.organic).sum::<f64>()
     }
 
@@ -4809,6 +4928,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
+            + self.pods.mineral()
+            + self.eggs.mineral()
             + self.remains.iter().map(|r| r.held.mineral).sum::<f64>()
     }
 
@@ -4817,6 +4938,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()
             + self.larvae.energy()
+            + self.pods.energy()
+            + self.eggs.energy()
             + self.remains.iter().map(|r| r.held.energy).sum::<f64>()
     }
 
@@ -5664,6 +5787,22 @@ pub struct FaunaCore {
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
     larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
+    /// **The rimling's soil eggs** (RS-SEAMS, [`rimling_eggs::EggBank`]): counts per soil face,
+    /// in the layer's totals.
+    #[serde(default)]
+    pub(crate) eggs: rimling_eggs::EggBank,
+    /// **The rimling's adults as pods** (RS-SEAMS, [`pods::PodField`]), in id order, in the
+    /// layer's totals.
+    #[serde(default)]
+    pub(crate) pods: pods::PodField,
+    /// **The flying pods binned for the senses** (RS-SEAMS, [`pods::PodBins`]): rebuilt once a
+    /// tick before the controller stage, read from the frozen view. Not saved.
+    #[serde(skip)]
+    pub(crate) pod_bins: pods::PodBins,
+    /// **This tick's catch claims on pods** (RS-SEAMS, [`pods::PodCatch`]), resolved at each
+    /// hunter's turn in the act's serial pass; cleared at its end, so never saved.
+    #[serde(skip)]
+    pub(crate) pod_catches: Vec<pods::PodCatch>,
     /// **The dead bodies** (REMAINS, [`Remains`]): every corpse still lying in the world, in
     /// id order, holding its own stock until it is eaten, butchered or rotted away.
     #[serde(default)]
@@ -5675,7 +5814,9 @@ pub struct FaunaCore {
     #[serde(skip)]
     pub(crate) remains_ground: Option<(u64, u64)>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
-    ledger: live::Books<FaunaLedger>,
+    /// On the heap (RS-SEAMS-STACK): the ledger is over 30 kB, most of the core's size, and a
+    /// load's readers held the core several times over in their frames.
+    ledger: live::Books<Box<FaunaLedger>>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
     #[serde(skip)]
     born_by_founder: live::Books<[u64; Founder::COUNT]>,
@@ -5729,7 +5870,8 @@ pub struct FaunaCore {
     /// the identity a loader compares against.
     #[serde(with = "crate::keys::by_founder")]
     policy_digest: [u64; Founder::COUNT],
-    /// The world's `life_daylight` on the last tick stepped, so a tick can tell **dusk**
+    /// The drawn sun's daylight (WAKE-SUN, `World::drawn_daylight`) on the last tick stepped,
+    /// so a tick can tell **dusk**
     /// — daylight falling below [`LifeConfig::day_line`] — for the egg bank's trigger
     /// (§2.13). `None` before the first tick.
     last_daylight: Option<f64>,
@@ -5834,10 +5976,11 @@ pub struct FaunaCore {
     /// saved: the first stage after a load or a copy reads the layer whole.
     #[serde(skip)]
     pub(crate) blooms: flight::BloomCache,
-    /// BELLWING-LIFE: the flower patches held now ([`nesting::ClaimMap`]): rebuilt from the
-    /// holders' own patches at each nesting step and after a load; not saved.
+    /// BELLWING-LIFE: the patches held now, one map per nesting lineage
+    /// ([`nesting::ClaimMaps`], RS-SEAMS: one lineage's claim never blocks another's): rebuilt
+    /// from the holders' own patches at each nesting step and after a load; not saved.
     #[serde(skip)]
-    pub(crate) claims: nesting::ClaimMap,
+    pub(crate) claims: nesting::ClaimMaps,
     /// The terrain sky visibility of the faces dark-active bodies stand on
     /// ([`Activity::DarkActive`]), keyed by face, and the `terrain_version` it was read
     /// against: pure terrain geometry, so derived and not saved.
@@ -6723,6 +6866,8 @@ impl FaunaCore {
             animals,
             clutches: &self.clutches,
             larvae: &self.larvae,
+            pods: &self.pods,
+            eggs: &self.eggs,
             remains: &self.remains,
             ledger: &self.ledger,
             colony_events: &self.colony_events,
@@ -7585,7 +7730,11 @@ impl FaunaCore {
             remains: Vec::new(),
             remains_ground: None,
             larvae: Default::default(),
-            ledger: live::Books::new(FaunaLedger::default()),
+            eggs: rimling_eggs::EggBank::default(),
+            pods: pods::PodField::default(),
+            pod_bins: pods::PodBins::default(),
+            pod_catches: Vec::new(),
+            ledger: live::Books::new(Box::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
             census_readout: live::Books::new(None),
@@ -7624,7 +7773,7 @@ impl FaunaCore {
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
             blooms: flight::BloomCache::default(),
-            claims: nesting::ClaimMap::default(),
+            claims: nesting::ClaimMaps::default(),
             arrivals: arrival::Arrivals::default(),
             face_sky: (None, FxHashMap::default()),
             dry: Default::default(),
@@ -7838,6 +7987,12 @@ impl FaunaCore {
         &self.config
     }
 
+    /// The config as the layer shares it: a handle, not a copy, for a caller that reads it
+    /// while it writes the layer.
+    pub fn shared_config(&self) -> std::sync::Arc<FaunaConfig> {
+        std::sync::Arc::clone(&self.config)
+    }
+
     pub fn census_readout(&self) -> Option<&CensusReadout> {
         self.census_readout.as_ref()
     }
@@ -7902,6 +8057,26 @@ impl FaunaCore {
     /// (`cubarium_voxel_sim::arrival`) advances it, between ticks.
     pub fn arrivals_mut(&mut self) -> &mut arrival::Arrivals {
         &mut self.arrivals
+    }
+
+    /// **The rimling's pods** (RS-SEAMS, [`pods::PodField`]).
+    pub fn pods(&self) -> &pods::PodField {
+        &self.pods
+    }
+
+    /// The rimling's pods, to write between ticks (founding, arrival, fixtures).
+    pub fn pods_mut(&mut self) -> &mut pods::PodField {
+        &mut self.pods
+    }
+
+    /// **The rimling's soil eggs** (RS-SEAMS, [`rimling_eggs::EggBank`]).
+    pub fn eggs(&self) -> &rimling_eggs::EggBank {
+        &self.eggs
+    }
+
+    /// The rimling's soil eggs, to write between ticks (founding, arrival, fixtures).
+    pub fn eggs_mut(&mut self) -> &mut rimling_eggs::EggBank {
+        &mut self.eggs
     }
 
 
@@ -8019,6 +8194,12 @@ impl live::Cx<'_> {
     /// A new body into the lane, keeping the id order (a newborn's id rises above every
     /// other, so in a tick it is a pending spawn).
     pub(crate) fn insert(&mut self, animal: Animal) {
+        // RS-SEAMS: no path makes a body of a counted lineage (the rimling).
+        debug_assert!(
+            animal.founder.is_none_or(|f| !self.config.founder(f).counted()),
+            "a counted lineage ({:?}) never has an animal body",
+            animal.founder
+        );
         self.animals.insert(animal);
     }
 }
@@ -8447,6 +8628,7 @@ impl Fauna {
             n_pool: 0.0,
             bowel: Taken::default(),
             bowel_since: 0,
+            thirst_m3: 0.0,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -8479,6 +8661,7 @@ impl Fauna {
             colony: colony::ColonyStores { pool, ..colony::ColonyStores::default() },
             pigment: Default::default(),
             nesting: Default::default(),
+            dose: 0.0,
             // TEMPERAMENT: a colony body is neutral (its founder's table is inert).
             temperament: crate::Temperament::NEUTRAL,
         };
@@ -9308,6 +9491,11 @@ impl live::Apply<'_> {
         {
             return false;
         }
+        // RS-SEAMS: a counted lineage (the rimling) has no body to hatch; its eggs live in the
+        // egg bank, never as a buried clutch, whatever its animal rule says.
+        if self.config.founder(lineage).counted() {
+            return false;
+        }
         let sc = self.config.founder(lineage).core;
         let rule = sc.reproduction;
         if !(rule.mode == BirthMode::Eggs && rule.dormant && rule.egg_organic > 0.0) {
@@ -9357,6 +9545,11 @@ impl live::Apply<'_> {
         // COLONY C1: a colony body exists only anchored to its host
         // ([`Fauna::introduce_colony`]); no walker's placement makes one.
         if founder == Some(Founder::Colony) {
+            return None;
+        }
+        // RS-SEAMS: a counted lineage (the rimling, [`Founding::Pods`]) never has a body; its
+        // eggs, young and pods are counts ([`rimling_eggs`], [`pods`]).
+        if founder.is_some_and(|f| self.config.founder(f).counted()) {
             return None;
         }
         let view = world.view();
@@ -9416,6 +9609,7 @@ impl live::Apply<'_> {
             n_pool: 0.0,
             bowel: Taken::default(),
             bowel_since: 0,
+            thirst_m3: 0.0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,
@@ -9449,6 +9643,7 @@ impl live::Apply<'_> {
             colony: colony::ColonyStores::default(),
             pigment: Default::default(),
             nesting: Default::default(),
+            dose: 0.0,
         };
         let mut animal = animal;
         // A founder arrives with its eating latch off and a stomach at `s0 · K` of its own
@@ -9493,9 +9688,9 @@ cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, remains]
+    vectors [anchored_aside, seed_voids, pack_events, calls, remains, pod_catches]
     maps [last_call]
-    fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
+    fields [config, larvae, eggs, pods, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent, marks,
         beacons, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });

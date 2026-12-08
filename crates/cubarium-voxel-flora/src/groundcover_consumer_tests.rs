@@ -560,3 +560,71 @@ fn the_dirty_list_names_exactly_the_cells_whose_showing_changed() {
     let copy = flora.clone();
     assert!(copy.field.changes_since(flora.field.cursor()).is_none(), "a clone answered another log's cursor");
 }
+
+/// **Insects on the cover** (RS-SEAMS, the rimling's young on a field cell): the insect take of
+/// the two-layer cushion under a defence of 0.6 takes the whole ask, from every layer (the high
+/// row too, which a low mouth's band would not reach), never below the floors; it leaves the
+/// defence where it was; the organic matter leaves the foliage alone (base and reserve kept),
+/// the mineral by the stock's fraction rule and the energy at the species' density, so each
+/// currency the stock lost is exactly what the take carries. Asked for everything, it stops at
+/// the floors and the next take finds nothing.
+///
+/// Catches: the take scaled by `1 − defence` or raising it (a grazer's bite); a band left on
+/// it (only the low row offered); mineral or energy made or lost in the move.
+#[test]
+fn insects_on_the_cover_take_above_the_floors_and_leave_the_defence() {
+    let c = config();
+    let mut s = stock(&c, TWO, 1.0, 1, 0.8, 1.0);
+    s.defence = 0.6;
+    let edible = edible_by_hand(&c, &s, None);
+    let low_only = edible_by_hand(&c, &s, Some(&(3..=3)));
+    assert!(edible > low_only * 1.05, "fixture: the high row holds food above its floor");
+    let ask = 0.5 * edible;
+    let mut f = one_cell(s, 1);
+    let (o, m, e) = groundcover::bite_by_insects(&c, &mut f, site(0), TWO, ask).expect("a take");
+    let after = held(&f);
+    assert!(close(o, ask, 1e-12), "the whole ask, not (1 - defence) of it: {o} of {ask}");
+    assert_eq!(after.defence, 0.6, "the defence is neither met nor raised");
+    assert!(close(after.foliage, s.foliage - o, 1e-12));
+    assert_eq!((after.wood, after.reserve), (s.wood, s.reserve));
+    assert!(close(m, s.mineral * o / s.organic(), 1e-12), "mineral by the fraction rule");
+    assert!(close(s.mineral - after.mineral, m, 1e-9), "the mineral the stock lost is the take's");
+    assert!(close(e, c.species(TWO).energy_density * o, 1e-12));
+
+    let floors = REFUGE * c.species(TWO).alpha * s.wood;
+    let (rest, _, _) = groundcover::bite_by_insects(&c, &mut f, site(0), TWO, 1e9).expect("the rest");
+    assert!(close(rest, edible - o, 1e-9), "everything above the floors: {rest} vs {}", edible - o);
+    assert!(held(&f).foliage >= floors * (1.0 - 1e-12), "never below the floors");
+    assert!(groundcover::bite_by_insects(&c, &mut f, site(0), TWO, 1e9).is_none(), "nothing left above them");
+    assert!(groundcover::bite_by_insects(&c, &mut f, site(0), MAT, 1e9).is_none(), "no such stock on the cell");
+    assert!(groundcover::bite_by_insects(&c, &mut f, site(0), TWO, f64::NAN).is_none());
+}
+
+/// **The insect take through the plant layer** (RS-SEAMS): booked as every consumer's take
+/// (`consumed_*_out`, `foliage_taken`), the cell listed dirty when stripping it changes what it
+/// shows, and the layer's organic matter, mineral and energy conserved: what the stock lost is
+/// what the ledger says left it.
+#[test]
+fn the_insect_take_is_booked_and_listed_like_a_bite() {
+    let c = config();
+    let mut world = strip(3);
+    let mut flora = Flora::new(c.clone());
+    assert!(flora.apply(&world, Command::SeedOnFace { site: site(1), species: MAT, wood: c.species(MAT).wood_max }));
+    flora.step(&mut world);
+    let s0 = *flora.field.cell_at(site(1)).and_then(|c| c.stock(MAT)).expect("cell 1");
+    let (before, at) = (showing(&flora), flora.field.cursor());
+    let ledger0 = flora.view().ledger.clone();
+    let t = flora.take_field_foliage_by_insects(site(1), MAT, 1e9).expect("a take");
+    let s1 = *flora.field.cell_at(site(1)).and_then(|c| c.stock(MAT)).expect("cell 1");
+    assert!(close(s0.foliage - s1.foliage, t.organic, 1e-12));
+    assert!(close(s0.mineral - s1.mineral, t.mineral, 1e-9));
+    let l = &flora.view().ledger;
+    assert!(close(l.foliage_taken[MAT.index()] - ledger0.foliage_taken[MAT.index()], t.organic, 1e-12));
+    assert!(close(l.consumed_organic_out - ledger0.consumed_organic_out, t.organic, 1e-12));
+    assert!(close(l.consumed_mineral_out - ledger0.consumed_mineral_out, t.mineral, 1e-12));
+    assert!(close(l.consumed_energy_out - ledger0.consumed_energy_out, t.energy, 1e-12));
+    let moved = changed(&before, &showing(&flora));
+    assert_eq!(listed(&flora, at), moved, "the dirty list names the cells whose showing changed");
+    assert_eq!(moved, [site(1)].into(), "fixture: stripping the mat changes its showing");
+    assert_eq!(s1.defence, s0.defence, "no defence raised");
+}

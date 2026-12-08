@@ -15,7 +15,7 @@
 //! - cells: granted, dug out of the world into stock, set from stock into the world, and built
 //!   and unbuilt (a built cell's stock is its embodied stock, not cells), with what the world
 //!   itself showed changing at each committed colony write (`world_delta`);
-//! - water: granted, taken from the world, given back.
+//! - water: granted, taken from the world, given back (and, a memo, what colonists drank).
 //!
 //! The colony holds ([`held`]) carries + loose items + stores + supplied + embodied + pending.
 
@@ -102,6 +102,13 @@ pub struct ColonyLedger {
     pub water_granted_in_m3: f64,
     pub water_from_world_m3: f64,
     pub water_to_world_m3: f64,
+    /// **CISTERN-2: water colonists drank**, m³: a memo, not a colony flow. A drink takes the
+    /// world's water straight into a body (never colony stock) and the body passes it on to the
+    /// air (the world's `user_in` falls, its atmosphere's `user_atmosphere_in` rises under the
+    /// closed budget; under the open one it leaves the world as evaporation does). A save from
+    /// before it reads 0.
+    #[serde(default)]
+    pub water_drunk_m3: f64,
 }
 
 impl ColonyLedger {

@@ -190,7 +190,7 @@ fn breeding_does_not_lower_the_parents_score() {
 fn more_intake_raises_the_score() {
     let cfg = FaunaConfig::default();
     let fed = run(
-        cfg,
+        cfg.clone(),
         Founder::Blind,
         StartingStores::HUNGRY,
         0.5,
@@ -214,7 +214,7 @@ fn more_intake_raises_the_score() {
 fn more_motor_lowers_the_score() {
     let cfg = FaunaConfig::default();
     let walked = run(
-        cfg,
+        cfg.clone(),
         Founder::Browser,
         StartingStores::FULL,
         0.0,

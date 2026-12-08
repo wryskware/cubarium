@@ -432,6 +432,9 @@ pub struct Instance {
     /// View depth along the camera's axis from the picture's ray origin, voxels.
     pub depth: f32,
     pub p: Particle,
+    /// RS-DRAW: voxels behind the front surface within which it is still drawn, on that
+    /// surface (a swarm's dot on the leaves of the crown it sits in); 0 for a particle.
+    pub reach_vox: f32,
 }
 
 /// What [`evaluate`] did: base slots (admitted emitters' counts), particles alive, submitted
@@ -446,7 +449,7 @@ pub struct Counts {
     pub lap_visits: u32,
 }
 
-fn planes(m: &Mat4) -> [([f32; 3], f32); 6] {
+pub(super) fn planes(m: &Mat4) -> [([f32; 3], f32); 6] {
     let row = |r: usize| ([m[0][r], m[1][r], m[2][r]], m[3][r]);
     let (x, y, z, w) = (row(0), row(1), row(2), row(3));
     let add = |a: ([f32; 3], f32), b: ([f32; 3], f32), s: f32| ([a.0[0] + s * b.0[0], a.0[1] + s * b.0[1], a.0[2] + s * b.0[2]], a.1 + s * b.1);
@@ -461,8 +464,38 @@ fn planes(m: &Mat4) -> [([f32; 3], f32); 6] {
     p
 }
 
-fn sphere_in(planes: &[([f32; 3], f32); 6], c: [f32; 3], r: f32) -> bool {
+pub(super) fn sphere_in(planes: &[([f32; 3], f32); 6], c: [f32; 3], r: f32) -> bool {
     planes.iter().all(|(a, b)| a[0] * c[0] + a[1] * c[1] + a[2] * c[2] + b >= -r)
+}
+
+/// VIEW-DISTANCE: the laps `(x lap, z lap)` on which a sphere of radius `r` round `anchor` (its
+/// canonical copy) is in view: one more each side of the camera's laps, those whose copy is in
+/// the frustum `pl` and, on a torus (`wrap_z`), inside the haze and still a pixel across.
+pub(super) fn laps_in_view(view: &CoreView, pl: &[([f32; 3], f32); 6], dims: [f32; 3], wrap_z: bool, anchor: [f32; 3], r: f32) -> Vec<(i32, i32)> {
+    let r = r.max(0.0);
+    let (w, d) = (dims[0], dims[2]);
+    let rect: Vec<(i32, i32)> = if wrap_z {
+        let l = super::super::mesh_core::laps_2d(view, dims, true, r);
+        let (xs, zs) = ((l.x.start - 1)..(l.x.end + 1), (l.z.start - 1)..(l.z.end + 1));
+        zs.flat_map(|kz| xs.clone().map(move |kx| (kx, kz))).collect()
+    } else {
+        let laps = super::super::mesh_core::laps(view, dims, r);
+        ((laps.start - 1)..(laps.end + 1)).map(|lap| (lap, 0)).collect()
+    };
+    rect.into_iter()
+        .filter(|&(lap, lap_z)| {
+            let ac = [anchor[0] + lap as f32 * w, anchor[1], anchor[2] + lap_z as f32 * d];
+            sphere_in(pl, ac, r)
+                && (!wrap_z
+                    || super::super::mesh_core::haze_reach(view, ac.map(|v| v - r), ac.map(|v| v + r))
+                        && super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)))
+        })
+        .collect()
+}
+
+/// The instances' draw order: back to front, ties by (id, slot, lap, z lap).
+pub(super) fn back_to_front(out: &mut [Instance]) {
+    out.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.id.cmp(&b.id)).then(a.slot.cmp(&b.slot)).then(a.lap.cmp(&b.lap)).then(a.lap_z.cmp(&b.lap_z)));
 }
 
 /// Every admitted emitter's particles at the book's time, through `view`, in a world `dims`
@@ -494,28 +527,10 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
     let d = dims[2];
     for e in order {
         counts.base += u32::from(e.e.count);
-        let rect: Vec<(i32, i32)> = if wrap_z {
-            let l = super::super::mesh_core::laps_2d(view, dims, true, e.e.bound_vox.max(0.0));
-            let (xs, zs) = ((l.x.start - 1)..(l.x.end + 1), (l.z.start - 1)..(l.z.end + 1));
-            zs.flat_map(|kz| xs.clone().map(move |kx| (kx, kz))).collect()
-        } else {
-            let laps = super::super::mesh_core::laps(view, dims, e.e.bound_vox.max(0.0));
-            ((laps.start - 1)..(laps.end + 1)).map(|lap| (lap, 0)).collect()
-        };
         // VIEW-DISTANCE: the emitter's laps kept once, before its particles: those whose copy
         // of its bound is in the frustum and, on a torus, inside the haze and still a pixel
         // across (what each particle used to test again, lap by lap).
-        let r = e.e.bound_vox.max(0.0);
-        let laps: Vec<(i32, i32)> = rect
-            .into_iter()
-            .filter(|&(lap, lap_z)| {
-                let ac = [e.e.anchor[0] + lap as f32 * w, e.e.anchor[1], e.e.anchor[2] + lap_z as f32 * d];
-                sphere_in(&pl, ac, e.e.bound_vox)
-                    && (!wrap_z
-                        || super::super::mesh_core::haze_reach(view, ac.map(|v| v - r), ac.map(|v| v + r))
-                            && super::super::mesh_core::px_reach(view, ac.map(|v| v - r), ac.map(|v| v + r)))
-            })
-            .collect();
+        let laps = laps_in_view(view, &pl, dims, wrap_z, e.e.anchor, e.e.bound_vox);
         let births_end = e.births_end();
         let path = e.e.path.and_then(|id| book.paths.get(&id));
         for k in 0..u32::from(e.e.count) {
@@ -532,11 +547,11 @@ pub fn evaluate_in(book: &ParticleBook, view: &CoreView, dims: [f32; 3], wrap_z:
                     counts.capped += 1;
                     continue;
                 }
-                out.push(Instance { id: e.e.id, slot: k, lap, lap_z, depth: depth(c), p: Particle { pos: c, ..p } });
+                out.push(Instance { id: e.e.id, slot: k, lap, lap_z, depth: depth(c), p: Particle { pos: c, ..p }, reach_vox: 0.0 });
             }
         }
     }
-    out.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.id.cmp(&b.id)).then(a.slot.cmp(&b.slot)).then(a.lap.cmp(&b.lap)).then(a.lap_z.cmp(&b.lap_z)));
+    back_to_front(out);
     counts.submitted = out.len() as u32;
     counts
 }
@@ -624,6 +639,8 @@ impl ParticlePipelines {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ParticleStats {
     pub counts: Counts,
+    /// RS-DRAW: the rimling's swarms, drawn in the same pass on their own budget.
+    pub pods: super::pod_dots::PodCounts,
     pub prep_ms: f64,
     pub upload_ms: f64,
     pub upload_bytes: u64,
@@ -679,6 +696,7 @@ impl CoreParticles {
         encoder: &mut wgpu::CommandEncoder,
         world: &wgpu::BindGroup,
         book: &ParticleBook,
+        pods: &super::pod_dots::PodBook,
         view: &CoreView,
         size: (u32, u32),
         dims: [f32; 3],
@@ -687,8 +705,14 @@ impl CoreParticles {
         let t0 = std::time::Instant::now();
         let mut scratch = std::mem::take(&mut self.scratch);
         let counts = evaluate_in(book, view, dims, self.wrap_z, &mut scratch);
+        // RS-DRAW: the swarms' dots after the particles (their own budget), all back to front.
+        let had = scratch.len();
+        let pod_counts = super::pod_dots::evaluate_pods(pods, view, dims, self.wrap_z, &mut scratch);
+        if scratch.len() > had {
+            back_to_front(&mut scratch);
+        }
         let prep_ms = t0.elapsed().as_secs_f64() * 1e3;
-        self.stats = ParticleStats { counts, prep_ms, ..ParticleStats::default() };
+        self.stats = ParticleStats { counts, pods: pod_counts, prep_ms, ..ParticleStats::default() };
         if scratch.is_empty() {
             self.scratch = scratch;
             return;
@@ -710,7 +734,7 @@ impl CoreParticles {
         self.bytes.clear();
         for i in &scratch {
             let p = &i.p;
-            for x in [p.pos[0], p.pos[1], p.pos[2], p.radius, p.rgb[0], p.rgb[1], p.rgb[2], p.alpha, p.bloom[0], p.bloom[1], p.bloom[2], 0.0] {
+            for x in [p.pos[0], p.pos[1], p.pos[2], p.radius, p.rgb[0], p.rgb[1], p.rgb[2], p.alpha, p.bloom[0], p.bloom[1], p.bloom[2], i.reach_vox] {
                 self.bytes.extend_from_slice(&x.to_le_bytes());
             }
         }

@@ -47,6 +47,8 @@ pub mod life;
 mod layer_b;
 mod vine_bounds;
 pub mod particles;
+/// RS-DRAW: the rimling's swarms as dots, drawn by the particle pass on their own budget.
+pub mod pod_dots;
 pub mod plant_cull;
 pub mod plant_why;
 pub mod figure_why;
@@ -226,6 +228,9 @@ pub struct CoreLook {
     pub capture_day: Option<[f32; 3]>,
     /// YEAR-SUN: and the season with it (noon height in radians, the sun's size, its light).
     pub capture_year: Option<[f32; 3]>,
+    /// REAL-LIGHT: and the light model with it (`None`: `[light] model`), for the lean and
+    /// real pictures side by side.
+    pub capture_light: Option<crate::weather::LightModel>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
     /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
@@ -397,6 +402,7 @@ impl CoreLook {
             shadow_drift_texels: 4.,
             capture_day: None,
             capture_year: None,
+            capture_light: None,
             shadow_ground_mask: 20,
             temporal: None,
             image_aa: image_aa::ImageAa::Off,
@@ -906,8 +912,10 @@ pub struct RenderCore {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    hdr_buffer: wgpu::Buffer,
-    hdr_group: wgpu::BindGroup,
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1: `tone` + `hdr`, 32 bytes).
+    tone_buffer: wgpu::Buffer,
+    tone_group: wgpu::BindGroup,
     cam_buffer: wgpu::Buffer,
     post_buffer: wgpu::Buffer,
     region_buffer: wgpu::Buffer,
@@ -1318,7 +1326,9 @@ pub struct CorePipelines {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    hdr_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1).
+    tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
@@ -1477,7 +1487,7 @@ impl CorePipelines {
         });
         let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
         let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
-        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, hdr_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
+        let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, tone_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
             device: gpu.id(),
@@ -1497,7 +1507,7 @@ impl CorePipelines {
             refine_layout,
             flag_layout,
             resolve_layout,
-            hdr_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1574,7 +1584,9 @@ struct Shared {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    hdr_layout: wgpu::BindGroupLayout,
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1).
+    tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
     region_layout: wgpu::BindGroupLayout,
@@ -1641,7 +1653,7 @@ impl Shared {
             entry(4, float2d(), CS),
         ]);
         let resolve_layout = layout(gpu, "core resolve", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
-        let hdr_layout = layout(gpu, "core resolve hdr", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
+        let tone_layout = layout(gpu, "core resolve tone", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
         let build1_layout = layout(gpu, "core bricks 1", &[
             entry(0, uint3d(), CS),
             entry(1, storage(F::R32Uint, V::D3), CS),
@@ -1669,7 +1681,7 @@ impl Shared {
             refine_layout,
             flag_layout,
             resolve_layout,
-            hdr_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1735,7 +1747,7 @@ impl Shared {
         });
         let resolve_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("core resolve"),
-            bind_group_layouts: &[Some(&self.resolve_layout)],
+            bind_group_layouts: &[Some(&self.resolve_layout), Some(&self.tone_layout)],
             immediate_size: 0,
         });
         let resolve = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
@@ -1763,14 +1775,9 @@ impl Shared {
             multiview_mask: None,
             cache: gpu.disk_pipeline_cache(),
         });
-        let resolve_hdr_pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("core resolve hdr"),
-            bind_group_layouts: &[Some(&self.resolve_layout), Some(&self.hdr_layout)],
-            immediate_size: 0,
-        });
         let resolve_hdr = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
             label: Some("core resolve hdr"),
-            layout: Some(&resolve_hdr_pipeline_layout),
+            layout: Some(&resolve_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &vertex,
                 entry_point: Some("main"),
@@ -1798,6 +1805,23 @@ impl Shared {
         let image_aa = image_aa::Pipelines::build(gpu);
         Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa })
     }
+}
+
+/// REAL-LIGHT: the resolve's tone uniform (`rcore_post.wgsl`'s `resolveTone.tone`): on (1) with
+/// the real light, the curve's start and its desaturation.
+pub fn tone_row(model: crate::weather::LightModel, real: &crate::weather::RealLight) -> [f32; 4] {
+    let on = model == crate::weather::LightModel::Real;
+    [if on { 1.0 } else { 0.0 }, real.tone_start, real.tone_desaturate, 0.0]
+}
+
+/// REAL-LIGHT + HDR-OUTPUT: the resolve's combined group 1 uniform block (`rcore_post.wgsl`'s
+/// `ResolveTone`): `[tone_row, hdr.uniform_params()]` (32 bytes).
+pub fn resolve_tone_uniform(
+    model: crate::weather::LightModel,
+    real: &crate::weather::RealLight,
+    hdr: hdr::HdrOutput,
+) -> [[f32; 4]; 2] {
+    [tone_row(model, real), hdr.uniform_params()]
 }
 
 /// CORE-3070: naga's SPIR-V for each of the core module's entry points (`primary`, `refine`,
@@ -1889,7 +1913,7 @@ impl RenderCore {
             refine_layout,
             flag_layout,
             resolve_layout,
-            hdr_layout,
+            tone_layout,
             build1_layout,
             build2_layout,
             region_layout,
@@ -1931,13 +1955,13 @@ impl RenderCore {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let hdr_buffer = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core hdr"),
-            size: 16,
+        let tone_buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core resolve tone"),
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let hdr_group = group(gpu, "core resolve hdr", &hdr_layout, &[(0, hdr_buffer.as_entire_binding())]);
+        let tone_group = group(gpu, "core resolve tone", &tone_layout, &[(0, tone_buffer.as_entire_binding())]);
         let region_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core brick regions"),
             size: REGION_STRIDE * 2 * MAX_REGIONS as u64,
@@ -1985,10 +2009,10 @@ impl RenderCore {
             refine_layout,
             flag_layout,
             resolve_layout,
-            hdr_buffer,
-            hdr_group,
             cam_buffer,
             post_buffer,
+            tone_buffer,
+            tone_group,
             region_buffer,
             region_group,
             cam_group,
@@ -3160,6 +3184,18 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.stats)
     }
 
+    /// PLANT-CAP: grown plant `slot`'s copies in view on the fine pass's last prepared frame (its
+    /// candidate entries a level, before any cap); `None` where it had none or there is no pass.
+    pub fn fine_plant_copies(&self, slot: u32) -> Option<u32> {
+        self.fine.as_ref().and_then(|f| f.plant_copies(slot))
+    }
+
+    /// PLANT-CAP-2, diagnostics: the fine pass's last prepared frame's plant draws, (model,
+    /// level, faces an entry, entries); empty where there is no pass.
+    pub fn fine_plant_draws(&self) -> Vec<(usize, u8, u32, u32)> {
+        self.fine.as_ref().map(|f| f.plant_draws().to_vec()).unwrap_or_default()
+    }
+
     /// RESOLVE-LEVELS: pick fine levels by the render target's pixels (the old pick; a
     /// bench's or test's comparison) or, the default, by the output picture's.
     pub fn set_levels_by_render_px(&mut self, on: bool) {
@@ -3199,6 +3235,11 @@ impl RenderCore {
     pub fn shadow_work_pending(&self) -> bool { self.shadow_cache.as_ref().is_some_and(|c| c.pending) }
 
     pub fn shadow_rebuild(&self) -> ShadowRebuild { self.shadow_rebuild }
+
+    /// The particle pass's last frame (RS-DRAW: the swarms' dots included).
+    pub fn particle_stats(&self) -> particles::ParticleStats {
+        self.particles.stats
+    }
 
     /// VIEW-DISTANCE: what the last recorded frame iterated over map copies ([`ViewCounts`]).
     pub fn view_counts(&self) -> ViewCounts {
@@ -3691,6 +3732,10 @@ impl RenderCore {
         // samples write their own).
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
+        // REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+        // `resolveTone`, group 1), shared by both SDR `resolve` and HDR `resolve_hdr`.
+        let resolve_tone = resolve_tone_uniform(renderer.look().light_model, &renderer.params().real, look.hdr);
+        gpu.queue.write_buffer(&self.tone_buffer, 0, bytemuck::cast_slice(&resolve_tone));
         if normal_sky {
             let t = self.targets.as_ref().unwrap();
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
@@ -4064,7 +4109,7 @@ impl RenderCore {
                 // Changing the selected surface also invalidates particle bindings.
                 generation: 2 * t.generation + u64::from(look.water),
             };
-            self.particles.record(gpu, encoder, world, renderer.particle_book(), view, size, dims, out);
+            self.particles.record(gpu, encoder, world, renderer.particle_book(), renderer.pod_book(), view, size, dims, out);
             stamp(encoder, 18);
             self.sky.record_bloom(gpu, encoder, view, &sky, &params);
             stamp(encoder, 9);
@@ -4117,10 +4162,6 @@ impl RenderCore {
                 }
             }
         };
-        if look.hdr.enabled {
-            let params = look.hdr.uniform_params();
-            gpu.queue.write_buffer(&self.hdr_buffer, 0, bytemuck::bytes_of(&params));
-        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("core resolve"),
@@ -4138,14 +4179,9 @@ impl RenderCore {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if look.hdr.enabled {
-                pass.set_pipeline(&self.resolve_hdr);
-                pass.set_bind_group(0, resolve_group, &[]);
-                pass.set_bind_group(1, &self.hdr_group, &[]);
-            } else {
-                pass.set_pipeline(&self.resolve);
-                pass.set_bind_group(0, resolve_group, &[]);
-            }
+            pass.set_pipeline(if look.hdr.enabled { &self.resolve_hdr } else { &self.resolve });
+            pass.set_bind_group(0, resolve_group, &[]);
+            pass.set_bind_group(1, &self.tone_group, &[]);
             pass.draw(0..3, 0..1);
         }
         if let Some(mut f) = filter

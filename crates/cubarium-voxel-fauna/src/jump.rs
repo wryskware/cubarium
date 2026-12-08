@@ -140,7 +140,7 @@ pub fn drop_of(founder: Founder) -> DropRule {
         // climber, and into water from 3 m (it swims out).
         Founder::Colonist => DropRule { max_m: 2.0, wound_per_m: 0.12, water_max_m: 3.0, ..none },
         // The colony (COLONY C1) is anchored: it never moves, so never jumps.
-        Founder::Bellwing | Founder::RippleSnail | Founder::Colony => none,
+        Founder::Bellwing | Founder::RippleSnail | Founder::Colony | Founder::Rimling | Founder::Skewgaze => none,
     }
 }
 

@@ -35,6 +35,14 @@ fn frozen() -> Climate {
     c.cloud_evaporate_min = f64::INFINITY;
     c.cloud_rain_min = f64::INFINITY;
     c.cloud_rain_threshold = 1e9;
+    // These tests pin the machinery as it ran before WEATHER-TIMING: the once-a-minute draw,
+    // no day-scale trend, the dry season on its schedule with a step at each edge.
+    // WEATHER-TIMING's own tests cover those knobs.
+    c.rain_draw_s = 60.0;
+    c.wet_trend_sd = 0.0;
+    c.dry_season_jitter_days = 0.0;
+    c.dry_season_lead_days = 0.0;
+    c.dry_season_lag_days = 0.0;
     c
 }
 

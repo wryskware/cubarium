@@ -1,8 +1,14 @@
 //! HDR-OUTPUT GPU tests: target format selection (`Rgba8UnormSrgb` vs `Rgba16Float`),
-//! `resolve_hdr` shader mapping of fixed linear values against [`super::super::hdr::tone_hdr_rgb`]
-//! under given paper white / peak nits, and exact SDR restoration when switched off.
+//! `resolve` (HDR off) matching main's `toneMap`, `resolve_hdr` (HDR on) matching
+//! [`super::super::hdr::tone_hdr_rgb`] under real and lean light, and exact SDR restoration
+//! when switched off.
 use super::*;
-use crate::wgpu_backend::render_core::{Primary, group, hdr::{HdrOutput, tone_hdr_rgb}};
+use crate::weather::{LightModel, RealLight, real_light};
+use crate::wgpu_backend::render_core::{
+    Primary, group,
+    hdr::{HdrOutput, tone_hdr_rgb},
+    resolve_tone_uniform,
+};
 
 /// Exact IEEE-754 binary16 (f16) bit pattern -> f32 (no external crate needed).
 fn f16_to_f32(bits: u16) -> f32 {
@@ -59,6 +65,85 @@ fn decode_rgba16f(bytes: &[u8]) -> Vec<[f32; 4]> {
         .collect()
 }
 
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    let x = v.clamp(0.0, 1.0);
+    let s = if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Upload 1D linear `Rgba16Float` samples and run either SDR `core.resolve` (`Rgba8UnormSrgb`)
+/// or HDR `core.resolve_hdr` (`Rgba16Float`) with the combined `ResolveTone` uniform block.
+fn run_resolve_strip(
+    rig: &Rig,
+    core: &RenderCore,
+    samples: &[[f32; 3]],
+    model: LightModel,
+    real: &RealLight,
+    hdr: HdrOutput,
+) -> Vec<u8> {
+    let extent = wgpu::Extent3d { width: samples.len() as u32, height: 1, depth_or_array_layers: 1 };
+    let src = rig.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hdr test src"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut src_bytes = Vec::with_capacity(samples.len() * 8);
+    for c in samples {
+        for v in [c[0], c[1], c[2], 1.0] {
+            src_bytes.extend_from_slice(&f32_to_f16(v).to_le_bytes());
+        }
+    }
+    rig.gpu.queue.write_texture(
+        src.as_image_copy(),
+        &src_bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(samples.len() as u32 * 8), rows_per_image: Some(1) },
+        extent,
+    );
+    let src_view = src.create_view(&Default::default());
+    let src_group = group(&rig.gpu, "hdr test resolve", &core.resolve_layout, &[(0, wgpu::BindingResource::TextureView(&src_view))]);
+    let dst = rig.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hdr test dst"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: hdr.target_format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let dst_view = dst.create_view(&Default::default());
+    let uniform = resolve_tone_uniform(model, real, hdr);
+    rig.gpu.queue.write_buffer(&core.tone_buffer, 0, bytemuck::cast_slice(&uniform));
+    let mut encoder = rig.gpu.encoder("hdr test pass");
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr test resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(if hdr.enabled { &core.resolve_hdr } else { &core.resolve });
+        pass.set_bind_group(0, &src_group, &[]);
+        pass.set_bind_group(1, &core.tone_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    let sub = rig.gpu.queue.submit([encoder.finish()]);
+    rig.gpu.wait(Some(sub), std::time::Duration::from_secs(10)).unwrap();
+    crate::wgpu_backend::headless::read_texture(&rig.gpu, &dst).unwrap()
+}
+
 #[test]
 fn hdr_output_switches_target_format_maps_highlights_and_restores_sdr() {
     let Some(mut rig) = rig() else { return };
@@ -99,7 +184,7 @@ fn hdr_output_switches_target_format_maps_highlights_and_restores_sdr() {
     assert_eq!(core.resolved().unwrap().format(), wgpu::TextureFormat::Rgba8UnormSrgb);
     assert_eq!(sdr_after, sdr_before, "turning HDR off restores SDR bit-for-bit");
 
-    // 4. Direct GPU check of `resolve_hdr` on fixed linear values under (200, 1000) and (200, 400).
+    // 4. Direct GPU check of `resolve_hdr` for both real and lean light under (200, 1000) and (200, 400).
     let samples: [[f32; 3]; 6] = [
         [0.0, 0.0, 0.0],
         [0.5, 0.25, 0.125],
@@ -108,81 +193,119 @@ fn hdr_output_switches_target_format_maps_highlights_and_restores_sdr() {
         [5.0, 5.0, 5.0],
         [4.0, 2.0, 1.0],
     ];
-    let extent = wgpu::Extent3d { width: samples.len() as u32, height: 1, depth_or_array_layers: 1 };
-    let src = rig.gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("hdr test src"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let mut src_bytes = Vec::with_capacity(samples.len() * 8);
-    for c in samples {
-        for v in [c[0], c[1], c[2], 1.0] {
-            src_bytes.extend_from_slice(&f32_to_f16(v).to_le_bytes());
-        }
-    }
-    rig.gpu.queue.write_texture(
-        src.as_image_copy(),
-        &src_bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(samples.len() as u32 * 8), rows_per_image: Some(1) },
-        extent,
-    );
-    let src_view = src.create_view(&Default::default());
-    let src_group = group(&rig.gpu, "hdr test resolve", &core.resolve_layout, &[(0, wgpu::BindingResource::TextureView(&src_view))]);
-    let dst = rig.gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("hdr test dst"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let dst_view = dst.create_view(&Default::default());
-
-    for cfg in [HdrOutput::new(200.0, 1000.0), HdrOutput::new(200.0, 400.0)] {
-        let params = cfg.uniform_params();
-        rig.gpu.queue.write_buffer(&core.hdr_buffer, 0, bytemuck::bytes_of(&params));
-        let mut encoder = rig.gpu.encoder("hdr test pass");
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr test resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &dst_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&core.resolve_hdr);
-            pass.set_bind_group(0, &src_group, &[]);
-            pass.set_bind_group(1, &core.hdr_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        let sub = rig.gpu.queue.submit([encoder.finish()]);
-        rig.gpu.wait(Some(sub), std::time::Duration::from_secs(10)).unwrap();
-        let out_bytes = crate::wgpu_backend::headless::read_texture(&rig.gpu, &dst).unwrap();
-        let got = decode_rgba16f(&out_bytes);
-        for (i, (&input, &pixel)) in samples.iter().zip(got.iter()).enumerate() {
-            let want = tone_hdr_rgb(input, cfg.peak_linear());
-            for ch in 0..3 {
-                assert!(
-                    (pixel[ch] - want[ch]).abs() < 1e-2,
-                    "sample {i} ({input:?}) under {cfg:?} ch {ch}: GPU {} vs CPU {}",
-                    pixel[ch],
-                    want[ch]
-                );
+    let real = RealLight { tone_start: 0.76, tone_desaturate: 0.15, ..RealLight::default() };
+    for model in [LightModel::Real, LightModel::Lean] {
+        for cfg in [HdrOutput::new(200.0, 1000.0), HdrOutput::new(200.0, 400.0)] {
+            let out_bytes = run_resolve_strip(&rig, &core, &samples, model, &real, cfg);
+            let got = decode_rgba16f(&out_bytes);
+            for (i, (&input, &pixel)) in samples.iter().zip(got.iter()).enumerate() {
+                let want = tone_hdr_rgb(input, model, real.tone_start, real.tone_desaturate, cfg.peak_linear());
+                for ch in 0..3 {
+                    assert!(
+                        (pixel[ch] - want[ch]).abs() < 1e-2,
+                        "{model:?} sample {i} ({input:?}) under {cfg:?} ch {ch}: GPU {} vs CPU {}",
+                        pixel[ch],
+                        want[ch]
+                    );
+                }
             }
         }
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn hdr_off_resolve_matches_main_tone_map_for_fixed_inputs() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&sparse());
+    let core = rig.core();
+    let samples: [[f32; 3]; 6] = [
+        [0.0, 0.0, 0.0],
+        [0.25, 0.5, 0.7],
+        [0.76, 0.4, 0.1],
+        [1.0, 1.0, 1.0],
+        [2.5, 1.2, 0.3],
+        [8.0, 3.0, 0.5],
+    ];
+    let real = RealLight { tone_start: 0.76, tone_desaturate: 0.15, ..RealLight::default() };
+
+    // Real light with HDR off: exact match with main's `real_light::tone` through sRGB target.
+    let real_bytes = run_resolve_strip(&rig, &core, &samples, LightModel::Real, &real, HdrOutput::OFF);
+    for (i, (&input, px)) in samples.iter().zip(real_bytes.chunks_exact(4)).enumerate() {
+        let want = real_light::tone(input, real.tone_start, real.tone_desaturate).map(linear_to_srgb_u8);
+        for ch in 0..3 {
+            let diff = px[ch].abs_diff(want[ch]);
+            assert!(diff <= 1, "real HDR-off sample {i} ({input:?}) ch {ch}: GPU {} vs main toneMap {}", px[ch], want[ch]);
+        }
+        assert_eq!(px[3], 255);
+    }
+
+    // Lean light with HDR off: plain clip to 0..1 without tone curve.
+    let lean_bytes = run_resolve_strip(&rig, &core, &samples, LightModel::Lean, &real, HdrOutput::OFF);
+    for (i, (&input, px)) in samples.iter().zip(lean_bytes.chunks_exact(4)).enumerate() {
+        let want = input.map(linear_to_srgb_u8);
+        for ch in 0..3 {
+            let diff = px[ch].abs_diff(want[ch]);
+            assert!(diff <= 1, "lean HDR-off sample {i} ({input:?}) ch {ch}: GPU {} vs plain clip {}", px[ch], want[ch]);
+        }
+        assert_eq!(px[3], 255);
+    }
+    rig.no_errors();
+}
+
+#[test]
+fn hdr_on_resolve_matches_sdr_under_paper_white_and_is_monotone_to_peak() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&sparse());
+    let core = rig.core();
+    let real = RealLight { tone_start: 0.76, tone_desaturate: 0.15, ..RealLight::default() };
+    let cfg = HdrOutput::new(250.0, 1000.0);
+    let pw = cfg.safe_paper_white_nits();
+    let peak = cfg.peak_linear(); // 4.0
+
+    // Inputs in the linear part under paper white match SDR scaled to paper white nits.
+    let under_pw_real: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.15, 0.35, 0.55], [0.75, 0.5, 0.25]];
+    let got_real = decode_rgba16f(&run_resolve_strip(&rig, &core, &under_pw_real, LightModel::Real, &real, cfg));
+    for (&input, &px) in under_pw_real.iter().zip(got_real.iter()) {
+        let sdr_nits = real_light::tone(input, real.tone_start, real.tone_desaturate).map(|v| v * pw);
+        let hdr_nits = [px[0] * pw, px[1] * pw, px[2] * pw];
+        for ch in 0..3 {
+            assert!(
+                (hdr_nits[ch] - sdr_nits[ch]).abs() < 0.5,
+                "real HDR-on {input:?} ch {ch}: {hdr_nits:?} nits vs SDR {sdr_nits:?} nits"
+            );
+        }
+    }
+
+    let under_pw_lean: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.4, 0.8, 0.2], [1.0, 0.7, 0.3]];
+    let got_lean = decode_rgba16f(&run_resolve_strip(&rig, &core, &under_pw_lean, LightModel::Lean, &real, cfg));
+    for (&input, &px) in under_pw_lean.iter().zip(got_lean.iter()) {
+        let sdr_nits = input.map(|v| v * pw);
+        let hdr_nits = [px[0] * pw, px[1] * pw, px[2] * pw];
+        for ch in 0..3 {
+            assert!(
+                (hdr_nits[ch] - sdr_nits[ch]).abs() < 0.5,
+                "lean HDR-on {input:?} ch {ch}: {hdr_nits:?} nits vs SDR {sdr_nits:?} nits"
+            );
+        }
+    }
+
+    // Monotone non-decreasing ramp up to peak for both real and lean light.
+    let ramp: Vec<[f32; 3]> = [0.0f32, 0.2, 0.5, 0.75, 1.0, 1.5, 2.5, 5.0, 10.0, 20.0]
+        .into_iter()
+        .map(|s| [s, 0.5 * s, 0.25 * s])
+        .collect();
+    for model in [LightModel::Real, LightModel::Lean] {
+        let got = decode_rgba16f(&run_resolve_strip(&rig, &core, &ramp, model, &real, cfg));
+        let mut prev = [-1.0f32; 3];
+        for (i, &px) in got.iter().enumerate() {
+            for ch in 0..3 {
+                assert!(px[ch] >= prev[ch] - 1e-3, "{model:?} ramp[{i}] ch {ch}: {} < {}", px[ch], prev[ch]);
+                assert!(px[ch] < peak, "{model:?} ramp[{i}] ch {ch}: {} >= {peak}", px[ch]);
+            }
+            prev = [px[0], px[1], px[2]];
+        }
+        assert!(prev[0] > 1.0, "{model:?} bright highlight should exceed paper white (1.0): {prev:?}");
     }
     rig.no_errors();
 }

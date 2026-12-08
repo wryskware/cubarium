@@ -2512,7 +2512,13 @@ fn print_header() {
     // SCORE-V3: configured floor (not dry/support area), projected wooded floor,
     // second-largest connected vaulttree grove, and direct leaf growth/offtake books.
     header.push_str(",floor_area_m2,voxel_m,forest_floor_faces,forest_patch_second_max");
-    header.push_str(",glowcap_lit_share,leaf_produced,leaf_eaten");
+    header.push_str(",glowcap_lit_share,leaf_produced,leaf_eaten,vine_leaf_produced,vine_leaf_eaten");
+    header.push_str(",rimling_eggs,rimling_young,rimling_landed,rimling_flying,rimling_emerged,rimling_emerged_organic");
+    header.push_str(",rimling_leaf_eaten,rimling_leaf_stand,rimling_leaf_vine,rimling_leaf_field");
+    for eater in ["seedporter", "colony", "browser", "skewgaze", "lanternjaw"] {
+        header.push_str(&format!(",rimling_caught_{eater},rimling_caught_{eater}_organic"));
+    }
+    header.push_str(",skewgaze_pairs,skewgaze_grounds,skewgaze_nests,skewgaze_chicks,skewgaze_deliveries,skewgaze_delivered_organic");
     // BALANCE (2026-10-12), cumulative: the Veilhounds' tests begun, tests ending in a
     // commitment and hunts given up (the standoffs), and kicks landed by the loftstriders and
     // the kick-backs bites drew.
@@ -3069,11 +3075,41 @@ fn print_row(
         let caps: Vec<_> = f.stands.iter().filter(|s| s.species == Plant::Glowcap).collect();
         let lit = caps.iter().filter(|s| s.light > f.config.glowcap.sun_shade_max).count();
         row.push(format!("{:.6}", lit as f64 / caps.len().max(1) as f64));
-        let leaves = |book: &[f64; Plant::COUNT]| Plant::ALL.into_iter()
-            .filter(|&s| f.config.species(s).trophic == cubarium_voxel_flora::Trophic::Photo)
-            .map(|s| book[s.index()]).sum::<f64>();
-        row.push(format!("{:.6}", leaves(&f.ledger.foliage_built)));
-        row.push(format!("{:.6}", leaves(&f.ledger.foliage_taken)));
+        let l = &f.ledger;
+        let all = cubarium_voxel_sim::pyramid::all_leaf;
+        row.push(format!("{:.6}", all(&l.foliage_built, l.vine_foliage_built, f.config)));
+        row.push(format!("{:.6}", all(&l.foliage_taken, l.vine_foliage_taken, f.config)));
+        row.push(format!("{:.6}", l.vine_foliage_built));
+        row.push(format!("{:.6}", l.vine_foliage_taken));
+    }
+    {
+        use cubarium_voxel_fauna::pods::*;
+        let av = sim.fauna().view();
+        let stock = av.rimling_stocks();
+        let flying: u64 = av.pods.pods().iter().filter(|p| matches!(p.state, PodState::Flying { .. }))
+            .map(|p| u64::from(p.count)).sum();
+        let b = &av.ledger.rimling;
+        let leaf = |i: usize| b.young_leaf[i] + b.adult_leaf[i];
+        let classes = [leaf(HOST_STAND), leaf(HOST_VINE), leaf(HOST_FIELD)];
+        row.extend([
+            stock.eggs.to_string(), format!("{:.3}", stock.young),
+            (stock.adults - flying).to_string(), flying.to_string(),
+            format!("{:.0}", b.adults_emerged.heads), format!("{:.6}", b.adults_emerged.organic),
+            format!("{:.6}", classes.iter().sum::<f64>()),
+        ]);
+        row.extend(classes.map(|kg| format!("{kg:.6}")));
+        for flow in [
+            b.young_caught[CAUGHT_SEEDPORTER], b.young_caught[CAUGHT_COLONY],
+            b.young_caught[CAUGHT_BROWSER], b.adults_caught[CAUGHT_HUNTER], b.adults_caught[CAUGHT_LURE],
+        ] {
+            row.extend([format!("{:.3}", flow.heads), format!("{:.6}", flow.organic)]);
+        }
+        let birds = cubarium_voxel_fauna::skewgaze::census(sim.fauna());
+        let l = &av.ledger.skewgaze;
+        row.extend([
+            birds.pairs.to_string(), birds.grounds.to_string(), birds.nests.to_string(),
+            birds.chicks.to_string(), l.deliveries.to_string(), format!("{:.6}", l.delivered_organic),
+        ]);
     }
     {
         let l = &sim.fauna().view().ledger;

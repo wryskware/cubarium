@@ -148,7 +148,7 @@ fn an_unbuilt_rack_opens_no_post() {
     let me = colonist(&mut sim, 8);
     store(&mut sim);
     let grazer = animal(&mut sim, GRAZER, 14);
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     let bp = colony::blueprints::plan(&config, BuildingKind::HuntersRack, [5, TOP, 6], &sim.world().view());
     let building = colony::blueprints::place(sim.fauna_mut(), bp).expect("the rack's blueprint goes down");
     let b = colony::state(sim.fauna()).buildings.get(building).cloned().expect("the blueprint's building");

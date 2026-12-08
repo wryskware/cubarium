@@ -287,6 +287,7 @@ pub(super) fn ground_fixture() -> (World, Flora, Fauna) {
             age_s: 1.0,
             unfed_s: 0.0,
             mother: None,
+            dose: 0.0,
         },
     );
     (w, f, a)

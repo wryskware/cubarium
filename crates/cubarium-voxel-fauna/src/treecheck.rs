@@ -108,11 +108,14 @@ impl Host<'_> {
     }
 }
 
-/// Whether an eater with physiology `eater` looks for larvae: it eats them and some lineage
-/// lays them.
+/// Whether an eater with physiology `eater` looks for larvae: it eats them and some lineage lays
+/// them. RS-RIMLING: a counted lineage (the rimling, whose young hatch from the soil rather than
+/// being laid by a body) counts only while the field holds young, so a world whose roster has
+/// the rimling but none of its young sends no eater checking plants for them.
 pub(crate) fn seeks_larvae(fauna: &(impl crate::live::AsSee + ?Sized), eater: &FounderPhysiology) -> bool {
     let fauna = &fauna.see();
-    eater.eating_diet().eats(Food::Larva) && fauna.config.founders.iter().any(|p| p.larva.is_some())
+    eater.eating_diet().eats(Food::Larva)
+        && fauna.config.founders.iter().any(|p| p.larva.is_some() && (!p.counted() || !fauna.larvae.is_empty()))
 }
 
 /// **The host test** (one predicate): whether `host` is a plant that may hold food `eater`
@@ -120,8 +123,8 @@ pub(crate) fn seeks_larvae(fauna: &(impl crate::live::AsSee + ?Sized), eater: &F
 /// species that bears fruit seen only from close by
 /// ([`cubarium_voxel_flora::SpeciesConfig::fruit_sight_m`]: the vaulttree's nuts); and, for
 /// an eater that seeks larvae, a larva host ([`crate::larva::may_hold_hidden_larvae`]: a
-/// crowned vaulttree with leaves, a latticevine at a leafy face). A vaulttree counts for its
-/// nuts, its larvae or both. Whether it holds any is not read: that is what a check finds out.
+/// stand some larva table hosts (RS-RIMLING: any leafy stand for the rimling's), a latticevine
+/// at a leafy face). A vaulttree counts for its nuts, its larvae or both. Whether it holds any is not read: that is what a check finds out.
 pub fn may_hold_hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, eater: &FounderPhysiology, host: Host<'_>) -> bool {
     let fauna = &fauna.see();
     let nuts = match host {
@@ -131,7 +134,7 @@ pub fn may_hold_hidden_food(fauna: &(impl crate::live::AsSee + ?Sized), fv: &Flo
         }
         Host::Vine(..) => false,
     };
-    nuts || seeks_larvae(fauna, eater) && crate::larva::may_hold_hidden_larvae(fv, host)
+    nuts || seeks_larvae(fauna, eater) && crate::larva::may_hold_hidden_larvae(&fauna.config, fv, host)
 }
 
 /// **What a host holds** for a body that looks: a stand's hanging fruit, and the hatched

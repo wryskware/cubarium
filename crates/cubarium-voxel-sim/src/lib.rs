@@ -89,6 +89,9 @@ mod arena;
 pub mod arrival;
 #[cfg(test)]
 mod arrival_tests;
+// RS-ARRIVAL-TESTS: independent tests of the rimling's and the skewgaze's arrival.
+#[cfg(test)]
+mod rs_arrival_indep_tests;
 pub mod colony_start;
 pub mod edit;
 pub mod engagement;

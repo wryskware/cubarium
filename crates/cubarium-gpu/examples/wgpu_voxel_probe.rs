@@ -282,6 +282,7 @@ fn params() -> VoxelParams {
         sun_disc: 0.0,
         day_sky_brightness: 1.0,
         night: cubarium_gpu::weather::NightLight::default(),
+        real: cubarium_gpu::weather::RealLight::default(),
         fog_motion: cubarium_gpu::weather::FogMotion::default(),
         plants: None,
         drape_cords: cubarium_gpu::cord::DrapeCords::OFF,

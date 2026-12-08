@@ -81,7 +81,7 @@ fn colony_sim(width: u32, at: &[(u32, u32)], k: SettlementConfig) -> (Sim, Vec<u
     let world = flat_world(width);
     let flora = Flora::new(FloraConfig::default());
     let config = FaunaConfig { settlement: k, ..FaunaConfig::default() };
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let mut ids = Vec::new();
     for &(x, z) in at {
         let spec = BodySpec { fullness: Some(1.0), ..BodySpec::default() };
@@ -152,7 +152,7 @@ fn body_and_config(t: Temperament, amp: f64) -> (Animal, FaunaConfig) {
     for f in &mut config.founders {
         f.temperament.amplitude.bold = amp;
     }
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let id = match fauna.place_body(&world, &flora, Founder::Browser, Spot::Face(Site { x: 4, y: TOP, z: 4 }), BodySpec::default()) {
         Ok(Placed::Body { id, .. }) => id,
         other => panic!("fixture: a body: {other:?}"),
@@ -409,7 +409,7 @@ fn reload(sim: &Sim, config: &FaunaConfig) -> Sim {
         &[],
     )
     .expect("the save loads");
-    *fauna.config_mut() = *config;
+    *fauna.config_mut() = (*config).clone();
     let mut loaded = Sim::new(world, flora, fauna, SimConfig { threads: 1, overlap: false, water_every: 1 }, None);
     loaded.set_mode(ScheduleMode::Static);
     loaded
@@ -426,7 +426,7 @@ fn refusals_drones_dots_and_interruptions_survive_a_save_and_continue() {
     let k = settlement(OrderKnobs { drone_speed_mps: 0.5, ..order_knobs() });
     let (mut sim, ids) = colony_sim(64, &[(4, 6), (30, 6)], k);
     let (shy, eater) = (ids[0], ids[1]);
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     colony::place_store(sim.fauna_mut(), site_centre(36, 2), V, 1000.0).unwrap();
     // The eater's order: more wood than a load, so work is left when it lets the order go.
     let big = wood_order(&mut sim, 32, 6, 1e4, None, true);

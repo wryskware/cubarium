@@ -482,8 +482,9 @@ fn an_old_bellwing_rig_is_refused_by_the_settings_name() {
 }
 
 /// Requirement 9: the setting touches the bellwing alone. Every other shipped rig loads with
-/// the same clips (no landing) under the default (folded), hover and idle, so its landed,
-/// resting and asleep poses are the same whatever the setting.
+/// the same clips (no landing, or RS-DRAW: the landing its own entry names, the skewgaze's)
+/// under the default (folded), hover and idle, so its landed, resting and asleep poses are the
+/// same whatever the setting.
 #[test]
 fn other_animals_load_the_same_under_every_landed_look() {
     let others = |perch: BellwingPerch| {
@@ -492,8 +493,9 @@ fn other_animals_load_the_same_under_every_landed_look() {
     };
     let base = others(BellwingPerch::Folded);
     assert!(base.len() >= 2, "other rigs to compare: {:?}", base.iter().map(|b| &b.0).collect::<Vec<_>>());
+    let entries = unwritten().rig_entries();
     for (name, clips) in &base {
-        assert_eq!(clips.perch, None, "{name} has a landing");
+        assert_eq!(clips.perch, entries.get(name).and_then(super::entry_perch), "{name}'s landing is not its entry's own");
     }
     for perch in [BellwingPerch::Hover, BellwingPerch::Idle] {
         assert_eq!(others(perch), base, "{}: another animal's clips changed", perch.name());

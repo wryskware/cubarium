@@ -103,6 +103,16 @@ mod veilhound_fine_indep_tests;
 #[path = "veilhound_clips_tests.rs"]
 mod veilhound_clips_tests;
 
+/// RS-DRAW: the skewgaze's rig, its landing and its perched mesh.
+#[cfg(test)]
+#[path = "skewgaze_draw_tests.rs"]
+mod skewgaze_draw_tests;
+
+/// RS-DRAW-TESTS: the skewgaze's rig, landing and perched mesh (independent pass).
+#[cfg(test)]
+#[path = "skewgaze_draw_indep_tests.rs"]
+mod skewgaze_draw_indep_tests;
+
 /// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
 #[cfg(test)]
 #[path = "veilhound_clips_indep_tests.rs"]
@@ -551,6 +561,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         renderer.set_walk_skip(cfg.render.walk_skip);
         // The particles' knobs from `[particles]`: every kind off unless its switch is on.
         renderer.set_particle_look(cfg.particles.look());
+        // RS-DRAW: the rimling's swarms' dots, from `[particles.rimling]`.
+        renderer.set_pod_look(cfg.particles.rimling.look());
         let renderer_ms = opened.elapsed().as_secs_f64() * 1e3 - device_ms - textures_ms;
         super::pack_timer::render_timing(format_args!(
             "sink {}x{} raster {}x{} lit={}: device {device_ms:.0} ms, textures {textures_ms:.0} ms, renderer {renderer_ms:.0} ms",
@@ -1294,6 +1306,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
     }
 
+    /// RS-DRAW: the free camera's last frame's particle pass, the swarms' dots included
+    /// (captures and logs; `None`: no render core).
+    pub fn particle_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::particles::ParticleStats> {
+        self.core.as_ref().map(|(core, _)| core.particle_stats())
+    }
+
+    /// RS-DRAW: the rimling pods the renderer holds this frame (captures and logs).
+    pub fn pods_held(&self) -> usize {
+        self.renderer.pod_book().pods().len()
+    }
+
+    /// The device allocator's live and reserved bytes (captures sizing their lab jobs; `None`
+    /// where the backend keeps no report).
+    pub fn device_bytes(&self) -> Option<(u64, u64)> {
+        self.gpu.memory_report().map(|r| (r.allocated, r.reserved))
+    }
+
     /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
     pub fn fine_buffer_bytes(&self) -> Option<u64> {
         self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())
@@ -1458,12 +1487,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     models.push(m);
                     (models.len() - 1, at)
                 });
+                // RS-DRAW: its landed bodies' chain, after those; a missing one leaves them on
+                // the flying mesh, folded, said once.
+                if let Some(e) = &l.perched_error {
+                    eprintln!("cubarium: the {name}'s perched fine rig is unavailable, drawing its landed bodies from the flying rig: {e:#}");
+                }
+                let perched = l.perched.map(|p| {
+                    models.push(p.model);
+                    (models.len() - 1, Arc::new(p.fix))
+                });
                 // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
                 // species keep SKIN.
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents, perched });
             }
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
@@ -1654,7 +1692,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
             let p = self.renderer.params();
             let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, (p.width as f32, p.depth as f32, p.wrap_z));
-            fp.step(&list, now, &near);
+            // PLANT-CAP: of those, the nearest whose copies in view fit the plant layer's
+            // entries; the rest stay coarse (one drawn fine hands back, eased). PLANT-CAP-2:
+            // each stand's copies counted from the view, the same whether it is drawn fine now
+            // or not (counted by the fine pass, a stand took one until drawn and its copies once
+            // drawn, so one at the budget's edge went back and forth under a still camera).
+            let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
+            let copies = plant_copies_in_view(view, (p.width as f32, p.depth as f32, p.wrap_z));
+            let fine = plant_fine_budget(&list, &near, &|id| fp.fine_now(id), &dist2, &copies, PLANT_FINE_ENTRIES);
+            fp.step(&list, now, &|s, _| fine.contains(&s.stand));
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
                 for (slot, model) in fp.puts(whole_set) {
@@ -2019,6 +2065,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // The world's clock; the presenter times its emitters on the fauna layer's.
         let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
+        // RS-DRAW: the rimling's swarms where they are at this frame's clock.
+        let mut pods = Vec::new();
+        self.packer.effects.pods_world(self.clock_s, &mut pods);
+        self.renderer.set_pods(&pods);
         let before_figures = self.renderer.content_version();
         self.move_figures(pose_tick);
         self.figure_laps.clocks_ms = clocks_at.elapsed().as_secs_f64() * 1e3;
@@ -2190,6 +2240,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             *k |= w;
         }
         self.renderer.set_particle_look(look);
+        self.renderer.set_pod_look(config.rimling.look());
         self.packer.effects.set_config(config, now);
     }
 
@@ -2261,6 +2312,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub fn set_night_light(&mut self, night: cubarium_gpu::weather::NightLight) -> Result<()> {
         let mut params = self.renderer.params();
         params.night = night;
+        self.renderer.set_params(params)
+    }
+
+    /// Capture-only (REAL-LIGHT round 2): draw with these real-light knobs instead of the
+    /// config's (the winter lever off beside on).
+    pub fn set_real_light(&mut self, real: cubarium_gpu::weather::RealLight) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.real = real;
         self.renderer.set_params(params)
     }
 
@@ -2793,18 +2852,101 @@ pub(crate) fn plant_near_rule(
     let h = cubarium_gpu::fine::LodLook::default().hysteresis;
     move |s: &PlantSlot, fine_now: bool| {
         let edge = world_level - 0.5 + if fine_now { h } else { -h };
-        let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
-        let r = s.top.max(1) as f32 + 4.0;
-        let zs: &[f32] = if wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
-        [-1.0f32, 0.0, 1.0].iter().flat_map(|&lx| zs.iter().map(move |&lz| (lx * w, lz * d))).any(|(dx, dz)| {
-            let p = [anchor[0] + dx, anchor[1], anchor[2] + dz];
-            if !cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]) {
-                return false;
-            }
+        stand_copies_in_view(view, s, (w, d, wrap_z)).any(|p| {
             let px = cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel(view, size, p);
             px > 0.0 && cubarium_gpu::fine::ideal_level(px, 1.0 / f32::from(per.max(1)), target_px) < edge
         })
     }
+}
+
+/// FINE-PLANTS-2: **a stand's copies round the ring in view** (on the laps next to its own, and
+/// its own), each its anchor: its box from the root up its height, widened by its top and four
+/// voxels each way, in view.
+fn stand_copies_in_view<'a>(
+    view: &'a cubarium_gpu::wgpu_backend::render_core::CoreView,
+    s: &PlantSlot,
+    (w, d, wrap_z): (f32, f32, bool),
+) -> impl Iterator<Item = [f32; 3]> + 'a {
+    let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
+    let r = s.top.max(1) as f32 + 4.0;
+    let zs: &'static [f32] = if wrap_z { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+    [-1.0f32, 0.0, 1.0]
+        .into_iter()
+        .flat_map(move |lx| zs.iter().map(move |&lz| [anchor[0] + lx * w, anchor[1], anchor[2] + lz * d]))
+        .filter(move |p| cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]))
+}
+
+/// PLANT-CAP-2: **the entries a stand drawn fine will ask for**: its copies in view (each an
+/// entry of the fine pass, every copy of a plant drawn fine), as [`plant_near_rule`] finds them,
+/// at least one. Counted from where the stand stands and the view alone, the same whether it is
+/// drawn fine now or not, so the budget's choice does not change what it counts and a still
+/// camera settles.
+pub(crate) fn plant_copies_in_view(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (w, d, wrap_z): (f32, f32, bool)) -> impl Fn(&PlantSlot) -> u32 + '_ {
+    move |s: &PlantSlot| (stand_copies_in_view(view, s, (w, d, wrap_z)).count() as u32).max(1)
+}
+
+/// PLANT-CAP: the entries the fine plants a frame draws fine may ask for (a copy in view an
+/// entry): three quarters of what the plant layer's samples can name
+/// ([`cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES`]), the rest room for level
+/// changes (a copy whose level fades takes two) and copies this estimate misses. Past it the
+/// fine pass keeps the nearest plants and draws the rest by their coarse cells.
+pub(crate) const PLANT_FINE_ENTRIES: u32 = cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES / 4 * 3;
+
+/// PLANT-CAP: a stand drawn fine now ranks at this share of its distance for
+/// [`plant_fine_budget`], so a stand at the budget's edge does not go back and forth.
+const PLANT_BUDGET_HOLD: f32 = 0.9;
+
+/// PLANT-CAP: each stand's squared distance from the eye of `view` to its nearest copy round
+/// the ring (`w` by `d`, wrapping on z where `wrap_z`), at its anchor as [`plant_near_rule`]
+/// has it.
+pub(crate) fn plant_distance(view: &cubarium_gpu::wgpu_backend::render_core::CoreView, (w, d, wrap_z): (f32, f32, bool)) -> impl Fn(&PlantSlot) -> f32 + '_ {
+    let ring = |v: f32, period: f32| v - (v / period).round() * period;
+    move |s: &PlantSlot| {
+        let dx = ring(s.root[0] as f32 + 0.5 - view.eye[0], w);
+        let dy = s.root[1] as f32 - view.eye[1];
+        let dz = s.root[2] as f32 + 0.5 - view.eye[2];
+        let dz = if wrap_z { ring(dz, d) } else { dz };
+        dx * dx + dy * dy + dz * dz
+    }
+}
+
+/// PLANT-CAP: **the stands drawn fine this frame, nearest first, within `budget` entries.** Of
+/// the stands in `list` with a fine draw that `near` says are near (its second argument: drawn
+/// fine now, `fine_now`), each takes its copies in view (`copies`, at least one, each an entry
+/// of the fine pass); nearest first (`dist2`: its squared distance from the eye) they are kept
+/// while their copies fit `budget`, and from the first that does not fit on the rest stay
+/// coarse (one drawn fine hands back, eased, as one gone far does). A stand drawn fine now
+/// ranks at [`PLANT_BUDGET_HOLD`] of its distance, so one at the edge does not go back and forth.
+pub(crate) fn plant_fine_budget(
+    list: &[PlantSlot],
+    near: &dyn Fn(&PlantSlot, bool) -> bool,
+    fine_now: &dyn Fn(u64) -> bool,
+    dist2: &dyn Fn(&PlantSlot) -> f32,
+    copies: &dyn Fn(&PlantSlot) -> u32,
+    budget: u32,
+) -> rustc_hash::FxHashSet<u64> {
+    let mut ranked: Vec<(f32, u64, u32)> = list
+        .iter()
+        .filter(|s| s.fine.is_some())
+        .filter_map(|s| {
+            let now = fine_now(s.stand);
+            near(s, now).then(|| {
+                let d2 = dist2(s);
+                (if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 }, s.stand, copies(s).max(1))
+            })
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut out = rustc_hash::FxHashSet::default();
+    let mut used = 0u32;
+    for (_, stand, n) in ranked {
+        if used + n > budget {
+            break;
+        }
+        used += n;
+        out.insert(stand);
+    }
+    out
 }
 
 /// FINE-PLANTS, for captures: a fed world driven on the calling thread
@@ -3664,10 +3806,15 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
     out.extend(fauna.animals.iter()
         .filter_map(|a| {
             let founder = a.founder?;
-            let model = lib.animal(founder)?;
+            // RS-DRAW: the skewgaze has no coarse model and so no size bins: every body of it
+            // is drawn fine (its rig draws at its own size). Any other lineage without a coarse
+            // model (the colonist, drawn by the figure pass) stays out of the fine pass.
             let length = fauna.config.founder(founder).body_at(a.body).length_m;
-            crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
-                .is_some_and(|i| i + 1 == model.bins.len())
+            match lib.animal(founder) {
+                Some(model) => crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                    .is_some_and(|i| i + 1 == model.bins.len()),
+                None => founder == cubarium_voxel_fauna::Founder::Skewgaze,
+            }
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
                 .then_some(FineAnimal {
@@ -3797,7 +3944,8 @@ fn pose_fine_animals(
 ) -> Vec<(u64, usize, Option<(u32, u32)>)> {
     let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
     let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
-    // VEILHOUND-FINE: an old body of a species with an old chain draws it.
+    // VEILHOUND-FINE: an old body of a species with an old chain draws it (RS-DRAW: and a
+    // landed body of a species with a perched chain draws that).
     let mut old_model: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
     for r in rigged {
         let mine: Vec<_> = seen.iter()
@@ -3822,6 +3970,17 @@ fn pose_fine_animals(
         let n = r.driver.bones() as u32;
         for a in animals.iter().filter(|a| a.founder == r.founder) {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
+                // RS-DRAW: landed (its landing done, until it begins to take off) it draws the
+                // perched chain, its pose carried onto that chain's bind.
+                if let Some((model, fix)) = &r.perched
+                    && landed(&r.driver, a.id)
+                    && fix.len() == pose.len()
+                {
+                    for (row, f) in pose.iter_mut().zip(fix.iter()) {
+                        *row = crate::voxel::fine::compose_rows(row, f);
+                    }
+                    old_model.insert(a.id, *model);
+                }
                 crate::voxel::fine::shift_rows(&mut pose, r.offset);
                 posed.insert(a.id, (rows.len() as u32, n));
                 rows.extend(pose);
@@ -3832,6 +3991,12 @@ fn pose_fine_animals(
         let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
         Some((a.id, old_model.get(&a.id).copied().unwrap_or(model), posed.get(&a.id).copied()))
     }).collect()
+}
+
+/// RS-DRAW: whether body `id` has landed in `driver` (at rest with its landing run to its end,
+/// in the landed loop or holding the landing's last pose), so it draws a perched chain.
+fn landed(driver: &cubarium_gpu::fine_pose::PoseDriver, id: u64) -> bool {
+    driver.showing(id).is_some_and(|s| s.act == cubarium_gpu::fine_pose::Act::Rest && s.lead.is_some_and(|l| l >= 1.0))
 }
 
 /// SHREDDER-APP: a rigged species in the fine scene and its poses (its model is its
@@ -3848,6 +4013,9 @@ struct FineRigged {
     old: Option<(usize, f64)>,
     /// VEILHOUND-FINE: the held intents that read as alert (`upright_intents`).
     upright_intents: Vec<String>,
+    /// RS-DRAW: its landed bodies' model (a second rig bound in the landed pose) and the rows
+    /// that carry the driver's poses onto it ([`crate::voxel::fine::Perched`]).
+    perched: Option<(usize, Arc<Vec<cubarium_gpu::frig::Rows>>)>,
 }
 
 /// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
@@ -5902,6 +6070,7 @@ pub fn params_of(cfg: &VoxelConfig, proj: Projection, roof_from_texture: bool) -
         sun_disc: cfg.light.sun_disc.max(0.0),
         day_sky_brightness: cfg.light.day_sky_brightness.clamp(0.0, 2.0),
         night: night_light(&cfg.light),
+        real: real_light(&cfg.light),
         fog_motion: cubarium_gpu::weather::FogMotion {
             mode: match cfg.light.fog_motion {
                 crate::voxel::FogMotionKind::Fixed => cubarium_gpu::weather::FogMode::Fixed,
@@ -5929,6 +6098,37 @@ pub fn night_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::
             cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b]))
         }),
         ambient: light.night_ambient.max(0.0),
+    }
+}
+
+/// REAL-LIGHT's `[light]` knobs as the renderer takes them: the sun's colour in linear light,
+/// strengths at 0 or more, the exposure's range ordered.
+pub fn real_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::RealLight {
+    let srgb = |[r, g, b]: [u8; 3]| cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b]));
+    let lo = light.exposure_min.max(1e-4);
+    cubarium_gpu::weather::RealLight {
+        model: match light.model {
+            crate::voxel::LightModelConfig::Lean => cubarium_gpu::weather::LightModel::Lean,
+            crate::voxel::LightModelConfig::Real => cubarium_gpu::weather::LightModel::Real,
+        },
+        sun_colour: srgb(light.real_sun_colour),
+        air: light.real_air.map(|a| a.max(0.0)),
+        balance: light.real_balance.max(0.0),
+        sun: light.real_sun.max(0.0),
+        sky: light.real_sky.max(0.0),
+        sky_scatter: light.real_sky_scatter.max(0.0),
+        winter: light.winter_tint.clamp(0.0, 1.0),
+        winter_span_deg: light.winter_span_deg.max(0.0),
+        winter_sun: srgb(light.winter_sun_colour),
+        winter_sky: srgb(light.winter_sky_colour),
+        winter_sky_gain: light.winter_sky_gain.max(0.0),
+        key: light.exposure_key.max(1e-4),
+        adapt: light.exposure_adapt.clamp(0.0, 1.0),
+        exposure_min: lo,
+        exposure_max: light.exposure_max.max(lo),
+        adapt_s: light.exposure_adapt_s.max(0.0),
+        tone_start: light.tone_start.clamp(0.0, 0.99),
+        tone_desaturate: light.tone_desaturate.max(0.0),
     }
 }
 
@@ -7673,7 +7873,7 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
@@ -7681,6 +7881,7 @@ mod fine_rig_tests {
                 tints: None,
                 old: None,
                 upright_intents: Vec::new(),
+                perched: None,
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
@@ -7749,8 +7950,8 @@ mod fine_rig_tests {
         let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
         let wrap = [None, None];
         let rigged = vec![
-            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new() },
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new() },
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new(), perched: None },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
         ];
         let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
         let animals = [

@@ -49,7 +49,7 @@ pub fn training_ecology_is_default() -> bool {
 
 /// The animal config every frozen-trainer body runs on (and is sized from).
 pub fn training_fauna_config() -> FaunaConfig {
-    training().1
+    training().1.clone()
 }
 
 /// **The training worlds' fixture config** under `e` at cell size `voxel_m`: the shipped

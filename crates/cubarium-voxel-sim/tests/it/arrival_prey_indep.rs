@@ -80,12 +80,12 @@ fn arrivals_prey_list_flips_at_the_size_ratio_and_ignores_demand_scales() {
     }
     let r = adult_size(&base, SP) / adult_size(&base, VH);
     for (min, want) in [(0.0, true), (r * (1.0 - EPS), true), (r * (1.0 + EPS), false)] {
-        let mut cfg = base;
+        let mut cfg = base.clone();
         set_min(&mut cfg, VH, min);
         assert_eq!(arrival::prey_of(&cfg, VH).contains(&SP), want, "minimum {min} against ratio {r}");
         for scaled in [VH, SP] {
             for k in [7.0, 1.0 / 7.0] {
-                let mut c = cfg;
+                let mut c = cfg.clone();
                 c.founders[scaled.index()].scale_mass(k);
                 assert_ne!(c.founder(scaled).core.body_max, cfg.founder(scaled).core.body_max, "fixture: the demand moved");
                 assert_eq!(arrival::prey_of(&c, VH).contains(&SP), want, "minimum {min}, {scaled:?}'s demand x{k}");
@@ -198,10 +198,10 @@ fn a_positive_group_is_not_scaled_by_land_and_zero_is_the_scaled_founding_count(
     cfg.founders[Founder::Blind.index()].founding_count = 3;
     cfg.founders[Founder::Blind.index()].arrival_group = 5;
     cfg.founding.reference_land_m2 = 0.0;
-    let land = found(cfg).3.land_m2;
+    let land = found(cfg.clone()).3.land_m2;
     assert!(land > 0.0, "fixture: the world has land");
     for (scale, grazer_check) in [(4.0, Some(12usize)), (0.25, None)] {
-        let mut c = cfg;
+        let mut c = cfg.clone();
         c.founding.reference_land_m2 = land / scale;
         let (_, _, fauna, seeded) = found(c);
         assert!((seeded.land_scale - scale).abs() <= 1e-9 * scale, "fixture: land scale {} for {scale}", seeded.land_scale);
@@ -238,7 +238,7 @@ fn a_lineages_effort_raises_its_own_need_and_no_other() {
     for f in [Founder::Browser, VH] {
         assert!(cfg.founder(f).motor_respiration_per_s > 0.0, "fixture: {f:?} pays to move");
     }
-    let (world, mut flora, mut fauna, _) = found(cfg);
+    let (world, mut flora, mut fauna, _) = found(cfg.clone());
     let lineages = [Founder::Browser, Founder::Blind, VH];
     for f in lineages {
         assert_eq!(fauna.arrivals().of(f).state, ArrivalState::Pending, "fixture: {f:?} waits");
@@ -249,18 +249,18 @@ fn a_lineages_effort_raises_its_own_need_and_no_other() {
         assert!(out.arrived.is_empty(), "nothing arrives with no production: {:?}", out.arrived);
         lineages.map(|f| fauna.arrivals().of(f).need_kg_yr)
     };
-    let base = needs(cfg);
+    let base = needs(cfg.clone());
     assert!(base.iter().all(|n| n.is_finite() && *n > 0.0), "{base:?}");
     let mut last = f64::NEG_INFINITY;
     for effort in [0.0, 0.3, 1.0, 2.5] {
-        let mut c = cfg;
+        let mut c = cfg.clone();
         c.founders[Founder::Browser.index()].arrival_effort = effort;
         let got = needs(c);
         assert!(got[0] > last, "the frondgrazer's need at effort {effort} ({}) does not rise past {last}", got[0]);
         last = got[0];
         assert_eq!((got[1], got[2]), (base[1], base[2]), "the frondgrazer's effort {effort} moved another lineage's need");
     }
-    let mut c = cfg;
+    let mut c = cfg.clone();
     c.founders[VH.index()].arrival_effort = cfg.founder(VH).arrival_effort + 1.0;
     let got = needs(c);
     assert!(got[2] > base[2], "the Veilhound's need {} does not rise past {}", got[2], base[2]);

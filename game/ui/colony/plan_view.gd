@@ -72,12 +72,12 @@ const LOG_LINES := 3
 ## Tags sit this far (px) up and left of their thing's point.
 const TAG_LIFT := Vector2(-16, -24)
 
-const BUILDINGS := ["store", "shelter", "rack", "latrine", "pile", "bench"]
+const BUILDINGS := ["store", "cistern", "shelter", "rack", "latrine", "pile", "bench"]
 const PIECES := ["wall", "floor", "fill", "door", "dig"]
 const BEACON_JOBS := ["fell", "gather", "hunt"]
 const FILTERS := ["all", "plans", "beacons", "stuck"]
 ## The sim's building kind per tool.
-const KIND := {"store": "store", "shelter": "shelter", "rack": "hunters_rack", "latrine": "latrine"}
+const KIND := {"store": "store", "cistern": "cistern", "shelter": "shelter", "rack": "hunters_rack", "latrine": "latrine"}
 ## The materials each tool takes (none: no arrow), by the sim's names.
 const TOOL_MATERIALS := {
 	"shelter": ["timber", "stone", "earth"],

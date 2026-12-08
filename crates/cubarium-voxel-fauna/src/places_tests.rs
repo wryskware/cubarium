@@ -13,6 +13,7 @@ fn sky() -> Sky {
     Sky {
         clock_on: false,
         daylight: 1.0,
+        life_daylight: 1.0,
         downpour: false,
         rain_m_per_s: 0.0,
     }
