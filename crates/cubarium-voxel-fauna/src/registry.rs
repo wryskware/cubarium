@@ -599,6 +599,7 @@ fn founder_rows() -> Vec<Row> {
             .optional().digest().prov("decision"),
         // The carnivore's table (`Hunter`): the lanternjaw's only, optional on the others.
         r("hunter.strike_power", "wound per hit", nonneg, "a hit adds power x (S_pred / S_prey) x (1 - armour)").optional(),
+        r("hunter.prey.*", "switch", fraction, "whether the hunter takes this prey lineage").optional(),
         r("hunter.prey_max_ratio", "x own body", nonneg, "the size window: prey at most this x its own").optional(),
         r("hunter.prey_min_body_ratio", "x own adult size", fraction, "prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum)").optional().prov("decision"),
         r("hunter.strike_reach_length_fraction", "x body length", nonneg, "the strike capsule's reach").optional(),
@@ -853,6 +854,7 @@ fn founder_rows() -> Vec<Row> {
         // The counter-strike (`Counter`, HUNT-ESCAPE): the lanternjaw's only, `None` on the others.
         r("counter.reach", "m", nonneg, "HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint").optional(),
         r("counter.damage", "wound at equal size", nonneg, "HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour)").optional(),
+        r("counter.colonist_damage", "wound at equal size", nonneg, "counter damage against a colonist (absent uses counter.damage)").optional(),
         r("counter.cost", "s of awake upkeep", nonneg, "HUNT-ESCAPE: the answer's cost to the answering body").optional(),
     ]
 }
@@ -875,6 +877,7 @@ fn rows() -> Vec<Row> {
             let row = match (f, row.path.as_str()) {
                 (Founder::Seedporter, "grooming.groom_s") => row.retired(&[10.0]),
                 (Founder::Seedporter, "nursing.nurse_rate_per_s") => row.retired(&[2e-4]),
+                (Founder::Lanternjaw, "hunter.prey.*") => row.retired_at(&["colonist"], &[true]),
                 (Founder::Chorister, "pack.provision_rate_per_s") => row.retired(&[0.01, 1.6e-4]),
                 (Founder::Chorister, "gut.mass_exponent") => row.retired(&[0.75]),
                 (Founder::Chorister, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5, 0.6]),
@@ -1125,7 +1128,7 @@ fn knob_rows() -> Vec<Row> {
         s("wood_meat.spear_stone", "cells", pos, "Rock cells in one spear head"),
         s("wood_meat.spear_s", "s", pos, "Workbench time per spear"),
         s("wood_meat.spear_power", "wound per hit", pos, "Power of a hit with a held spear"),
-        s("wood_meat.strike.power", "wound per hit", nonneg, "COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour)").retired(&[0.5]),
+        s("wood_meat.strike.power", "wound per hit", nonneg, "COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour)").retired(&[0.5, 0.008]),
         s("wood_meat.strike.reach_length_fraction", "x length", pos, "COLONY P1: a colonist's strike reach ahead of its hand"),
         s("wood_meat.strike.band_height_fraction", "x height", pos, "COLONY P1: the colonist's strike band over its standing surface"),
         s("wood_meat.strike.hand_forward_length_fraction", "x length", nonneg, "COLONY P1: the colonist's hand, ahead of its centre"),

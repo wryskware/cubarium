@@ -472,8 +472,8 @@ fn a_colonist_is_prey_by_the_size_window_as_a_frondgrazer_is() {
     for hf in [Founder::Chorister, LJ] {
         let mut config = crate::rhythm::fixed_config();
         let h = config.founders[hf.index()].hunter.as_mut().expect("a hunter");
-        assert!(h.hunts(COL) && h.hunts(Founder::Browser), "{hf:?}: fixture: both on the list");
         for f in [COL, Founder::Browser] {
+            h.prey[f.index()] = true;
             h.prey_weight[f.index()] = 1.0;
             h.prey_juveniles_only[f.index()] = false;
             h.prey_ashore_only[f.index()] = false;

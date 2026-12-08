@@ -2115,7 +2115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8472 rows)
+**`fauna.*`** (8498 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2524,6 +2524,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.littershredder.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.littershredder.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.littershredder.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.littershredder.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.littershredder.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.littershredder.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -2768,6 +2769,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.littershredder.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.littershredder.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.littershredder.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.littershredder.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.littershredder.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.littershredder.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -3136,6 +3138,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.frondgrazer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.frondgrazer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.frondgrazer.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.frondgrazer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.frondgrazer.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.frondgrazer.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -3380,6 +3383,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.frondgrazer.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.frondgrazer.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.frondgrazer.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.frondgrazer.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.frondgrazer.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.frondgrazer.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -3748,6 +3752,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.lanternjaw.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.lanternjaw.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.lanternjaw.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.lanternjaw.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.lanternjaw.hunter.prey_min_body_ratio` | 0.0 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.lanternjaw.hunter.strike_reach_length_fraction` | 0.6 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -3992,6 +3997,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.lanternjaw.counter.reach` | 0.5 | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.lanternjaw.counter.damage` | 0.7 | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.lanternjaw.counter.colonist_damage` | 0.005 | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.lanternjaw.counter.cost` | 100.0 | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.lanternjaw.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.lanternjaw.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -4360,6 +4366,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.capgnawer.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.capgnawer.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.capgnawer.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.capgnawer.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.capgnawer.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.capgnawer.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -4604,6 +4611,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.capgnawer.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.capgnawer.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.capgnawer.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.capgnawer.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.capgnawer.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.capgnawer.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -4972,6 +4980,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.loftstrider.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.loftstrider.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.loftstrider.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.loftstrider.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.loftstrider.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.loftstrider.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -5216,6 +5225,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.loftstrider.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.loftstrider.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.loftstrider.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.loftstrider.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.loftstrider.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.loftstrider.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -5584,6 +5594,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.ripple-snail.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.ripple-snail.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.ripple-snail.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.ripple-snail.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.ripple-snail.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.ripple-snail.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -5828,6 +5839,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.ripple-snail.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.ripple-snail.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.ripple-snail.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.ripple-snail.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.ripple-snail.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.ripple-snail.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -6196,6 +6208,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.bellwing.taste_reference` | 0.0002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.bellwing.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.bellwing.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.bellwing.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.bellwing.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.bellwing.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -6440,6 +6453,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.bellwing.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.bellwing.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.bellwing.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.bellwing.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.bellwing.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.bellwing.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -6808,6 +6822,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.seedporter.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.seedporter.hunter.strike_power` | 4.0 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.seedporter.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.seedporter.hunter.prey_max_ratio` | 1.0 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.seedporter.hunter.prey_min_body_ratio` | 0.0 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.seedporter.hunter.strike_reach_length_fraction` | 0.8 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -7052,6 +7067,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.seedporter.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.seedporter.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.seedporter.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.seedporter.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.seedporter.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.seedporter.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -7420,6 +7436,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.chorister.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.chorister.hunter.strike_power` | 0.7 | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.chorister.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.chorister.hunter.prey_max_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.chorister.hunter.prey_min_body_ratio` | 0.05 | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.chorister.hunter.strike_reach_length_fraction` | 0.6 | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -7664,6 +7681,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.chorister.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.chorister.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.chorister.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.chorister.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.chorister.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.chorister.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -8032,6 +8050,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.colony.taste_reference` | (absent) | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colony.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.colony.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.colony.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.colony.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.colony.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -8276,6 +8295,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.colony.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.colony.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.colony.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.colony.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.colony.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.colony.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -8644,6 +8664,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.colonist.taste_reference` | 0.002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.colonist.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.colonist.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.colonist.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.colonist.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.colonist.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -8888,6 +8909,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.colonist.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.colonist.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.colonist.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.colonist.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.colonist.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.colonist.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -9256,6 +9278,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.rimling.taste_reference` | 0.0002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.rimling.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.rimling.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.rimling.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.rimling.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.rimling.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -9500,6 +9523,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.rimling.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.rimling.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.rimling.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.rimling.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.rimling.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.rimling.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -9868,6 +9892,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.taste_reference_food` | 0.05 | organic units per site | (0, inf) |  | - | decision, digest | default food reference for taste saturation; independent of body mass and scent emission |
 | `fauna.founders.skewgaze.taste_reference` | 0.0002 | organic units per site | (0, inf) |  | - | decision, digest | food-reference override for taste saturation (absent: a film-only diet derives film_capacity_per_m2 x cell area on the world; else taste_reference_food) |
 | `fauna.founders.skewgaze.hunter.strike_power` | (absent) | wound per hit | [0, inf) |  | - | placeholder | a hit adds power x (S_pred / S_prey) x (1 - armour) |
+| `fauna.founders.skewgaze.hunter.prey.*` | (absent) | switch | [0, 1] |  | - | placeholder | whether the hunter takes this prey lineage |
 | `fauna.founders.skewgaze.hunter.prey_max_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | the size window: prey at most this x its own |
 | `fauna.founders.skewgaze.hunter.prey_min_body_ratio` | (absent) | x own adult size | [0, 1] |  | - | decision | prey worth its while: a prey smaller (in structure, as the size window) than this x its own adult size is not prey, for the strike and for arrival readiness's prey yield (0: no minimum) |
 | `fauna.founders.skewgaze.hunter.strike_reach_length_fraction` | (absent) | x body length | [0, inf) |  | - | placeholder | the strike capsule's reach |
@@ -10112,6 +10137,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.temperament.scale.give_up_value` | 0.5 | meals | [0, inf) |  | - | placeholder | TEMPERAMENT: a hound's give-up value (pack.tactics.give_up_value) moves by amplitude.bold x score x this, lower for a bold hound |
 | `fauna.founders.skewgaze.counter.reach` | (absent) | m | [0, inf) |  | - | placeholder | HUNT-ESCAPE: a grown body answers a strike whose jaw ends within this of its footprint |
 | `fauna.founders.skewgaze.counter.damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer wounds the attacker damage x (S_self / S_attacker) x (1 - its armour) |
+| `fauna.founders.skewgaze.counter.colonist_damage` | (absent) | wound at equal size | [0, inf) |  | - | placeholder | counter damage against a colonist (absent uses counter.damage) |
 | `fauna.founders.skewgaze.counter.cost` | (absent) | s of awake upkeep | [0, inf) |  | - | placeholder | HUNT-ESCAPE: the answer's cost to the answering body |
 | `fauna.founders.skewgaze.brain.intent_hz` | 4.0 | Hz | (0, inf) |  | - | placeholder | TWO-LAYER: top-layer decision rate; the bottom runs every controller sample |
 | `fauna.founders.skewgaze.brain.hold_s` | 1.0 | s | [0, inf) |  | - | placeholder | TWO-LAYER: minimum hold before the brain's top may switch intent or subject on its own account (an early end ignores it) |
@@ -10277,7 +10303,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.spear_stone` | 1 | cells | (0, inf) |  | N | placeholder | Rock cells in one spear head |
 | `fauna.settlement.wood_meat.spear_s` | 20.0 | s | (0, inf) |  | N | placeholder | Workbench time per spear |
 | `fauna.settlement.wood_meat.spear_power` | 0.5 | wound per hit | (0, inf) |  | N | placeholder | Power of a hit with a held spear |
-| `fauna.settlement.wood_meat.strike.power` | 0.008 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
+| `fauna.settlement.wood_meat.strike.power` | 0.018 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
 | `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |
 | `fauna.settlement.wood_meat.strike.hand_forward_length_fraction` | 0.5 | x length | [0, inf) |  | N | placeholder | COLONY P1: the colonist's hand, ahead of its centre |

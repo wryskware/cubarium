@@ -2476,7 +2476,7 @@ pub(super) fn counter_answer(config: &crate::FaunaConfig, view: &VoxelView<'_>, 
         return None;
     }
     let armour = config.founder(sf).armour;
-    let damage = c.damage * (config.founder(pf).size(prey.body) / config.founder(sf).size(striker.body)) * (1.0 - armour).clamp(0.0, 1.0);
+    let damage = c.damage_against(sf) * (config.founder(pf).size(prey.body) / config.founder(sf).size(striker.body)) * (1.0 - armour).clamp(0.0, 1.0);
     (damage.is_finite() && damage > 0.0).then_some(Hit { prey: striker.id, damage, by: pf, striker: prey.id, lure: false, counter: true })
 }
 

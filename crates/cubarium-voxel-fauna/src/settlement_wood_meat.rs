@@ -9,9 +9,8 @@
 //! - the work times are a readable pace at the display's 1× (a tree felled in half a minute, a
 //!   load of meat cut in ten seconds);
 //! - the strike is a 1 m body's thrust with a hand-held reach about twice its 0.25 m box length,
-//!   a little slower to wind up than the lanternjaw's lunge and cheaper (it is an arm, not a
-//!   whole-body lunge), and about two thirds as strong per unit of size; a grown frondgrazer
-//!   then takes a handful of landed hits.
+//!   a little slower to wind up than the lanternjaw's lunge and cheaper. Bare hands can finish
+//!   small prey within a hunt. With a spear, a grown frondgrazer takes a handful of landed hits.
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +39,7 @@ pub struct ColonistStrike {
 impl Default for ColonistStrike {
     fn default() -> ColonistStrike {
         ColonistStrike {
-            power: 0.008,
+            power: 0.018,
             reach_length_fraction: 2.0,
             band_height_fraction: 0.9,
             hand_forward_length_fraction: 0.5,

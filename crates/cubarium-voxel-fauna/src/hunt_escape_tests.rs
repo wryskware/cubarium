@@ -299,7 +299,7 @@ fn counter_case(body: f64, counter: bool) -> (f64, bool, f64) {
     let world = open_world();
     let mut flora = Flora::new(FloraConfig::default());
     let mut c = config(true);
-    c.founders[LJ.index()].counter = counter.then_some(Counter { reach: 0.5, damage: 0.7, cost: 1.0 });
+    c.founders[LJ.index()].counter = counter.then_some(Counter { reach: 0.5, damage: 0.7, colonist_damage: None, cost: 1.0 });
     let mut fauna = Fauna::new(c);
     fauna.set_births_enabled(false);
     let vh = striker(&mut fauna, &world, VH);

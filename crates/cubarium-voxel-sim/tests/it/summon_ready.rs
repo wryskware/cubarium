@@ -55,6 +55,8 @@ fn config() -> FaunaConfig {
     l.ready.site_step_m = 1.0;
     l.ready.pack_clear_m = 2.0;
     l.ready.prey_min_body_share = 0.0;
+    // These fixtures test the landing gates with grown grazers a lone hunter can take.
+    c.settlement.wood_meat.strike.power = 0.5;
     c.settlement.store_organic = 1e9;
     let p = &mut c.founders[Founder::Colonist.index()];
     // Upkeep high enough that one grazer's meat is a small part of the need.
