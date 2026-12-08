@@ -18,6 +18,13 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
+- Bellwing numbers for the rebalance (a balance dial, not Wrysk's pick). The decline fix (7cabe525b: flight legs
+  climb and descend; nectar booked) holds them: at world day 16 on the planned 512 world, 18 alive against 11
+  before, 9 broods against 6, 8 fledged against 3, no floater starved (4 before); the peak was 23 at day 10, then
+  aged deaths. Still open: 4 lone females and 4 floating males coexist at day 16, so pairing is not complete;
+  broods come every 20 days (brood_interval_s = 0.5 bio-year) against a 40-day median life, about two broods
+  per female. Proposal: 0.25 bio-year if a long run still declines. Status: not started. Census:
+  /build/scratch/BELLWING-DECLINE/out2/{nesting-timeline.txt,run-summary.txt} (cut at day 16 by the job cap).
 - Fauna fixes: `prey_of` still counts prey refused for juveniles-only or ashore-only; riders grow slower than free
   hatchlings (11 vs 3 days to shedding). Status: unverified, not started. Detail: this entry.
 
