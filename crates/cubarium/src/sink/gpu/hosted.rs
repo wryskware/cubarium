@@ -2678,6 +2678,8 @@ impl Shared {
                     eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
                         "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
                         "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        // GPU-PROF: every pass in order (`STAMP_LAPS`) and the frame's span on the GPU clock.
+                        "laps":times.as_ref().map(|t| t.laps.to_vec()),"span":times.as_ref().map(|t| t.span_ms),
                         "generation":meta.frame.generation,"tag":meta.tag}));
                 }
                 s.frames += 1;
@@ -3021,6 +3023,8 @@ impl Shared {
                     // `record_ms`) and what it drew.
                     "fine_models_ms":c.fine_models_ms,"fine_prepare_ms":c.fine.map(|f| f.prepare_ms),"fine_stage_us":c.fine.map(|f| f.stage_us),"fine_reused":c.fine.map(|f| f.reused),
                     "fine_draws":fine.map(|f| f.draws),"fine_calls":fine.map(|f| f.calls),"fine_passed":fine.map(|f| f.passed),"fine_entries":fine.map(|f| f.entries),"fine_candidates":fine.map(|f| f.candidates),"fine_instances":fine.map(|f| f.instances),
+                    // GPU-PROF: the faces the fine pass submits (its vertex work) and its instances by level.
+                    "fine_faces":fine.map(|f| f.faces),"fine_per_level":fine.map(|f| f.per_level),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
                     "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds,
@@ -3093,6 +3097,10 @@ impl Shared {
             }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
+            if let Some(t) = feed_times.filter(|_| meter_on()) {
+                // GPU-PROF: the GPU world's frame on the GPU clock, beside the core's `free_frame` spans.
+                eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","span":t.span_ms,"ms":t.ms}));
+            }
             if let Ok(mut s) = self.stats.lock() {
                 if let Some(t) = feed_times {
                     for (acc, ms) in s.feed_passes.iter_mut().zip(t.ms) {
