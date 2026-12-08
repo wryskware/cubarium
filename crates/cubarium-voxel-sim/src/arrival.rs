@@ -484,10 +484,6 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
                 },
                 need: pyramid::skewgaze_pair_need(fauna.config(), clocks.bio_year_s),
             }
-        } else if phys.active_hunter().is_some() {
-            let prey: Vec<(f64, Budget)> =
-                prey_of(fauna.config(), f).into_iter().map(|q| (adults[q.index()] as f64, budgets[q.index()])).collect();
-            hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         } else if let Some(t) = flower_nest {
             // BELLWING-LIFE: a nesting lineage reads free flower patches, not nectar (nectar is
             // over a thousand times what a patch's female drinks). BELLWING-LIFE-FIX: ready when
@@ -525,7 +521,11 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
             ];
             plant_eater_readiness(phys, b, bodies, cfg.plant_take_share, &foods)
         } else {
-            hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &[])
+            // A seed eater that also takes the odd bellwing (the seedporter) stays on plant
+            // readiness above: the skewgaze is the one hunter routed ahead of its fruit.
+            let prey: Vec<(f64, Budget)> =
+                prey_of(fauna.config(), f).into_iter().map(|q| (adults[q.index()] as f64, budgets[q.index()])).collect();
+            hunter_readiness(phys, b, bodies, cfg.hunter_take_share, &prey)
         };
         let ready = read.ready() && (f != Founder::Skewgaze
             || cubarium_voxel_fauna::skewgaze::arrival_site(fauna, world, flora).is_some());
