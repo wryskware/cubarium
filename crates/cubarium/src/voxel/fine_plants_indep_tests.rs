@@ -763,3 +763,207 @@ fn plant_cap_indep_stands_at_the_budgets_edge_hold_under_a_wobble_and_hand_back_
     assert!(held.windows(2).all(|w| w[1] <= w[0] + 1e-6), "handing back, its fine share never rises: {held:?}");
     assert!(shares.last().unwrap().is_none(), "and it is let go once handed back");
 }
+
+// --- LANTERNBERRY-FINE (independent pass): ripe lanterns glow on the fine model --------------
+//
+// Wrysk, 2026-12-08: lanternberry is drawn from its fine model near the camera. Its lanterns are
+// the model's `Accent` cells of the `WARM` material (the inside seen through each bell's mouth).
+// As on the 125 mm model, the ripe flag is the stand's accent bit: a ripe lantern glows
+// `LANTERN_RIPE` (here over the whole fine cell), an unripe one shows the unripe colour, no glow.
+// No other lanternberry cell glows, and other species' warm accents keep their own rules.
+
+/// The palette rows (one a state) a voxel's colour tuple takes in look `look` with its accents
+/// shown or not (the lanternberry's ripe flag).
+fn lanternberry_fine_indep_rows(b: &Built, look: u8, accent: bool, tuple: usize) -> &[Colour] {
+    let first = b.look_row(look, accent) as usize + tuple * b.states;
+    &b.model.palette[first..first + b.states]
+}
+
+/// The colour tuple of the level-0 voxel at `at` (fine coordinates; `lo` the model's lowest
+/// corner).
+fn lanternberry_fine_indep_tuple(b: &Built, at: [i32; 3], lo: [i32; 3]) -> usize {
+    let v = [0, 1, 2].map(|a| (at[a] - lo[a]) as u32);
+    b.model.levels[0]
+        .faces
+        .iter()
+        .find(|f| cubarium_gpu::fine::word_voxel(f[0]) == v)
+        .map(|f| (f[1] & 0xFFF) as usize)
+        .unwrap_or_else(|| panic!("no face of the voxel at {at:?}"))
+}
+
+fn lanternberry_fine_indep_close(a: [f32; 3], b: [f32; 3]) -> bool {
+    // Both sides are the same sRGB value decoded once: only float rounding separates them.
+    (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-5)
+}
+
+/// The ripe lantern glow, in the linear light the palette holds.
+fn lanternberry_fine_indep_lantern_glow() -> [f32; 3] {
+    srgb_linear(colours::LANTERN_RIPE)
+}
+
+/// **Requirements 1 to 3 on a hand-built lanternberry**: a violet stem, a `p1` leaf, a plum
+/// shell, a warm accent (the lantern) and a magenta accent (a seam), each a lone voxel so each
+/// shows faces. At every wilt level: with the accent shown (ripe) the lantern's row emits the
+/// ripe lantern glow; with it hidden (unripe) it emits nothing and its base is the species'
+/// unripe accent colour (not its ripe one); no other cell ever emits; with emission off nothing
+/// does. Catches: the lantern left out of the fine glow filter (a marked glow dropped on the fine
+/// model), a glow that ignores ripeness, and a glow leaking onto the shell, seams or stems.
+#[test]
+fn lanternberry_fine_indep_ripe_lanterns_glow_whole_and_nothing_else_does() {
+    use crate::sink::gpu::voxel::encode::pack_look;
+    let sp = Species::Lanternberry;
+    let (stem, leaf, shell, lantern, seam) = ([0, 0, 0], [2, 3, 0], [0, 6, 2], [2, 7, 2], [4, 7, 2]);
+    let list = [
+        cell(stem, Tag::Trunk, model::named_index("violet")),
+        cell(leaf, Tag::Foliage(0), model::named_index("p1")),
+        cell(shell, Tag::Trunk, model::named_index("plum")),
+        cell(lantern, Tag::Accent, model::WARM),
+        cell(seam, Tag::Accent, model::MAGENTA),
+    ];
+    let shape = shape_cells(&list, 16, false);
+    let lo = [0, 0, 0];
+    let lantern_band = shape.cells.iter().find(|c| c.0 == lantern).expect("the lantern cell").1.band;
+    let unripe = srgb_linear(colours::plant(sp, Tag::Accent, model::WARM, lantern_band, false).body);
+    let ripe_body = srgb_linear(colours::plant(sp, Tag::Accent, model::WARM, lantern_band, true).body);
+    assert!(!lanternberry_fine_indep_close(unripe, ripe_body), "fixture: the species' ripe and unripe accents differ");
+    let glow = lanternberry_fine_indep_lantern_glow();
+
+    let lit = build(sp, 0, false, &[Some(&shape)], 0.125, true).unwrap();
+    let dark = build(sp, 0, false, &[Some(&shape)], 0.125, false).unwrap();
+    for wilt in 0..model::WILT_LEVELS {
+        let look = pack_look(wilt, 0, false, false) as u8;
+        let t = lanternberry_fine_indep_tuple(&lit, lantern, lo);
+        for row in lanternberry_fine_indep_rows(&lit, look, true, t) {
+            let e = row.emit.unwrap_or_else(|| panic!("wilt {wilt}: a ripe lantern glows"));
+            assert!(lanternberry_fine_indep_close(e, glow), "wilt {wilt}: the ripe lantern glow ({e:?} vs {glow:?})");
+        }
+        for row in lanternberry_fine_indep_rows(&lit, look, false, t) {
+            assert!(row.emit.is_none(), "wilt {wilt}: an unripe lantern does not glow ({:?})", row.emit);
+            if wilt == 0 {
+                assert!(lanternberry_fine_indep_close(row.base, unripe), "an unripe lantern shows the unripe colour ({:?} vs {unripe:?})", row.base);
+            }
+        }
+        for (name, at) in [("stem", stem), ("leaf", leaf), ("plum shell", shell), ("magenta seam", seam)] {
+            let t = lanternberry_fine_indep_tuple(&lit, at, lo);
+            for accent in [false, true] {
+                assert!(
+                    lanternberry_fine_indep_rows(&lit, look, accent, t).iter().all(|r| r.emit.is_none()),
+                    "wilt {wilt}, ripe {accent}: the {name} never glows"
+                );
+            }
+        }
+        for at in [stem, leaf, shell, lantern, seam] {
+            let t = lanternberry_fine_indep_tuple(&dark, at, lo);
+            for accent in [false, true] {
+                assert!(lanternberry_fine_indep_rows(&dark, look, accent, t).iter().all(|r| r.emit.is_none()), "emission off: nothing glows ({at:?}, ripe {accent})");
+            }
+        }
+    }
+}
+
+/// **Requirement 4: other species' warm accents (and a bloomcrown's ripe fruit) follow their
+/// own rules as before.** A model of a stem, a warm accent and a fruit plate's body for each of
+/// four other species; in every look (lip, ripe crop) and accent state, a warm accent emits
+/// exactly when its species' own emission for it (`colours::plant_emission`, the coarse rule)
+/// glows over the whole cell, in that colour; a ripe bloomcrown plate's body (not a seam) never
+/// glows. Catches a fine glow filter widened past the lantern (every marked glow lit whole).
+#[test]
+fn lanternberry_fine_indep_other_species_warm_accents_follow_their_own_rules() {
+    use crate::sink::gpu::voxel::encode::pack_look;
+    let (stem, warm, body) = ([0, 0, 0], [2, 5, 0], [0, 20, 0]);
+    let lo = [0, 0, 0];
+    for sp in [Species::Bloomcrown, Species::Glowcap, Species::Siphonreed, Species::Umbrellafrond] {
+        let list = [cell(stem, Tag::Trunk, model::named_index("p2")), cell(warm, Tag::Accent, model::WARM), cell(body, Tag::Fruit, 0)];
+        let b = build(sp, 0, false, &[Some(&shape_cells(&list, 16, false))], 0.125, true).unwrap();
+        let (tw, tb) = (lanternberry_fine_indep_tuple(&b, warm, lo), lanternberry_fine_indep_tuple(&b, body, lo));
+        for lip in 0..3u8 {
+            for crop in [false, true] {
+                let look = pack_look(0, lip, false, crop) as u8;
+                for accent in [false, true] {
+                    let want = colours::plant_emission(sp, Tag::Accent, model::WARM, accent, Lip::None).filter(|g| g.whole).map(|g| srgb_linear(g.rgb));
+                    for row in lanternberry_fine_indep_rows(&b, look, accent, tw) {
+                        let ok = match (row.emit, want) {
+                            (None, None) => true,
+                            (Some(e), Some(w)) => lanternberry_fine_indep_close(e, w),
+                            _ => false,
+                        };
+                        assert!(ok, "{sp:?} lip {lip} crop {crop} accent {accent}: warm accent emits {:?}, its own rule {want:?}", row.emit);
+                    }
+                    assert!(
+                        lanternberry_fine_indep_rows(&b, look, accent, tb).iter().all(|r| r.emit.is_none()),
+                        "{sp:?} lip {lip} crop {crop} accent {accent}: a plate's body (not a seam) never glows"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// **Requirement 5, and 1 to 3 on the real model**: `lanternberry` is in the default fine plant
+/// list, its tracked `.fvp` loads at the 125 mm world voxel, and on its first model holding
+/// lanterns (warm accents) every visible voxel's rows obey the lantern rule: warm accents glow
+/// the ripe lantern glow when ripe and nothing (in the unripe colour) when not; every other cell
+/// (stems, leaves, the plum shell, the magenta seams) never glows. Catches the species left off
+/// the list, a pack that does not load or carries no visible lanterns, and the rule failing on
+/// the model's real materials and tags.
+#[test]
+fn lanternberry_fine_indep_is_listed_and_its_model_loads_with_glowing_lanterns() {
+    use crate::sink::gpu::voxel::encode::pack_look;
+    let sp = Species::Lanternberry;
+    let config = FineConfig::default();
+    assert!(config.plants.iter().any(|n| n == "lanternberry"), "lanternberry is a default fine plant: {:?}", config.plants);
+    assert!(species_of(&config).contains(&sp), "the name resolves to the species");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = Source::new(&root.join(&config.plants_dir), 0.125, true);
+    source.has(sp).expect("the lanternberry model file loads at the 125 mm world voxel");
+    let models = source.models(sp).expect("its models are listed");
+    assert!(!models.is_empty(), "its file holds models");
+    let req_of = |(step, variant, state): (u16, u8, u8)| Req {
+        shape: Shape { species: sp, step, variant, state, fruit: None, under: None },
+        straw: 0,
+        thins: false,
+    };
+    let with_lanterns = models
+        .iter()
+        .copied()
+        .find(|&m| source.cells(&req_of(m)).unwrap().cells.iter().any(|c| c.1.tag == Tag::Accent && c.1.material == model::WARM))
+        .expect("some lanternberry model holds lanterns (warm accents)");
+    let req = req_of(with_lanterns);
+    let cells = source.cells(&req).unwrap();
+    let lo = [0, 1, 2].map(|a| cells.cells.iter().map(|c| c.0[a]).min().unwrap());
+    let ck_at: FxHashMap<[i32; 3], Ck> = cells.cells.iter().map(|c| (c.0, c.1)).collect();
+    let b = source.build(&Key::One(req)).unwrap();
+    // Each visible voxel's colour tuple and colour key.
+    let mut seen: FxHashMap<usize, Ck> = FxHashMap::default();
+    for f in &b.model.levels[0].faces {
+        let v = cubarium_gpu::fine::word_voxel(f[0]);
+        let p = [0, 1, 2].map(|a| lo[a] + v[a] as i32);
+        let ck = *ck_at.get(&p).unwrap_or_else(|| panic!("a face at {p:?} of no cell"));
+        let prev = seen.insert((f[1] & 0xFFF) as usize, ck);
+        assert!(prev.is_none_or(|q| q == ck), "one tuple, two colour keys");
+    }
+    let lanterns = seen.values().filter(|c| c.tag == Tag::Accent && c.material == model::WARM).count();
+    assert!(lanterns > 0, "{with_lanterns:?}: its lanterns are visible");
+    assert!(seen.len() > lanterns, "{with_lanterns:?}: it has other visible cells too");
+    let glow = lanternberry_fine_indep_lantern_glow();
+    for wilt in 0..model::WILT_LEVELS {
+        let look = pack_look(wilt, 0, false, false) as u8;
+        for (&t, ck) in &seen {
+            let lantern = ck.tag == Tag::Accent && ck.material == model::WARM;
+            for row in lanternberry_fine_indep_rows(&b, look, true, t) {
+                if lantern {
+                    assert!(row.emit.is_some_and(|e| lanternberry_fine_indep_close(e, glow)), "wilt {wilt}: a ripe lantern ({ck:?}) glows {glow:?}, not {:?}", row.emit);
+                } else {
+                    assert!(row.emit.is_none(), "wilt {wilt}, ripe: {ck:?} does not glow");
+                }
+            }
+            for row in lanternberry_fine_indep_rows(&b, look, false, t) {
+                assert!(row.emit.is_none(), "wilt {wilt}, unripe: {ck:?} does not glow");
+                if lantern && wilt == 0 {
+                    let unripe = srgb_linear(colours::plant(sp, Tag::Accent, model::WARM, ck.band, false).body);
+                    assert!(lanternberry_fine_indep_close(row.base, unripe), "an unripe lantern shows the unripe colour");
+                }
+            }
+        }
+    }
+}
