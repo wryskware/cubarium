@@ -15,26 +15,24 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 
 ## Principles of balance
 
-- **Balance through roles.** When a stock runs away, ask what should thrive on it: "too many nutrients locked in a
-  mushroom infestation? something should be thiving that eats them because theyre so abundant. this idea should
-  go for everything." Numbers are not always enough, and rates come last. The working form is in
+- **Balance through roles.** When a stock runs away, ask what should thrive on it: too many nutrients locked in a
+  mushroom infestation means something should be thriving that eats them, and the idea goes for everything. Numbers are not always enough, and rates come last. The working form is in
   `WORKING_POLICY.md`, "Balance through roles".
-- **Eaters hold numbers**: "ideally if theres more of them then someone eats more. and i mean its okay if
-  populations go through cycles". Populations are held by predators, by how catchable the prey is, and by the food
+- **Eaters hold numbers**: ideally, the more there are of an animal, the more of it something eats, and it is fine
+  for populations to go through cycles. Populations are held by predators, by how catchable the prey is, and by the food
   web. Abstract regulators (crowding, density death, caps) exist only as switches that are off by default, as a
   possible toolkit.
 - **Shape situations, not behaviour.** If animals never have to move to get food, the food supply is too
-  abundant: "we really need to stop "telling them what to do" and construct situations which naturally push
-  towards the desired behaviour." Nothing rewards a behaviour; an absurd world is fixed at the world; each rule is
+  abundant. Stop telling the animals what to do, and construct situations that naturally push them toward the
+  behaviour wanted. Nothing rewards a behaviour; an absurd world is fixed at the world; each rule is
   a plausible response to what the animal senses. The working form is in `WORKING_POLICY.md`, "Shape the
   situation, don't script the behaviour".
 - **Balance from the food pyramid down, not animal by animal.** Fixing one animal and then finding the next one
   short is whack-a-mole; the problems sit at a higher level. Real animals have metabolisms in a similar range and
   need similar amounts of plants or meat. So the work is to find what a world of a given size can carry at each
   level (plants, plant-eaters, hunters) and set the roster from that. This world may well out-produce Earth, and
-  pace and watchability come before Earth realism: "its a game; it has to be reasonably paced to play well, and
-  the ecology should be fun to watch." No numbers are decided. Research: `design/7_Research/food-pyramid-2026-12-03.md`.
-- **Numbers from real biology.** Rates should try to match more realistic numbers from biology.
+  pace and watchability come before Earth realism: it is a game, it has to be reasonably paced to play well, and
+  the ecology should be fun to watch. No numbers are decided. Research: `design/7_Research/food-pyramid-2026-12-03.md`.
 - **Rates held to a multiple of nature, tied to the day clock** (a leaning, not a rule yet): a general rule like
   "keep everything in a 10-20x range of nature", where the multiple is closely tied to how much faster the game's
   day clock runs than a real day. The multiple is not settled, and breeding cycles may not fit it, depending on
@@ -42,7 +40,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 - **The metabolism and reserve model may be wrong.** Wrysk doubts the model of reserves, of healing from wounds
   and of real animals' metabolism: animals sit near empty while plants are so abundant that most of their growth
   falls as litter and is composted, young cannot grow up faster, and nursing eats the mother's whole energy
-  supply. "something is just off about the food chain and metabolisms in the sim layer". The data and parameters
+  supply: something is off about the food chain and the metabolisms in the sim. The data and parameters
   should be laid out like a spreadsheet, or close to one, for Wrysk to read; Wrysk has not yet looked at all the
   numbers and thinks that is the missing link. A book of every number was too many numbers to read.
 - **The web's rates can be solved as an optimisation** (accepted as a method): rates only, each inside its
@@ -52,8 +50,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 
 ## Clocks and pace
 
-- **Clocks are scaled to a play sitting**: "we really need to scale the clocks based on players' mean sitting
-  time." They are tested against tangible scenarios that follow from the player's choices and whose consequences
+- **Clocks are scaled to a play sitting**, the players' mean sitting time. They are tested against tangible scenarios that follow from the player's choices and whose consequences
   are easy to see, so that the clocks make those consequences play out within a session (cutting down all or too
   many trees should bring something bad). The model is a colony sim's milestones, such as how long Timberborn
   plays before the first drought and the first badwater, the two milestones that gate its first colony; this game
@@ -66,8 +63,8 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
   minutes: 5 to 10 days in, depending on how difficulty is tuned and what preparing for it looks like. The
   comparison with other colony sims: `design/7_Research/colony-pacing-2026-12-02.md`.
 - **A day is 12 real minutes**, a working number to adjust later. Days are much shorter than two hours so that
-  you see the colonists go to sleep and do not wait some 40 minutes for the colony to wake and work again. Nights
-  are meant to be worth watching, since the world does a fair amount at night.
+  you see the colonists go to sleep and do not wait some 40 minutes for the colony to wake and work again. Wrysk's
+  feeling is that the world does enough at night to be worth watching.
 - **The biological year is 8 real hours** (40 twelve-minute days), a working leaning. It should be visible to a
   player within a few sittings, so that a yearly event such as a Veilhound litter (at most one a year) is seen;
   8 hours matches the mammals' 24-hour and 48-hour lifespans. The row behind it is `P4` in
@@ -75,8 +72,8 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
   Core's dry and wet cycle, which escalates over the game (longer dry seasons, shorter wet ones).
 - **Fast-forward**: 2x and 3x speed are planned. Pacing should read cleanly at 1x and gain from 2x and 3x once
   performance allows.
-- **Plant pace stays** at about 10 real hours at 1x for plants to establish: "you dont really see changes in a 5
-  minute window watching it, but you do see changes as you glance at it throughout the day". Slower plants are
+- **Plant pace stays** at about 10 real hours at 1x for plants to establish: no change is seen in a five-minute
+  watch, but changes show when glancing at the world through the day. Slower plants are
   rejected; the world is not to be watched like a house plant.
 - **Lifespans**: "2 days irl is probably about the right lifespan to cap at". Alien stage lengths are tuned around
   what gives good average numbers of larvae and adults.
@@ -85,7 +82,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 
 - **Numbers track the world, with no hard caps**: no strict limit on the number of packs or animals. A population
   grows to the world's natural carrying capacity, and when there is not enough for the hounds, the weaker packs
-  die off: "if we can get numbers to naturally track their environment, thats ideal."
+  die off. Ideally, numbers track their environment of themselves.
 - **Arrival by capacity sets the roster** (accepted as the way to work). A lineage arrives when the level below it
   can carry its smallest viable group, worked out from the food pyramid
   (`design/7_Research/food-pyramid-2026-12-03.md`); a world too small to carry a lineage does not get it. How an
@@ -103,7 +100,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 
 ## Meals, reserves, growth and healing
 
-- **Nursing, pup-feeding and healing run at what an animal can earn**, matched to real biology: nursing and
+- **Nursing, pup-feeding and healing run at what an animal can earn**, matched to real biology (Wrysk, of these rates: try to match more realistic numbers from biology): nursing and
   feeding young cost about the giver's surplus (a real lactating mammal eats 2 to 4 times its ordinary intake),
   and healing costs about 10 to 50 % above upkeep over game days, stopping at a reserve floor.
 - **Healing is paid from the reserve only**, from what is above a quarter full. Fat (fuel) never pays for it,
@@ -121,15 +118,15 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 - **Snails.** Snails wander, even though wandering snails may dry out.
 - **Littershredders go for carrion.** A littershredder picks food by what a bite builds, not the biggest pile. If
   littershredders can smell, carrion should draw them more than litter.
-- **Loftstrider calves nurse lightly**: about an hour at about half the seedporter's milk rate, the calf at its
-  mother's side meanwhile ("they could nurse but i wouldnt put it on the level or length that seedporters do").
+- **Loftstrider calves nurse lightly**: about one real hour at about half the seedporter's milk rate, the calf at
+  its mother's side meanwhile; never at the level or length that seedporters nurse.
 - **Lanternjaws.**
   - Lanternjaws should be scavengers, and could be the night insect hunter (one possibility).
-  - They are insect-like and short-lived: "it doesnt make sense to me for lanterjaw to live longer than any other
-    animal when they are like insectoid whereas loftstrider are megafauna". This is a call for the lanternjaw,
+  - They are insect-like and short-lived: an insectoid should not live longer than any other animal when the
+    loftstrider is megafauna. This is a call for the lanternjaw,
     not a rule for other animals' lives.
   - Their life and the gap between clutches stay as main derives them since the ecology series (80 world days
-    and 14 days when settled): a gap of about a sixth of a life, as chosen before the 12-minute day.
+    and 14 days): a gap of about a sixth of a life, as chosen before the 12-minute day.
   - Most of their young die: hostless young starve or are eaten, about 10 % surviving. A young lanternjaw finds
     and digests carrion poorly until it is shed from its host, and no longer after that. The growth change:
     `design/handoffs/lanternjaw-growth-for-rebalance-2026-12-02.md`.
@@ -142,8 +139,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 - **Failure scenarios are design targets.** Predict how the world could fail, then shape the game's ecology so
   those failures can come about, which probably means adding ecological niches as things settle. Look past the
   current roster: the food web may not be complete or robust, and there may be animals or niches to add.
-- **A failure reaches the colonists**: "the failure mode has to affect the colonists though. like its a lose-game
-  scenario."
+- **A failure reaches the colonists**, as a lose-game scenario.
 - **One or two that play out in a 24-real-hour world**, time-lapsed with ecology stats, as pitch-deck slides: the
   game's scope may need investment, and ecology training costs compute.
 - **The chains Wrysk likes:**
@@ -160,8 +156,7 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 ## Pointers to direction that lives elsewhere
 
 - What a grown Veilhound pup does when the pack is full, and packs fighting over territory when Veilhounds are
-  too many: `design/direction.md`, "Veilhound young and room for packs" and "Population targets" (to move to
-  `design/veilhound.md`).
+  too many: `design/veilhound.md`.
 - Bellwings are few, like hummingbirds: `design/direction.md`, "Bellwings are few, like hummingbirds, not a swarm
   of flies" (to move to `design/fauna.md`).
 - The lanternjaw's place in the web, its lure, and the new bird eating hostless lanternjaw young:
