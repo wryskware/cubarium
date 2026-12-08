@@ -76,9 +76,13 @@ this page.
 - **The lake's return** (Wrysk 2026-12-08, a direction): after the early dry
   seasons the lake rises all the way back to its old shore; later, as dry
   seasons lengthen and wet ones shorten, it comes back a little less each
-  cycle, so the high-water line creeps down until the Core is repaired. How
-  far the lake falls is a leaning (about a metre, "maybe thats too far") and
-  not settled. The plan, a proposal: `design/lake-drawdown-plan-2026-12-08.md`.
+  cycle, so the high-water line creeps down until the Core is repaired. The
+  rise back takes about two game days ("probably A") and "should be driven i
+  guess by stream flow"; ideally the rate the lake drains at is left alone in
+  both seasons, "but thats not a hard rule if it makes the numbers work out
+  better". How far the lake falls is a leaning (about a metre, "maybe thats
+  too far") and not settled. The plan, a proposal:
+  `design/lake-drawdown-plan-2026-12-08.md`.
 
 Pointers to direction that lives elsewhere:
 
@@ -97,8 +101,8 @@ this page.
   the water coarser.
 - **The GPU steps the water by default** (`[world] water_backend`). If something
   goes wrong with it, the default can be adjusted then. Why the water moved to
-  the GPU, with the CPU water kept as its fallback: `design/direction.md`,
-  "Full GPU water, 2026-11-02" (to move to `design/sim-speed.md`).
+  the GPU, with the CPU water kept as its fallback: `design/sim-speed.md`,
+  "Plant and water stepping".
 - **No native 64-bit integers in the water's GPU kernels.** 64-bit maths is done
   by hand on 32-bit halves, so the water does not rely on any card's or driver's
   64-bit emulation being right.

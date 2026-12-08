@@ -13,6 +13,8 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 ## Planned
 - Build the year: how the time of year shows in the sky, light and life, after Wrysk settles the disc look, the
   two cycles' strengths and the darkest night. Status: planned. Detail: design/direction.md "Showing a year pass".
+- The bloomcrown with a fruit is broken in the fine model: a big ball on the ground. Wrysk 2026-12-07. Status:
+  seen in a film; not checked since the fine-plants merge. Detail: this entry.
 - Rerun the default anti-aliasing choice with FXAA, SMAA and FSR. Wrysk (noted for later, 2026-12-07).
   Status: not started. Detail: design/direction.md Renderer and app look.
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).

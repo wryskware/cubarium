@@ -89,8 +89,8 @@ Its behaviour is in `design/veilhound.md`. The pictures are in `art/gen/runs/vei
 - **The rig and its clips** (rest, walk, run, graze, asleep, lie-down, get-up, upright, rise, settle, display,
   howl) are accepted for the game as they are. The rigs are game files in `assets/fine-rigs/veilhound/` (young,
   old).
-- **At a pack meeting a hound howls first, then displays** (a leaning). Whether it can howl while displaying was
-  asked, not asked for; the rig has no such pose (howl is a standing clip, display a reared one).
+- The howl and the display are separate clips (howl standing, display reared); a hound howls first, then
+  displays: `design/veilhound.md`, "Meetings between packs and the chase".
 
 Ideas, not picks:
 

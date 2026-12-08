@@ -224,8 +224,8 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 - The subtlety principle behind the dry season's quiet arrival: `design/game-pillars.md`, "What the game is".
 - How the dry season arrives: `design/weather-and-year.md`, "The dry season's arrival".
 - The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, and the bellwings too):
-  `design/rimling-bird-bellwing-2026-12-03.md`, and `design/direction.md`, "Pest review, first answers" (to
-  move to that document).
+  `design/fauna.md`, "The bellwing, the pest and the new bird", and the plan
+  `design/rimling-bird-bellwing-2026-12-03.md`.
 - The party-mode idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
 - The anthropomorphic-colonist idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
 - The colonists' look and models: `design/art-direction/standing-picks.md`, "Colonists".

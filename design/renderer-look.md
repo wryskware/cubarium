@@ -34,6 +34,10 @@ change-list feed), `design/render-followups-plan-2026-12-08.md` (open follow-ups
   A render change is judged by what is visible (captures, the bench); exact pack oracles are diagnostics, not
   merge gates. Wrysk: "pixel identical is not a requirement".
 - **The CPU renderer stays basic for good**, kept for PNG diagnostics.
+- **Fine plants are drawn into the coarse plants' target**, not the animals' multisampled layers: Wrysk accepted
+  it ("C is fine") while saying the question was unclear to them.
+- *Idea, not a ruling:* ordinary near-low-poly models turned into voxels by a geometry shader at the right level
+  of detail, in place of the fine format's one record per voxel face.
 
 ## Frame rate and target cards
 

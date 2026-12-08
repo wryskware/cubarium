@@ -163,5 +163,4 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 - The vine as a rock-seep drinker, later: `design/world-and-terrain.md`, "Exposed rock".
 - How strict pollination should be with few bellwings: `design/fauna.md`, "The bellwing".
 - Plants on fine models with levels of detail, the piecewise vaulttree canopy, and lanternberries as groves of
-  bushes: `design/direction.md`, "More plants on fine models with levels of detail" (to move to
-  `design/art-direction/standing-picks.md`).
+  bushes: `design/art-direction/standing-picks.md`, "Plants on fine models".

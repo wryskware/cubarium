@@ -35,6 +35,9 @@ What the game is, the world it is set in, and what sells it: Wrysk's direction, 
   relatable the alien species are, along with story building in an isolated world. That is another reason real
   artists are a must-have: Wrysk intends commissioned art to replace generated assets, and the art direction
   stays Wrysk's. Funding context: `design/handoffs/prelanding-gameplay-2026-10-26.md`.
+- **Veilhound clips as webpage material** (a leaning, nothing made or chosen): the transitions, walk and upright
+  films under `art/gen/runs/veilhound-fine-2026-12-06/` and the rig's clip previews under
+  `art/gen/runs/veilhound-rig-2026-12-06/`.
 
 ## The setting
 
