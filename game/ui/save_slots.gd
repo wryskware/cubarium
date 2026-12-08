@@ -271,8 +271,12 @@ func _row(s: Dictionary, has_world: bool) -> Control:
 		line.text = "No details."
 		species.visible = false
 	var why: Label = info.get_node("Why")
-	why.visible = not loadable
-	if not loadable:
+	var refound: bool = s.get("refound", false)
+	why.visible = not loadable or refound
+	if loadable and refound:
+		why.text = "Made by an older version — its animals will be re-founded."
+		why.tooltip_text = "This build can't read the saved animals. The land, water and plants load as saved, the colony too where it reads, and fresh animals are put in near their old places."
+	elif not loadable:
 		var problem: String = str(s.get("problem", ""))
 		var older := problem.contains("another version") or problem.contains("older build")
 		why.text = "Made by an older version — can't be loaded." if older else "Can't be loaded: " + problem

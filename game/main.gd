@@ -2061,6 +2061,8 @@ func _on_notice(n: Dictionary) -> void:
 			_loading_installed()
 			if not DirAccess.dir_exists_absolute(String(session.home())):
 				_request_autosave("attach")
+		"load_note":
+			notices.add(str(n.get("text", "")))
 		"load_failed":
 			var name := pending_load
 			pending_load = ""

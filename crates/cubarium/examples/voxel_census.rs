@@ -62,6 +62,8 @@
 //! as the host does at start, and the rows continue from the saved minute. A stale
 //! envelope is refused by the layer's own loader. The generation arguments (`preset=`,
 //! `config=`, `seed=`, `generated`, `closed`, `nofauna`) are refused beside `load=`.
+//! `refound=1` beside `load=` loads a save whose animal layer this build cannot read, its
+//! animals re-founded (`cubarium_voxel_sim::saved::load_refounding`, the report on stderr).
 //! `set=flora.…` / `set=fauna.…` beside `load=` change the saved run's own plant and
 //! animal configs (not the code defaults), the drivers re-installed on the result; a
 //! plant value is in its authored unit and rescaled to the world's cell size exactly as on
@@ -233,7 +235,7 @@ const FIELD_PATCH_COVER_MIN: f64 = 0.5;
 const FOUNDING_ONLY: &[&str] = &[
     "preset=", "config=", "seed=", "generated", "closed", "nofauna", "set=", "eggbank=", "introduce=", "world=",
     "gap=", "night=", "still", "save=", "save_min=", "params=", "genome=", "gene=", "expand=", "edit=",
-    "grown_cache=",
+    "grown_cache=", "refound=",
 ];
 
 /// The arguments the grown-world cache allows besides `HOURS`: the colony quicks' own. Any
@@ -2004,7 +2006,19 @@ fn load_run(
     // The one safe load: every body's heuristic back, and a lineage the save ran on a
     // policy refused unless this run explicitly supplies it (`policy=`).
     let driven_by_policy = cubarium::voxel::policy_founders(policies);
-    let saved = cubarium_voxel_sim::saved::load(dir, &driven_by_policy).unwrap_or_else(|e| panic!("load: {e}"));
+    // `refound=1`: a save whose animals this build cannot read loads with them re-founded on
+    // a fresh layer of this build's default animal config (SAVE-REFOUND); without it, refused.
+    let saved = if args.iter().any(|a| a == "refound=1") {
+        let fresh = cubarium_voxel_fauna::FaunaConfig::default();
+        let (saved, report) = cubarium_voxel_sim::saved::load_refounding(dir, &driven_by_policy, &fresh)
+            .unwrap_or_else(|e| panic!("load: {e}"));
+        if let Some(r) = &report {
+            eprintln!("load {}: {}", dir.display(), cubarium_session::load_note(r));
+        }
+        saved
+    } else {
+        cubarium_voxel_sim::saved::load(dir, &driven_by_policy).unwrap_or_else(|e| panic!("load: {e}"))
+    };
     // Take the saved history before config overrides, policy installs or scenario edits.
     let summary_start = SummaryStart {
         fauna: *saved.fauna.view().ledger,
