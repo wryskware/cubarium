@@ -267,6 +267,10 @@ struct Args {
     dusk: bool,
     #[arg(long, value_delimiter = ',', allow_hyphen_values = true, default_value = "24,16,12,9,6,4,2,0,-3,-8")]
     dusk_deg: Vec<f32>,
+    /// DUSK-SHADOWS: each `--dusk` still again from the opening camera zoomed out this many
+    /// times (0: none).
+    #[arg(long, default_value_t = 4.0)]
+    dusk_wide: f32,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
