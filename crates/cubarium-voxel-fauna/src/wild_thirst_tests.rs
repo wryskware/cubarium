@@ -312,7 +312,10 @@ fn the_need_follows_the_metabolic_clock() {
 #[test]
 fn milk_and_den_food_cover_the_dependent_young() {
     let w = plain(16);
-    let cfg = config(true);
+    let mut cfg = config(true);
+    // Nursing is configurable and off for loftstriders in the code defaults.
+    cfg.founders[Founder::Loftstrider.index()].nursing = cfg.founder(Founder::Seedporter).nursing;
+    assert!(cfg.founder(Founder::Loftstrider).nursing.on());
     for f in [Founder::Loftstrider, Founder::Chorister] {
         let mut fauna = Fauna::new(cfg.clone());
         let id = introduce(&mut fauna, &w, f, 2);
