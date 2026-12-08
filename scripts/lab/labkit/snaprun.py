@@ -20,6 +20,9 @@ target/ is a new subvolume (a plain directory off btrfs) and the profile is copi
 once per tree under the tree's lock, into a temporary name renamed into place (seed()). labd's janitor
 deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
 under /tmp (tmpfs).
+With --target-dir (a remote host's one shared target) the job holds that target from before cargo
+to the end of its command, and the tree's mtimes are set against it first (present_tree, "the
+host's shared target" below): never another tree's units.
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
 Jobs that read source trees after building must wrap their entire command with --lease-tree
 for each commit. Shared lease locks outlive builds; the job inherits them so killing just the
@@ -380,6 +383,106 @@ def link_target(tree, target_dir):
     if not link.exists() and not link.is_symlink():
         link.symlink_to(shared)
     return f"linked {link} -> {shared}"
+
+
+# ------------------------------------------------------------------ the host's shared target
+# Remote cargo-test and tree jobs build every commit's tree into one shared --target-dir. Cargo
+# names a workspace crate's units by its path relative to the workspace root (-C metadata), so
+# every tree's cubarium-voxel is the same unit there, and cargo judges it fresh by mtimes alone:
+# no source file newer than the unit's last build. A tree unpacked from `git archive` carries its
+# commit's time on every file, older than any build another tree made since, so a newer commit
+# was handed the older tree's rlibs and test binaries (1207-230351-weather-timing-fauna-vox-99bb,
+# -234238-...-be79: "no field dry_season_jitter_days"; a test can as well pass against old code).
+#
+#   <target>/.labd-hold.lock     held exclusively from present_tree through the end of the job's
+#                                command (and inherited by it), so one tree at a time builds and
+#                                runs out of the target: nextest runs each test as a new process
+#                                of a binary another tree's build would replace
+#   <target>/.labd-holder.json   who holds it (for the waiting job's log)
+#   <target>/.labd-sources.json  the tree last presented to cargo here: {path: [sha1, mtime_ns]}
+#
+# present_tree gives each of the tree's files the mtime its content was first presented with
+# (unchanged since: every unit built since then was built from this content) and stamps every
+# other file now (newer than every unit built so far, so its crate and its dependants rebuild).
+# A warm job rebuilds just the crates whose files differ from the tree before it, as a checkout
+# in one worktree would. remote_prune deletes only unit dirs under the profile dirs, never these.
+
+HOLD_LOCK = ".labd-hold.lock"
+HOLDER = ".labd-holder.json"
+SOURCES = ".labd-sources.json"
+
+
+def file_sha1(path):
+    digest = hashlib.sha1()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def present_tree(target, tree):
+    """Set the mtimes of `tree`'s source files for cargo's freshness against the shared `target`,
+    and record the tree there (SOURCES). The caller holds the target (hold_target). Returns
+    (kept, stamped): files given their recorded mtime, files stamped now."""
+    target, tree = Path(target), Path(tree)
+    try:
+        recorded = json.loads((target / SOURCES).read_text())
+        last = recorded["files"] if recorded.get("version") == 1 else {}
+        if not isinstance(last, dict):
+            last = {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        last = {}   # never presented (or unreadable): every file is stamped now, a full workspace rebuild
+    now = time.time_ns()
+    files, kept, stamped = {}, 0, 0
+    for name in source_files(tree):
+        mine = tree / name
+        if mine.is_symlink() or not mine.is_file():
+            continue
+        digest = file_sha1(mine)
+        entry = last.get(name)
+        # A malformed entry (outside corruption) counts as no record for that file: stamped now.
+        if (isinstance(entry, list) and len(entry) == 2 and entry[0] == digest
+                and isinstance(entry[1], int) and not isinstance(entry[1], bool) and entry[1] > 0):
+            mtime, kept = entry[1], kept + 1
+        else:
+            mtime, stamped = now, stamped + 1
+        if mine.stat().st_mtime_ns != mtime:
+            os.utime(mine, ns=(mtime, mtime))
+        files[name] = [digest, mtime]
+    # Written after every mtime is set; a path this tree lacks leaves the record, so a tree that
+    # brings it back stamps it now. A crash before this line leaves the old record, still true.
+    temporary = target / f".{SOURCES}.{os.getpid()}"
+    temporary.write_text(json.dumps(dict(version=1, tree=str(tree), files=files)) + "\n")
+    os.replace(temporary, target / SOURCES)
+    return kept, stamped
+
+
+def hold_target(target, tree, log):
+    """Hold the shared target exclusively for `tree` (blocking while another job holds it) and present
+    the tree to it. Returns (the open lock file: closing every copy releases it, a note)."""
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    stream = open(target / HOLD_LOCK, "a")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            holder = json.loads((target / HOLDER).read_text())
+        except (OSError, ValueError):
+            holder = {}
+        log.write(f"waiting for the shared target {target}: held by {holder.get('tree', '?')} "
+                  f"(pid {holder.get('pid', '?')}); one tree builds and runs there at a time\n")
+        log.flush()
+        fcntl.flock(stream, fcntl.LOCK_EX)
+    try:
+        (target / HOLDER).write_text(json.dumps(dict(tree=str(tree), pid=os.getpid(), since=time.time())) + "\n")
+        started = time.monotonic()
+        kept, stamped = present_tree(target, tree)
+    except BaseException:
+        stream.close()
+        raise
+    return stream, (f"held; mtimes: {kept} files as last presented, {stamped} stamped now "
+                    f"in {time.monotonic() - started:.1f}s")
 
 
 def delete_tree_target(path):
@@ -795,8 +898,9 @@ def main():
         return run_in_slot(args, command, out, log)
     trees = pool
     tree = trees / args.commit[:16]
-    with tree_lock(trees, args.commit[:16]):
+    with tree_lock(trees, args.commit[:16]), ExitStack() as held:
         snapshot(args, tree)
+        hold = None
         if args.link_target and args.target_dir:
             seeded = link_target(tree, args.target_dir)
         elif args.target_dir:
@@ -808,10 +912,16 @@ def main():
             seeded = f"no seed: cargo builds in {args.target_dir}"
         else:
             seeded = seed(args, tree, log)
+        if args.target_dir:
+            # One tree at a time in the shared target, with its mtimes set against it ("the host's
+            # shared target" above); the command inherits the hold, as a slot's command its lease.
+            hold, note = hold_target(Path(args.target_dir).expanduser().resolve(), tree, log)
+            held.callback(hold.close)
+            seeded += f"; shared target {note}"
         log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
         log.flush()
         os.utime(tree)
-        return build_and_collect(args, command, tree, out, seeded)
+        return build_and_collect(args, command, tree, out, seeded, hold)
 
 
 if __name__ == "__main__":

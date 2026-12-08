@@ -69,7 +69,7 @@ def test_snapshot_lock_covers_build_and_artifact_collection(tmp_path, monkeypatc
     monkeypatch.setattr(snaprun, "on_tmpfs", lambda _: False)
     monkeypatch.setattr(snaprun, "snapshot", lambda args, tree: tree.mkdir())
     monkeypatch.setattr(snaprun, "seed", lambda *_: "seeded")
-    def build(args, command, tree, output, seeded):
+    def build(args, command, tree, output, seeded, lease=None):
         assert snaprun.tree_lock(trees, tree.name, fcntl.LOCK_EX | fcntl.LOCK_NB) is None
         daemon, removed = janitor(tmp_path)
         Daemon.prune_trees(daemon, paced=False)
