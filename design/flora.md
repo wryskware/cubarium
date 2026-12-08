@@ -149,8 +149,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 
 - The seed-marks ruling and the other faults of the first play with the new ground cover (moss changing level of
   detail at a hard border, grass and vines not drawn from some angles, plant changes with no easing):
-  `design/direction.md`, "The first play with the new ground cover: a list of renderer faults, and three rulings"
-  (to move to `design/renderer-look.md`).
+  `design/renderer-look.md`, "Faults Wrysk named on the first play with the new ground cover".
 - Exposed rock for the stonecushion (the crests-and-ledges trial, and the toned-down pale cap with some grain for
   bare rock, strata only if it stops being uniform stripes): `design/direction.md`, "Stonecushion is an alien
   succulent, redone denser", its sub-points of 2026-12-05 (to move to `design/world-and-terrain.md`).
@@ -158,8 +157,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   and algae as candidate cover: `design/direction.md`, "3x, first calls on the study", the points "Grass and moss as
   a carpet instead of stands" and "Simulated carpets stay" (to move to `design/sim-speed.md`).
 - The vine as a rock-seep drinker, later: `design/direction.md`, "Scale" (to move to `design/world-and-terrain.md`).
-- How strict pollination should be with few bellwings: `design/direction.md`, "Pest review, first answers", the
-  point "Pollination under few bellwings" (to move to `design/fauna.md`).
+- How strict pollination should be with few bellwings: `design/fauna.md`, "The bellwing".
 - Plants on fine models with levels of detail, the piecewise vaulttree canopy, and lanternberries as groves of
   bushes: `design/direction.md`, "More plants on fine models with levels of detail" (to move to
   `design/art-direction/standing-picks.md`).

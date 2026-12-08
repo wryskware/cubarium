@@ -243,5 +243,4 @@ wanted for the rimling).
   `design/direction.md`, "The bellwing is drawn too big; bring it down", "Bellwing model: lighter colours,
   iridescent wings" and "Bellwing: redo the palette, do not lighten it" (to move to
   `design/art-direction/standing-picks.md`).
-- How bellwings set fruit on the lanternberry: `design/direction.md`, "Fruit and pollination" (to move to
-  `design/flora.md`).
+- How bellwings set fruit on the lanternberry: `design/flora.md`, "Flowers, fruit and pollination".

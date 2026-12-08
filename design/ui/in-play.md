@@ -37,8 +37,8 @@ app's screens is D-0006, in `design/ui/design-language.md`.
   - The camera should not pass into solid ground; passing into water is fine.
   - Zoom and orbit should agree about how near the ground the camera can get, and what the camera is anchored to
     should be easy to read. How is open.
-  - The anchor: a leaning to try no marker, with the pointer becoming an orbit or zoom glyph at the anchor while
-    the gesture runs. Whether any marker stays is undecided until Wrysk has played it.
+  - The anchor: no marker. The pointer was to become an orbit or zoom glyph while a gesture runs; after playing
+    it, Wrysk ruled the cursor glyphs go (2026-12-05: "get rid of the cursor glyphs. they look stupid").
   - Orbit drag left and right was inverted and confusing; its direction is flipped (be8e87b1b).
 
 ## Pointers to direction that lives elsewhere

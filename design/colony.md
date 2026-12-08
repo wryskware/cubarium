@@ -66,6 +66,10 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
   Introduced invasive species are a potential later pressure on the ecosystem. When clocks are sized, keep in
   mind that crops and pasture must come through a dry season, and that wild herbivores and larvae act as early
   pests.
+  - *Idea (nothing about the crops is decided):* the crops might be invasive, non-native plants the pests love,
+    or GMO plants that are very efficient to grow but clearly hurt the environment unless planted with care
+    (greenhouses, hydroponics). Naive farming making plants more attractive to pests is a trade-off Wrysk likes;
+    the rimling side of it is in `design/fauna.md`.
 - **Cooking.** Colonists probably should not eat raw meat. Meat is cooked at a grill the colonists build, its own
   station, separate from the workbench; cooking is a job from the grill as hunting is from the hunter's rack. A
   stove can replace the grill later in the tech line. Cooking takes water at the grill.

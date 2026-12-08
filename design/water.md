@@ -53,6 +53,7 @@ in `crates/cubarium-voxel-sim/src/lib.rs`. The dated
 Wrysk's direction, moved from `design/direction.md`; a leaning, like the rest of
 this page.
 
+- **Drained soil should still hold water.**
 - **Closed cycle.** Evaporation and transpiration feed a lumped atmosphere,
   showers draw from it, and visible clouds sit on top. A drought lock is a
   feature: in the game, tech restores the reserves; for the ambient piece, a
