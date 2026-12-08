@@ -294,6 +294,9 @@ This lane waits while the Godot app is running, or until free VRAM minus the dec
 leaves at least 3 GiB. While running, a task-local watchdog samples every 2 s and kills the
 job's systemd unit below 1.5 GiB free (or if monitoring fails); it continues across labd restarts.
 The daemon also checks running 5080 tasks and recovers the watchdog's saved failure reason. vLLM, ComfyUI and other GPU processes are never stopped by labd.
+A task a VRAM watchdog stops is put back in the queue by labd and may run on any open card, up to
+`[lab] watchdog_requeues` times (default 2); a timing job's task is not. After that it fails, and
+`lab revive JOB` runs it again by hand.
 A kernel GPU fault (Xid) is logged and holds nothing (Wrysk, 2026-12-06); `lab gpu status` shows the
 fault watch and `lab status` every lane.
 

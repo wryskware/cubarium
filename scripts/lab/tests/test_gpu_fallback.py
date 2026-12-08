@@ -210,7 +210,7 @@ class FallbackTests(guard.GuardCase):
         self.free["5080"] = 1.4   # under the 1.5 GiB floor
         self.d.gpu.tick()
         self.assertEqual(self.kills(), [("kill", [self.row("render", "t")["unit"]], 10.0)])
-        self.assertEqual(self.state("render", "t"), "failed")
+        self.assertEqual(self.state("render", "t"), "pending")   # LAB-REQUEUE: requeued by itself
         self.assertIn("5080 VRAM watchdog", self.row("render", "t")["reason"])
 
     def test_the_5080_lane_stays_one_task_at_a_time(self):

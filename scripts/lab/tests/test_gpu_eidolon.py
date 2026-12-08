@@ -136,7 +136,8 @@ class EidolonGpuTests(guard.GuardCase):
         self.free = 1
         self.now[0] += 2
         self.d.gpu.tick()
-        self.assertEqual(self.state("remote", "t"), "failed")
+        # LAB-REQUEUE (2026-12-07): a watchdog stop outside a timing job requeues the task by itself.
+        self.assertEqual(self.state("remote", "t"), "pending")
         self.assertIn("3070 VRAM watchdog", self.row("remote", "t")["reason"])
         self.assertEqual(self.state("cpu", "t"), "running")
         self.assertFalse(self.freezer.calls)
@@ -162,7 +163,7 @@ class EidolonGpuTests(guard.GuardCase):
             for unit, _ in entries}
         self.d.gpu = GpuGuard(self.d, kernel=self.kernel)
         self.d.poll_tasks(force=True)
-        self.assertEqual(self.state("remote", "t"), "failed")
+        self.assertEqual(self.state("remote", "t"), "pending")   # LAB-REQUEUE: requeued by itself
         self.assertIn("low free VRAM", self.row("remote", "t")["reason"])
 
     def test_status_names_remote_lane_and_budget(self):

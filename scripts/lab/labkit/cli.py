@@ -494,6 +494,11 @@ def task_rows(store, job, now):
             except ValueError:
                 deps = []
             reason = f"after {', '.join(deps)} (dependency)" if deps else "no reason recorded"
+        # A task labd requeued by itself after a VRAM watchdog stop says so while it waits (its row's
+        # `live` keeps the requeue's reason until the next launch; Daemon.watchdog_requeue).
+        requeued = live.get("requeued")
+        if row["state"] == "pending" and requeued and not (reason or "").startswith("requeued:"):
+            reason = f"{reason}; requeued: {requeued}" if reason else f"requeued: {requeued}"
         since = live.get("waiting_since")
         since = since if isinstance(since, (int, float)) and not isinstance(since, bool) else None
         confined = live.get("confined") or next((part for part in note.split("; ")
