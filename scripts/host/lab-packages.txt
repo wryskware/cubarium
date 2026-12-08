@@ -1,0 +1,7 @@
+# System packages every lab machine (vesper, wardian, eidolon) needs for jobs. One Arch package name per line.
+# scripts/host/provision-hosts.sh installs whatever is missing. Add a line here instead of asking for a manual
+# install on each machine. Godot is left out: its version is pinned per machine (see WORKING_REFERENCE.md).
+ffmpeg
+imagemagick
+python-numpy
+python-pillow
