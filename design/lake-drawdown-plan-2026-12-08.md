@@ -102,17 +102,23 @@ When the Core restarts, the water rises back through the lake's floor.
 
 ## Stages, and what Wrysk would see
 
-1. The outline picture: the lake at 0.3, 0.6 and 1.0 m lower (made). Choose the depth from it.
+All of it is in the first demo, rootstock included (Wrysk 2026-12-08: "we arent in a rush for the demo. looking
+good is important for the marketing goal").
+
+1. The outline picture: the lake at 0.3, 0.6 and 1.0 m lower (made; Wrysk chose 0.6 m).
 2. One dry season and return on a copy of World 6 kept, water only: the fall stops, the bank widens, the
    lake comes back. Tick times and the water totals come with it.
-3. Two cycles with plants and animals on the game's settings: what the shore looks like when it returns.
-4. Colonists on the moving bank: drinking, hauling, the high-water line when building.
-5. Later, each its own piece: standing water going bad; wells and the porous ground layer.
+3. The reed's rootstock, then two cycles with plants and animals on the game's settings: what the shore
+   looks like when it returns, and the counts of reeds, film, snails and umbrellafronds.
+4. Colonists on the moving bank: drinking, hauling, the high-water line when building. The thirst balance
+   repeats its dry-season comparison here.
+5. Later, each its own piece: wells and the porous ground layer; the Core's own decline.
+
+Stages 2 and 3 touch different code (water; flora) and can be built side by side.
 
 ## Choices still open (Wrysk's)
 
-- Whether the falling lake is in the first demo or after it.
-- Standing water going bad as a second gate.
+- Standing water going bad as a second gate (asked).
 
 ## Where Astra's plan differs
 
@@ -123,5 +129,9 @@ Its report: `/home/wrysk/.cache/codex-lane/cx-mxf9d6qlxcpw/last.md` (local, may 
 - **Reeds.** Astra starts with seed and runners alone and adds dormancy only if two cycles show the need.
   The picture shows no reed keeps its water past 0.4 m, so this plan gives the reed its rootstock from the
   start, which Wrysk chose.
+- **Demo.** Astra includes the retreat in the first demo once colonists can reach the moving bank, with wells
+  and bad water after. Wrysk put all of the falling lake in the demo, rootstock included.
+- **Depth.** Astra suggested half a metre first and a metre only for a failing Core. Wrysk chose 0.6 m first,
+  toward a metre later.
 - Taken from Astra: pausing the tarn's feed, sizing the floor link from the wet area at low water, and
   testing a save made in mid-drought through reload and recovery.
