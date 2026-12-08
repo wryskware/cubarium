@@ -46,6 +46,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-fauna/src/path_s0_tests.rs", 3),
     ("crates/cubarium-voxel-fauna/src/path_s3_tests.rs", 1),
     ("crates/cubarium-voxel-fauna/src/perception.rs", 2),
+    // RS-RIMLING: input validation only: a laying site and a founding cell (`Site`, u32) checked
+    // against the height and depth before they index.
+    ("crates/cubarium-voxel-fauna/src/pods.rs", 2),
     ("crates/cubarium-voxel-fauna/src/route_l0.rs", 3),
     ("crates/cubarium-voxel-fauna/src/scent.rs", 1),
     ("crates/cubarium-voxel-fauna/src/senses.rs", 4),
