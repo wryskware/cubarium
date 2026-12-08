@@ -233,7 +233,7 @@ a one-layer sleeve): layers, no holes on a fatter body, exactness on the made-on
 8. **BUILDS-HEIGHT**: the height factor, more builds, a build changing with diet.
 9. **THIRTY**: level 0 only when needed, shared looks; measured with 30 colonists.
 
-## 8. Open choices for Wrysk
+## 8. Choices for Wrysk (all answered 2026-12-08)
 
 1. **Dressed colonists drawn as one combined model?** A: yes, rebuilt when the look changes (recommended).
    B: each piece its own model: simpler swaps, but flicker at far levels and cracks at joints (section 3).
@@ -253,10 +253,13 @@ a one-layer sleeve): layers, no holes on a fatter body, exactness on the made-on
    **Wrysk 2026-12-08: A, heights within 8 % either way.**
 5. **Hair under a hat.** A: cut automatically, an authored variant only where that looks wrong
    (recommended). B: every hair style gets an authored under-hat variant.
+   **Wrysk 2026-12-08: A.**
 6. **Do garments stack?** A: each is measured from the skin and the outer one wins (slimmer; recommended).
    B: a coat sits on top of the shirt's thickness. Package 3's sheet shows both.
+   **Wrysk 2026-12-08: A.**
 7. **Far levels.** A pack or a staff makes a colonist wider than the sim's 0.25 m body (the size rule is
    `design/art-direction/standing-picks.md`, "Fine models"). A: draw what they wear and hold at every level (recommended). B: drop gear.
+   **Wrysk 2026-12-08: A.**
 8. **Who gives a colonist their build and look?** A: the colony's state, set at arrival with variety
    (recommended, from package 7; package 2 uses a stand-in by id, display only). B: the player picks.
    **Wrysk 2026-12-08: A.** Later maybe: a customisation panel, both before arrival and for colonists
