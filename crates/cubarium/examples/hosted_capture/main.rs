@@ -208,6 +208,10 @@ struct Args {
     clouds_film: Vec<String>,
     #[arg(long)]
     scenes: bool,
+    /// PLANT-CAP: print each stand of this species (its site, and the columns within 6 holding
+    /// standing water), then exit; no GPU. For framing a camera on a stand by the water.
+    #[arg(long)]
+    stand_sites: Option<String>,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
     /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
     /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
@@ -951,6 +955,24 @@ fn main() -> Result<()> {
     }
     let save = args.save.as_ref().context("--save DIR is required")?;
     let (mut world, flora, fauna) = load(save)?;
+    if let Some(name) = &args.stand_sites {
+        let view = world.view();
+        let (w, d) = (i64::from(view.config.width), i64::from(view.config.depth));
+        for s in flora.view().stands.iter().filter(|s| s.species.name() == name) {
+            let site = s.site;
+            let mut wet = 0;
+            for dz in -6..=6i64 {
+                for dx in -6..=6i64 {
+                    let (x, z) = ((i64::from(site.x) + dx).rem_euclid(w), (i64::from(site.z) + dz).rem_euclid(d) as u32);
+                    if view.surface_y(x, z).is_some_and(|y| view.water_depth_m(x, y, z) > 0.05) {
+                        wet += 1;
+                    }
+                }
+            }
+            println!("{} {} {} {} wet {wet}", name, site.x, site.y, site.z);
+        }
+        return Ok(());
+    }
     let all = shots(&args, &world, &flora)?;
     if args.scenes {
         let (night_wall, night_tick) = light_at(&world, true);
@@ -1129,6 +1151,11 @@ fn main() -> Result<()> {
             live.host.with_frozen_free_frame(|_, _, core, _| {
                 let (count, dropped, entries) = core.fine_stats().map_or((0, 0, 0), |stats| (stats.instances, stats.dropped, stats.entries));
                 eprintln!("hosted_capture: {name} drew {count} fine instances ({dropped} left out, {entries} entries)");
+                // PLANT-CAP: the cap's candidates and the grown plants' share of them.
+                if let Some(s) = core.fine_stats() {
+                    eprintln!("hosted_capture: {name} fine candidates {} entries {} (plant candidates {} entries {}; plants seen {} drawn fine {} left to their coarse cells {}); plant pass culls {}",
+                        s.candidates, s.entries, s.plant_candidates, s.plant_entries, s.plants_seen, s.plants_drawn, s.plants_cut, core.culls_life(&cam.view(size)));
+                }
                 Ok(())
             })?;
         }
