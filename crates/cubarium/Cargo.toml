@@ -103,6 +103,8 @@ cubarium-voxel-sim = { workspace = true, features = ["profile"] }
 anyhow = { workspace = true }
 clap = { workspace = true }
 rustc-hash = { workspace = true }
+# FINE-PLANTS-7: the fine plant model files (`assets/voxel-models/fine/*.fvp`) are zstd frames.
+zstd = { workspace = true }
 rayon = "1"
 minifb = { workspace = true }
 # Owned, safe surface handles and events for the GPU development window.

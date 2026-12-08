@@ -277,11 +277,13 @@ pub struct Source {
     /// FINE-PLANTS-2: the finest voxels along a world voxel's edge of the models read by
     /// [`Self::has`] (the largest of them; 0 before).
     per_world: std::sync::atomic::AtomicU16,
+    /// FINE-PLANTS-7: each species' model file, its index read once.
+    packs: Mutex<FxHashMap<Species, Arc<super::fine::FinePack>>>,
 }
 
 impl Source {
     pub fn new(dir: &Path, world_voxel_m: f64, emission: bool) -> Source {
-        Source { dir: dir.to_path_buf(), world_voxel_m, emission, tops: Mutex::new(FxHashMap::default()), coarse: None, per_world: Default::default() }
+        Source { dir: dir.to_path_buf(), world_voxel_m, emission, tops: Mutex::new(FxHashMap::default()), coarse: None, per_world: Default::default(), packs: Mutex::new(FxHashMap::default()) }
     }
 
     /// FINE-PLANTS-2: with the coarse plant models a plant beneath moves as its coarse cells do.
@@ -305,21 +307,47 @@ impl Source {
         }
     }
 
-    fn path(&self, species: Species, step: u16, variant: u8, state: u8) -> PathBuf {
-        self.dir.join(species.name()).join(format!("s{step:02}-v{variant}-k{state}.fvx"))
+    /// FINE-PLANTS-7: the species' model file (`<dir>/<species>.fvp`), its index read on first use.
+    fn pack(&self, species: Species) -> Result<Arc<super::fine::FinePack>> {
+        if let Some(p) = self.packs.lock().expect("packs").get(&species) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(super::fine::FinePack::open(&self.dir.join(format!("{}.fvp", species.name())))?);
+        self.packs.lock().expect("packs").insert(species, p.clone());
+        Ok(p)
+    }
+
+    fn fvx(&self, species: Species, step: u16, variant: u8, state: u8) -> Result<super::fine::Fvx> {
+        self.pack(species)?.read(&format!("s{step:02}-v{variant}-k{state}"))
+    }
+
+    /// FINE-PLANTS-7: every model the species' file holds, as (size step, variant, state), in order.
+    pub fn models(&self, species: Species) -> Result<Vec<(u16, u8, u8)>> {
+        let pack = self.pack(species)?;
+        let mut out = pack
+            .names()
+            .map(|name| {
+                let bad = || format!("model name {name}");
+                let p: Vec<&str> = name.split('-').collect();
+                ensure!(p.len() == 3, "{}", bad());
+                let num = |s: &str, pre: char| s.strip_prefix(pre).and_then(|v| v.parse::<u16>().ok()).with_context(bad);
+                Ok((num(p[0], 's')?, u8::try_from(num(p[1], 'v')?)?, u8::try_from(num(p[2], 'k')?)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        out.sort_unstable();
+        Ok(out)
     }
 
     /// Whether the species' models are here and of this world's voxel size (a model's steps
     /// are the plant library's of its size: another size's would be other plants); the first
     /// file read for it.
     pub fn has(&self, species: Species) -> Result<()> {
-        let path = self.path(species, 0, 0, 0);
-        let f = super::fine::read_fvx(&path)?;
+        let f = self.fvx(species, 0, 0, 0)?;
         let world = f64::from(f.voxel_m) * f64::from(f.per_world());
         ensure!(
             (world - self.world_voxel_m).abs() < 1e-6 * self.world_voxel_m.max(1e-9),
-            "{} is baked for {:.0} mm voxels, the world's are {:.0} mm",
-            path.display(),
+            "the {} models are baked for {:.0} mm voxels, the world's are {:.0} mm",
+            species.name(),
             world * 1e3,
             self.world_voxel_m * 1e3
         );
@@ -334,7 +362,7 @@ impl Source {
     }
 
     fn read(&self, species: Species, step: u16, variant: u8, state: u8) -> Result<(Vec<ModelCell>, u16, f32)> {
-        let f = super::fine::read_fvx(&self.path(species, step, variant, state))?;
+        let f = self.fvx(species, step, variant, state)?;
         let mats = super::fine::remap(f.materials())?;
         let cells = f
             .cells

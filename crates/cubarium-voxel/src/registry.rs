@@ -1757,7 +1757,8 @@ pub struct FineConfig {
     /// FINE-PLANTS: the plants drawn on the fine pass, by species name, at every size step,
     /// variant and foliage state (`scripts/blender/bake_fine_models.py --plants`).
     pub plants: Vec<String>,
-    /// FINE-PLANTS: the directory of their models (`<species>/s<step>-v<variant>-k<state>.fvx`).
+    /// FINE-PLANTS: the directory of their models, one file a species (`<species>.fvp`, each
+    /// model `s<step>-v<variant>-k<state>` in it; `scripts/blender/fine_pack.py`).
     pub plants_dir: std::path::PathBuf,
     /// FINE-PLANTS: model slots the fine pass keeps for plants (each model a plant shows, or a
     /// change it plays, takes one while in use; past them a plant keeps its coarse model).
@@ -1814,7 +1815,7 @@ impl Default for FineConfig {
             fine_px: 2.0,
             models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
             plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
-            plants_dir: "art/gen/runs/fine-plants-2026-12-07/models".into(),
+            plants_dir: "assets/voxel-models/fine".into(),
             plant_slots: 768,
             plant_cache_mb: 768,
             plant_build_threads: 2,

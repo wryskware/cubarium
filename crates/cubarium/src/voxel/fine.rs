@@ -89,8 +89,13 @@ impl Fvx {
 /// `scripts/blender/bake_fine_models.py`'s file (and `art/buildings/finelib.py`'s).
 pub fn read_fvx(path: &Path) -> Result<Fvx> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
-    let mut r = Reader { b: &b, at: 0 };
-    ensure!(r.take(4)? == b"FVX1", "{}: not an FVX1 file", path.display());
+    parse_fvx(&b, false).with_context(|| path.display().to_string())
+}
+
+/// An FVX1 file's bytes; `columns`: its cells as [`FinePack`]'s delta columns.
+fn parse_fvx(b: &[u8], columns: bool) -> Result<Fvx> {
+    let mut r = Reader { b, at: 0 };
+    ensure!(r.take(4)? == b"FVX1", "not an FVX1 file");
     let _kind = r.u8()?;
     let voxel_m = r.f32()?;
     let per_world = r.u16()?;
@@ -102,13 +107,78 @@ pub fn read_fvx(path: &Path) -> Result<Fvx> {
         r.u8()?;
     }
     let n = r.u32()? as usize;
+    ensure!(b.len() - r.at == 9 * n, "{} bytes of cells for {n} cells", b.len() - r.at);
     let mut cells = Vec::with_capacity(n);
-    for _ in 0..n {
-        let p = [i32::from(r.i16()?), i32::from(r.i16()?), i32::from(r.i16()?)];
-        cells.push(FvxCell { p, material: r.u8()?, tag: r.u8()?, bone: r.u8()? });
+    if columns {
+        let at = r.at;
+        let col = |axis: usize, i: usize| i16::from_le_bytes([b[at + 2 * (axis * n + i)], b[at + 2 * (axis * n + i) + 1]]);
+        let byte = |k: usize, i: usize| b[at + 6 * n + k * n + i];
+        let mut p = [0i16; 3];
+        for i in 0..n {
+            for (axis, v) in p.iter_mut().enumerate() {
+                *v = v.wrapping_add(col(axis, i));
+            }
+            cells.push(FvxCell { p: p.map(i32::from), material: byte(0, i), tag: byte(1, i), bone: byte(2, i) });
+        }
+    } else {
+        for _ in 0..n {
+            let p = [i32::from(r.i16()?), i32::from(r.i16()?), i32::from(r.i16()?)];
+            cells.push(FvxCell { p, material: r.u8()?, tag: r.u8()?, bone: r.u8()? });
+        }
     }
-    ensure!(r.at == b.len(), "{}: trailing bytes", path.display());
     Ok(Fvx { voxel_m, per_world, materials, bones, cells })
+}
+
+/// FINE-PLANTS-7: **one species' fine models in one game file** (`scripts/blender/fine_pack.py`
+/// writes it from a bake): an index of the models by name (`s05-v0-k0`), then each model as its
+/// own zstd frame, so a model is read and unpacked alone.
+pub struct FinePack {
+    path: std::path::PathBuf,
+    /// Name to (offset, packed length, unpacked length).
+    index: HashMap<String, (u64, usize, usize)>,
+}
+
+impl FinePack {
+    /// Reads the file's index only.
+    pub fn open(path: &Path) -> Result<FinePack> {
+        use std::io::Read;
+        let ctx = || path.display().to_string();
+        let mut f = std::fs::File::open(path).with_context(ctx)?;
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head).with_context(ctx)?;
+        ensure!(&head[..4] == b"FVP1", "{}: not an FVP1 file", path.display());
+        let count = u32::from_le_bytes(head[4..].try_into()?) as usize;
+        // Each entry: a length byte, its name (at most 255 bytes) and three u32s.
+        let mut rest = Vec::new();
+        f.take((count * (1 + 255 + 12)) as u64).read_to_end(&mut rest).with_context(ctx)?;
+        let mut r = Reader { b: &rest, at: 0 };
+        let mut index = HashMap::with_capacity(count);
+        for _ in 0..count {
+            let name = r.name().with_context(ctx)?;
+            let (at, packed, raw) = (r.u32()?, r.u32()?, r.u32()?);
+            index.insert(name, (u64::from(at), packed as usize, raw as usize));
+        }
+        Ok(FinePack { path: path.to_path_buf(), index })
+    }
+
+    /// The models' names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.index.keys().map(String::as_str)
+    }
+
+    /// Model `name`, read and unpacked.
+    pub fn read(&self, name: &str) -> Result<Fvx> {
+        use std::io::{Read, Seek, SeekFrom};
+        let &(at, packed, raw) = self.index.get(name).with_context(|| format!("{}: no model {name}", self.path.display()))?;
+        let ctx = || format!("{} {name}", self.path.display());
+        let mut f = std::fs::File::open(&self.path).with_context(ctx)?;
+        f.seek(SeekFrom::Start(at)).with_context(ctx)?;
+        let mut frame = vec![0u8; packed];
+        f.read_exact(&mut frame).with_context(ctx)?;
+        let b = zstd::bulk::decompress(&frame, raw).with_context(ctx)?;
+        ensure!(b.len() == raw, "{}: {} bytes unpacked, the index says {raw}", ctx(), b.len());
+        parse_fvx(&b, true).with_context(ctx)
+    }
 }
 
 /// A MagicaVoxel file's one model: its voxels (x, y, z, palette index) and palette (sRGB).
@@ -1218,3 +1288,98 @@ mod tests {
 #[cfg(test)]
 #[path = "fine_perch_indep_tests.rs"]
 mod perch_indep_tests;
+
+/// FINE-PLANTS-7: the fine plant model files.
+#[cfg(test)]
+mod pack_tests {
+    use super::{FinePack, parse_fvx};
+
+    /// An FVX1 file of `cells` (x, y, z, material, tag, bone), and its column form.
+    fn fvx(cells: &[(i16, i16, i16, u8, u8, u8)]) -> (Vec<u8>, Vec<u8>) {
+        let mut head = b"FVX1".to_vec();
+        head.push(0);
+        head.extend(0.5f32.to_le_bytes());
+        head.extend(16u16.to_le_bytes());
+        head.push(2);
+        for name in ["plum", "violet"] {
+            head.push(name.len() as u8);
+            head.extend(name.as_bytes());
+        }
+        head.push(0);
+        head.extend((cells.len() as u32).to_le_bytes());
+        let mut rows = head.clone();
+        for &(x, y, z, m, t, b) in cells {
+            for v in [x, y, z] {
+                rows.extend(v.to_le_bytes());
+            }
+            rows.extend([m, t, b]);
+        }
+        let mut cols = head;
+        for axis in 0..3 {
+            let mut prev = 0i16;
+            for c in cells {
+                let v = [c.0, c.1, c.2][axis];
+                cols.extend(v.wrapping_sub(prev).to_le_bytes());
+                prev = v;
+            }
+        }
+        for k in 0..3 {
+            cols.extend(cells.iter().map(|c| [c.3, c.4, c.5][k]));
+        }
+        (rows, cols)
+    }
+
+    #[test]
+    fn a_packed_model_reads_as_its_fvx() {
+        let a = [(3, 0, 1, 0, 1, 0), (-4, 7, i16::MIN, 1, 2, 0), (i16::MAX, -1, 2, 1, 0, 0)];
+        let b = [(0, 0, 0, 1, 0, 0)];
+        let models = [("s00-v0-k0", fvx(&a)), ("s01-v2-k3", fvx(&b))];
+        let frames: Vec<Vec<u8>> = models.iter().map(|(_, (_, cols))| zstd::bulk::compress(cols, 3).unwrap()).collect();
+        let mut file = b"FVP1".to_vec();
+        file.extend((models.len() as u32).to_le_bytes());
+        let mut at = 8 + models.iter().map(|(n, _)| 1 + n.len() + 12).sum::<usize>();
+        for ((name, (_, cols)), frame) in models.iter().zip(&frames) {
+            file.push(name.len() as u8);
+            file.extend(name.as_bytes());
+            for v in [at, frame.len(), cols.len()] {
+                file.extend((v as u32).to_le_bytes());
+            }
+            at += frame.len();
+        }
+        frames.iter().for_each(|f| file.extend(f));
+        let dir = std::env::temp_dir().join(format!("fvp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plant.fvp");
+        std::fs::write(&path, &file).unwrap();
+        let pack = FinePack::open(&path).unwrap();
+        let mut names: Vec<&str> = pack.names().collect();
+        names.sort();
+        assert_eq!(names, ["s00-v0-k0", "s01-v2-k3"]);
+        for (name, (rows, _)) in &models {
+            let (want, got) = (parse_fvx(rows, false).unwrap(), pack.read(name).unwrap());
+            let cells = |f: &super::Fvx| f.cells.iter().map(|c| (c.p, c.material, c.tag, c.bone)).collect::<Vec<_>>();
+            assert_eq!(cells(&got), cells(&want), "{name}");
+            assert_eq!((got.voxel_m, got.per_world, got.materials()), (want.voxel_m, want.per_world, want.materials()));
+        }
+        assert_eq!(cells_at(&pack, "s00-v0-k0")[1], [-4, 7, i32::from(i16::MIN)]);
+        assert!(pack.read("s09-v0-k0").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn cells_at(pack: &FinePack, name: &str) -> Vec<[i32; 3]> {
+        pack.read(name).unwrap().cells.iter().map(|c| c.p).collect()
+    }
+
+    /// The tracked game files the default config points at hold every default plant.
+    #[test]
+    fn the_default_plants_are_game_files() {
+        let config = super::super::FineConfig::default();
+        assert!(config.plants_dir.starts_with("assets"), "{}", config.plants_dir.display());
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(&config.plants_dir);
+        for name in &config.plants {
+            let pack = FinePack::open(&dir.join(format!("{name}.fvp"))).unwrap();
+            let f = pack.read("s00-v0-k0").unwrap();
+            assert!(!f.cells.is_empty() && f.per_world() > 0, "{name}");
+        }
+    }
+}

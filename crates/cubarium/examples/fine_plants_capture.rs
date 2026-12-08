@@ -401,11 +401,11 @@ fn vram(sink: &VoxelGpuSink<Offscreen>) -> u64 {
     gpu.device.generate_allocator_report().map_or(0, |r| r.total_allocated_bytes)
 }
 
-/// Baked size steps of `species` (its `sNN.json` files).
+/// Baked size steps of `species` (its model file's).
 fn steps_of(dir: &Path, species: Species) -> Result<usize> {
-    let d = dir.join(species.name());
-    let n = std::fs::read_dir(&d).with_context(|| d.display().to_string())?.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".json")).count();
-    ensure!(n > 0, "no baked steps in {}", d.display());
+    let models = Source::new(dir, 0.0, false).models(species)?;
+    let n = models.iter().map(|m| usize::from(m.0) + 1).max().unwrap_or(0);
+    ensure!(n > 0, "no baked steps for {} in {}", species.name(), dir.display());
     Ok(n)
 }
 
@@ -634,18 +634,9 @@ fn models(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     let mut text = String::from("FINE-PLANTS: every baked model built as the app builds it (no fruit)\n");
     let mut total = (0usize, 0usize);
     for species in fine_plants::species_of(&cfg.render.fine) {
-        let dir = cfg.render.fine.plants_dir.join(species.name());
         let thins = lib.plant(species).is_some_and(|m| m.state_count() < 2);
         let straw = fc.species(species).cured_srgb;
-        let mut files: Vec<(u16, u8, u8)> = Vec::new();
-        for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
-            let name = e?.file_name().to_string_lossy().into_owned();
-            let Some(stem) = name.strip_suffix(".fvx") else { continue };
-            let p: Vec<&str> = stem.split('-').collect();
-            ensure!(p.len() == 3, "{name}");
-            files.push((p[0][1..].parse()?, p[1][1..].parse()?, p[2][1..].parse()?));
-        }
-        files.sort();
+        let files = source.models(species)?;
         let (mut bytes, mut ms, mut faces, mut biggest) = (0usize, 0f64, 0usize, 0usize);
         for &(step, variant, state) in &files {
             let at = Instant::now();
@@ -721,16 +712,11 @@ fn quads(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     let source = Source::new(&cfg.render.fine.plants_dir, cfg.sim.world.voxel_m, cfg.light.emission);
     let mut text = String::from("FINE-PLANTS-3: merged quads against today's faces, each species' largest model (most faces), per level (0 finest)\n");
     for species in [Species::Umbrellafrond, Species::Bloomcrown] {
-        let dir = cfg.render.fine.plants_dir.join(species.name());
         let thins = lib.plant(species).is_some_and(|m| m.state_count() < 2);
         let straw = fc.species(species).cured_srgb;
         let mut best: Option<(usize, String, fine_plants::Built)> = None;
-        for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
-            let name = e?.file_name().to_string_lossy().into_owned();
-            let Some(stem) = name.strip_suffix(".fvx") else { continue };
-            let p: Vec<&str> = stem.split('-').collect();
-            ensure!(p.len() == 3, "{name}");
-            let (step, variant, state) = (p[0][1..].parse()?, p[1][1..].parse()?, p[2][1..].parse()?);
+        for (step, variant, state) in source.models(species)? {
+            let stem = format!("s{step:02}-v{variant}-k{state}");
             let b = source.build(&Key::One(Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw, thins }))?;
             let n = b.model.levels.iter().map(|l| l.faces.len()).sum::<usize>();
             if best.as_ref().is_none_or(|x| n > x.0) {

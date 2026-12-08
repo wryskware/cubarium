@@ -12,6 +12,12 @@ cells `fallen_cells` adds, each filled with fine voxels. Writes `DIR/<name>/s<st
 (the plant layout below, `kind` 0) and `DIR/<name>/s<step>.json` (what was built). `--step N`
 bakes one step (so a batch runs a process a step).
 
+FINE-PLANTS-7: the game loads nothing from `art/`. The last step installs the bake as the game's
+files, `assets/voxel-models/fine/<name>.fvp` (`fine_pack.py`: one file a species, each model a
+zstd frame of its own): a whole `--plants` bake (no `--step`) does it itself; a batch of
+`--step` processes ends with `python3 scripts/blender/fine_pack.py DIR`. Commit the `.fvp` files
+with the change that needs them.
+
 The same Blender sources and the same voxel rule as `bake_voxel_models.py` (its builders,
 `voxelize` and `voxelize_animal`, imported, not copied), at a finer grid that divides the
 world's 125 mm voxel by a power of two, so each model's level chain (made by downsampling
@@ -320,6 +326,10 @@ def main():
             if ONLY and name not in ONLY:
                 continue
             bake_plant_fine(next(s for s in src["species"] if s["name"] == name))
+        if STEP is None:
+            import fine_pack  # noqa: E402  (beside this script)
+
+            fine_pack.install(OUT)
         return
     for name, fn in (("frondgrazer", bake_frondgrazer), ("bloomcrown", bake_bloomcrown)):
         if ONLY and name not in ONLY:
