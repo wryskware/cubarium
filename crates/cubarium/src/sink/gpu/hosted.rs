@@ -1527,6 +1527,9 @@ struct Shared {
     /// read it (`cfg` is the file's, overlaid as it was when this renderer started).
     /// `None` until the panel has set an option: `cfg` is in force.
     live: Mutex<Option<VoxelConfig>>,
+    /// The voxel size (m) of the world last opened: the horizon's metres become voxels of the
+    /// world on screen, not of the presentation config's own `[world]`.
+    shown_voxel_m: Mutex<Option<f64>>,
     /// DEV-ROWS: the most pictures a second (`f64` bits), [`HostedOptions::fps`] until
     /// [`Hosted::set_fps_cap`]; the presenter takes a change on its next pass.
     fps_cap: AtomicU64,
@@ -1707,6 +1710,16 @@ impl Shared {
         // DEV-ROWS: with the dev panel's options of this run.
         let mut cfg = self.live_cfg();
         cfg.sim.world = world.clone();
+        if let Ok(mut v) = self.shown_voxel_m.lock() {
+            *v = Some(world.voxel_m);
+        }
+        // A free camera already on (from an earlier world) takes the new world's voxels too.
+        let horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, world.voxel_m);
+        if let Ok(mut c) = self.controls.lock()
+            && let Some(fs) = c.free.as_mut()
+        {
+            fs.look.horizon = horizon;
+        }
         if cfg.px_per_voxel == PX_AUTO {
             cfg.px_per_voxel = cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, world, self.options.screen);
         }
@@ -2178,6 +2191,12 @@ impl Shared {
         }
     }
 
+    /// The voxel size (m) the horizon's metres are divided by: the opened world's, or the
+    /// config's own before any world is open.
+    fn voxel_m(&self, cfg: &VoxelConfig) -> f64 {
+        self.shown_voxel_m.lock().ok().and_then(|v| *v).unwrap_or(cfg.sim.world.voxel_m)
+    }
+
     /// Resolve the presentation config for the free camera.
     fn free_look(&self, controls: &Controls) -> CoreLook {
         let live = self.live_cfg();
@@ -2193,7 +2212,7 @@ impl Shared {
         look.shadow_ground_mask = cfg.light.shadow_ground_mask;
         look.image_aa = cubarium_gpu::wgpu_backend::render_core::image_aa::ImageAa::from_mode(cfg.light.image_aa);
         look.shadow_hold_tiles = cfg.light.shadow_hold_tiles;
-        look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, cfg.sim.world.voxel_m);
+        look.horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, self.voxel_m(cfg));
         look.clouds = crate::sink::gpu::voxel::clouds_of(&cfg.render);
         look.capture_clouds = cfg.render.clouds_weather.forced();
         look.shadow_swap_painted = cfg.light.shadow_swap_painted;
@@ -3015,6 +3034,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
+                // and the bytes the fine pass uploaded.
+                let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),
+                    "fine_upload_bytes":fine.map(|f| f.upload_bytes)});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), moved) {
+                    m.extend(v);
+                }
                 // POSE-PAR: the clock move before this submit, and its figure parts.
                 let f = st.sink.figure_laps;
                 let figs = serde_json::json!({"clocks_ms":f.clocks_ms,"figure_walk_ms":f.walk_ms,"figure_seen_ms":f.seen_ms,
@@ -3500,6 +3526,7 @@ impl Hosted {
             counts: Mutex::new(None),
             bell: Arc::default(),
             live: Mutex::new(None),
+            shown_voxel_m: Mutex::new(None),
             fps_cap: AtomicU64::new(fps.to_bits()),
             #[cfg(test)]
             wait_probe: Mutex::default(),
@@ -4165,12 +4192,13 @@ impl Hosted {
                 self.free_edit_look(|l| l.meadow = look.meadow);
             }
             Reach::Horizon | Reach::Haze => {
-                let horizon = crate::sink::gpu::voxel::horizon_of(&next.light, next.sim.world.voxel_m);
+                let voxel_m = self.shared.voxel_m(&next);
+                let horizon = crate::sink::gpu::voxel::horizon_of(&next.light, voxel_m);
                 self.free_edit_look(|l| l.horizon = horizon);
                 if let Ok(mut st) = self.shared.sink.lock()
                     && let Some(st) = st.as_mut()
                 {
-                    st.sink.set_torus_view(&next.light, next.sim.world.voxel_m)?;
+                    st.sink.set_torus_view(&next.light, voxel_m)?;
                 }
             }
             Reach::Restart => {}

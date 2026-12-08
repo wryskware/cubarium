@@ -96,7 +96,10 @@ fn a_vine_without_a_bunch_of_its_own_is_still_a_larvae_host() {
         })
         .expect("fixture: a column holding no bunch whose blooms are shared with B");
     let (world, flora, a, b) = wall(col);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    // The test gives the bellwing its larvae itself: no lineage lays them by default.
+    let mut config = FaunaConfig::default();
+    config.founders[Founder::Bellwing.index()].larva = Some(crate::larva::Larva::BELLWING);
+    let mut fauna = Fauna::new(config);
     let phys = *fauna.config.founder(Founder::Seedporter);
     assert!(crate::treecheck::seeks_larvae(&fauna, &phys), "fixture: the seedporter looks for larvae");
     let sc = fauna.config().founder(Founder::Bellwing).core;
