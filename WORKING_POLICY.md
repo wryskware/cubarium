@@ -156,6 +156,32 @@ command sets no `SLOT_GPU`. Never set `MESA_VK_DEVICE_SELECT` yourself.
 - **The integrator reads skeletons and diff stats, not source.** Reading a whole file into the top-level
   context is the most expensive single act.
 
+## Working ledgers
+
+Wrysk, 2026-12-08: ledgers "arent very durable since they dont end up in git and are not indexed by Lore".
+A ledger is one work area's live state: `design/ledgers/<topic>.md`, tracked in git and indexed by Lore
+(no `design_status`, so it reads as exploration and never binds). `.claude/ledgers` is a symlink to it.
+The SessionStart hook (`.claude/helpers/ledgers.sh`) prints every ledger touched in the last 3 days from the
+main checkout, worktree sessions included.
+
+- **What a ledger holds:** decided-but-unshipped items first, then open questions, the facts current work
+  depends on, branches and jobs in flight, and next steps. State now, not history: at most 60 lines and
+  6000 bytes, lines under 160 characters.
+- **Update it** whenever a decision, branch, job or open question changes, and before handing off.
+- **Commit after every update** (Wrysk, 2026-12-08), on its own, by explicit path:
+  `git commit -m "ledger(<topic>): <what changed>" -- design/ledgers/<topic>.md`. Never sweep other files in.
+- **Prune on every update.** Delete merged branches, answered questions, finished jobs and superseded facts;
+  git keeps them. Delete the ledger (and commit the deletion) when its work is done.
+- **Move durable material out to a document Lore can rank, and leave a one-line pointer behind:**
+  - Wrysk's stated direction goes to `design/direction.md`, in their words, the same day.
+  - A plan, a design, or a decided item longer than about 3 lines goes to a design doc
+    (`design/<topic>-plan-YYYY-MM-DD.md` or the topic's existing doc).
+  - A parked or pinned item ("not now", "don't start until I raise it") goes to its own design doc headed
+    `PARKED (Wrysk, date): <the condition>`, plus one line in `design/parked.md`. It leaves the ledger: an
+    untouched ledger drops out of the hook after 3 days, and a parked item must not drop out with it.
+  - Measurements and findings other work will cite go to a handoff in `design/handoffs/`.
+- **Memories hold rules, never task state.** Task state lives in a ledger or a design doc.
+
 ## Art direction
 
 `design/art-direction/Cubarium_Art_Direction_v0.1.md` is the art direction. Every brief touching the
