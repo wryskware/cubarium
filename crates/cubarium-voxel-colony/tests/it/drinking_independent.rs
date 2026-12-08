@@ -15,6 +15,7 @@ fn a_real_cistern_footprint_excludes_water_at_both_stages_of_construction() {
     let outside = [11, 3, 5];
     let inside_face = Site { x: 5, y: 2, z: 5 };
     let outside_face = Site { x: 11, y: 2, z: 5 };
+    let rim = Site { x: 4, y: 2, z: 5 };
     for complete in [false, true] {
         let mut w = World::empty(Config {
             width: 16, depth: 12, height: 12, voxel_m: V, topology: Topology::Ring, ..Config::default()
@@ -69,6 +70,9 @@ fn a_real_cistern_footprint_excludes_water_at_both_stages_of_construction() {
         f.warm_drinking_fields(&view, &[GRAZER], &open);
         let field = f.drinking_field(GRAZER).unwrap();
         assert_eq!(field.route(inside_face), Some(DrinkRoute::Drink { cell: inside }), "unprotected control");
+        if !complete {
+            assert_eq!(field.route(rim), Some(DrinkRoute::Drink { cell: inside }), "open rim control");
+        }
         assert_eq!(field.route(outside_face), Some(DrinkRoute::Drink { cell: outside }));
 
         f.ecs_mut().insert_resource(Geometry::new(w.config()));
@@ -82,7 +86,10 @@ fn a_real_cistern_footprint_excludes_water_at_both_stages_of_construction() {
         f.warm_drinking_fields(&view, &[GRAZER], &protected);
         let field = f.drinking_field(GRAZER).unwrap();
         assert!(field.graph().face(inside_face).is_some(), "interior remains a live walking face");
-        assert!(!matches!(field.route(inside_face), Some(DrinkRoute::Drink { .. })));
+        for &face in field.graph().faces.iter() {
+            assert_ne!(field.route(face), Some(DrinkRoute::Drink { cell: inside }),
+                "protected donor leaked to {face:?}, cistern complete={complete}");
+        }
         assert_eq!(field.route(outside_face), Some(DrinkRoute::Drink { cell: outside }));
         assert_eq!(drink_source(&view, inside_face, &adult, wade, MIN, &protected), None);
     }
