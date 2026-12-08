@@ -333,6 +333,20 @@ pub fn cistern_at(config: &FaunaConfig, origin: Cell, voxel_m: f64) -> [f64; 3] 
     [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
 }
 
+/// **Where building `b`'s builders are sent** (its Build orders' goal), metres: the face its
+/// record is anchored at (`Building::at`: a shelter's doorstep, a station's standing face, a
+/// footprint's corner), except a cistern's, which is the ground in front of its front wall
+/// ([`cistern_at`]). CISTERN-3: a cistern's anchor is its footprint's low corner, under its own
+/// corner wall; once that wall stood a course or two high, the nearest walking face to it was the
+/// wall's top, which no colonist walks to, so a Build order a builder let go part-way (asleep at
+/// nightfall, the travel watchdog's `NoProgress`) was `Unreachable` to everyone after.
+pub fn site_at(config: &FaunaConfig, b: &Building, voxel_m: f64) -> [f64; 3] {
+    match b.kind {
+        BuildingKind::Cistern => cistern_at(config, b.origin, voxel_m),
+        _ => b.at(voxel_m),
+    }
+}
+
 /// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × (depth −
 /// 1)` cells of `voxel_m` edge (CISTERN-2: its floor takes the first of its `depth` courses).
 pub fn cistern_capacity_m3(k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> f64 {

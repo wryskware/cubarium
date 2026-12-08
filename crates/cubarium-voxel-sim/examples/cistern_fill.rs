@@ -3,7 +3,7 @@
 //! gameplay.
 //!
 //! ```text
-//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [out=DIR]
+//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [out=DIR]
 //! ```
 //!
 //! No rain falls at all (a dry-season stretch, the open budget's prescribed rain at 0); the sun
@@ -52,12 +52,16 @@ fn main() -> anyhow::Result<()> {
     let mut minutes = 60.0f64;
     let mut evap = 3e-5f64;
     let mut depth: Option<u32> = None;
+    let mut inner_x: Option<u32> = None;
+    let mut inner_z: Option<u32> = None;
     let mut out_dir: Option<std::path::PathBuf> = None;
     for a in std::env::args().skip(1) {
         match a.split_once('=') {
             Some(("minutes", v)) => minutes = v.parse()?,
             Some(("evap", v)) => evap = v.parse()?,
             Some(("depth", v)) => depth = Some(v.parse()?),
+            Some(("inner_x", v)) => inner_x = Some(v.parse()?),
+            Some(("inner_z", v)) => inner_z = Some(v.parse()?),
             Some(("out", v)) => out_dir = Some(v.into()),
             _ => anyhow::bail!("unknown argument {a}"),
         }
@@ -93,6 +97,12 @@ fn main() -> anyhow::Result<()> {
     let mut config = FaunaConfig::default();
     if let Some(d) = depth {
         config.settlement.cistern.depth = d;
+    }
+    if let Some(n) = inner_x {
+        config.settlement.cistern.inner_x = n;
+    }
+    if let Some(n) = inner_z {
+        config.settlement.cistern.inner_z = n;
     }
     let k = config.settlement;
     let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(config), SimConfig { threads: 4, overlap: true, water_every: 1 }, None);

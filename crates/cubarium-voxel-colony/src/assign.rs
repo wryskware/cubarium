@@ -856,7 +856,9 @@ pub(crate) fn designation_goal(f: &Ctx<'_>, state: &ColonyState, kind: &Designat
             reach_m: reach,
         }),
         DesignationKind::Dig { cells } | DesignationKind::Dump { cells } => cells.first().map(|&c| cell_goal(c)),
-        DesignationKind::Build { blueprint } => state.buildings.get(*blueprint).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
+        // CISTERN-3: a builder is sent to where the building is worked from (`blueprints::site_at`):
+        // a cistern's anchor is its footprint's corner, which its own corner wall covers.
+        DesignationKind::Build { blueprint } => state.buildings.get(*blueprint).map(|b| Goal { key: GoalKey::Building(b.id), at: crate::blueprints::site_at(f.config, b, v), reach_m: reach }),
         DesignationKind::Hunt { animal } => f.view.body(*animal).map(|a| Goal { key: GoalKey::Animal(*animal), at: [a.pose.x, a.pose.y_m, a.pose.z], reach_m: reach }),
         DesignationKind::Haul { .. } => None,
     }
