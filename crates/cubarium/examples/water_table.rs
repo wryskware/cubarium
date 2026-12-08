@@ -28,6 +28,11 @@
 //! this build does not read); the run log says so.
 //!
 //! `world=FILE` in place of `load=` reads only the world layer (`World::load`) and writes `start.*`.
+//!
+//! `outlines=0.3,0.6,1.0` (LAKE-OUTLINES) writes `outlines.png` and `outlines.json` instead: where
+//! the lake's shore would stand if its surface fell by each drop, geometry only (see the mode's
+//! comment below). With `load=` it reads the save's world and plants (no animals, nothing stepped);
+//! if the plants cannot be read, or with `world=`, it goes on without the plant counts.
 
 use std::collections::BinaryHeap;
 use std::io::Write;
@@ -38,7 +43,7 @@ use cubarium_observatory::query;
 use cubarium_session::{SimParams, create, prepare_loaded};
 use cubarium_voxel::{DT, Material, TICK_HZ, Topology, World};
 use cubarium_voxel_fauna::{Fauna, Founder};
-use cubarium_voxel_flora::Flora;
+use cubarium_voxel_flora::{Flora, Species};
 use cubarium_voxel_sim::Sim;
 use cubarium_voxel_sim::found::LayerConfig;
 use serde_json::json;
@@ -549,6 +554,28 @@ fn snapshot_world(world: &World, gpu_ran: &str, out: &Path, tag: &str, title: &s
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(arg(&args, "out=").expect("out=DIR"));
+    if let Some(list) = arg(&args, "outlines=") {
+        let drops: Vec<f64> = list.split(',').map(|s| s.parse().unwrap_or_else(|_| panic!("bad drop {s}"))).collect();
+        assert!(!drops.is_empty() && drops.windows(2).all(|p| p[0] < p[1]), "outlines= wants rising drops");
+        std::fs::create_dir_all(&out).unwrap();
+        if let Some(f) = arg(&args, "world=") {
+            let world = World::load(&std::fs::read(f).expect("read world file")).expect("World::load");
+            println!("OUTLINES world layer only ({f}): no plant counts");
+            outlines(&world, None, &drops, &out, "world layer only");
+        } else {
+            let save = PathBuf::from(arg(&args, "load=").expect("load=SAVE_DIR or world=FILE"));
+            let (world, flora) = load_world_and_plants(&save);
+            let source = match &flora {
+                Ok(_) => "save world and plants".to_string(),
+                Err(e) => {
+                    println!("OUTLINES plants could not be read ({e}); going on with the world layer only");
+                    format!("save world only; plants unreadable: {e}")
+                }
+            };
+            outlines(&world, flora.as_ref().ok(), &drops, &out, &source);
+        }
+        return;
+    }
     // `world=FILE`: the world layer alone (`World::load` of a save's `world-TICK.voxel`), no
     // flora, fauna or stepping: the table and the bands at the save's tick only.
     if let Some(f) = arg(&args, "world=") {
@@ -703,4 +730,367 @@ fn main() {
     md.push_str(if deepest.is_some() { ".\n" } else { " (not written: the head never fell a centimetre below the start).\n" });
     std::fs::write(out.join("run-summary.md"), md).unwrap();
     println!("END tick={} head={end_head:.4} min={min_head:.4}", sim.world().tick());
+}
+
+// ---- outlines mode (LAKE-OUTLINES, 2026-12-08) ----
+//
+// `outlines=0.3,0.6,1.0` (with `load=SAVE fauna=empty`, or `world=FILE`): where the lake's shore
+// would stand if its surface fell by each drop. Geometry only, nothing is stepped. Today's water
+// columns (standing >= 5 cm) form connected bodies (4-neighbours, wrapping both ways); the largest
+// is the lake, and its surface is the mean of ground + standing over its columns. At a drop D a
+// column of today's lake is still under water when its bed is at least 5 cm below (surface - D);
+// among those the largest connected body is the lake at D and the rest are cut-off pools. Today's
+// other water (streams, perched ponds) is not lowered: it is drawn and counted as it is.
+
+/// Connected bodies of `mask` (4-neighbours, both axes wrapping). Returns a label per column
+/// (`u32::MAX` off the mask) and each body's size.
+fn bodies(mask: &[bool], w: usize, d: usize) -> (Vec<u32>, Vec<usize>) {
+    let mut lab = vec![u32::MAX; w * d];
+    let mut sizes = Vec::new();
+    let mut stack = Vec::new();
+    for s in 0..w * d {
+        if !mask[s] || lab[s] != u32::MAX {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut n = 0usize;
+        lab[s] = id;
+        stack.push(s);
+        while let Some(i) = stack.pop() {
+            n += 1;
+            let (x, z) = (i % w, i / w);
+            for j in [z * w + (x + w - 1) % w, z * w + (x + 1) % w, ((z + d - 1) % d) * w + x, ((z + 1) % d) * w + x] {
+                if mask[j] && lab[j] == u32::MAX {
+                    lab[j] = id;
+                    stack.push(j);
+                }
+            }
+        }
+        sizes.push(n);
+    }
+    (lab, sizes)
+}
+
+/// Octile distance (m) from every column to the nearest column of `src`, both axes wrapping.
+fn distance_from(src: &[bool], w: usize, d: usize, vm: f64) -> Vec<f64> {
+    #[derive(PartialEq)]
+    struct N(f64, usize);
+    impl Eq for N {}
+    impl PartialOrd for N {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for N {
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            o.0.total_cmp(&self.0)
+        }
+    }
+    let mut dist = vec![f64::INFINITY; w * d];
+    let mut heap = BinaryHeap::new();
+    for i in 0..w * d {
+        if src[i] {
+            dist[i] = 0.0;
+            heap.push(N(0.0, i));
+        }
+    }
+    while let Some(N(dd, i)) = heap.pop() {
+        if dd > dist[i] {
+            continue;
+        }
+        let (x, z) = ((i % w) as i64, (i / w) as i64);
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)] {
+            let j = (z + dz).rem_euclid(d as i64) as usize * w + (x + dx).rem_euclid(w as i64) as usize;
+            let step = if dx != 0 && dz != 0 { std::f64::consts::SQRT_2 } else { 1.0 } * vm;
+            if dd + step < dist[j] {
+                dist[j] = dd + step;
+                heap.push(N(dd + step, j));
+            }
+        }
+    }
+    dist
+}
+
+/// The save's world and, when they can be read, its plants (no animals, nothing installed).
+fn load_world_and_plants(dir: &Path) -> (World, Result<Flora, String>) {
+    let (tick, _) = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            Some((cubarium_session::store::parse_voxel_tick(p.file_name()?.to_str()?)?, p))
+        })
+        .max_by_key(|(t, _)| *t)
+        .expect("no world-N.voxel in the save");
+    let read = |p: &Path| -> Result<Vec<u8>, String> {
+        let b = std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?;
+        Ok(cubarium_voxel::savefile::decompress(&b).map_err(|e| format!("decompress {}: {e}", p.display()))?.into_owned())
+    };
+    let world = World::load(&read(&dir.join(format!("world-{tick}.voxel"))).expect("world")).expect("World::load");
+    let (flora_file, _) = cubarium_session::store::layer_files(dir, tick);
+    let flora = read(&flora_file).and_then(|b| cubarium_voxel_flora::snapshot::decode_in_world(&b, &world).map_err(|e| format!("{e:#}")));
+    (world, flora)
+}
+
+/// Of `sites` (columns), how many have a column of `water` on them or among their 8 neighbours.
+fn wet_beside(sites: &[usize], water: &[bool], w: usize, d: usize) -> usize {
+    sites
+        .iter()
+        .filter(|&&i| {
+            let (x, z) = ((i % w) as i64, (i / w) as i64);
+            (-1..=1).any(|dz| (-1..=1).any(|dx| water[(z + dz).rem_euclid(d as i64) as usize * w + (x + dx).rem_euclid(w as i64) as usize]))
+        })
+        .count()
+}
+
+fn outlines(world: &World, flora: Option<&Flora>, drops: &[f64], out: &Path, source: &str) {
+    let c = world.config();
+    let vm = c.voxel_m;
+    let cell_m2 = vm * vm;
+    let head = c.aquifer_head_m(world.view().aquifer_m3);
+    let cols = read_cols(world, head);
+    let (w, d) = (cols.w, cols.d);
+    let n = w * d;
+    let water: Vec<bool> = (0..n).map(|i| !cols.ground[i].is_nan() && cols.standing[i] >= STANDING_M).collect();
+    let (lab, sizes) = bodies(&water, w, d);
+    let lake_id = (0..sizes.len()).max_by_key(|&k| sizes[k]).expect("no standing water in the world") as u32;
+    let lake: Vec<bool> = lab.iter().map(|&l| l == lake_id).collect();
+    let other: Vec<bool> = (0..n).map(|i| water[i] && !lake[i]).collect();
+    let lake_n = sizes[lake_id as usize];
+    let surface = (0..n).filter(|&i| lake[i]).map(|i| (cols.ground[i] + cols.standing[i]) as f64).sum::<f64>() / lake_n as f64;
+    let all_n = water.iter().filter(|&&b| b).count();
+    let surface_all = (0..n).filter(|&i| water[i]).map(|i| (cols.ground[i] + cols.standing[i]) as f64).sum::<f64>() / all_n.max(1) as f64;
+    let today_vol: f64 = (0..n).filter(|&i| lake[i]).map(|i| cols.standing[i] as f64 * cell_m2).sum();
+    let today_deep = (0..n).filter(|&i| lake[i]).map(|i| cols.standing[i]).fold(0.0f32, f32::max) as f64;
+    // Today's shoreline: lake columns with a 4-neighbour outside the lake (islands' shores too).
+    let shore: Vec<usize> = (0..n)
+        .filter(|&i| {
+            let (x, z) = (i % w, i / w);
+            lake[i] && [z * w + (x + w - 1) % w, z * w + (x + 1) % w, ((z + d - 1) % d) * w + x, ((z + 1) % d) * w + x].iter().any(|&j| !lake[j])
+        })
+        .collect();
+    // Plants: siphonreed stands and glassfilm sites (film > 0), as columns.
+    let col_of = |x: u32, z: u32| z as usize * w + x as usize;
+    let plants = flora.map(|f| {
+        let v = f.view();
+        let reeds: Vec<usize> = v.stands.iter().filter(|s| s.species == Species::Siphonreed).map(|s| col_of(s.site.x, s.site.z)).collect();
+        let films: Vec<usize> = v.ground.iter().filter(|g| g.film > 0.0).map(|g| col_of(g.site.x, g.site.z)).collect();
+        (reeds, films)
+    });
+    let plant_json = |water_at: &[bool]| -> serde_json::Value {
+        match &plants {
+            Some((r, f)) => {
+                let (rw, fw) = (wet_beside(r, water_at, w, d), wet_beside(f, water_at, w, d));
+                json!({"siphonreed_stands": r.len(), "siphonreed_with_water": rw, "siphonreed_without_water": r.len() - rw,
+                       "glassfilm_sites": f.len(), "glassfilm_with_water": fw, "glassfilm_without_water": f.len() - fw})
+            }
+            None => serde_json::Value::Null,
+        }
+    };
+    let today_plants = plant_json(&water);
+    // Per drop: which columns are still wet, the lake and the pools.
+    let mut wet_at: Vec<Vec<bool>> = Vec::new(); // remaining water of today's lake at each drop
+    let mut lake_at: Vec<Vec<bool>> = Vec::new();
+    let mut levels = Vec::new();
+    for &dr in drops {
+        let level = surface - dr;
+        let wet: Vec<bool> = (0..n).map(|i| lake[i] && (cols.ground[i] as f64) <= level - STANDING_M as f64).collect();
+        let (bl, bs) = bodies(&wet, w, d);
+        let big = (0..bs.len()).max_by_key(|&k| bs[k]).map(|k| k as u32);
+        let lk: Vec<bool> = bl.iter().map(|&l| big.is_some_and(|b| l == b)).collect();
+        let wet_n = wet.iter().filter(|&&b| b).count();
+        let lake_cols = lk.iter().filter(|&&b| b).count();
+        let pools = bs.len().saturating_sub(1);
+        let pool_cols = wet_n - lake_cols;
+        let vol: f64 = (0..n).filter(|&i| wet[i]).map(|i| (level - cols.ground[i] as f64) * cell_m2).sum();
+        let lake_vol: f64 = (0..n).filter(|&i| lk[i]).map(|i| (level - cols.ground[i] as f64) * cell_m2).sum();
+        let deep = (0..n).filter(|&i| wet[i]).map(|i| level - cols.ground[i] as f64).fold(0.0, f64::max);
+        let dist = distance_from(&lk, w, d, vm);
+        let mut moves: Vec<f64> = shore.iter().map(|&i| dist[i]).collect();
+        moves.sort_by(f64::total_cmp);
+        let med = moves.get(moves.len() / 2).copied().unwrap_or(f64::NAN);
+        let max = moves.last().copied().unwrap_or(f64::NAN);
+        let remaining: Vec<bool> = (0..n).map(|i| wet[i] || other[i]).collect();
+        levels.push(json!({
+            "drop_m": dr, "level_m": level,
+            "water_area_m2": wet_n as f64 * cell_m2, "share_of_today_area": wet_n as f64 / lake_n as f64,
+            "lake_area_m2": lake_cols as f64 * cell_m2, "water_volume_m3": vol, "lake_volume_m3": lake_vol,
+            "deepest_m": deep, "cut_off_pools": pools, "cut_off_pool_area_m2": pool_cols as f64 * cell_m2,
+            "shore_moves_inward_m": {"median": med, "max": max},
+            "plants": plant_json(&remaining),
+        }));
+        wet_at.push(wet);
+        lake_at.push(lk);
+    }
+    let clock = query::clock(world);
+    let v = json!({
+        "source": source, "tick": world.tick(), "day": clock.day, "time_of_day": clock.time_of_day,
+        "voxel_m": vm, "size": [c.width, c.height, c.depth], "topology": format!("{:?}", c.topology),
+        "head_m": head,
+        "rule": "today's lake = largest 4-connected body (wrapping) of columns with standing >= 0.05 m; surface = mean ground+standing over it; at drop D a lake column stays wet when ground <= surface - D - 0.05; the largest wet body is the lake, the rest cut-off pools; other water today is not lowered; plants count as with water when their column or one of its 8 neighbours holds water",
+        "today": {
+            "lake_surface_m": surface, "mean_surface_all_water_columns_m": surface_all,
+            "lake_area_m2": lake_n as f64 * cell_m2, "lake_volume_m3": today_vol, "lake_deepest_m": today_deep,
+            "lake_columns_not_wet_even_at_drop_0": (0..n).filter(|&i| lake[i] && (cols.ground[i] as f64) > surface - STANDING_M as f64).count(),
+            "other_water_bodies": sizes.len() - 1, "other_water_area_m2": (all_n - lake_n) as f64 * cell_m2,
+            "shoreline_columns": shore.len(),
+            "plants": today_plants,
+        },
+        "plants_loaded": plants.is_some(),
+        "levels": levels,
+    });
+    std::fs::write(out.join("outlines.json"), serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    render_outlines(&cols, &lake, &other, &wet_at, &lake_at, drops, vm, &v, &out.join("outlines.png"));
+    println!("OUTLINES surface={surface:.3} (all water {surface_all:.3}) head={head:.3} lake={:.0} m2 -> {}", lake_n as f64 * cell_m2, out.display());
+}
+
+const EXPOSED: [[u8; 3]; 4] = [[240, 210, 70], [235, 130, 45], [200, 45, 60], [150, 30, 120]];
+
+#[allow(clippy::too_many_arguments)]
+fn render_outlines(cols: &Cols, lake: &[bool], other: &[bool], wet_at: &[Vec<bool>], lake_at: &[Vec<bool>], drops: &[f64], vm: f64, v: &serde_json::Value, path: &Path) {
+    const S: u32 = 2;
+    const M: u32 = 60;
+    let bg = [24, 18, 58];
+    let ink = [235, 232, 250];
+    let dim = [190, 185, 225];
+    let (w, d) = (cols.w as u32, cols.d as u32);
+    let (wu, du) = (cols.w, cols.d);
+    let top = 150;
+    let legend_w = 1240;
+    let mut im = Img::new(M + w * S + M + legend_w, top + d * S + 200, bg);
+    let last = drops.len() - 1;
+    let lake_c = [30, 90, 200];
+    let pool_c = [90, 235, 225];
+    let other_c = [70, 120, 135];
+    let shore_c = [255, 255, 255];
+    let t = &v["today"];
+    im.text(M, 30, "WHERE THE LAKE SHORE STANDS IF THE LAKE FALLS - WORLD 6 KEPT", 4, ink);
+    im.text(
+        M,
+        85,
+        &format!("TICK {} DAY {} {}  LAKE SURFACE {:.3} M  TABLE HEAD {:.3} M  GEOMETRY ONLY", v["tick"], v["day"], v["time_of_day"].as_str().unwrap_or(""), t["lake_surface_m"].as_f64().unwrap_or(0.0), v["head_m"].as_f64().unwrap_or(0.0)),
+        3,
+        dim,
+    );
+    for z in 0..d {
+        for x in 0..w {
+            let i = (z * w + x) as usize;
+            let g = cols.ground[i];
+            let mut c = if g.is_nan() {
+                [0, 0, 0]
+            } else if lake[i] {
+                if wet_at[last][i] {
+                    if lake_at[last][i] { lake_c } else { pool_c }
+                } else {
+                    // The first drop that leaves it dry.
+                    let k = (0..drops.len()).find(|&k| !wet_at[k][i]).unwrap_or(last);
+                    EXPOSED[k.min(EXPOSED.len() - 1)]
+                }
+            } else if other[i] {
+                other_c
+            } else {
+                // Muted ground: grey, a little lighter with height.
+                let h = ((g as f64 - 2.0) / 6.0).clamp(0.0, 1.0);
+                let l = (85.0 + 50.0 * h) as u8;
+                [l, l, l.saturating_add(6)]
+            };
+            if !g.is_nan() {
+                let xl = (z * w + (x + w - 1) % w) as usize;
+                let zu = (z.saturating_sub(1) * w + x) as usize;
+                let s = (1.0 + 2.0 * ((g - cols.ground[xl]) + (g - cols.ground[zu])) as f64).clamp(0.8, 1.15);
+                c = c.map(|v| (v as f64 * s).clamp(0.0, 255.0) as u8);
+            }
+            // Today's shoreline: land columns 4-beside today's lake.
+            let (xu, zz) = (x as usize, z as usize);
+            if !lake[i] && [zz * wu + (xu + wu - 1) % wu, zz * wu + (xu + 1) % wu, ((zz + du - 1) % du) * wu + xu, ((zz + 1) % du) * wu + xu].iter().any(|&j| lake[j]) {
+                c = shore_c;
+            }
+            im.rect(M + x * S, top + z * S, S, S, c);
+        }
+    }
+    let bar_m = 10.0;
+    let bar_px = (bar_m / vm) as u32 * S;
+    let by = top + d * S + 40;
+    im.rect(M, by, bar_px, 14, ink);
+    im.rect(M, by - 10, 4, 34, ink);
+    im.rect(M + bar_px - 4, by - 10, 4, 34, ink);
+    im.text(M + bar_px + 20, by - 6, &format!("{bar_m} M   (MAP {:.0} X {:.0} M)", w as f64 * vm, d as f64 * vm), 4, ink);
+    // Legend: the colours.
+    let lx = M + w * S + M;
+    let mut y = top;
+    im.text(lx, y, "IF THE LAKE SURFACE FALLS BY", 3, ink);
+    y += 44;
+    let fmt = |x: f64| format!("{x}");
+    let mut keys: Vec<([u8; 3], String)> = vec![(lake_c, format!("LAKE LEFT AT {} M", fmt(drops[last]))), (pool_c, format!("CUT-OFF POOLS AT {} M", fmt(drops[last])))];
+    for (k, &dr) in drops.iter().enumerate() {
+        let from = if k == 0 { "TODAY".to_string() } else { format!("{} M", fmt(drops[k - 1])) };
+        keys.push((EXPOSED[k.min(EXPOSED.len() - 1)], format!("BED EXPOSED: {from} TO {} M", fmt(dr))));
+    }
+    keys.push((shore_c, "TODAYS SHORELINE".into()));
+    keys.push((other_c, "OTHER WATER TODAY (NOT LOWERED)".into()));
+    for (c, s) in keys {
+        im.rect(lx, y, 50, 34, c);
+        im.text(lx + 70, y + 6, &s, 3, ink);
+        y += 46;
+    }
+    // Legend: the numbers, one row per level.
+    y += 20;
+    let hdr = format!("{:>6} {:>7} {:>5} {:>7} {:>5} {:>13} {:>11}", "DROP", "WATER", "OF", "VOLUME", "DEEP", "CUT-OFF POOLS", "SHORE MOVES");
+    let hdr2 = format!("{:>6} {:>7} {:>5} {:>7} {:>5} {:>13} {:>11}", "M", "M2", "TODAY", "M3", "M", "N       M2", "MED/MAX M");
+    im.text(lx, y, &hdr, 3, dim);
+    im.text(lx, y + 28, &hdr2, 3, dim);
+    y += 66;
+    let row_today = format!(
+        "{:>6} {:>7.0} {:>5} {:>7.0} {:>5.2} {:>13} {:>11}",
+        "TODAY",
+        t["lake_area_m2"].as_f64().unwrap_or(0.0),
+        "100%",
+        t["lake_volume_m3"].as_f64().unwrap_or(0.0),
+        t["lake_deepest_m"].as_f64().unwrap_or(0.0),
+        "-",
+        "-"
+    );
+    im.text(lx, y, &row_today, 3, ink);
+    y += 34;
+    for l in v["levels"].as_array().unwrap() {
+        let f = |k: &str| l[k].as_f64().unwrap_or(f64::NAN);
+        let row = format!(
+            "{:>6} {:>7.0} {:>4.0}% {:>7.0} {:>5.2} {:>4} {:>8.0} {:>4.1}/{:<4.1}",
+            fmt(f("drop_m")),
+            f("water_area_m2"),
+            f("share_of_today_area") * 100.0,
+            f("water_volume_m3"),
+            f("deepest_m"),
+            l["cut_off_pools"],
+            f("cut_off_pool_area_m2"),
+            l["shore_moves_inward_m"]["median"].as_f64().unwrap_or(f64::NAN),
+            l["shore_moves_inward_m"]["max"].as_f64().unwrap_or(f64::NAN),
+        );
+        im.text(lx, y, &row, 3, ink);
+        y += 34;
+    }
+    im.text(lx, y + 4, "WATER AND VOLUME INCLUDE THE CUT-OFF POOLS. SHORE MOVES: FROM", 2, dim);
+    im.text(lx, y + 26, "TODAYS SHORELINE TO THE NEAREST WATER STILL IN THE LAKE.", 2, dim);
+    y += 70;
+    // Legend: the plants.
+    if v["plants_loaded"].as_bool() == Some(true) {
+        im.text(lx, y, "LEFT WITHOUT STANDING WATER ON OR BESIDE THEM", 3, ink);
+        y += 40;
+        let tp = &t["plants"];
+        im.text(lx, y, &format!("{:>6} {:>22} {:>22}", "DROP M", "SIPHONREED STANDS", "GLASSFILM SITES"), 2, dim);
+        y += 26;
+        let cell = |p: &serde_json::Value, k: &str, n: &str| format!("{} OF {}", p[k], p[n]);
+        im.text(lx, y, &format!("{:>6} {:>22} {:>22}", "TODAY", cell(tp, "siphonreed_without_water", "siphonreed_stands"), cell(tp, "glassfilm_without_water", "glassfilm_sites")), 2, ink);
+        y += 26;
+        for l in v["levels"].as_array().unwrap() {
+            let p = &l["plants"];
+            im.text(lx, y, &format!("{:>6} {:>22} {:>22}", fmt(l["drop_m"].as_f64().unwrap_or(0.0)), cell(p, "siphonreed_without_water", "siphonreed_stands"), cell(p, "glassfilm_without_water", "glassfilm_sites")), 2, ink);
+            y += 26;
+        }
+    } else {
+        im.text(lx, y, "PLANTS NOT LOADED: NO PLANT COUNTS", 3, ink);
+        y += 26;
+    }
+    im.text(lx, y + 24, "GROUND: TOP OF TOP SOIL/ROCK CELL. WATER: STANDING >= 5 CM.", 2, dim);
+    im.text(lx, y + 48, "STILL WET AT DROP D: BED >= 5 CM BELOW (SURFACE - D).", 2, dim);
+    im.save(path);
 }
