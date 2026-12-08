@@ -1562,6 +1562,12 @@ impl FinePass {
         bytemuck::cast_slice(&self.entry_buf)
     }
 
+    /// MOVE-TESTS: the device's entries buffer (a test reads back what the device holds).
+    #[cfg(test)]
+    pub(super) fn entries_on_device(&self) -> &wgpu::Buffer {
+        &self.entries
+    }
+
     /// FINE-MOVE: the presenter's helpers a frame's cover walk runs on (`None`: the calling
     /// thread alone). The frame is the same either way.
     pub(super) fn set_helpers(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
@@ -2736,6 +2742,11 @@ impl FinePass {
 #[cfg(test)]
 #[path = "fine_order_indep.rs"]
 mod order_indep;
+
+/// MOVE-TESTS: the kept rows and the partial upload against their laws (no device).
+#[cfg(test)]
+#[path = "fine_move_indep.rs"]
+mod move_indep;
 
 #[cfg(test)]
 mod tests {
