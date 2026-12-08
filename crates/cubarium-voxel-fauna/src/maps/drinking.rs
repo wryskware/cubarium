@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel::water_journal::{BRICK, TileChanges};
+use cubarium_voxel::water_journal::BRICK;
 use cubarium_voxel_flora::Site;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -232,6 +232,7 @@ struct Dirty {
 struct Entry {
     field: DrinkField,
     pending: Option<Pending>,
+    catching_up: bool,
 }
 
 impl Entry {
@@ -242,10 +243,19 @@ impl Entry {
                 distances: Vec::new(), sources: FxHashMap::default(), bricks: FxHashMap::default(),
             },
             pending: Some(Pending::Build(VecDeque::new())),
+            catching_up: false,
         }
     }
 
-    fn refresh(&mut self, changes: TileChanges) {
+    fn refresh(&mut self, view: &VoxelView<'_>, water: Option<Key>, work: &mut DrinkWork) {
+        let changes = self.field.water.and_then(|key| view.free_water_changes_since(key));
+        let Some(changes) = changes.filter(|changes| !changes.is_dense()) else {
+            *self = Self::build(self.field.graph.clone(), self.field.terrain, water, self.field.reach);
+            work.builds += 1;
+            return;
+        };
+        // Keep the key at the start of the pass so later edits remain due, even if
+        // some faces have already read them by the time the pass completes.
         self.field.water = Some(changes.key());
         if !changes.is_empty() {
             self.pending = Some(Pending::Dirty(Box::new(Dirty {
@@ -255,9 +265,8 @@ impl Entry {
         }
     }
 
-    fn advance(&mut self, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, budget: usize, work: &mut DrinkWork) {
+    fn advance(&mut self, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, stop: usize, work: &mut DrinkWork) {
         let Some(mut pending) = self.pending.take() else { return };
-        let stop = work.work_items + budget;
         let field = &mut self.field;
         if let Pending::Build(queue) = &mut pending {
             let done = cubarium_voxel::voxel_spot!("maps.drinking.build", {
@@ -381,20 +390,21 @@ impl DrinkingFields {
         if changed {
             *entry = Some(Entry::build(graph, terrain, water, reach));
             work.builds += 1;
-        } else if let Some(e) = entry.as_mut().filter(|e| e.pending.is_none() && (e.field.water != water || water.is_none())) {
-            // Keep the key at the start of a pass. Any water changed during the pass is
-            // visited on the next one, even when it changed after a face was read.
-            let changes = e.field.water.and_then(|key| view.free_water_changes_since(key));
-            match changes {
-                Some(changes) if !changes.is_dense() => e.refresh(changes),
-                _ => {
-                    *entry = Some(Entry::build(graph, terrain, water, reach));
-                    work.builds += 1;
-                }
-            }
         }
-        if let Some(e) = entry {
-            e.advance(view, &self.protected, budget, work);
+
+        let e = entry.as_mut().expect("initialized above");
+        if e.pending.is_none() && (e.field.water != water || water.is_none()) {
+            e.refresh(view, water, work);
+            e.catching_up = false;
+        }
+        let stop = work.work_items + budget;
+        e.advance(view, &self.protected, stop, work);
+        // A completed pass is still private here. Repair any edits since its start
+        // once before publishing, so continuous edits cannot keep the field hidden.
+        if e.pending.is_none() && !e.catching_up && e.field.water != water {
+            e.refresh(view, water, work);
+            e.catching_up = true;
+            e.advance(view, &self.protected, stop, work);
         }
     }
 }
