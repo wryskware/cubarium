@@ -660,6 +660,34 @@ fn light_at_mode(world: &World, night: bool, midnight: bool) -> (Option<f64>, Op
     }
 }
 
+/// **QUAD-MERGE-2: the still once every fine plant the view asks for has arrived**: the settled
+/// frame `f` taken again until no plant is on its way (a model building or waiting for a frame's
+/// put budget, a hand-over under way: the presenter draws until none is), at most a minute (said
+/// on stderr). What was on its way at the first settled frame and how long the rest took.
+fn plants_arrived(live: &mut Live, f: &mut cubarium::sink::gpu::voxel::hosted::HostedFrame, name: &str) -> Result<serde_json::Value> {
+    let t0 = Instant::now();
+    let first = live.host.fine_plant_stats();
+    let mut again = 0;
+    while live.host.fine_plant_stats().is_some_and(|s| s.arriving > 0) {
+        if t0.elapsed() > Duration::from_secs(60) {
+            eprintln!("hosted_capture: {name} fine plants still arriving after 60 s; the still has them as they are");
+            break;
+        }
+        live.settled(Duration::from_millis(300), Duration::from_millis(300), Duration::from_secs(8))?;
+        again += 1;
+    }
+    // The frame whose step found nothing on its way is drawn with them all in: the newest.
+    if again > 0 {
+        *f = live.settled(Duration::from_millis(300), Duration::from_millis(300), Duration::from_secs(8))?;
+    }
+    let last = live.host.fine_plant_stats();
+    let secs = t0.elapsed().as_secs_f64();
+    eprintln!("hosted_capture: {name} fine plants at the first settled frame {first:?}; all in {secs:.2} s later ({again} settles): {last:?}");
+    let brief = |s: Option<cubarium::voxel::fine_plants::Stats>| s.map(|s| json!({"drawn": s.drawn, "waiting": s.waiting, "pending": s.pending,
+        "arriving": s.arriving, "built": s.built, "kept_bytes": s.kept_bytes, "slot_bytes": s.slot_bytes}));
+    Ok(json!({"at_first_still": brief(first), "seconds_more": secs, "settles_more": again, "at_still": brief(last)}))
+}
+
 fn png(path: &Path, f: &cubarium::sink::gpu::voxel::hosted::HostedFrame) -> Result<()> {
     cubarium_gpu::target::write_png(path, f.width, f.height, &f.rgba)
 }
@@ -1144,6 +1172,7 @@ fn main() -> Result<()> {
         let cam = chosen[name].camera(size);
         live.aim(&cam)?;
         let mut f = live.settled(Duration::from_millis(800), Duration::from_millis(500), Duration::from_secs(8))?;
+        let plants = if args.fine { plants_arrived(&mut live, &mut f, name)? } else { json!(null) };
         let mut vine = json!(null);
         if args.vine_fine.is_some() {
             if detail {
@@ -1258,7 +1287,7 @@ fn main() -> Result<()> {
             eprintln!("hosted_capture: {name} measured {measured}");
             std::fs::write(out.join(format!("{name}-gpu.json")), serde_json::to_vec_pretty(&measured)?)?;
         }
-        shown.insert(name.clone(), json!({"vine":vine,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
+        shown.insert(name.clone(), json!({"vine":vine,"plants":plants,"asked": format!("{cam:?}"), "shown": format!("{:?}", live.host.free_shown_camera()), "tick": f.tick, "generation": f.generation}));
     }
     for arm in &args.sampling {
         let (mode, ratio, by_render) = match arm.as_str() {

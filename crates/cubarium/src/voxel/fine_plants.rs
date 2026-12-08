@@ -962,6 +962,11 @@ pub struct Stats {
     pub put_bytes: usize,
     pub first_built: usize,
     pub first_build_ms: f64,
+    /// QUAD-MERGE-2: stands on their way to being drawn as they ask: near ones whose model is
+    /// being built or waits for a frame's put budget, ones whose next state's model is on its
+    /// way, and ones handing over to or back from their coarse cells. While any is, the
+    /// presenter keeps drawing (a still camera on a paused world included), so they arrive.
+    pub arriving: usize,
 }
 
 type Builder = Arc<dyn Fn(&Key) -> Result<Built> + Send + Sync>;
@@ -1251,6 +1256,7 @@ impl FinePlants {
             self.build_first(&near_list);
         }
         let mut waiting = 0;
+        let mut arriving = 0;
         self.put_left = self.put_budget;
         self.put_count = 0;
         self.stats.put_bytes = 0;
@@ -1300,6 +1306,10 @@ impl FinePlants {
                         self.born_at.remove(&s.stand);
                     } else {
                         waiting += 1;
+                        // QUAD-MERGE-2: on its way unless its model cannot be built.
+                        if t.key().is_some_and(|k| self.built(&k) != Some(false)) {
+                            arriving += 1;
+                        }
                     }
                 }
                 Some(mut t) => {
@@ -1343,6 +1353,7 @@ impl FinePlants {
         self.let_go();
         self.trim();
         let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
+        arriving += self.stands.values().filter(|t| (t.hand.from != t.hand.to && now - t.hand.t0 < f64::from(hand_s)) || (t.pending.is_some() && t.stuck.is_none())).count();
         self.stats = Stats {
             drawn: self.stands.len(),
             changing: self.stands.values().filter(|t| t.n > 1).count(),
@@ -1356,6 +1367,7 @@ impl FinePlants {
             put_bytes: self.stats.put_bytes,
             first_built: self.first_built,
             first_build_ms: self.first_build_ms,
+            arriving,
         };
     }
 
@@ -1825,6 +1837,26 @@ mod tests {
         assert_eq!((p.stats.drawn, p.stats.waiting), (4, 1), "one new model a frame past the budget");
         p.step(&list, 1.1, &|_, _| true);
         assert_eq!((p.stats.drawn, p.stats.waiting), (5, 0));
+    }
+
+    /// QUAD-MERGE-2: a near stand is arriving while its model waits for a frame's put budget
+    /// and while it hands over from its coarse cells (`hand_s` 0.4), and not once it is drawn
+    /// fine whole; the first list is fine at once.
+    #[test]
+    fn a_stand_arrives_until_its_hand_over_ends() {
+        let mut p = plants(8);
+        p.set_budget(1, 0.0);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        assert_eq!(p.stats.arriving, 0, "the first list is fine at once");
+        let list = [slot(1, draw(0)), slot(2, draw(1)), slot(3, draw(2))];
+        p.step(&list, 1.0, &|_, _| true);
+        assert_eq!((p.stats.waiting, p.stats.arriving), (1, 2), "one handing over, one waiting for the budget");
+        p.step(&list, 1.1, &|_, _| true);
+        assert_eq!((p.stats.waiting, p.stats.arriving), (0, 2), "both handing over");
+        p.step(&list, 1.45, &|_, _| true);
+        assert_eq!(p.stats.arriving, 1, "the first hand-over over");
+        p.step(&list, 1.6, &|_, _| true);
+        assert_eq!(p.stats.arriving, 0);
     }
 
     /// FINE-PLANTS-2: a stand born after the first list whose model lands late grows in from

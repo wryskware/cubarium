@@ -1225,6 +1225,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_plants.as_ref().map(|p| p.stats)
     }
 
+    /// QUAD-MERGE-2: whether a fine plant is on its way to being drawn as it asks (a model
+    /// building or waiting for a frame's put budget, a hand-over under way): the presenter
+    /// keeps drawing until none is, so they arrive on a still camera over a paused world too.
+    pub fn fine_plants_arriving(&self) -> bool {
+        self.fine_plants.as_ref().is_some_and(|p| p.stats.arriving > 0)
+    }
+
     /// FINE-PLANTS, for captures: this world's volume composed on the GPU as the hosted app's
     /// is ([`Self::open_feed`]), so its plants are the fed instances the fine plants follow.
     pub fn open_gpu_world(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
@@ -1682,6 +1689,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
         let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
         let mut grown = Vec::new();
+        // QUAD-MERGE-2: plants not stepped this frame owe nothing (their last count is stale).
+        if !plants_on && let Some(fp) = self.fine_plants.as_mut() {
+            fp.stats.arriving = 0;
+        }
         if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
         {
