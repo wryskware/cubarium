@@ -191,6 +191,16 @@ const TOOLS := {
 	"build": "Build",
 	"beacon": "Beacon",
 }
+## GOAL-LINE: the goal line's chrome label and the five staged goals, by the sim's names
+## (Wrysk 2026-12-08, wording S: short, no full stops).
+const GOALS := {
+	"title": "Goal",
+	"store_and_cistern": "Build a store and a cistern",
+	"grill": "Build a grill",
+	"spears": "Make spears",
+	"stocked": "Fill the store and cistern",
+	"dry_season": "Survive the dry season",
+}
 ## The colonist rail and table: its title, column heads, and the hint for its shortcut to
 ## the Colonists page.
 const TABLE := {
