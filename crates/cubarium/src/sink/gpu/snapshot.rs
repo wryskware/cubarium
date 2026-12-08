@@ -67,6 +67,11 @@ use super::feed::{FieldDelta, FieldFeed, Lane, MaterialFeed};
 /// ([`PackSnapshot::flora_changes`]).
 #[path = "flora_changes.rs"]
 pub mod flora_changes;
+
+/// RS-DRAW: the rimling's pods through every fill.
+#[cfg(test)]
+#[path = "snapshot_pods_tests.rs"]
+mod pods_tests;
 use flora_changes::{FloraChanges, FloraTrack};
 
 use cubarium_gpu::voxel::BRICK;
