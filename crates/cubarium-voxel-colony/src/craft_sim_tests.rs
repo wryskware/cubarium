@@ -128,6 +128,34 @@ fn the_landing_brings_film_and_scrap_metal_with_the_food() {
 }
 
 #[test]
+fn a_colony_saved_before_the_ship_goods_gets_them_once_on_load() {
+    let w = world(0.125);
+    let mut f = fauna(&w, FaunaConfig::default());
+    let first = crate::place_store(&mut f, [1.0, 0.25, 1.0], 0.125, 1e4).unwrap();
+    let second = crate::place_store(&mut f, [2.0, 0.25, 2.0], 0.125, 1e4).unwrap();
+    // As a save from before reads: a colony with stores and no record of the goods.
+    assert!(!state(&f).ship_goods_landed);
+    crate::land_missing_ship_goods(&mut f);
+    crate::land_missing_ship_goods(&mut f);
+    let s = state(&f);
+    let qty = |store: u64, key| s.stores.get(store).unwrap().lot(key).map(|h| h.stock.qty());
+    assert_eq!(qty(first, LotKey::Goods(Goods::Film)), Some(2.0), "once, into the first store");
+    assert_eq!(qty(first, LotKey::Goods(Goods::ScrapMetal)), Some(6.0));
+    assert_eq!(qty(second, LotKey::Goods(Goods::Film)), None);
+    assert!(s.ship_goods_landed);
+    // A landed colony (the landing brought them) gets no more on load.
+    let mut f = fauna(&w, FaunaConfig::default());
+    let store = crate::place_store(&mut f, [1.0, 0.25, 1.0], 0.125, 1e4).unwrap();
+    crate::provision(&mut f, store, 3, 600.0).unwrap();
+    crate::land_missing_ship_goods(&mut f);
+    assert_eq!(state(&f).stores.get(store).unwrap().lot(LotKey::Goods(Goods::Film)).map(|h| h.stock.qty()), Some(2.0));
+    // No colony yet: nothing is installed or granted.
+    let mut f = Fauna::new(FaunaConfig::default());
+    crate::land_missing_ship_goods(&mut f);
+    assert!(f.ecs().get_resource::<ColonyState>().is_none());
+}
+
+#[test]
 fn orders_replace_each_other_and_cancel_keeps_the_inputs() {
     let w = world(0.125);
     let mut f = fauna(&w, FaunaConfig::default());

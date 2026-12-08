@@ -93,6 +93,10 @@ pub struct ColonySave {
     pub piles: Vec<crate::pile::Pile>,
     #[serde(default, skip_serializing_if = "zero_tick")]
     pub pile_next_try: u64,
+    /// CRAFT-SIM: whether the colony has had the ship's goods (a save from before: false, and
+    /// `land_missing_ship_goods` gives them once on load).
+    #[serde(default)]
+    pub ship_goods_landed: bool,
 }
 
 fn zero_tick(tick: &u64) -> bool { *tick == 0 }
@@ -162,6 +166,7 @@ impl ColonySave {
             plan: state.plan.pieces.clone(),
             piles: state.piles.list.clone(),
             pile_next_try: state.piles.next_try,
+            ship_goods_landed: state.ship_goods_landed,
             bodies,
         }
     }
@@ -515,6 +520,7 @@ impl ColonySave {
             piles: crate::pile::Piles { list: self.piles, next_try: self.pile_next_try },
             // CRAFT-SIM: a diagnostic, not saved; the next assignment pass refreshes it.
             craft_dry: Default::default(),
+            ship_goods_landed: self.ship_goods_landed,
         };
         (state, self.bodies)
     }

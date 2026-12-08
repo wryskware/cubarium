@@ -340,6 +340,11 @@ pub struct ColonyState {
     /// starts it empty).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub craft_dry: std::collections::BTreeSet<u64>,
+    /// CRAFT-SIM: whether this colony has had the ship's goods (film, scrap metal). A colony saved
+    /// before they existed reads false and gets them once when loaded ([`land_missing_ship_goods`]),
+    /// so its next cistern or grill does not wait for a landing that will not come.
+    #[serde(default)]
+    pub ship_goods_landed: bool,
 }
 
 impl ColonyState {
@@ -868,6 +873,34 @@ pub(crate) fn cisterns_in(state: &ColonyState, k: &cubarium_voxel_fauna::Settlem
         .collect()
 }
 
+/// **CRAFT-SIM: the ship's goods into store `store`**: the landing's film sheets and scrap metal
+/// pieces, whole, at most the store's free cells room; the colony is marked as having had them.
+fn land_ship_goods(state: &mut ColonyState, store: u64, landing: &cubarium_voxel_fauna::LandingKnobs) {
+    let goods = [(stock::Goods::Film, landing.film_sheets), (stock::Goods::ScrapMetal, landing.scrap_metal_pieces)];
+    for (g, n) in goods {
+        let room = assign::store_room(state, store, None, stock::Measure::Cells).max(0.0).floor();
+        let n = f64::from(n).min(room) as u32;
+        if n > 0 {
+            let id = state.ids.take();
+            put_lot(state, store, Held { id, stock: Stock::goods(g, n) });
+        }
+    }
+    state.ship_goods_landed = true;
+}
+
+/// **CRAFT-SIM: a colony saved before the ship's goods gets them once** (Sim::new, on load): into
+/// its first store (the landing's), as its landing would have brought them. Nothing for a world
+/// with no colony or no store yet (its landing brings them), or a colony that has had them.
+pub fn land_missing_ship_goods(fauna: &mut Fauna) {
+    let landing = fauna.config().settlement.landing;
+    let Some(mut state) = fauna.ecs_mut().get_resource_mut::<ColonyState>() else { return };
+    if state.ship_goods_landed {
+        return;
+    }
+    let Some(store) = state.stores.0.first().map(|s| s.id) else { return };
+    land_ship_goods(&mut state, store, &landing);
+}
+
 /// **LANDING-PROVISIONS: a landing's meals into store `store`** for a party of `party`
 /// colonists: `landing.provisions_days` world days of `day_s` seconds of
 /// [`provisions_per_colonist`], as meat (the colony's staple, FOOD-STAPLE) with the mineral and
@@ -886,16 +919,8 @@ pub fn provision(fauna: &mut Fauna, store: u64, party: u32, day_s: f64) -> Resul
     if state.stores.get(store).is_none() {
         return Err(format!("no store {store}"));
     }
-    // CRAFT-SIM: the ship's goods land with the food, whole, at most the store's free cells room.
-    let goods = [(stock::Goods::Film, landing.film_sheets), (stock::Goods::ScrapMetal, landing.scrap_metal_pieces)];
-    for (g, n) in goods {
-        let room = assign::store_room(&state, store, None, stock::Measure::Cells).max(0.0).floor();
-        let n = f64::from(n).min(room) as u32;
-        if n > 0 {
-            let id = state.ids.take();
-            put_lot(&mut state, store, Held { id, stock: Stock::goods(g, n) });
-        }
-    }
+    // CRAFT-SIM: the ship's goods land with the food.
+    land_ship_goods(&mut state, store, &landing);
     let organic = want.min(assign::store_room(&state, store, None, stock::Measure::Organic).max(0.0));
     if !(organic > 0.0) {
         return Ok(cubarium_voxel_flora::Taken::default());
