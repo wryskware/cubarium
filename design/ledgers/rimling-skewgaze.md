@@ -30,7 +30,9 @@ Plan: /build/scratch/RIMLING-PLAN/plan.md (SEAMS, RIMLING, SKEWGAZE, ARRIVAL, DR
 - Skewgaze absent on the terrarium (and 512 if so): raise the food it can take, or accept it as a big-map bird.
 
 ## Follow-ups (no decision needed)
-- Webmodel solver yardstick defaults to every founded lineage (problem.rs:354).
-- Skewgaze indep fixture bird() installs no controller: stepped-world indep tests step resting birds.
+- Webmodel solver: a yardstick with no species list reads every founded lineage (problem.rs:354), rimling and
+  skewgaze included; a static one then errors loudly ("no typical day") if they have none. Fix when the solver next
+  runs: filter like Params::searched, or give them typical days.
+- (Checked 12-08: the skewgaze indep tests that need flight install a controller; the rest test decisions directly.)
 - Lanternjaw young are never prey.
 - labd: a resumed render shard aborts (labd-resume-nextest.toml inherits unknown profile render); noted in labd-fixes.md.
