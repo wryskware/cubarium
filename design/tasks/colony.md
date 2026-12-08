@@ -2,6 +2,13 @@
 The colony, its colonists, buildings and the demo scenario. Format and rules: design/tasks/README.md.
 
 ## Decided, not shipped
+- The first dry season is a gate the player must prepare for: everything comes to the water. With animal thirst
+  the lake edge fills with prey and the Veilhound pack, and fruit stops as the rain thins, so the cistern (safe
+  water in camp), the food store and the spear each answer part. Wrysk 2026-12-08 ("A is good"). Status: thirst
+  shipped unbalanced; fruit stopping not built; no run yet shows a pack at the lake. Background: an unprepared
+  colony is unhurt today, /build/scratch/DRY-CHECK/findings.md.
+- Leanings from the same answer, not decided: stagnant water once the Core's stream stops (bad water, sickness);
+  the lake falling far more in the dry season, with shore plants and the algal film able to live through it.
 - A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
   orders since 79b472d7a; the app has no control for them): one crafting panel for every crafting building,
   each with its own recipes. Wrysk 2026-12-08. Status: HTML mock-up in progress (design/ui/round7-crafting/).
