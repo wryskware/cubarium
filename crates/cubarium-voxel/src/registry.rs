@@ -1666,6 +1666,105 @@ pub fn night_light() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
+/// REAL-LIGHT's `[light]` numbers (Wrysk, 2026-12-07, "do A": sunlight becomes real light,
+/// behind `[light] model = "real"`). Interim: Wrysk picks the colours and strengths from
+/// pictures. The renderer's `cubarium_gpu::weather::RealLight` holds the same defaults (the
+/// desktop config's tests check them). `model` and the colours (`real_sun_colour`,
+/// `winter_sun_colour`, `winter_sky_colour`: sRGB byte triples) are not numbers and are not
+/// here.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RealLightConfig {
+    pub real_sun: f32,
+    pub real_sky: f32,
+    pub real_air: [f32; 3],
+    pub real_balance: f32,
+    pub real_sky_scatter: f32,
+    pub winter_tint: f32,
+    pub winter_span_deg: f32,
+    pub winter_sky_gain: f32,
+    pub exposure_key: f32,
+    pub exposure_adapt: f32,
+    pub exposure_min: f32,
+    pub exposure_max: f32,
+    pub exposure_adapt_s: f32,
+    pub tone_start: f32,
+    pub tone_desaturate: f32,
+}
+
+impl Default for RealLightConfig {
+    fn default() -> Self {
+        Self {
+            real_sun: 1.0,
+            real_sky: 0.6,
+            real_air: [0.2, 0.45, 0.8],
+            real_balance: 1.0,
+            real_sky_scatter: 0.03,
+            winter_tint: 0.4,
+            winter_span_deg: 20.0,
+            winter_sky_gain: 1.0,
+            exposure_key: 1.6,
+            exposure_adapt: 0.75,
+            exposure_min: 0.25,
+            exposure_max: 4.0,
+            exposure_adapt_s: 2.0,
+            tone_start: 0.76,
+            tone_desaturate: 0.15,
+        }
+    }
+}
+
+impl RealLightConfig {
+    /// Every knob in its registry range.
+    pub fn check(&self) -> Result<(), String> {
+        real_light().check(self)?;
+        if self.exposure_max < self.exposure_min {
+            return Err(format!(
+                "light.exposure_max ({}) is under light.exposure_min ({})",
+                self.exposure_max, self.exposure_min
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// REAL-LIGHT's numbers in `[light]`.
+pub fn real_light() -> &'static Registry {
+    static TABLE: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Registry::new("light", vec![
+        Row::new("light.real_sun", "light units", Range::nonneg(),
+            "real light: the sun's light overhead before the air, at the season's unit brightness (the moon's is night_direct of it)"),
+        Row::new("light.real_sky", "x sky colour", Range::nonneg(),
+            "real light: the sky's soft light, the sky's own colour (as drawn) times this"),
+        Row::new("light.real_air.*", "optical depth an air mass", Range::nonneg(),
+            "real light: how much of the sun's red, green, blue one air mass takes out (more blue: a low sun is redder and dimmer)"),
+        Row::new("light.real_balance", "air masses", Range::nonneg(),
+            "real light: air masses the camera's white balance takes out of the sun's colour (1: a sun overhead shows its own colour, only a lower sun reddens)"),
+        Row::new("light.real_sky_scatter", "fraction", Range::nonneg(),
+            "real light: share of the light the air takes from the sun's beam that lights the shade as sky light (the sky's share rises as the sun sinks)"),
+        Row::new("light.winter_tint", "fraction", Range::fraction(),
+            "real light, the winter lever: at the tilt season's midwinter, how far the sun's colour moves to deep red and the sky's light to violet and up (0: physics only)"),
+        Row::new("light.winter_span_deg", "deg under the mean noon", Range::positive(),
+            "real light, the winter lever: how far under the mean noon height (70 deg) the noon sun stands at full midwinter (the year's noon swing)"),
+        Row::new("light.winter_sky_gain", "x", Range::nonneg(),
+            "real light, the winter lever: how much brighter the sky's light is at full lever and full midwinter (1: twice)"),
+        Row::new("light.exposure_key", "linear", Range::positive(),
+            "real light: how bright open flat ground is drawn (white, linear) once the exposure has adapted to it"),
+        Row::new("light.exposure_adapt", "fraction", Range::fraction(),
+            "real light: how far the exposure adapts to the light (1 every hour and season at the key, 0 a fixed exposure)"),
+        Row::new("light.exposure_min", "x", Range::positive(),
+            "real light: the lowest exposure (how far a bright noon is dimmed)"),
+        Row::new("light.exposure_max", "x", Range::positive(),
+            "real light: the highest exposure (how far a dark night is lifted)"),
+        Row::new("light.exposure_adapt_s", "seconds", Range::nonneg(),
+            "real light: seconds the exposure takes to move a factor e toward a new light (0: at once)"),
+        Row::new("light.tone_start", "linear", Range::closed(0.0, 0.99),
+            "real light: the tone curve keeps colours under this as they are and bends brighter ones toward white without clipping"),
+        Row::new("light.tone_desaturate", "fraction", Range::nonneg(),
+            "real light: how far a bent bright colour leans toward white"),
+    ], Vec::new(), Vec::new()))
+}
+
 /// The fine models' detail (FINE-SKIN-APP, Wrysk 2026-10-24): how big a fine voxel is on
 /// screen, measured in pixels of a 1080-row frame so animals look the same at any resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

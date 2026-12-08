@@ -63,6 +63,7 @@ mod year;
 mod clouds_cost;
 mod view_cost;
 mod cloud_sheet;
+mod light;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -119,6 +120,9 @@ struct Args {
     sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
     #[arg(long)]
     antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
+    /// PLANT-CAP: the Settings page's fine detail (`normal` or `fine`) over the config's.
+    #[arg(long, value_parser = ["normal", "fine"])]
+    fine_detail: Option<String>,
     #[arg(long, value_parser = ["100", "67", "50"])]
     render_scale: Option<String>,
     /// Wait for the visible vine bricks and record their actual submitted work.
@@ -208,6 +212,10 @@ struct Args {
     clouds_film: Vec<String>,
     #[arg(long)]
     scenes: bool,
+    /// PLANT-CAP: print each stand of this species (its site, and the columns within 6 holding
+    /// standing water), then exit; no GPU. For framing a camera on a stand by the water.
+    #[arg(long)]
+    stand_sites: Option<String>,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
     /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
     /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
@@ -271,6 +279,22 @@ struct Args {
     /// times (0: none).
     #[arg(long, default_value_t = 4.0)]
     dusk_wide: f32,
+    /// REAL-LIGHT: today's lean light and the real light side by side at midsummer and
+    /// midwinter noon, dusk and night ([`light::sheet`]; needs `--start`).
+    #[arg(long)]
+    light_sheet: bool,
+    /// REAL-LIGHT: each `--light-sheet` still again zoomed out this many times (0: none).
+    #[arg(long, default_value_t = 3.0)]
+    light_wide: f32,
+    /// REAL-LIGHT: the close-up's zoom, times the opening camera's (under 1: closer).
+    #[arg(long, default_value_t = 0.35)]
+    light_close: f32,
+    /// REAL-LIGHT: the dusk still's drawn sun height, degrees.
+    #[arg(long, default_value_t = 5.0)]
+    light_dusk_deg: f32,
+    /// REAL-LIGHT: lean, real and lean again timed at the first `--cost-sizes` ([`light::cost`]).
+    #[arg(long)]
+    light_cost: bool,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -962,6 +986,24 @@ fn main() -> Result<()> {
     }
     let save = args.save.as_ref().context("--save DIR is required")?;
     let (mut world, flora, fauna) = load(save)?;
+    if let Some(name) = &args.stand_sites {
+        let view = world.view();
+        let (w, d) = (i64::from(view.config.width), i64::from(view.config.depth));
+        for s in flora.view().stands.iter().filter(|s| s.species.name() == name) {
+            let site = s.site;
+            let mut wet = 0;
+            for dz in -6..=6i64 {
+                for dx in -6..=6i64 {
+                    let (x, z) = ((i64::from(site.x) + dx).rem_euclid(w), (i64::from(site.z) + dz).rem_euclid(d) as u32);
+                    if view.surface_y(x, z).is_some_and(|y| view.water_depth_m(x, y, z) > 0.05) {
+                        wet += 1;
+                    }
+                }
+            }
+            println!("{} {} {} {} wet {wet}", name, site.x, site.y, site.z);
+        }
+        return Ok(());
+    }
     let all = shots(&args, &world, &flora)?;
     if args.scenes {
         let (night_wall, night_tick) = light_at(&world, true);
@@ -1030,6 +1072,9 @@ fn main() -> Result<()> {
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
     if let Some(mode) = args.antialiasing { live.host.set_antialiasing(mode); }
+    if let Some(d) = &args.fine_detail {
+        live.host.set_fine_detail(if d == "fine" { cubarium::voxel::FineDetail::Fine } else { cubarium::voxel::FineDetail::Normal });
+    }
     if let Some(scale) = &args.render_scale {
         live.host.set_render_ratio(match scale.as_str() { "100" => 1., "50" => 2., _ => 1.5 });
     }
@@ -1140,6 +1185,11 @@ fn main() -> Result<()> {
             live.host.with_frozen_free_frame(|_, _, core, _| {
                 let (count, dropped, entries) = core.fine_stats().map_or((0, 0, 0), |stats| (stats.instances, stats.dropped, stats.entries));
                 eprintln!("hosted_capture: {name} drew {count} fine instances ({dropped} left out, {entries} entries)");
+                // PLANT-CAP: the cap's candidates and the grown plants' share of them.
+                if let Some(s) = core.fine_stats() {
+                    eprintln!("hosted_capture: {name} fine candidates {} entries {} (plant candidates {} entries {}; plants seen {} drawn fine {} left to their coarse cells {}); plant pass culls {}",
+                        s.candidates, s.entries, s.plant_candidates, s.plant_entries, s.plants_seen, s.plants_drawn, s.plants_cut, core.culls_life(&cam.view(size)));
+                }
                 Ok(())
             })?;
         }
@@ -1149,16 +1199,35 @@ fn main() -> Result<()> {
             let measured = live.host.with_frozen_free_frame(|gpu, r, core, look| {
                 let view = cam.view(size);
                 let mut ms = Vec::new();
+                // PLANT-CAP-2: each pass's median too, so a frame's cost can be placed.
+                let mut passes: Vec<Vec<f64>> = vec![Vec::new(); 13];
                 for i in 0..n {
                     core.set_fine_clock(10.0 + f64::from(i) / 60.0);
                     if let Some(t) = core.render(gpu, r, &view, look, size)?.1 {
                         ms.push(t.frame());
+                        for (k, v) in [t.primary, t.raster, t.shade, t.extra, t.plants, t.plant_vis, t.plant_shade, t.figures, t.water, t.atmos,
+                            t.sun_map_ms.iter().sum(), t.sun_map_ms[2], t.particles].into_iter().enumerate() {
+                            passes[k].push(v);
+                        }
                     }
                 }
                 ms.sort_by(f64::total_cmp);
+                let names = ["primary", "raster", "shade", "extra", "plants", "plant_vis", "plant_shade", "figures", "water", "atmos", "sun_map", "sun_map_figures", "particles"];
+                let pass_ms: serde_json::Map<String, serde_json::Value> = names.iter().zip(passes.iter_mut()).map(|(name, v)| {
+                    v.sort_by(f64::total_cmp);
+                    ((*name).to_string(), json!(v.get(v.len() / 2)))
+                }).collect();
                 let stats = core.fine_stats();
+                // PLANT-CAP-2: the plant layer's draws, heaviest first (model, level, faces an entry, entries).
+                let mut pd = core.fine_plant_draws();
+                pd.sort_by_key(|&(_, _, f, c)| std::cmp::Reverse(u64::from(f) * u64::from(c)));
+                let mut per_entry: Vec<u32> = pd.iter().flat_map(|&(_, _, f, c)| std::iter::repeat_n(f, c as usize)).collect();
+                per_entry.sort_unstable();
+                let q = |x: f64| per_entry.get(((per_entry.len() as f64 - 1.0) * x).round().max(0.0) as usize).copied().unwrap_or(0);
                 Ok(json!({"frames": ms.len(), "gpu_ms_median": ms.get(ms.len() / 2), "gpu_ms_min": ms.first(),
-                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name,
+                    "gpu_ms_max": ms.last(), "fine_stats": format!("{stats:?}"), "adapter": gpu.name, "pass_ms": pass_ms,
+                    "plant_faces_per_entry_q": [q(0.0), q(0.5), q(0.9), q(0.99), q(1.0)],
+                    "plant_draws_heaviest": pd.iter().take(16).map(|&(m, l, f, c)| json!([m, l, f, c])).collect::<Vec<_>>(),
                     "size": [size.0, size.1], "primary": format!("{:?}", look.primary), "temporal": look.temporal.is_some()}))
             })?;
             eprintln!("hosted_capture: {name} measured {measured}");
@@ -1226,6 +1295,12 @@ fn main() -> Result<()> {
     }
     if args.dusk {
         year::dusk(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.light_sheet {
+        light::sheet(&args, &mut live, out, opening, &world_config)?;
+    }
+    if args.light_cost {
+        light::cost(&args, &mut live, out, opening, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;

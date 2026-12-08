@@ -1,0 +1,12 @@
+# UI tasks
+What the player sees and clicks outside the world itself. Format and rules: design/tasks/README.md.
+
+## Decided, not shipped
+- Goal line: one line in a corner showing only the current staged goal, ticked when done and replaced by the
+  next; no count or timer. Wrysk 2026-12-07 ("A is fine"). Status: HTML mock-up made (design/ui/round6-goal-line/),
+  variant not picked; not built. Detail: design/demo-loop-checklist-2026-12-07.md row 3.
+
+## Planned
+- UI scale setting. Wrysk (noted for later, 2026-12-07). Status: not started. Detail: this entry.
+- Click naming: cover plants and ripe bloomcrowns cannot be named by click; between a load and the first frame a
+  click still says sky. Status: unverified, not started. Detail: this entry.

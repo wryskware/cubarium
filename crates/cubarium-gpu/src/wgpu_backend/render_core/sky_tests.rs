@@ -347,6 +347,11 @@ fn bloom_at_strength_zero_copies_the_picture_and_above_only_adds_round_emitters(
     let Some(mut rig) = rig() else { return };
     let mut p = rig.r.params();
     p.bloom = 0.0;
+    // The bloom's own law, per channel, is read without the real light's tone step: its
+    // hue-keeping shoulder can lower a bright pixel's weakest channel as warm light raises its
+    // brightest (2 pixels here, blue down 2 steps while red rises 9), an open question of the
+    // tone curve's, not the bloom's.
+    p.real.model = crate::weather::LightModel::Lean;
     rig.r.set_params(p.clone()).expect("params");
     let noon = crate::weather::noon(&p);
     rig.load_styled(&emitter_scene(), emitter_style(), noon);

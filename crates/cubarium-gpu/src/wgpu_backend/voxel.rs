@@ -182,6 +182,11 @@ pub struct VoxelRenderer {
     /// a capture: the clouds and the sky's colours follow them as they would the weather's;
     /// the rain and fog stay the world's. `None` follows the world.
     pub capture_clouds: Option<[f32; 2]>,
+    /// REAL-LIGHT: the light model held at this (`None`: `[light] model`), for the lean and
+    /// real pictures side by side in one capture.
+    pub capture_light: Option<crate::weather::LightModel>,
+    /// REAL-LIGHT: the exposure as it eases toward the light's ([`crate::weather::real_light::adapt`]).
+    exposure: Option<f32>,
     weather_ease: crate::weather::WeatherEase,
     weather_at: f64,
     look: crate::weather::Look,
@@ -276,6 +281,12 @@ impl VoxelRenderer {
             Some(e) => crate::weather::look(&e, &self.params),
             None => crate::weather::noon(&self.params),
         };
+        if let Some(m) = self.capture_light {
+            self.look.light_model = m;
+        }
+        if let Some(e) = self.exposure {
+            self.look.exposure = e;
+        }
         self.raster_current = false;
         self.version += 1;
         Ok(())
@@ -333,7 +344,21 @@ impl VoxelRenderer {
                 eased.cloud_cover = cover.clamp(0.0, 1.0);
                 eased.storm = storm.clamp(0.0, 1.0);
             }
-            let look = crate::weather::look(&eased, &self.params);
+            let mut look = crate::weather::look(&eased, &self.params);
+            if let Some(m) = self.capture_light {
+                look.light_model = m;
+            }
+            // REAL-LIGHT: the exposure eases toward the light's on the frame clock; a capture's
+            // held day (whose clock jumps from still to still) takes it at once.
+            let target = look.exposure;
+            let e = match self.exposure {
+                Some(e) if self.capture_day.is_none() => {
+                    crate::weather::real_light::adapt(e, target, dt.max(0.0), self.params.real.adapt_s)
+                }
+                _ => target,
+            };
+            self.exposure = Some(e);
+            look.exposure = e;
             redraw |= !look.same_picture(&self.look);
             self.look = look;
             // The plants sway on the frame clock in the lit tier, once a tick in the flat
@@ -1422,6 +1447,8 @@ impl VoxelRenderer {
             capture_day: None,
             capture_year: None,
             capture_clouds: None,
+            capture_light: None,
+            exposure: None,
             weather_ease: Default::default(),
             weather_at: 0.0,
             look: crate::weather::noon(p),

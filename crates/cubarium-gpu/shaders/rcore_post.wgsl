@@ -61,7 +61,35 @@ fn flag(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// REAL-LIGHT: the display step (`cubarium_gpu::weather::real_light::tone`, the CPU's copy):
+// x on (1, with the real light) or off (0: today's plain clip to the display's range), y the
+// curve's start, z its desaturation.
+@group(1) @binding(0) var<uniform> tone: vec4<f32>;
+
+// The linear picture (the scene's light, already exposed) to the display's 0..1: colours whose
+// brightest channel is under the start are shown as they are; above it the brightest channel
+// bends smoothly toward 1 (never reaching it), the colour scaled with it, and leans toward
+// white by the desaturation of what was taken off, so a bright top never clips to a flat
+// colour (the Khronos PBR Neutral shoulder, without its toe). One function from the scene's
+// colour to the display's: an HDR output replaces this curve.
+fn toneMap(c: vec3<f32>) -> vec3<f32> {
+    var out = c;
+    if (tone.x > 0.5) {
+        let x = max(c, vec3(0.0));
+        let start = clamp(tone.y, 0.0, 0.999);
+        let peak = max(x.r, max(x.g, x.b));
+        out = x;
+        if (peak > start) {
+            let d = 1.0 - start;
+            let newPeak = 1.0 - d * d / (peak + d - start);
+            let g = 1.0 - 1.0 / (max(tone.z, 0.0) * (peak - newPeak) + 1.0);
+            out = mix(x * (newPeak / peak), vec3(newPeak), g);
+        }
+    }
+    return out;
+}
+
 @fragment
 fn resolve(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4(textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb, 1.0);
+    return vec4(toneMap(textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb), 1.0);
 }

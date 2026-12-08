@@ -1,6 +1,6 @@
 //! A small, controlled model/stamp comparison, shared with the mechanism tests.
 use anyhow::Result;
-use cubarium::voxel::{Lighting, VoxelConfig, appearance, project::Projection};
+use cubarium::voxel::{LightModelConfig, Lighting, VoxelConfig, appearance, project::Projection};
 use cubarium_gpu::{
     figures::{
         FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry, crease_masks,
@@ -183,5 +183,8 @@ pub fn config(ao: f32) -> VoxelConfig {
     cfg.light.sun_tint = 0.0;
     cfg.light.levels = 0;
     cfg.light.bloom = 0.0;
+    // The lean light's ladder, which these figure checks are written in (real light, the default
+    // since 2026-12-08, draws an unlit figure black with no sun and no sky).
+    cfg.light.model = LightModelConfig::Lean;
     cfg
 }

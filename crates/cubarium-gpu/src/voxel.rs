@@ -1175,6 +1175,10 @@ pub struct VoxelParams {
     /// The night's light from the sky (`[light] night_direct`, `night_direct_colour`,
     /// `night_ambient`; [`crate::weather::NightLight`]): today's night by default.
     pub night: crate::weather::NightLight,
+    /// REAL-LIGHT (`[light] model`, `real_*`, `exposure_*`, `tone_*`;
+    /// [`crate::weather::RealLight`]): which light the lit tier draws with and the real
+    /// light's knobs. Lean (today's light) by default.
+    pub real: crate::weather::RealLight,
     /// How the ground fog moves (`[light] fog_motion`, a trial).
     pub fog_motion: crate::weather::FogMotion,
     /// **Plants as models** (`[figures] plants = "models"`, [`crate::plants`]): the walk
@@ -1601,6 +1605,19 @@ impl VoxelParams {
             water_f: self.film.uniform(),
             built: self.built.rows(),
             sun_disc: look.sun_disc,
+            // REAL-LIGHT: the sun's and the sky's light times the exposure (pre-exposed, so
+            // the sky, haze, clouds and emitters keep their drawn colours); `w` the model (1
+            // real) and the key (the water's reference light).
+            real_sun: {
+                let e = look.exposure;
+                let on = if look.light_model == crate::weather::LightModel::Real { 1.0 } else { 0.0 };
+                [look.real_sun[0] * e, look.real_sun[1] * e, look.real_sun[2] * e, on]
+            },
+            real_sky: {
+                let e = look.exposure;
+                [look.real_sky[0] * e, look.real_sky[1] * e, look.real_sky[2] * e,
+                    self.real.key.max(1e-4)]
+            },
         }
     }
 }
@@ -1763,6 +1780,10 @@ pub(crate) struct VoxelUniforms {
     /// YEAR-SUN: the sun's disc (`sunDisc`, [`crate::weather::Look::sun_disc`]); its light
     /// rides in `day_l[2]`.
     pub(crate) sun_disc: [f32; 4],
+    /// REAL-LIGHT: the sun's (the moon's) direct light, exposed; 1 when the real light is on
+    /// (`realSun`). The sky's light, exposed; the exposure's key (`realSky`).
+    pub(crate) real_sun: [f32; 4],
+    pub(crate) real_sky: [f32; 4],
 }
 
 /// The most cells a highlight names one by one; a larger body is highlighted by its box.
@@ -2798,6 +2819,7 @@ pub(crate) mod tests {
             sun_disc: 0.0,
             day_sky_brightness: 1.0,
             night: crate::weather::NightLight::default(),
+            real: crate::weather::RealLight::default(),
             fog_motion: crate::weather::FogMotion::default(),
             plants: None,
             drape_cords: crate::cord::DrapeCords::OFF,

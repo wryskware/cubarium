@@ -321,7 +321,7 @@ fn a_walking_animal_leaves_no_trail_and_keeps_its_body_on_a_stopped_camera_while
 /// **A block dug or placed on a stopped camera leaves no ghost after one jitter cycle** (TAA-2
 /// B: a change on a still camera restarts; an edit is one of the named changes). Twin cores
 /// drawn through the same frames with the world's clock running: one saw the old world for
-/// 24 frames and then the edit (tiles updated as an edit updates them, no cut), the other only
+/// K frames and then the edit (tiles updated as an edit updates them, no cut), the other only
 /// ever the new world. After `period` frames both have a full cycle of the new world at every
 /// pixel the edit touched; what still differs is history of the old one. The bound, 24 of
 /// 255: a still pixel settled at `1 / still_frames` ripples by at most about contrast x
@@ -339,7 +339,12 @@ fn a_block_dug_or_placed_on_a_stopped_camera_leaves_no_ghost_after_one_jitter_cy
     let tiles = [TileBox { x: 12..16, z: 12..16 }];
     let view = CoreCamera::perspective([14.0, 3.0, 13.0], 30.0, 50.0, 30.0, 30.0).view(PIC);
     let look = CoreLook { life: true, ..taa(1.0) };
-    const K: u32 = 24;
+    // The reference ("never") must be settled: its own first, cold sample (the centred ray,
+    // 1 / period of the history after the first cycle) fades by 1 - 1 / still_frames a frame
+    // after it, so one cycle after the edit it keeps (1 - 1/64)^K / 8 of the history: 0.086
+    // at K 24, which at a lit face's edge against its shade (centre ray [236, 184, 147], the
+    // cycle's mean [77, 80, 55] under real light) is about 30 of 255 on its own; 0.040 at 72.
+    const K: u32 = 72;
     let m = TAA.period;
     let mut failures = Vec::new();
     for (before, after, what) in [(&with, &base, "dug"), (&base, &with, "placed")] {

@@ -109,6 +109,12 @@ struct VoxelScene {
     // YEAR-SUN: the sun's disc in the sky: the unit direction toward it, its angular radius
     // (radians; 0 none). Its light rides in dayL.z.
     sunDisc: vec4<f32>,
+    // REAL-LIGHT (`cubarium_gpu::weather::real_light`): the sun's (the moon's) direct light
+    // through the air, times the exposure; w: the exposure when the real light is on, 0 for
+    // today's lean light. realSky: the sky's light, times the exposure; w: the exposure's key
+    // (open flat ground's light at full adaptation: the water's reference).
+    realSun: vec4<f32>,
+    realSky: vec4<f32>,
 
 }
 
@@ -880,6 +886,44 @@ fn plantCanopy(v: vec4<u32>) -> f32 { return f32(v.b & 15u) / 15.0; }
 // nibble), so a ray straight down through all of them keeps what the model lets through.
 fn crownPass(v: vec4<u32>) -> f32 { return f32(v.b >> 4u) / 15.0; }
 
+// REAL-LIGHT (Wrysk, 2026-12-07; `cubarium_gpu::weather::real_light`): whether the lit tier
+// draws real light (`[light] model = "real"`): a uniform switch, the same for every pixel.
+fn realOn() -> bool { return u.realSun.w > 0.0; }
+
+// The real light falling on a texel: the sky's light over the ambient product (sky openness,
+// AO and canopy: `ambient`, on the ladder's rungs when there are rungs, never below the
+// floor), the sun's (the moon's) light times `sunNdl` (its share past the shadow times N·L),
+// a lightning flash's fill (exposed as the sky is) and the emitters' light (`local`, at
+// today's strength: the glowing things keep their look), all times the gain. The texel's
+// colour is its base (its albedo) times this; the exposure is already in the sun's and the
+// sky's light.
+fn realLight(ambient: f32, sunNdl: f32, local: vec3<f32>) -> vec3<f32> {
+    let smoothLight = u.lightK.z < 1.5;
+    let n = max(u.lightK.z - 1.0, 1.0);
+    let a = clamp(ambient, 0.0, 1.0);
+    let t = select(floor(a * n + 0.5) / n, a, smoothLight);
+    let k = 1.0 - u.lightK.y;
+    let sky = u.realSky.rgb + u.flashC.rgb * u.realSun.w;
+    return u.lightK.x * (sky * (u.lightK.y + k * t) + u.realSun.rgb * max(sunNdl, 0.0) + k * local);
+}
+
+// The sun's light in the air (what the fog, the rain's haze and the light shafts scatter):
+// today's lean colour times the sun's strength, or the real sun's own light.
+fn sunInAirC() -> vec3<f32> {
+    return select(u.dayL.y * u.sunLean.rgb, u.realSun.rgb, realOn());
+}
+
+// The sun's hue at full brightness (its brightest channel 1): today's lean colour, or the real
+// sun's own colour (a glint, the clouds' sunset glow).
+fn sunHueC() -> vec3<f32> {
+    let r = u.realSun.rgb;
+    return select(u.sunLean.rgb, r / max(max(r.r, max(r.g, r.b)), 1e-4), realOn());
+}
+
+// N·L where the real light is on, 1 for today's light (whose ladder takes the sun's share
+// without it): for callers that hand `ladderLight` a sun share.
+fn realNdl(ndl: f32) -> f32 { return select(1.0, max(ndl, 0.0), realOn()); }
+
 // What the sun adds to the ambient product when the light is smooth: the default 4-rung
 // ladder's one rung, so a shadow darkens as much as it did (continuously, not by a rung).
 const SMOOTH_SUN = 1.0 / 3.0;
@@ -906,6 +950,9 @@ const SMOOTH_SUN = 1.0 / 3.0;
 // the emitters' light, mixed in by its share of the sum, comes to carry the dark. By day (the
 // level 1, no flash) this is exactly the walk's light before the fix.
 fn ladderLight(ambient: f32, sun: f32, local: vec3<f32>) -> vec3<f32> {
+    // REAL-LIGHT: `sun` is the sun's share at the texel times N·L there (`litBy` and the
+    // other callers multiply it in when the real light is on).
+    if (realOn()) { return realLight(ambient, sun, local); }
     let smoothLight = u.lightK.z < 1.5;
     let n = max(u.lightK.z - 1.0, 1.0);
     var hue = u.ambientC.rgb + u.flashC.rgb;
@@ -929,6 +976,8 @@ fn ladderLight(ambient: f32, sun: f32, local: vec3<f32>) -> vec3<f32> {
 // ambient colour with a flash's fill, over its level): what the water's in-scatter is taken
 // as a ratio to, so water darkens at night as the ground does.
 fn ladderRef(sunOn: f32) -> vec3<f32> {
+    // REAL-LIGHT: the key: the light open flat ground is drawn at once the exposure adapts.
+    if (realOn()) { return vec3(u.realSky.w); }
     let smoothLight = u.lightK.z < 1.5;
     let n = max(u.lightK.z - 1.0, 1.0);
     let t = select((floor(n + 0.5) + sunOn) / n, 1.0 + sunOn * SMOOTH_SUN, smoothLight);
@@ -1042,6 +1091,7 @@ fn sunReaches(p: vec3<f32>, cell: vec3<i32>) -> f32 {
 // light by day, warm low down, the moon's at night; the lean's strength (`sunK.w`) is the
 // tint times the sun's strength, raised for a low sun (`cubarium_gpu::weather::Look`).
 fn litBy(base: vec3<f32>, ambient: f32, sun: f32, ndl: f32, local: vec3<f32>) -> vec3<f32> {
+    if (realOn()) { return base * realLight(ambient, sun * ndl, local); }
     let c = base * ladderLight(ambient, sun, local);
     return mix(c, u.sunLean.rgb, clamp(u.sunK.w * sun * ndl, 0.0, 1.0));
 }

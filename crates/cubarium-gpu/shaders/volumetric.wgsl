@@ -80,7 +80,7 @@ fn inScatter(zEnd: i32) -> vec4<f32> {
         // `sunLean` is `lightC` and `dayL.y` is 1, so this is the plain sun term; it warms at
         // twilight and falls to the moon's faint cool light at night. A lightning flash
         // lights the air too.
-        let sun = u.sunLean.rgb * (u.dayL.y * sunInAir(p));
+        let sun = sunInAirC() * sunInAir(p);
         var light = sun + 0.5 * u.flashC.rgb;
         var glow = vec3(0.0);
         if (GLOW && (u.volK.y > 0.0 || fog > 0.0)) { glow = glowAt(p); }

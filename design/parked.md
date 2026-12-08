@@ -11,3 +11,5 @@ each: the date, the item, the condition, and the design doc that holds it. Remov
 
 - 2026-12-08: soil seepage rate, a porous middle ground layer, and wells (one plan, in that order). Until Wrysk
   raises it; not in the demo. `design/wells-ground-plan-2026-12-08.md`
+- 2026-12-07: piecewise vaulttree and lanternberry groves (built from fine pieces). Until Wrysk has decent piece models
+  made. `design/parked-piecewise-vaulttree-2026-12-07.md`

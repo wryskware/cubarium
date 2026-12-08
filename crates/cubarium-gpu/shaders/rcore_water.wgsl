@@ -583,7 +583,7 @@ fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, base: RcTerms, p: vec3<f32>
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
     let glow = glowAt(p + nf * 0.5);
     let sky = rcSky(open);   // WATER-RQ: once (it is the rings' test too)
-    let here = ladderLight(sky * canopy, sun, glow);
+    let here = ladderLight(sky * canopy, sun * realNdl(dot(nf, u.sunK.xyz)), glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
     var film = 0.0;
     if (top) { film = rcThin(ec).x; }
@@ -646,7 +646,7 @@ fn rcStreamTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, base: RcTerms, sun: f32)
     let n = w.n;
     let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
     let glow = glowAt(pe + n * 0.5);
-    let here = ladderLight(rcSky(ec) * canopyAt(ec.x, ec.z, ec.y), sun, glow);
+    let here = ladderLight(rcSky(ec) * canopyAt(ec.x, ec.z, ec.y), sun * realNdl(dot(n, u.sunK.xyz)), glow);
     tr.ratio = here / max(ladderRef(sunOn), vec3(1e-4));
     if (REFLECTIONS) {
         let cosi = clamp(-dot(d, n), 0.0, 1.0);
@@ -683,7 +683,7 @@ fn rcWaterCompose(w: RcWalk, tr: RcTerms, behind: vec3<f32>) -> vec3<f32> {
     }
     colour = mix(colour, froth, tr.foam);
     if (tr.glint > 0.0) {
-        colour = mix(colour, hazed(mix(u.sunLean.rgb, vec3(1.0), u.waterM.w), tr.hz), tr.glint);
+        colour = mix(colour, hazed(mix(sunHueC(), vec3(1.0), u.waterM.w), tr.hz), tr.glint);
     }
     return colour;
 }

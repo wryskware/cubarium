@@ -10645,6 +10645,28 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.night_ambient` | 0.3400000035762787 | share of the day's ambient | [0, inf) | night: the ambient light from the sky; 0 none (the glowing things' light still adds) |
 | `light.night_direct` | 0.30000001192092896 | share of the sun's strength | [0, inf) | night: the directional light (today's moon); 0 none |
 
+**`light.*`** (REAL-LIGHT: the real light's strengths, exposure and tone, with `model = "real"`; `[light]` in the desktop config)
+
+| path | value | unit | range | what |
+| --- | --- | --- | --- | --- |
+| `light.exposure_adapt` | 0.75 | fraction | [0, 1] | real light: how far the exposure adapts to the light (1 every hour and season at the key, 0 a fixed exposure) |
+| `light.exposure_adapt_s` | 2.0 | seconds | [0, inf) | real light: seconds the exposure takes to move a factor e toward a new light (0: at once) |
+| `light.exposure_key` | 1.600000023841858 | linear | (0, inf) | real light: how bright open flat ground is drawn (white, linear) once the exposure has adapted to it |
+| `light.exposure_max` | 4.0 | x | (0, inf) | real light: the highest exposure (how far a dark night is lifted) |
+| `light.exposure_min` | 0.25 | x | (0, inf) | real light: the lowest exposure (how far a bright noon is dimmed) |
+| `light.real_air.0` | 0.20000000298023224 | optical depth an air mass | [0, inf) | real light: how much of the sun's red, green, blue one air mass takes out (more blue: a low sun is redder and dimmer) |
+| `light.real_air.1` | 0.44999998807907104 | optical depth an air mass | [0, inf) | real light: how much of the sun's red, green, blue one air mass takes out (more blue: a low sun is redder and dimmer) |
+| `light.real_air.2` | 0.800000011920929 | optical depth an air mass | [0, inf) | real light: how much of the sun's red, green, blue one air mass takes out (more blue: a low sun is redder and dimmer) |
+| `light.real_balance` | 1.0 | air masses | [0, inf) | real light: air masses the camera's white balance takes out of the sun's colour (1: a sun overhead shows its own colour, only a lower sun reddens) |
+| `light.real_sky` | 0.6000000238418579 | x sky colour | [0, inf) | real light: the sky's soft light, the sky's own colour (as drawn) times this |
+| `light.real_sky_scatter` | 0.029999999329447746 | fraction | [0, inf) | real light: share of the light the air takes from the sun's beam that lights the shade as sky light (the sky's share rises as the sun sinks) |
+| `light.real_sun` | 1.0 | light units | [0, inf) | real light: the sun's light overhead before the air, at the season's unit brightness (the moon's is night_direct of it) |
+| `light.tone_desaturate` | 0.15000000596046448 | fraction | [0, inf) | real light: how far a bent bright colour leans toward white |
+| `light.tone_start` | 0.7599999904632568 | linear | [0, 0.99] | real light: the tone curve keeps colours under this as they are and bends brighter ones toward white without clipping |
+| `light.winter_sky_gain` | 1.0 | x | [0, inf) | real light, the winter lever: how much brighter the sky's light is at full lever and full midwinter (1: twice) |
+| `light.winter_span_deg` | 20.0 | deg under the mean noon | (0, inf) | real light, the winter lever: how far under the mean noon height (70 deg) the noon sun stands at full midwinter (the year's noon swing) |
+| `light.winter_tint` | 0.4000000059604645 | fraction | [0, 1] | real light, the winter lever: at the tilt season's midwinter, how far the sun's colour moves to deep red and the sky's light to violet and up (0: physics only) |
+
 **`render.fine.*`** (opt-in fine-model presentation trial)
 
 | path | value | unit | range | what |
