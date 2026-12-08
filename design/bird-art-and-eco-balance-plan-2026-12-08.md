@@ -61,6 +61,9 @@ dry-site; missing: transpiration down several-fold, reserve_cap up ~2x, cure_* o
 upkeep), light_half / establish_light_min up, defence_per_bite up mildly; optional small rock-support gate
 (flora lib.rs stonecushion() ~2768). The look redraw is separate (MOSS-3). Since 12-05 the stonecushion work is
 in thread cubarium-8f (design/ledgers/bird-year-stonecushion.md, branches rock-trial / stonecushion).
+Wrysk 2026-12-08, bare rock: the stonecushion keeps to thin soil and does not root on fully bare rock ("A
+works"). If it stays too sparse, letting it root on rock next to soil is the next option. Idea for later, not
+planned: gravel and sand as kinds of ground between rock and soil.
 
 ## Set aside by the balance thread (agent's own list, not Wrysk-parked)
 Loftstrider pair; bellwing boom (who eats them?); recruitment run; independent tests for the pyramid tool
