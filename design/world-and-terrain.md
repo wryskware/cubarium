@@ -7,7 +7,7 @@ decision_refs: []
 # World and terrain
 
 Wrysk's direction for the shape of the world, its map types, how terrain is made, founding and scale, moved from
-`design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
+`design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
 
 Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`,
 `design/caves-and-hollows-plan-2026-09-21.md`, `design/wrap-both-ways-plan-2026-10-23.md`.

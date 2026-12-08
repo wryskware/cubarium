@@ -58,7 +58,7 @@ Total flattened assignments: **294** (`52` equal-to-default removable, `26` map/
 | `flora.glowcap.substrate_required` | `true` | `true` | 1.00x | Substrate demand, carbon dependence and exposed-mycelium grazing (GLOWCAP). |
 | `flora.glowcap.sun_cap_loss_per_s` | `0.0006` | `0.0006` | 1.00x | The sun on the fungus (GLOWCAP-2): a cap's exposure (the open sun reaching it, its face's plant included) a... |
 | `flora.glowcap.sun_dark_shelter` | `1` | `1.0` | 1.00x | Its own dark habitat (darkness of its sky) shelters it from that drying, in proportion. |
-| `flora.glowcap.sun_mycelium_loss_per_s` | `0` | `0.0` | - | GLOWCAP-3 (2026-10-27; Wrysk's direction, design/direction.md Flora): the sun dries the caps, by the ground... |
+| `flora.glowcap.sun_mycelium_loss_per_s` | `0` | `0.0` | - | GLOWCAP-3 (2026-10-27; Wrysk's direction, `design/flora.md`, "Glowcap and other fungi"): the sun dries the caps, by the ground... |
 | `flora.glowcap.sun_shade_max` | `0.2` | `0.2` | 1.00x | The sun on the fungus (GLOWCAP-2): a cap's exposure (the open sun reaching it, its face's plant included) a... |
 | `flora.lanternberry.senescence` | `0.00011265432098765431` | `0.00011265432098765431` | 1.00x | LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second. |
 | `flora.siphonreed.senescence` | `0.00011265432098765431` | `0.00011265432098765431` | 1.00x | LEAF-LIFE, Wrysk 2026-10-10: 90 days; 1 / (90 * 36000 / 365) per second. |

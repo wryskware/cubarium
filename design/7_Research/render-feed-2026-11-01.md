@@ -372,7 +372,7 @@ There are three options, and the right one differs by field.
   journal-named pages, and let the GPU write them. Unchanged bytes cost a few MB of bus a tick and
   nothing else.
 - **A lower rate.** Applies where the eye can't see 20 Hz and the picture eases anyway, since
-  "glowy things should never change brightness discontinuously" (`design/direction.md`, Renderer
+  "glowy things should never change brightness discontinuously" (`design/renderer-look.md`, "Effects").
   and app look). Timberborn runs water every couple of hundred ms with continuous visuals, and
   Lumen amortises light over frames (both verified, section 2).
 - **Compute it on the GPU.** Applies where the GPU already holds every input.
@@ -494,7 +494,7 @@ move to the sim pool, and the thread could be retired.
 ### Risks to name
 
 - **The LED cube display shim and the fixed renderer.** The cube and the Tachyon panel keep the
-  fixed renderer (`design/direction.md`, One app renderer). If they share `Packer`'s compose, keep
+  fixed renderer (`design/archive/direction-2026-12-08.md`, "One app renderer"). If they share `Packer`'s compose, keep
   the CPU compose for them. Their worlds are tiny: the September measurement packed a 128 × 48 × 24
   world in 1.03 ms (`/home/wrysk/wryskware/cubarium/design/7_Research/voxel-gpu-render-2026-09-17.md`).
   That path is also the oracle, so it isn't dead code. The shim's own contract

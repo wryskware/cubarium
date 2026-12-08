@@ -4,7 +4,7 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
 ## Decided, not shipped
 - Stonecushion as an alien succulent folded into the rebalance "when its ready": succulent numbers, thin-soil
   gate, shore fix. Wrysk 2026-12-03. Status: built on an unmerged branch, still rare in runs; not on main.
-  Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion"; design/direction.md Ideas not decided.
+  Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion"; design/flora.md "Ground cover looks".
 
 ## Planned
 - Ecology rebalance from the food pyramid down, orchestrated by an agent thread, not by Wrysk picking dials.

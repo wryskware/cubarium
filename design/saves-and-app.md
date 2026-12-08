@@ -7,7 +7,7 @@ decision_refs: []
 # Saves and the app
 
 Wrysk's direction for saving and loading, quitting, and the Map Editor's behaviour, moved from
-`design/direction.md`. Each is a direct call of Wrysk's; none is recorded in the ledger. How the save is
+`design/archive/direction-2026-12-08.md`. Each is a direct call of Wrysk's; none is recorded in the ledger. How the save is
 re-founded when a layer cannot be read: `design/save-refound-plan-2026-12-08.md`.
 
 ## Saving and loading

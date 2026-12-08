@@ -6,7 +6,7 @@ decision_refs: [D-0005]
 
 # How the world is drawn
 
-Wrysk's direction for the renderer, its look and its frame rate, moved from `design/direction.md`; a leaning,
+Wrysk's direction for the renderer, its look and its frame rate, moved from `design/archive/direction-2026-12-08.md`; a leaning,
 like the rest of this page, except where it cites D-0005. How the game looks is Wrysk's call.
 
 Plans and records this page rests on: `design/render-architecture-2026-10-20.md` (the free camera's

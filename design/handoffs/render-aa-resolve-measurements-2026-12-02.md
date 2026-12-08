@@ -3,7 +3,7 @@
 Moved out of design/ledgers/colony-game.md (render thread) on 2026-12-08. All the branches named here are
 merged (FAR-COVER 4de2dcef1, TAA-FIX d33fecb9f, SHADOW MAP 83522bb56, VRAM-FIT 0ac14d562, VINE-FINE 531357d3c,
 RESOLVE-DEFAULT f3f0772e4). Numbers are as measured then; the default render scale has since become 100 %
-(Wrysk 12-03, direction.md), and the 67 % figures describe an option, not the default.
+(Wrysk 12-03, `design/renderer-look.md`, "Antialiasing and upscaling"), and the 67 % figures describe an option, not the default.
 
 ## Shadow map (app default, 83522bb56)
 Settings > Sun shadows > Map/Traced, config light.sun_shadows, --sun-shadows. Six checks green: suite 7778,

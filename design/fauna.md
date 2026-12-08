@@ -8,7 +8,7 @@ decision_refs: []
 
 Wrysk's direction for the animals: how they move and sense the world, their daily rhythms, defence and hunts,
 young, food and water, the rules behind their behaviour, bonded groups and territory, and the bellwing, the pest
-and the new bird. It was moved from `design/direction.md`; a leaning, like the rest of this page. Nothing here is
+and the new bird. It was moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is
 decided by the ledger. The Veilhound's own rules are in `design/veilhound.md`; the numbers and how balance is done
 are in `design/ecology-balance.md`.
 

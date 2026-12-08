@@ -7,7 +7,7 @@ decision_refs: []
 # Game pillars and setting
 
 What the game is, the world it is set in, and what sells it: Wrysk's direction, moved from
-`design/direction.md`. A leaning, like the rest of this page; nothing here is decided by the ledger.
+`design/archive/direction-2026-12-08.md`. A leaning, like the rest of this page; nothing here is decided by the ledger.
 
 ## What the game is
 

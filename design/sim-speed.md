@@ -7,7 +7,7 @@ decision_refs: []
 # Sim speed
 
 Wrysk's direction for how fast the world steps, what may change to make it faster, and running the world at 3x,
-moved from `design/direction.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
+moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is decided by the ledger.
 
 How the water itself is stepped lives in `design/water.md` ("Current voxel implementation", "How the water is
 stepped"); this page holds only what the water does for the tick budget. Frame-rate targets for the picture are

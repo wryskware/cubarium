@@ -50,7 +50,7 @@ in `crates/cubarium-voxel-sim/src/lib.rs`. The dated
 
 ## The water cycle
 
-Wrysk's direction, moved from `design/direction.md`; a leaning, like the rest of
+Wrysk's direction, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of
 this page.
 
 - **Drained soil should still hold water.**
@@ -93,7 +93,7 @@ Pointers to direction that lives elsewhere:
 
 ## How the water is stepped
 
-Wrysk's direction, moved from `design/direction.md`; a leaning, like the rest of
+Wrysk's direction, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of
 this page.
 
 - **Fidelity per mode.** Display runs step the water every tick rather than

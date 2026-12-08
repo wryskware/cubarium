@@ -13,7 +13,7 @@ decision_refs: []
 > **Scope guardrails respected:** Plant transpiration (`TURF-FIX`, `1524e84d1`), lanternjaw growth (`eco-lj-grow`), and colonist colony rules are untouched in code; `eco_lint` evaluates them read-only.
 
 Companion artifacts on branch `eco-audit-a` (rebased onto `main` `0ac14d562`):
-- Working leanings recorded in `design/direction.md` (2026-12-02: 12-min day leaning, first dry season 5–10 days = 60–120 min with progressive longer dry / shorter wet seasons, bio-year < 12 h visible in a few sessions, 2×/3× speed planned, 4-scenario test set, agriculture/domesticated grazers/pests/invasives leaning)
+- Working leanings recorded in `design/ecology-balance.md`, "Clocks and pace", and `design/colony.md`, "Food and cooking" (2026-12-02: 12-min day leaning, first dry season 5–10 days = 60–120 min with progressive longer dry / shorter wet seasons, bio-year < 12 h visible in a few sessions, 2×/3× speed planned, 4-scenario test set, agriculture/domesticated grazers/pests/invasives leaning)
 - Full `eco_lint pacing` outputs: `design/7_Research/pacing-12m-lint-2026-12-02/` (`pacing-comparison.txt`, `p2-pure-120x.txt`, `p1-balanced-360x.txt`, `p3-fast-sitting-720x.txt`, `p4-bio-year-8h.txt`, `p5-bio-year-6h.txt`)
 - Refreshed Stage B outputs (now with derived predator `TE` from `laws::digest` and explicit baseline header): `design/7_Research/stage-b-lint-2026-12-02/comparison.txt`
 - Prior docs: `design/handoffs/ecology-clocks-return-handoff-2026-12-02.md`, `design/handoffs/ecology-blueprint-stage-b-2026-12-02.md`, `design/handoffs/ecology-tuning-audit-review-2026-12-02.md`.

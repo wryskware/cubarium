@@ -46,7 +46,7 @@ The five gaps that stand between today and a demo someone can sit down and play:
 
 ## The demo's scope (settled with Wrysk, 2026-12-07)
 
-Every line is from Wrysk's answers at the check-in; the words are in `design/direction.md` (Colony,
+Every line is from Wrysk's answers at the check-in; the words are in `design/archive/direction-2026-12-08.md` (Colony,
 Water and weather, Principles). All are working choices for the demo.
 
 **In**
@@ -144,7 +144,7 @@ Water and weather, Principles). All are working choices for the demo.
 
 Kept out because the sources put them after the first slice: the Core and artifacts, the tech tree,
 ore, the terraforming mode, moods and society, pests and the new bird, prelanding. Art quality is
-also left out: direction says fine models are "demo assets", but no list of which ones the demo
+also left out: `design/art-direction/standing-picks.md`, "Fine models" says fine models are "demo assets", but no list of which ones the demo
 needs exists.
 
 ## Week by week
