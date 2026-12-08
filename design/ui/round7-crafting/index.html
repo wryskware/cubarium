@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cubarium UI round 7: the crafting panel</title>
+<link rel="stylesheet" href="https://use.typekit.net/ctc3iah.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400..700&display=block">
+<style>
+/* ---------- page chrome: not part of the proposal (as rounds 5 and 6) ---------- */
+html,body{margin:0;background:#101014;color:#d8d8e0;font:14px/1.4 system-ui,sans-serif}
+body{display:flex;align-items:flex-start}
+.bar{position:sticky;top:0;flex:none;width:340px;height:100vh;overflow:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;padding:16px 18px 28px;background:#16161c;border-right:1px solid #2a2a34}
+.bar h1{font-size:15px;margin:0;font-weight:600;color:#fff}
+.bar h3{font-size:12px;margin:8px 0 0;font-weight:600;color:#c8c8d4;text-transform:uppercase;letter-spacing:.06em}
+.ctl{display:flex;flex-direction:column;gap:6px;color:#8a8a99}
+.seg{display:flex;flex-wrap:wrap;gap:2px;background:#22222b;border-radius:8px;padding:2px}
+.seg button{all:unset;cursor:pointer;padding:5px 10px;border-radius:6px;color:#b8b8c6}
+.seg button.on{background:#3a3a48;color:#fff}
+.seg button:disabled{opacity:.35;cursor:default}
+.legend{color:#8a8a99;font-size:12px}
+.legend b{color:#c8c8d4;font-weight:600}
+main.page{flex:1;min-width:0;padding:24px 28px 60px;display:flex;flex-direction:column;gap:30px}
+h2{margin:0;color:#fff;font-size:19px;font-weight:600}
+h4{margin:10px 0 0;color:#fff;font-size:15px;font-weight:600}
+.sub{color:#8a8a99;margin-top:2px;max-width:1300px}
+.frame{position:relative;overflow:hidden;border-radius:6px;box-shadow:0 0 0 1px #2a2a34;background:#0B0525;margin-top:8px}
+.frame>.screen{transform-origin:0 0;position:absolute;left:0;top:0}
+.optlbl{position:absolute;left:0;bottom:0;z-index:50;font:600 15px/20px system-ui,sans-serif;color:#fff;background:rgba(10,10,14,.88);padding:4px 12px;border-top-right-radius:6px;pointer-events:none}
+.cap{font:600 13px/18px system-ui,sans-serif;color:#fff;background:rgba(10,10,14,.85);padding:2px 8px;border-radius:3px;display:inline-block}
+/* page-chrome tags on the proposal: what the sim or the game does not have yet */
+.ptag{font:600 12px/16px system-ui,sans-serif;color:#111;background:#E8E8EE;padding:1px 6px;border-radius:3px;white-space:nowrap;letter-spacing:0;text-transform:none;font-variation-settings:normal;flex:none}
+body.notags .ptag{display:none}
+/* shots */
+body.shot{display:block;background:#000}
+body.shot .bar{display:none}
+body.shot main.page{padding:0;gap:0}
+.sheet{position:relative;display:grid;background:#000}
+.cell{position:relative;overflow:hidden;outline:1px solid #000}
+
+/* ---------- decided (design/ui/design-language.md, D-0006); copied from rounds 5 and 6 ---------- */
+.neon{--ink:#F7F0FF;--ink2:#DCD1F7;--accent:#42C5F8;--hot:#F25BDB;--warm:#FDA243;--line:rgba(176,55,196,.32);--panel:#C23FD3;
+  --lab:#A595D8;--tab:#E6DEFF;--bad:#FF4F6E;--bka:.82;--bkd:.8;
+  --lf:'gridlite-pe-variable',monospace;--lfv:'wght' 691,'BACK' 135,'RECT' 71,'ELSH' 2.65;--neg:'wght' 1,'BACK' 700,'RECT' 700,'ELSH' 2.65;
+  --sec:'wght' 691,'BACK' 320,'RECT' 220,'ELSH' 2.65;
+  --hf:'gridlite-pe-variable',sans-serif;--hfv:'wght' 700,'BACK' 90,'RECT' 120,'ELSH' 3.5;
+  --tf:'Pixelify Sans',sans-serif;--t1:23px;--t2:21px;--t3:18px;
+  color:var(--ink);font-family:var(--tf);font-variation-settings:'wght' 400;font-synthesis:none}
+.neon *{box-sizing:border-box}
+.lt{font-family:var(--lf);font-variation-settings:var(--lfv);font-size:26px;letter-spacing:2px;text-transform:uppercase;line-height:1.15;font-weight:400}
+.lbl{color:var(--lab)}
+.kick{color:var(--hot)}
+.key{position:relative;display:inline-flex;align-items:center;justify-content:center;height:38px;letter-spacing:0;text-transform:none;font-variation-settings:var(--neg)}
+.row{position:relative;display:flex;align-items:center;gap:14px;height:46px;padding:0 16px;font-size:var(--t2);color:var(--ink2);white-space:nowrap}
+.small{font-size:var(--t3);color:var(--ink2)}
+.note{font-size:var(--t3);color:var(--lab)}
+.screen{position:relative;width:1920px;height:1080px;overflow:hidden;background:#0B0525}
+.world{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.inl{display:flex;align-items:center;gap:16px}
+.ptitle{font-family:var(--hf);font-variation-settings:var(--hfv);font-size:52px;line-height:1;color:var(--ink);text-shadow:4px 4px 0 #5A1D9D;white-space:nowrap}
+.hsep{height:3px;flex:none;background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 6px)}
+.vsep{width:3px;align-self:stretch;flex:none;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px)}
+/* buttons (round 4): main = negative label, no frame; second = chrome label on an unlit plate in a faint ring */
+.btn{position:relative;top:0;white-space:nowrap;display:inline-flex;align-items:center;gap:12px;height:54px;padding:0 26px 0 14px;border:none;background:transparent;color:var(--ink2);cursor:pointer}
+.btn.primary{color:#FFD6F6}
+.btn.primary .bl{font-variation-settings:var(--neg);letter-spacing:0}
+.btn.secondary .bl{font-variation-settings:var(--sec);letter-spacing:0}
+.btn.off{opacity:.4}
+/* tool buttons: option C, list row with a keycap (decided 2026-11-23) */
+.tset{display:flex;flex-direction:column;gap:2px}
+.tb{position:relative;display:flex;align-items:center;gap:14px;height:46px;width:300px;padding:0 12px 0 16px;font-size:var(--t2);white-space:nowrap;color:var(--ink2)}
+.tb .g{display:flex;color:var(--lab)}
+.tb .kk{margin-left:auto;color:var(--lab);font-family:var(--lf);font-variation-settings:var(--neg);font-size:26px;letter-spacing:0;line-height:1;text-transform:none}
+/* bracket frames: 6 px outside the box, on the 82 % dark backing (decided 2026-11-23/25) */
+.brk{position:relative;overflow:visible;background:rgba(5,3,20,var(--bka))}
+.brk.dim{background:rgba(5,3,20,var(--bkd))}
+/* the colonist rail (HUD option F, decided 2026-11-23) */
+.ctab .th{position:relative;display:flex;align-items:center;gap:10px;height:40px;padding:0 12px 0 14px;white-space:nowrap}
+.ctab .row{height:30px;font-size:var(--t3);gap:10px;padding:0 12px 0 14px}
+.ctab .c-id{width:64px;flex:none}
+.ctab .c-do{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--lab)}
+.ctab .c-m{width:22px;flex:none;display:flex;justify-content:center}
+.logl{font-size:var(--t3);color:var(--ink2);line-height:1.35}
+.logl .t{color:var(--lab);margin-right:10px}
+.spd{color:var(--ink2);padding:0 4px}
+.spd.on{color:var(--hot);font-variation-settings:var(--neg);letter-spacing:0}
+/* the checkbox (round 4) */
+.cb{position:relative;width:33px;height:33px;flex:none;display:flex;align-items:center;justify-content:center}
+/* progress: the dot row (round 4), small version 3 px dots on a 6 px pitch */
+.pd{display:flex;gap:3px}
+.pd i{width:6px;height:6px;flex:none;background:rgba(165,149,216,.22)}
+.pd i.on{background:var(--accent)}
+.pd i.edge{background:#fff}
+.pd.sm i{width:3px;height:3px}
+/* chips: a faint dot plate */
+.chip{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:34px;padding:2px 12px;font-size:var(--t3);color:var(--ink2);white-space:nowrap}
+
+/* ---------- new: the crafting panel (proposal) ---------- */
+.cp{display:flex;flex-direction:column;gap:10px}
+.cp .sec{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.rc{position:relative;display:grid;grid-template-columns:27px 1fr auto;column-gap:14px;row-gap:2px;align-items:center;padding:8px 14px 9px 16px;color:var(--ink2)}
+.rc .g{display:flex;color:var(--lab);flex:none}
+.rc .nm{font-size:var(--t2);color:inherit}
+.rc .tk{grid-column:2 / 4;display:flex;gap:0;font-size:var(--t3);color:var(--lab);white-space:nowrap}
+.rc .tk span+span::before{content:'·';padding:0 8px;color:var(--lab)}
+.rc .tm{font-size:var(--t3);color:var(--lab);white-space:nowrap}
+.rc.sel .g{color:#fff}
+.rc.sel .tk,.rc.sel .tm{color:var(--ink2)}
+.rc.na{opacity:.4}
+.step{display:inline-flex;align-items:center;gap:6px}
+.step .n{min-width:44px;text-align:center;font-size:var(--t1);color:var(--ink)}
+.qline{display:flex;align-items:center;gap:12px;font-size:var(--t2);color:var(--ink2);white-space:nowrap}
+.qline b{font-weight:400;color:var(--ink)}
+.wait{color:var(--warm)}
+.got{display:flex;flex-wrap:wrap;gap:8px}
+.got .chip.miss{color:var(--warm)}
+.got .chip .m{display:flex}
+.lead{position:absolute;height:3px;background:repeating-linear-gradient(90deg,rgba(66,197,248,.75) 0 3px,transparent 3px 6px);transform-origin:0 50%}
+.selmark{position:absolute;pointer-events:none}
+.blist .row{height:auto;min-height:64px;padding:8px 14px 9px 16px;align-items:flex-start;flex-direction:column;gap:2px;white-space:normal}
+.blist .row .top{display:flex;align-items:center;gap:14px;width:100%}
+.blist .row .st{font-size:var(--t3);color:var(--lab);padding-left:41px}
+.blist .row.sel .st{color:var(--ink2)}
+.blist .row .st.wait{color:var(--warm)}
+</style>
+</head>
+<body>
+<aside class="bar">
+  <h1>Cubarium UI · round 7 · the crafting panel</h1>
+  <div class="legend">Your words (2026-12-08): "like another crafting interface akin to workbench but with different recipies". <b>One panel, the same for every crafting building; each building lists its own recipes.</b> Placement and how an order reads are open: labelled options below.</div>
+  <h3>Options</h3>
+  <div class="ctl">Building <div class="seg" data-k="b"><button data-v="grill">Grill</button><button data-v="bench">Workbench</button></div></div>
+  <div class="ctl">Placement <div class="seg" data-k="pl"><button data-v="a">A · Inspect panel</button><button data-v="b">B · Card in the world</button><button data-v="c">C · Colony list</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Ordering <div class="seg" data-k="ord"><button data-v="n1">N1 · Make N</button><button data-v="n2">N2 · Keep N in the store</button></div></div>
+  <div class="ctl">Workbench's second recipe <div class="seg" data-k="w2"><button data-v="off">Spear only</button><button data-v="on">Greyed water carrier</button></div></div>
+  <h3>Working state</h3>
+  <div class="ctl"><div class="seg" data-k="s" id="states"></div></div>
+  <div class="ctl">Tags <div class="seg" data-k="tags"><button data-v="on">Shown</button><button data-v="off">Hidden</button></div></div>
+  <div class="legend" id="where"></div>
+  <div class="legend">The white tags ("needs sim work", "not in the game") are page chrome, not part of the look. The HUD is the colony HUD as the game draws it today (round 5 option F): the tools top left, the top bar top right with the rail of three colonists under it, the AI log folded to one line bottom right. Background: round 6's capture of World 5's opening view. Frames are scaled to fit. <b>No keys</b> except the proposed <b>3</b> on C's tool row. Shots: <code>#shot=variants</code>, <code>#shot=states</code>, <code>#shot=a|b|c</code> (with <code>&amp;b=bench</code>, <code>&amp;ord=n2</code>, <code>&amp;s=…</code>).</div>
+</aside>
+<main class="page" id="page"></main>
+<script>
+// ======================================================================================
+// state
+// ======================================================================================
+let st={b:'grill',pl:'all',ord:'n1',w2:'off',s:'work',tags:'on'};
+
+// ======================================================================================
+// drawing helpers (rounds 5 and 6)
+// ======================================================================================
+const R=c=>`0 -3px 0 0 ${c},0 3px 0 0 ${c},-3px 0 0 0 ${c},3px 0 0 0 ${c}`;
+const DOTS=(c,p)=>`conic-gradient(from 270deg at 2px 2px,${c} 0 25%,transparent 0) 0 0/${p}px ${p}px`;
+const BR=(c,a)=>['0 0','100% 0','0 100%','100% 100%'].flatMap(p=>[`linear-gradient(${c},${c}) ${p}/${a} 3px no-repeat`,`linear-gradient(${c},${c}) ${p}/3px ${a} no-repeat`]).join(',');
+const RULES=`
+.brk::after{content:'';position:absolute;inset:-9px;pointer-events:none;background:${BR('var(--accent)','18px')}}
+.brk.dim::after{background:${BR('rgba(66,197,248,.55)','14px')}}
+.cb{box-shadow:${R('var(--line)')};background:rgba(11,5,37,.5)}
+.cb.on{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.65)',4)}}
+.row.sel,.rc.sel{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.tb.on{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.btn.secondary{box-shadow:${R('rgba(165,149,216,.35)')}}
+.chip{background:${DOTS('rgba(194,63,211,.30)',4)}}
+.selmark{background:${BR('#fff','14px')}}
+`;
+const ruleTag=document.createElement('style');ruleTag.textContent=RULES;document.head.appendChild(ruleTag);
+const px=(w,h,cells,s=4)=>`<svg width="${w*s}" height="${h*s}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" fill="currentColor">${cells.map(([x,y])=>`<rect x="${x}" y="${y}" width="1" height="1"/>`).join('')}</svg>`;
+const TICK=`<span style="color:#fff;display:flex">${px(7,6,[[6,0],[5,1],[4,2],[0,2],[1,3],[3,3],[2,4]],3)}</span>`;
+const TICK_S=`<span class="m" style="color:var(--accent)">${px(7,6,[[6,0],[5,1],[4,2],[0,2],[1,3],[3,3],[2,4]],2)}</span>`;
+const DASH_S=`<span class="m">${px(7,6,[[1,3],[2,3],[3,3],[4,3],[5,3]],2)}</span>`;
+// 9 × 9 glyphs: the HUD's four tools (round 5), and new ones for this mock-up (placeholders)
+const G9={
+ brush:['......###','.....###.','....###..','...###...','..##.....','.###.....','####.....','###......','##.......'],
+ plan:['..#######','.#.....##','#######.#','#.....#.#','#.....#.#','#.....#.#','#.....##.','#######..','.........'],
+ build:['....#....','...###...','..#####..','.#######.','#########','.#.....#.','.#.###.#.','.#.#.#.#.','.#.#.#.#.'],
+ beacon:['....#....','..#####..','....#....','.#..#..#.','#...#...#','....#....','....#....','...###...','..#####..'],
+ bench:['.........','.........','#########','#########','.#.....#.','.#.....#.','.#.....#.','.#.....#.','.........'],
+ craft:['.##...##.','.##..##..','..#.##...','...##....','..##.#...','.##...#..','##.....#.','#.......#','.........'],
+ grill:['..#.#.#..','.#.#.#...','.........','#########','#.#.#.#.#','#########','.#.....#.','.#.....#.','##.....##'],
+ meal:['..#..#...','...#..#..','..#..#...','.........','#########','.#######.','..#####..','.........','.........'],
+ spear:['......###','......###','.....####','....#....','...#.....','..#......','.#.......','#........','.........'],
+ jug:['...###...','....#....','..#####..','.##...##.','.#.....##','.#.....#.','.#.....#.','.##...##.','..#####..']};
+const glyph=(n,s=3)=>{const cells=[];G9[n].forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='#')cells.push([x,y]);}));return px(9,9,cells,s);};
+const lit=t=>`&nbsp;${t}&nbsp;`;
+const key=t=>`<span class="key lt">${lit(t)}</span>`;
+const btn=(kind,label,extra='')=>`<span class="btn ${kind} lt ${extra}"><span class="bl">${lit(label)}</span></span>`;
+const tb=(g,label,k,cls='')=>`<span class="tb ${cls}"><span class="g">${glyph(g,3)}</span><span>${label}</span>${k?`<span class="kk">${lit(k)}</span>`:''}</span>`;
+const ptag=t=>`<span class="ptag">${t}</span>`;
+function dotrow(p,w){const n=Math.floor((w+3)/9),k=Math.round(p*n);return `<div class="pd">${Array.from({length:n},(_,i)=>`<i class="${i<k-1?'on':i===k-1?'edge':''}"></i>`).join('')}</div>`;}
+
+// ======================================================================================
+// the recipes (design/parameters.md, fauna.settlement.*; one sim second = two game minutes)
+// ======================================================================================
+// takes: [name, amount as shown, the lot it comes from]
+const BLD={
+ grill:{name:'Grill',id:7,glyph:'grill',
+   recipes:[{g:'meal',name:'Meal',plural:'meals',takes:[['Raw meat','1','meat'],['Wood','0.03','wood'],['Water','0.8 L','water']],time:'24 min'}]},
+ bench:{name:'Workbench',id:9,glyph:'bench',
+   recipes:[{g:'spear',name:'Spear',plural:'spears',takes:[['Wood','1','wood'],['Stone','1 cell','stone']],time:'40 min'}],
+   later:{g:'jug',name:'Water carrier',takes:[['Wood','?'],['…','']],time:'–'}}};
+// the working states; a waiting state names the lot that is missing (only where the recipe uses it)
+const STATES=[
+ ['none','Nothing ordered'],['work','3 ordered, one in progress'],
+ ['w_meat','Waiting: no raw meat'],['w_wood','Waiting: no wood'],['w_water','Waiting: no water'],['w_stone','Waiting: no stone'],
+ ['w_free','Waiting: nobody free'],['done','All made']];
+const WHY={w_meat:'no raw meat in the store',w_wood:'no wood in the store',w_water:'no water in the cistern',w_stone:'no stone in the store',w_free:'nobody is free'};
+const MISS={w_meat:'meat',w_wood:'wood',w_water:'water',w_stone:'stone'};
+const usable=(b,s)=>!MISS[s]||BLD[b].recipes[0].takes.some(t=>t[2]===MISS[s]);
+
+// ======================================================================================
+// the panel's parts (the same in every placement)
+// ======================================================================================
+function recipeRows(b,o){
+  const B=BLD[b];
+  let h=B.recipes.map((r,i)=>`<div class="rc ${i===0?'sel':''}"><span class="g">${glyph(r.g,3)}</span><span class="nm">${r.name}</span><span class="tm">${r.time}</span><span class="tk">${r.takes.map(t=>`<span>${t[0]} ${t[1]}</span>`).join('')}</span></div>`).join('');
+  if(b==='bench'&&o.w2==='on'){const l=B.later;
+    h+=`<div class="rc na"><span class="g">${glyph(l.g,3)}</span><span class="nm">${l.name}</span><span class="tm">–</span><span class="tk"><span>no recipe yet</span></span></div><div style="margin:-6px 0 0 16px">${ptag('not in the game')}</div>`;}
+  return h;
+}
+// what the current one has brought to the station so far (the sim keeps it there between workers)
+function brought(r,s){
+  return `<div class="got">${r.takes.map(t=>{const miss=MISS[s]===t[2];return `<span class="chip ${miss?'miss':''}">${miss?DASH_S:TICK_S}${t[0]}</span>`;}).join('')}</div>`;
+}
+// N1 · Make N: the count to order, − and +, and Order
+function orderN1(r,s){
+  return `<div class="sec"><span class="lt lbl">Make</span><span class="step">${key('-')}<span class="n">3</span>${key('+')}</span><span style="flex:1"></span>${btn('primary','Order')}</div>`;
+}
+// N2 · Keep N in the store: a checkbox and the count
+function orderN2(r,s){
+  const on=s!=='none';
+  return `<div class="sec" style="justify-content:flex-start;gap:14px"><span class="cb ${on?'on':''}">${on?TICK:''}</span><span class="small" style="font-size:var(--t2)">Keep</span><span class="step">${key('-')}<span class="n">4</span>${key('+')}</span><span class="small" style="font-size:var(--t2)">in the store</span></div><div style="margin-top:-4px">${ptag('needs sim work')}</div>`;
+}
+// the queue: ordered and made, the one being made, why it waits
+function queue(b,o,s,w){
+  const r=BLD[b].recipes[0],one=r.name.toLowerCase(),many=r.plural;
+  const n1=o.ord==='n1';
+  const head=`<div class="sec"><span class="lt lbl">${n1?'Queue':'Store'}</span>${n1&&s!=='none'&&s!=='done'?btn('secondary','Cancel'):''}</div>`;
+  if(s==='none')return head+`<div class="note">${n1?'Nothing ordered.':`Not kept. 1 ${one} in the store.`}</div>`;
+  if(s==='done')return head+(n1
+    ?`<div class="qline"><span class="cb on">${TICK}</span><span>All <b>3</b> made.</span></div><div class="note" style="white-space:normal">They are carried to the store.</div>`
+    :`<div class="qline"><span class="cb on">${TICK}</span><span><b>4</b> ${many} in the store.</span></div><div class="note" style="white-space:normal">More are made when it has fewer.</div>`);
+  const count=n1?`<div class="qline"><span>Ordered <b>3</b></span><span class="lbl">·</span><span>made <b>1</b></span></div>`
+               :`<div class="qline"><span><b>1</b> in the store</span><span class="lbl">·</span><span>making <b>3</b> more</span></div>`;
+  if(s==='work')return head+count+`<div class="qline" style="font-size:var(--t3)"><span>Making ${one} 2</span><span class="lbl">·</span><span class="lbl">colonist 419</span></div>${dotrow(.4,w)}`+brought(r,s);
+  return head+count+`<div class="qline wait" style="font-size:var(--t3);white-space:normal">Waiting · ${WHY[s]}</div>`+brought(r,s);
+}
+// the whole panel body: recipes, ordering, queue
+function body(b,o,w){
+  return `<div class="cp"><span class="lt lbl">Recipes</span>${recipeRows(b,o)}<div class="hsep" style="margin-top:4px"></div>${o.ord==='n1'?orderN1(null,o.s):orderN2(null,o.s)}<div class="hsep"></div>${queue(b,o,o.s,w)}</div>`;
+}
+
+// ======================================================================================
+// the HUD around it (round 5 option F, as the game builds it; round 6's)
+// ======================================================================================
+const WORLD='../round6-goal-line/assets/world-5-opening.jpg';
+const TOOLS_BOTTOM=24+16+4*46+3*2+16;  // 246
+const tools=(craft=false)=>`<div class="brk" style="position:absolute;left:24px;top:24px;padding:16px"><div class="tset">${tb('brush','Brush','B')}${tb('plan','Plan view','Tab')}${tb('build','Build','1')}${tb('beacon','Beacon','2')}${craft?tb('craft','Crafting','3','on'):''}</div></div>`;
+const topBar=()=>`<div class="brk dim" style="position:absolute;right:24px;top:24px;height:58px;padding:0 18px;display:flex;align-items:center;gap:14px;white-space:nowrap">
+  <span class="lt lbl">Day 3</span><span class="lt" style="color:var(--ink2)">06:24</span><span class="lt" style="color:var(--ink2);margin-left:10px">Pause</span><span class="lt spd on">${lit('1×')}</span><span class="lt spd">2×</span><span class="lt spd">3×</span></div>`;
+const C3=[[418,'craft'],[419,'craft'],[420,'gather']];
+const rail=()=>`<div class="brk ctab" style="position:absolute;right:24px;top:116px;width:290px;padding:12px 18px 12px 12px">
+  <div class="inl" style="margin:0 0 4px 4px;white-space:nowrap"><span class="lt lbl">Colonists <span style="color:var(--ink2)">3</span></span></div>
+  <div class="th"><span class="c-id lt lbl">ID</span><span class="lt lbl" style="flex:1">Job</span><span class="c-m"></span></div>
+  ${C3.map(c=>`<div class="row"><span class="c-id">${c[0]}</span><span class="c-do">${c[1]}</span><span class="c-m"></span></div>`).join('')}</div>`;
+const logLine=()=>`<div class="brk dim" style="position:absolute;right:24px;bottom:24px;width:780px;height:58px;padding:0 12px 0 18px;display:flex;align-items:center;gap:14px"><span class="lt lbl">AI</span><span class="logl" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="t">06:24</span>colonist 419 took the craft order.</span>${key('L')}</div>`;
+
+// ======================================================================================
+// the three placements
+// ======================================================================================
+// A · in the inspect panel: the bracket frame under the tools, as the animal panel opens in the colony HUD
+const W_A=456;
+function panelA(b,o,style=`left:24px;top:${TOOLS_BOTTOM+30}px`){
+  const B=BLD[b];
+  return `<div class="brk" style="position:absolute;${style};width:${W_A}px;padding:22px 26px;display:flex;flex-direction:column;gap:8px">
+    <span class="lt lbl">Building · #${B.id}</span><div class="ptitle">&nbsp;${B.name}&nbsp;</div><span class="note">built</span>
+    <div style="height:8px"></div>${body(b,o,W_A-52)}<div style="height:4px"></div><div>${btn('secondary','Close')}</div></div>`;
+}
+// B · a card beside the building in the world, joined to it by a dotted leader
+const SITE={x:1146,y:398,w:76,h:62};   // the stand-in building in the picture
+function panelB(b,o){
+  const B=BLD[b],w=440,left=SITE.x-100-w,top=300;
+  const mark=`<div class="selmark" style="left:${SITE.x}px;top:${SITE.y}px;width:${SITE.w}px;height:${SITE.h}px"></div>`;
+  const x0=left+w+9,y0=top+40,x1=SITE.x-6,y1=SITE.y+SITE.h/2,len=Math.hypot(x1-x0,y1-y0),ang=Math.atan2(y1-y0,x1-x0);
+  const lead=`<div class="lead" style="left:${x0}px;top:${y0}px;width:${len}px;transform:rotate(${ang}rad)"></div>`;
+  return mark+lead+`<div class="brk" style="position:absolute;left:${left}px;top:${top}px;width:${w}px;padding:16px 22px 18px;display:flex;flex-direction:column;gap:10px">
+    <div class="inl" style="justify-content:space-between"><span class="lt kick">${B.name} #${B.id}</span><span class="note">Esc closes</span></div>${body(b,o,w-44)}</div>`;
+}
+// C · one colony-wide list of every crafting building, opened from a tool row; the picked building's panel beside it
+function panelC(b,o){
+  const other=b==='grill'?'bench':'grill';
+  const status=(k)=>{
+    if(k!==b)return k==='bench'?['2 spears of 5 made','']:['nothing ordered',''];
+    const s=o.s;if(s==='none')return [o.ord==='n1'?'nothing ordered':'not kept',''];
+    if(s==='done')return [o.ord==='n1'?'all 3 made':'4 in the store',''];
+    if(s==='work')return [o.ord==='n1'?`1 ${BLD[k].recipes[0].name.toLowerCase()} of 3 made`:'making 3 more',''];
+    return ['waiting · '+WHY[s],'wait'];};
+  const row=k=>{const B=BLD[k],[t,c]=status(k);return `<div class="row ${k===b?'sel':''}"><span class="top"><span class="g" style="display:flex;color:${k===b?'#fff':'var(--lab)'}">${glyph(B.glyph,3)}</span><span>${B.name} #${B.id}</span></span><span class="st ${c}">${t}</span></div>`;};
+  const order=['grill','bench'];
+  return `<div class="brk" style="position:absolute;left:24px;top:${TOOLS_BOTTOM+48+30}px;width:960px;padding:18px 22px 22px;display:flex;flex-direction:column;gap:12px">
+    <div class="inl" style="justify-content:space-between"><span class="lt kick">Crafting</span><span class="note">every crafting building</span></div>
+    <div style="display:flex;gap:22px;align-items:flex-start">
+      <div class="blist" style="width:340px;flex:none;display:flex;flex-direction:column;gap:2px">${order.map(row).join('')}</div>
+      <span class="vsep"></span>
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px"><div class="inl" style="justify-content:space-between"><span class="lt" style="color:var(--ink)">${BLD[b].name} #${BLD[b].id}</span>${btn('secondary','Go to')}</div>${body(b,o,520)}</div>
+    </div></div>`;
+}
+const PL={
+  a:['A · In the inspect panel','Selecting the building opens the inspect panel under the tools, where the animal panel opens today: its kicker, its name as the title, then the recipes, the order and the queue, and Close.'],
+  b:['B · A card beside the building','Selecting the building opens a small card beside it in the world, joined to it by a dotted line (the white corners stand in for the game’s highlight). The card moves with the camera.'],
+  c:['C · One colony list','A new tool row, Crafting (key 3, a proposal), opens one frame with every crafting building down the left and the picked one’s panel on the right. Go to moves the camera to it.']};
+function screen(p,b=st.b,o=st){
+  let hud=tools(p==='c')+topBar()+rail()+logLine();
+  const panel=p==='a'?panelA(b,o):p==='b'?panelB(b,o):panelC(b,o);
+  return `<div class="screen neon"><img class="world" src="${WORLD}" alt="">${hud}${panel}</div>`;
+}
+
+// ======================================================================================
+// page and shots
+// ======================================================================================
+function render(){
+  document.body.classList.toggle('notags',st.tags==='off');
+  const page=document.getElementById('page');
+  const shot=new URLSearchParams(location.hash.slice(1)).get('shot');
+  if(shot){document.body.classList.add('shot');page.innerHTML=SHOTS[shot]?SHOTS[shot]():'unknown shot';return;}
+  const ks=st.pl==='all'?['a','b','c']:[st.pl];
+  page.innerHTML=`<div><h2>The crafting panel: ${BLD[st.b].name}</h2><div class="sub">The same panel for every crafting building; the grill and the workbench differ only in their recipes. Ordering ${st.ord==='n1'?'N1, Make N (the sim takes exactly this today)':'N2, Keep N in the store (needs sim work)'}. State: ${STATES.find(x=>x[0]===st.s)[1].toLowerCase()}.</div></div>`
+    +ks.map(k=>`<section><h4>${PL[k][0]}</h4><div class="sub">${PL[k][1]}</div><div class="frame">${screen(k)}</div></section>`).join('');
+  fit();
+  document.getElementById('where').textContent=`${BLD[st.b].name}: ${BLD[st.b].recipes[0].name.toLowerCase()} takes ${BLD[st.b].recipes[0].takes.map(t=>t[0].toLowerCase()+' '+t[1]).join(', ')}; about ${BLD[st.b].recipes[0].time} of a colonist's work.`;
+}
+function fit(){document.querySelectorAll('#page .frame').forEach(fr=>{const w=Math.min(1920,fr.parentElement.clientWidth);fr.style.width=w+'px';fr.style.height=(1080*w/1920)+'px';fr.firstElementChild.style.transform=`scale(${w/1920})`;});}
+
+// a whole screen scaled into a cell
+const cellScaled=(html,lbl,cw,ch,s)=>`<div class="cell" style="width:${cw}px;height:${ch}px"><div style="transform:scale(${s});transform-origin:0 0;position:absolute">${html}</div><span class="optlbl">${lbl}</span></div>`;
+// one state at 1:1: placement A's panel over a crop of the world
+function stateCell(b,o,lbl){
+  return `<div class="cell" style="width:480px;height:840px"><div class="screen neon" style="width:480px;height:840px"><img class="world" src="${WORLD}" alt="" style="object-position:20% 40%">${panelA(b,o,'left:12px;top:44px')}</div><span class="optlbl">${lbl}</span></div>`;
+}
+const SHOTS={
+  a:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('a')}</div>`,
+  b:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('b')}</div>`,
+  c:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('c')}</div>`,
+  // every placement × both buildings (one in progress), and a third row with N2 waiting: each a whole screen at a third
+  variants:()=>{const rows=[['grill',{s:'work',ord:'n1'},'Grill · N1 · in progress'],['bench',{s:'work',ord:'n1',w2:'on'},'Workbench · N1 · in progress'],['grill',{s:'w_meat',ord:'n2'},'Grill · N2 · waiting']];
+    return `<div class="sheet" style="width:1920px;height:1080px;grid-template-columns:repeat(3,640px);grid-template-rows:repeat(3,360px)">${rows.flatMap(([b,o,l])=>['a','b','c'].map(p=>
+    cellScaled(screen(p,b,{...st,w2:'off',...o}),`${PL[p][0]} · ${l}`,640,360,1/3))).join('')}</div>`;},
+  // the working states at 1:1 (placement A's panel), four to a row
+  states:()=>{const cells=[];
+    for(const [s,l] of STATES)if(usable('grill',s))cells.push(stateCell('grill',{...st,ord:'n1',s},`Grill · N1 · ${l}`));
+    cells.push(stateCell('bench',{...st,ord:'n1',s:'work',w2:'off'},'Workbench · N1 · in progress'));
+    cells.push(stateCell('bench',{...st,ord:'n1',s:'w_stone',w2:'on'},'Workbench · N1 · Waiting: no stone · greyed row'));
+    for(const [s,l] of [['none','Not kept'],['work','Keeping 4, making 3 more'],['done','4 in the store']])cells.push(stateCell('grill',{...st,ord:'n2',s},`Grill · N2 · ${l}`));
+    return `<div class="sheet" style="width:1920px;grid-template-columns:repeat(4,480px)">${cells.join('')}</div>`;}};
+
+function syncStates(){
+  const box=document.getElementById('states');
+  box.innerHTML=STATES.map(([v,l])=>`<button data-v="${v}" ${usable(st.b,v)?'':'disabled'}>${l}</button>`).join('');
+  box.querySelectorAll('button').forEach(b=>b.onclick=()=>{st.s=b.dataset.v;sync();render();});
+}
+function bind(){document.querySelectorAll('.seg[data-k]:not(#states) button').forEach(b=>b.onclick=()=>{const k=b.parentElement.dataset.k;st[k]=b.dataset.v;if(!usable(st.b,st.s))st.s='work';sync();render();});}
+function sync(){syncStates();document.querySelectorAll('.seg[data-k]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===st[s.dataset.k])));}
+const hp=new URLSearchParams(location.hash.slice(1));
+for(const k of ['b','pl','ord','w2','s','tags'])if(hp.get(k))st[k]=hp.get(k);
+window.addEventListener('resize',fit);
+bind();sync();render();
+document.fonts.ready.then(render);
+</script>
+</body>
+</html>
