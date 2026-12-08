@@ -56,7 +56,8 @@ const PLANT_FAR: &str = include_str!("../../../shaders/rcore_plant_far.wgsl");
 const PLANT_FINE: &str = include_str!("../../../shaders/rcore_plant_fine.wgsl");
 /// FINE-PLANTS-3: the most plants handing over between coarse and fine one frame lists
 /// (`rcore_plant.wgsl`'s `plantHand`); past it the rest show whole (fine or coarse by share).
-pub(super) const HAND_MAX: usize = super::fine_sun::HAND_WORDS - 1;
+/// NEAREST-COPY: three words each (its word, its fine copy's x and z).
+pub(super) const HAND_MAX: usize = (super::fine_sun::HAND_WORDS - 1) / 3;
 // `rcore_plant.wgsl`'s PLANT_HAND_AT and PLANT_HAND_WORDS.
 const _: () = assert!(super::fine_sun::HAND_AT == 16448 && super::fine_sun::HAND_WORDS == 4096);
 
@@ -2120,12 +2121,15 @@ impl Life {
             self.hw_images = None;
             self.fine_bound = Some(fine_bufs.clone());
         }
-        let handing: &[u32] = fine_now.map_or(&[], |f| &f.handing[..f.handing.len().min(HAND_MAX)]);
+        let handing: &[(u32, [f32; 2])] = fine_now.map_or(&[], |f| &f.handing[..f.handing.len().min(HAND_MAX)]);
         let hand_end = ((super::fine_sun::HAND_AT + super::fine_sun::HAND_WORDS) * 4) as u64;
         if (!handing.is_empty() || self.hand_listed != 0) && self.extra.size() >= hand_end {
-            let mut words = Vec::with_capacity(handing.len() + 1);
+            // NEAREST-COPY: the count, the words, then each one's fine copy's x, then its z.
+            let mut words = Vec::with_capacity(3 * handing.len() + 1);
             words.push(handing.len() as u32);
-            words.extend_from_slice(handing);
+            words.extend(handing.iter().map(|h| h.0));
+            words.extend(handing.iter().map(|h| h.1[0].to_bits()));
+            words.extend(handing.iter().map(|h| h.1[1].to_bits()));
             gpu.queue.write_buffer(&self.extra, (super::fine_sun::HAND_AT * 4) as u64, bytemuck::cast_slice(&words));
             self.hand_listed = handing.len() as u32;
         }
@@ -2185,9 +2189,11 @@ impl Life {
                         _ => None,
                     };
                     cull.set_far(far.as_ref().map(|(_, input)| input.clone()));
-                    // RF-SWITCH 4a: a plant the fine pass draws is drawn once, by it.
+                    // RF-SWITCH 4a: a plant the fine pass draws is drawn once, by it
+                    // (NEAREST-COPY: on the lap of its fine copy alone).
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
                     cull.set_bend(view.bend.row());
+                    cull.set_ring(wf, if wrap_z { df } else { 0.0 });
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                     far_frame = far.filter(|_| culled.is_some()).map(|(frame, _)| (frame, far_cover.is_some_and(|s| s.fill)));
                 }
@@ -2421,11 +2427,14 @@ impl Life {
                     // PLANT-CULL: on each lap only the blocks whose box can be in view, in the
                     // cells' order (the fine trial's own filtered cells have no blocks: all).
                     let blocks = plants_in.core_blocks().filter(|_| override_cells.is_none());
+                    // NEAREST-COPY: and without the cells of the plants drawn fine on that lap.
+                    let cuts = fine.as_ref().map_or(&[][..], |f| &f.plant_cuts[..]);
                     let (wf, df) = (w as f32, d as f32);
                     for &lap in &laps {
                         if !why.draws_lap(lap, eye_lap, &laps) {
                             continue;
                         }
+                        let cut = cuts.iter().find(|(l, _)| *l == (lap.0, if wrap_z { lap.1 } else { 0 })).map_or(&[][..], |(_, c)| &c[..]);
                         let ranges = match blocks {
                             Some((blocks, sway)) => {
                                 let off = [lap.0 as f32 * wf, 0.0, if wrap_z { lap.1 as f32 * df } else { 0.0 }];
@@ -2437,6 +2446,7 @@ impl Life {
                             }
                             None => vec![0..n],
                         };
+                        let ranges = super::plant_cull::without(ranges, cut);
                         if ranges.is_empty() {
                             continue;
                         }

@@ -53,21 +53,44 @@ fn liveCell(ordinal: u32, cap: u32) -> u32 {
     return bitcast<u32>(tips[4u * cap + slot]) + left;
 }
 
+// NEAREST-COPY: whether this draw's lap leaves out cell `c`, whose slot is the `k`th of the
+// `n` the list's suffix names from word `first` (`life_cull::hidden_words`: the slots, then
+// each one's fine copy's x, then its z; an x of all ones: every lap): its centre on this lap
+// within half a map of that copy's anchor, on x and, on a torus, on z (`HiddenPlant::hides`).
+fn lifeHiddenOn(c: vec4<u32>, first: u32, n: u32, k: u32) -> bool {
+    let xw = lifeCull[first + n + k];
+    var on = xw == 0xFFFFFFFFu;
+    if (!on) {
+        let w = life.k.x;
+        let dx = f32(c.x & 4095u) + 0.5 + f32(pc.k.z) * w - bitcast<f32>(xw);
+        on = dx >= -0.5 * w && dx < 0.5 * w;
+        if (WRAP_Z && on) {
+            let dz = f32(c.x >> 22u) + 0.5 + f32(pc.k.w) * f32(D) - bitcast<f32>(lifeCull[first + 2u * n + k]);
+            on = dz >= -0.5 * f32(D) && dz < 0.5 * f32(D);
+        }
+    }
+    return on;
+}
+
 // The cell the visibility pass's instance `i` draws.
 fn lifeCellOf(i: u32) -> u32 {
     if (pc.k.x < 0) { return liveCell(i, lifeDraw.slot_cap); }
     let head = lifeCull[u32(pc.k.x)];
     if (head == 0xFFFFFFFFu) {
         let cell = liveCell(i, lifeDraw.slot_cap);
-        let slot = cells[cell].y & 0x7FFFFu;
+        let c = cells[cell];
+        let slot = c.y & 0x7FFFFu;
         let end = arrayLength(&lifeCull) - 1u;
-        var lo = end - lifeCull[end];
-        var hi = end;
+        let n = lifeCull[end];
+        let first = end - 3u * n;
+        var lo = first;
+        var hi = first + n;
         while (lo < hi) {
             let mid = lo + (hi - lo) / 2u;
             if (lifeCull[mid] < slot) { lo = mid + 1u; } else { hi = mid; }
         }
-        return select(cell, arrayLength(&cells), lo < end && lifeCull[lo] == slot);
+        let listed = lo < first + n && lifeCull[lo] == slot;
+        return select(cell, arrayLength(&cells), listed && lifeHiddenOn(c, first, n, lo - first));
     }
     return lifeCull[head + i];
 }

@@ -44,6 +44,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 
 use super::super::Gpu;
+pub use super::super::life_feed::HiddenPlant;
 use super::super::shader::{self, Specialization};
 use super::super::voxel::VoxelRenderer;
 use super::CoreView;
@@ -913,10 +914,11 @@ pub(super) struct FineFrame {
     /// plant shade reads their samples from (FINE-PLANTS-6: entries, faces and palette rows,
     /// [`entry_slots`]), and the plants handing
     /// over between coarse and fine this frame (`rcore_plant.wgsl`'s `plantHand`: each plant's
-    /// slot over 8 bits of its fine share, sorted).
+    /// slot over 8 bits of its fine share, sorted; NEAREST-COPY: with its fine copy's anchor,
+    /// x and z, the lap whose coarse cells take the share).
     plant_pipeline: wgpu::RenderPipeline,
     pub(super) arena: wgpu::Buffer,
-    pub(super) handing: Vec<u32>,
+    pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
     draws: Arc<[Draw]>,
@@ -941,10 +943,16 @@ pub(super) struct FineFrame {
     /// End of each per-instance, per-lap group. A skinned centre can interpolate
     /// between distant bones, so its mask spans the hull of the whole group.
     a_sphere_ends: Arc<[usize]>,
+    /// The core's plant cells without those of the plants drawn fine on every copy (none when
+    /// no plant is).
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
+    /// NEAREST-COPY: of the cells the core's plant pass draws (`plant_cells`, or its own list),
+    /// those each lap (x, z) leaves out: the plants drawn fine on that lap's copy.
+    pub(super) plant_cuts: Vec<((i32, i32), Vec<std::ops::Range<u32>>)>,
     /// RF-SWITCH 4a: the plant indices a fine instance stands in for, ascending (under
-    /// FEED_LIFE their slots: the plant pass's cull draws none of their cells).
-    pub(super) hidden_plants: Vec<u32>,
+    /// FEED_LIFE their slots: the plant pass's cull draws none of their cells), NEAREST-COPY:
+    /// each on the lap of its fine copy alone, or on every lap.
+    pub(super) hidden_plants: Vec<HiddenPlant>,
     pub(super) casting_plants: Vec<u32>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
@@ -1036,6 +1044,7 @@ impl FineFrame {
             a_spheres: self.a_spheres.clone(),
             a_sphere_ends: self.a_sphere_ends.clone(),
             plant_cells: self.plant_cells.clone(),
+            plant_cuts: self.plant_cuts.clone(),
             hidden_plants: self.hidden_plants.clone(),
             casting_plants: self.casting_plants.clone(),
             live: None,
@@ -1295,6 +1304,9 @@ pub(super) struct FinePass {
     /// its candidate entries in layer A (one a lap in view; a level's fade adds a layer B
     /// entry, not counted), before any cap.
     plant_copies: FxHashMap<u32, u32>,
+    /// NEAREST-COPY: each grown plant's fine copy, the lap (x, z) it was drawn fine on or last
+    /// chosen for ([`plant_copy`]: held until another copy is nearer by the levels' hysteresis).
+    plant_laps: FxHashMap<u64, (i32, i32)>,
     /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws as (model, level, faces
     /// an entry, entries).
     plant_draws: Vec<(usize, u8, u32, u32)>,
@@ -1469,16 +1481,28 @@ fn ring_dist2(eye: [f32; 3], p: [f32; 3], period: [Option<f32>; 2]) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// **The plants whose coarse cells the plant pass leaves out this frame**, of `instances`:
-/// FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it. PLANT-CAP: so does
-/// a grown plant not in `drawn` (the plants with an entry drawn fine this frame): one left out
-/// by a cap, or out of the fine pass's view. A plant is never drawn by nothing.
-fn coarse_hidden(instances: &[FineInstance], drawn: &FxHashSet<u32>) -> std::collections::HashSet<u32> {
-    instances.iter().filter_map(|i| match i.place {
-        FinePlace::Plant { plant, .. } => plant,
-        FinePlace::Grown { plant: Some(slot), morph, .. } if morph.handover >= 1.0 && drawn.contains(&slot) => Some(slot),
-        _ => None,
-    }).collect()
+/// **The plants whose coarse cells the plant pass leaves out this frame**, of `instances`,
+/// ascending by slot: FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it.
+/// PLANT-CAP: so does a grown plant not in `drawn` (the plants with an entry drawn fine this
+/// frame): one left out by a cap, or out of the fine pass's view. A plant is never drawn by
+/// nothing. NEAREST-COPY: a grown plant's are left out on its fine copy alone (`drawn`: the
+/// anchor, x and z, of the copy each is drawn fine on); a fine trial's plant's on every lap.
+fn coarse_hidden(instances: &[FineInstance], drawn: &FxHashMap<u32, [f32; 2]>) -> Vec<HiddenPlant> {
+    let mut hidden: BTreeMap<u32, Option<[f32; 2]>> = BTreeMap::new();
+    for i in instances {
+        match i.place {
+            FinePlace::Plant { plant: Some(slot), .. } => {
+                hidden.insert(slot, None);
+            }
+            FinePlace::Grown { plant: Some(slot), morph, .. } if morph.handover >= 1.0 => {
+                if let Some(&at) = drawn.get(&slot) {
+                    hidden.entry(slot).or_insert(Some(at));
+                }
+            }
+            _ => {}
+        }
+    }
+    hidden.into_iter().map(|(slot, at)| HiddenPlant { slot, at }).collect()
 }
 
 /// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
@@ -1711,6 +1735,44 @@ fn base_shift(pos: [f32; 3], period: (f32, f32), wrap_z: bool) -> [f32; 2] {
 fn copy_shifts(pos: [f32; 3], period: (f32, f32), wrap_z: bool, laps: &[(i32, i32)]) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
     let [x0, z0] = base_shift(pos, period, wrap_z);
     laps.iter().enumerate().map(move |(i, &(x, z))| (i, x0 + x as f32 * period.0, z0 + z as f32 * period.1))
+}
+
+/// NEAREST-COPY: **the copies of an instance at `pos` that may be its one fine copy**, each its
+/// lap `(x, z)` round the ring (`period`: its width and depth; on z only where `wrap_z`; a lap
+/// as [`copy_shifts`] has it) and its place: its copy nearest `eye`, first, then any other
+/// whose distance from `eye` is within `hold` times the nearest's (`hold` 1: the nearest alone,
+/// but for a tie).
+pub fn plant_copy_band(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z: bool, hold: f32) -> Vec<((i32, i32), [f32; 3])> {
+    let [x0, z0] = base_shift(pos, period, wrap_z);
+    let base = [pos[0] + x0, pos[2] + z0];
+    let kx = ((eye[0] - base[0]) / period.0).round() as i32;
+    let kz = if wrap_z { ((eye[2] - base[1]) / period.1).round() as i32 } else { 0 };
+    let dy = pos[1] - eye[1];
+    let dist2 = |(x, z): (i32, i32)| {
+        let dx = base[0] + x as f32 * period.0 - eye[0];
+        let dz = base[1] + z as f32 * period.1 - eye[2];
+        dx * dx + dy * dy + dz * dz
+    };
+    let zs: &[i32] = if wrap_z { &[-1, 0, 1] } else { &[0] };
+    let mut near: Vec<((i32, i32), f32)> = [-1, 0, 1].iter().flat_map(|&a| zs.iter().map(move |&b| (kx + a, kz + b))).map(|l| (l, dist2(l))).collect();
+    near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    let limit = near[0].1 * hold * hold;
+    near.into_iter()
+        .take_while(|&(_, d2)| d2 <= limit)
+        .map(|((x, z), _)| ((x, z), [base[0] + x as f32 * period.0, pos[1], base[1] + z as f32 * period.1]))
+        .collect()
+}
+
+/// NEAREST-COPY: **a grown plant's fine copy** (the one lap it is drawn fine on): the copy it
+/// was drawn on (`held`) while that stays within `hold` of the nearest's distance, else its
+/// copy nearest `eye` ([`plant_copy_band`]), so a plant drawn fine past half a map does not
+/// switch copies back and forth as the eye crosses the point halfway between them.
+pub fn plant_copy(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z: bool, held: Option<(i32, i32)>, hold: f32) -> (i32, i32) {
+    let band = plant_copy_band(pos, eye, period, wrap_z, hold);
+    match held {
+        Some(h) if band.iter().any(|b| b.0 == h) => h,
+        _ => band[0].0,
+    }
 }
 
 /// FINE-MOVE: the shift of the copy of `pos` on lap `(x, z)` (one of [`copy_shifts`]'s).
@@ -2092,6 +2154,7 @@ impl FinePass {
             cands: Cands::default(),
             near_buf: Vec::new(),
             plant_copies: FxHashMap::default(),
+            plant_laps: FxHashMap::default(),
             plant_draws: Vec::new(),
             order_buf: Vec::new(),
             entry_buf: Vec::new(),
@@ -2522,7 +2585,9 @@ impl FinePass {
         keyed.clear();
         let mut plant_copies = std::mem::take(&mut self.plant_copies);
         plant_copies.clear();
-        let mut handing: Vec<u32> = Vec::new();
+        let mut handing: Vec<(u32, [f32; 2])> = Vec::new();
+        // NEAREST-COPY: each grown plant's fine copy's anchor (x, z), by slot.
+        let mut plant_at: FxHashMap<u32, [f32; 2]> = FxHashMap::default();
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
@@ -2556,7 +2621,10 @@ impl FinePass {
             self.book.retain(|k| keys.contains(&k));
             self.swaps.retain(|k, _| keys.contains(k));
             self.appeared.retain(|k, _| keys.contains(k));
+            self.plant_laps.retain(|k, _| keys.contains(k));
         }
+        // NEAREST-COPY: a copy nearer than the held one by the levels' hysteresis takes over.
+        let copy_hold = 2f32.powf(look.hysteresis.max(0.0));
         // FINE-PREP: a frame that met keys first is not kept: the next frame passes over their
         // cover bricks out of view by tile (the same frame, fewer tested; [`FineStats::passed`]).
         let swaps_known = self.swaps.len();
@@ -2889,11 +2957,28 @@ impl FinePass {
             if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
                 in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
             }
+            // NEAREST-COPY: a grown plant is drawn fine on one copy round the ring, its nearest
+            // (held against a nearer by the levels' hysteresis, [`plant_copy`]); its other
+            // copies are far scenery, drawn by their coarse cells. Out of view there, it is not
+            // drawn fine at all.
+            let fine_copy = morph.map(|_| {
+                let lap = plant_copy(pos, eye, (wf, d as f32), p.wrap_z, self.plant_laps.get(&inst.key).copied(), copy_hold);
+                self.plant_laps.insert(inst.key, lap);
+                lap
+            });
+            if let Some(lap) = fine_copy {
+                in_laps.retain(|&(i, _, _)| laps[i] == lap);
+            }
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             // FINE-SEAM: seen on the copy the viewer sees nearest (the lap in view with the most
             // pixels a voxel), not at its stored position, which across the ring's seam from the
-            // camera is the far copy. Out of view, its nearest copy round the ring.
-            let (seen_at, anchor_px) = if in_laps.is_empty() {
+            // camera is the far copy. Out of view, its nearest copy round the ring. NEAREST-COPY:
+            // a grown plant's, on its fine copy, in view or not.
+            let (seen_at, anchor_px) = if let Some(lap) = fine_copy {
+                let (dx, dz) = lap_shift(pos, (wf, d as f32), p.wrap_z, lap);
+                let q = [pos[0] + dx, pos[1], pos[2] + dz];
+                (q, px_per_voxel(view, lod_size, q))
+            } else if in_laps.is_empty() {
                 seen_copy(view, lod_size, pos, copy_shifts(pos, (wf, d as f32), p.wrap_z, &laps).map(|(_, dx, dz)| (dx, dz)))
             } else {
                 seen_copy(view, lod_size, pos, in_laps.iter().map(|&(_, dx, dz)| (dx, dz)))
@@ -3114,7 +3199,7 @@ impl FinePass {
                 && let FinePlace::Grown { plant: Some(slot), .. } = inst.place
                 && slot < (1 << 24)
             {
-                handing.push(slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32);
+                handing.push((slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32, [seen_at[0], seen_at[2]]));
             }
             if grown {
             } else if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
@@ -3204,17 +3289,9 @@ impl FinePass {
                 for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                     let lm = &self.scene.models[m];
                     let at = [pos[0] + dx, pos[1], pos[2] + dz];
-                    // PLANT-CAP-2: a grown plant's copy other than the one it is seen nearest on
-                    // (a lap away round the ring) draws the level its own place picks, never
-                    // finer than the plant's: it is as far as it looks. Drawn at the near copy's
-                    // level, the far copies of the near plants were four fifths of a low 4K
-                    // view's plant faces (51.5 M of them, 10.5 M the near copies').
-                    let level = if grown && at != seen_at {
-                        let own = LodState::new(ideal_level(px_per_voxel(view, lod_size, at), lm.finest, look.target_px), lm.levels.len().min(255) as u8).level();
-                        level.max(own).min((lm.levels.len().min(255) as u8).saturating_sub(1))
-                    } else {
-                        level
-                    };
+                    // NEAREST-COPY: a grown plant's one copy here is its fine copy (`seen_at`),
+                    // at the plant's level (PLANT-CAP-2's far copies at their own coarser level
+                    // are gone: they draw their coarse cells).
                     let lv = &lm.levels[level as usize];
                     // FINE-PLANTS-3: a grown plant's levels share the plant pass's one layer by
                     // a dither: the level it reaches the first `weight_b` of its fine share, the
@@ -3249,6 +3326,7 @@ impl FinePass {
                                     stats.plant_nearest_copy_faces += self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| u64::from(l.faces));
                                 }
                             }
+                            plant_at.insert(slot, [at[0], at[2]]);
                             keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot)
                         }
                         _ if grown => keyed.push_key(Cands::pack_plant(m, level), entry, eye_dist2(eye, at)),
@@ -3289,11 +3367,14 @@ impl FinePass {
         // those it saw: only a plant drawn fine hides its coarse cells, so one left out by a cap
         // is drawn by them instead, never by nothing.
         let seen_plants: FxHashSet<u32> = keyed.plant.iter().copied().filter(|&p| p != Cands::NO_PLANT).collect();
-        let mut drawn_plants: FxHashSet<u32> = FxHashSet::default();
+        // NEAREST-COPY: with the anchor of the copy each is drawn fine on.
+        let mut drawn_plants: FxHashMap<u32, [f32; 2]> = FxHashMap::default();
         for d in draws.iter().filter(|d| d.plant) {
             for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
-                if let Some(p) = keyed.plant_of(c) {
-                    drawn_plants.insert(p);
+                if let Some(p) = keyed.plant_of(c)
+                    && let Some(&at) = plant_at.get(&p)
+                {
+                    drawn_plants.insert(p, at);
                 }
             }
         }
@@ -3302,7 +3383,7 @@ impl FinePass {
         stats.plants_seen = seen_plants.len() as u32;
         stats.plants_drawn = drawn_plants.len() as u32;
         stats.plants_cut = seen_plants.len().saturating_sub(drawn_plants.len()) as u32;
-        handing.retain(|w| drawn_plants.contains(&(w >> 8)));
+        handing.retain(|w| drawn_plants.contains_key(&(w.0 >> 8)));
         // FINE-MOVE: made into the spare list; `entry_buf` keeps what the device holds.
         let mut entries = std::mem::take(&mut self.entry_spare);
         entries.clear();
@@ -3454,17 +3535,45 @@ impl FinePass {
         // their normal cells. The original tips retain their stable plant indices.
         let hidden_plants = coarse_hidden(&self.scene.instances, &drawn_plants);
         let mut plant_cell_bytes = 0;
-        let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {
-            let cells: Vec<[u32; 4]> = list.cells.iter().copied()
-                // Keep the same cell budget as the normal plant draw. This path has
-                // its own buffer; it must also respect the visibility key's bound.
-                .filter(|c| !hidden_plants.contains(&crate::plants::unpack_cell(*c).1))
-                .take(crate::plants::MAX_PLANT_CELLS).collect();
-            let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
-            if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
-            plant_cell_bytes = std::mem::size_of_val(cells.as_slice()) as u64;
-            (buffer, cells.len() as u32)
-        });
+        // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
+        // without the plants drawn fine on every copy, and leaves out of each lap's draws the
+        // cells of the plants drawn fine on that lap's copy (`plant_cuts`).
+        let everywhere: FxHashSet<u32> = hidden_plants.iter().filter(|h| h.at.is_none()).map(|h| h.slot).collect();
+        let per_copy: FxHashMap<u32, HiddenPlant> = hidden_plants.iter().filter(|h| h.at.is_some()).map(|h| (h.slot, *h)).collect();
+        let mut plant_cuts: Vec<((i32, i32), Vec<std::ops::Range<u32>>)> = Vec::new();
+        let plant_cells = match renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()) {
+            Some((list, _)) => {
+                let filtered: Option<Vec<[u32; 4]>> = (!everywhere.is_empty()).then(|| list.cells.iter().copied()
+                    // Keep the same cell budget as the normal plant draw. This path has
+                    // its own buffer; it must also respect the visibility key's bound.
+                    .filter(|c| !everywhere.contains(&crate::plants::unpack_cell(*c).1))
+                    .take(crate::plants::MAX_PLANT_CELLS).collect());
+                if !per_copy.is_empty() {
+                    let ring = [wf, if p.wrap_z { d as f32 } else { 0.0 }];
+                    let drawn_cells = filtered.as_deref().unwrap_or(&list.cells);
+                    let mut cuts: BTreeMap<(i32, i32), Vec<std::ops::Range<u32>>> = BTreeMap::new();
+                    for (i, c) in drawn_cells.iter().enumerate() {
+                        let (cell, slot, ..) = crate::plants::unpack_cell(*c);
+                        if let Some(lap) = per_copy.get(&slot).and_then(|h| h.lap_of([cell[0], cell[2]], ring)) {
+                            let i = i as u32;
+                            let runs = cuts.entry(lap).or_default();
+                            match runs.last_mut() {
+                                Some(r) if r.end == i => r.end = i + 1,
+                                _ => runs.push(i..i + 1),
+                            }
+                        }
+                    }
+                    plant_cuts = cuts.into_iter().collect();
+                }
+                filtered.map(|cells| {
+                    let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
+                    if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
+                    plant_cell_bytes = std::mem::size_of_val(cells.as_slice()) as u64;
+                    (buffer, cells.len() as u32)
+                })
+            }
+            None => None,
+        };
         let quads = self.indexed.then(|| self.quads.clone());
         stage(&mut cpu, 6);
         // PIC-FINE: the draws as steps over one buffer of indirect records, written with the
@@ -3508,21 +3617,19 @@ impl FinePass {
         stage(&mut cpu, 7);
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
-        let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
-        hidden_plants.sort_unstable();
         self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
         self.stats.upload_bytes += plant_cell_bytes;
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
         self.stats.cast_faces_whole = sun.as_ref().map_or(0, |s| s.whole);
         casting_plants.sort_unstable();
         casting_plants.dedup();
-        handing.sort_unstable();
-        handing.dedup_by_key(|w| *w >> 8);
+        handing.sort_unstable_by_key(|w| w.0);
+        handing.dedup_by_key(|w| w.0 >> 8);
         let frame = FineFrame {
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: draws.into(), quads, indirect, figs: figs.into(),
             hidden: hidden.into(), has_b, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
-            a_sphere_ends: a_sphere_ends.into(), plant_cells, hidden_plants, live, sun,
+            a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
         };
         self.frames[0] += 1;
         self.last = (keeps && self.swaps.len() == swaps_known).then(|| (key, frame.again(), needs));
@@ -3674,9 +3781,10 @@ mod tests {
             model: 1,
             place: FinePlace::Grown { root: [0.0; 3], quarter: 0, plant: Some(slot), exponent: 1.0, top: 1.0, morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) } },
         };
+        let drawn: FxHashMap<u32, [f32; 2]> = drawn.iter().map(|&p| (p, [0.5, 0.5])).collect();
         let hidden = coarse_hidden(&[grown(7, 1.0), grown(3, 1.0), grown(9, 1.0)], &drawn);
         for slot in [7, 3, 9] {
-            assert_eq!(hidden.contains(&slot), drawn.contains(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
+            assert_eq!(hidden.iter().any(|h| h.slot == slot), drawn.contains_key(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
         }
         // A plant handing over keeps its coarse cells under it, drawn fine or not.
         assert!(coarse_hidden(&[grown(7, 0.5)], &drawn).is_empty());
@@ -3690,6 +3798,37 @@ mod tests {
         }
         c.order_plants_first(3, 3, &mut near, &mut plants, &mut out);
         assert_eq!(out.iter().map(|&(_, i)| i).collect::<Vec<_>>(), [0, 1, 2], "the plant whole, then the nearest brick");
+    }
+
+    /// NEAREST-COPY: a plant's fine copy is its nearest round the ring; held past the point
+    /// halfway to the next copy until that one is nearer by the hold (the levels' hysteresis
+    /// as a distance), then it switches, and is held the other way the same; on z only where
+    /// the world wraps on z; with the eye laps away round the ring, the copy beside it.
+    #[test]
+    fn a_plants_fine_copy_is_its_nearest_and_is_held_past_the_halfway_point() {
+        let period = (64.0, 64.0);
+        let pos = [10.5, 0.0, 10.5];
+        let eye = |x: f32| [x, 0.0, 10.5];
+        let hold = 2f32.powf(0.25);
+        let copy = |x: f32, held| plant_copy(pos, eye(x), period, false, held, hold);
+        assert_eq!(copy(20.0, None), (0, 0));
+        // Halfway between the copies at 10.5 and 74.5 is 42.5; past it the held copy stays
+        // until it is `hold` times as far as the other: x = (10.5 + 74.5 hold) / (1 + hold).
+        let switch = (10.5 + 74.5 * hold) / (1.0 + hold);
+        assert!(switch > 44.0, "{switch}");
+        assert_eq!(copy(44.0, None), (1, 0), "not held: the nearest");
+        assert_eq!(copy(44.0, Some((0, 0))), (0, 0), "held just past halfway");
+        assert_eq!(copy(switch - 0.1, Some((0, 0))), (0, 0));
+        assert_eq!(copy(switch + 0.1, Some((0, 0))), (1, 0), "nearer by the hold: it switches");
+        let back = (74.5 + 10.5 * hold) / (1.0 + hold);
+        assert_eq!(copy(back + 0.1, Some((1, 0))), (1, 0), "and is held the other way");
+        assert_eq!(copy(back - 0.1, Some((1, 0))), (0, 0));
+        assert_eq!(plant_copy(pos, [10.5, 0.0, 60.0], period, true, None, hold), (0, 1), "a torus: z picks the copy too");
+        assert_eq!(plant_copy(pos, [10.5, 0.0, 60.0], period, false, None, hold), (0, 0), "a ring: z does not");
+        assert_eq!(copy(-120.0, None), (-2, 0), "two laps back round the ring");
+        let band = plant_copy_band(pos, eye(44.0), period, false, hold);
+        assert_eq!(band.iter().map(|b| b.0).collect::<Vec<_>>(), [(1, 0), (0, 0)], "the nearest first, then the one within the hold");
+        assert_eq!(band[0].1, [74.5, 0.0, 10.5]);
     }
 
     /// FINE-PREP: a view made again with its numbers moved in their last bits is the same view;

@@ -361,7 +361,8 @@ fn a_reused_cull_follows_the_camera_hidden_slots_and_a_new_front() {
     let mut kept = LifeCull::new(&gpu);
     let run = |cull: &mut LifeCull, draw: &LifeDraw, view: [[f32; 4]; 4], hidden: &[u32]| {
         let mut e = gpu.encoder("cull test");
-        let c = cull.record(&gpu, &mut e, draw, view, &laps, 0.0, hidden).unwrap().expect("culled");
+        let hidden: Vec<crate::wgpu_backend::life_feed::HiddenPlant> = hidden.iter().map(|&s| crate::wgpu_backend::life_feed::HiddenPlant::everywhere(s)).collect();
+        let c = cull.record(&gpu, &mut e, draw, view, &laps, 0.0, &hidden).unwrap().expect("culled");
         gpu.queue.submit([e.finish()]);
         laps_of(&gpu, &c, laps.len())
     };
